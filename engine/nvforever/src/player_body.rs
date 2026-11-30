@@ -84,7 +84,9 @@ use fnv_actor::player_clips::{
 use fnv_actor::weapon::AnimType;
 use fnv_actor::Appearance;
 use fnv_sim::FormId;
-use nvf_assets::actor::{dismember_mesh, rigid_local, spawn_actor, ActorCtx, ActorParts, PartUse, Partition, PreparedPart, PreparedSkeleton, SplitMesh};
+use nvf_assets::actor::{dismember_mesh, rigid_local, spawn_actor, ActorCtx, ActorParts, PartUse, Partition, PreparedSkeleton, SplitMesh};
+#[cfg(test)]
+use nvf_assets::actor::PreparedPart;
 use nvf_assets::anim_blend::{Animator, ExtraNode, Mode, DEFAULT_FADE};
 use nvf_assets::material_anim::StoredLook;
 use nvf_assets::anim_play::Clip;
@@ -2460,16 +2462,17 @@ fn build(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut 
 /// Select how an upper-body part's first-person arms are found (`by name`, `by partition`,
 /// `by weights`, or `none`) and, for `ByPartition` / `ByWeights`, the per-shape arm/body
 /// triangle splits [design, #3227].
-fn select_upper_body_arms(part: &PreparedPart) -> (ArmsSource, Vec<Option<SplitMesh>>) {
+fn select_upper_body_arms(u: &PartUse, meshes: &Assets<Mesh>, include_body: bool) -> (ArmsSource, Vec<Option<SplitMesh>>) {
+    let part = &u.part;
     let n = part.shapes.len();
     if part.shapes.iter().any(|s| s.name.as_deref().is_some_and(first_person::is_arms_shape)) {
         return (ArmsSource::ByName, vec![None; n]);
     }
     let mut by_part: Vec<Option<SplitMesh>> = Vec::with_capacity(n);
     let mut any_part = false;
-    for s in &part.shapes {
+    for (index, s) in part.shapes.iter().enumerate() {
         let split = if !s.cap && s.name.as_deref().is_none_or(|nm| fnv_actor::mesh::pipboy_sleeve(nm).is_none()) {
-            nvf_assets::actor::split_mesh_by_partitions(&s.cpu, &s.partitions, |p| first_person::is_arm_body_part(p.body_part))
+            nvf_assets::actor::split_mesh_by_partitions(part_mesh(u, index, meshes), &s.partitions, include_body, |p| first_person::is_arm_body_part(p.body_part))
         } else {
             None
         };
@@ -2481,11 +2484,11 @@ fn select_upper_body_arms(part: &PreparedPart) -> (ArmsSource, Vec<Option<SplitM
     }
     let mut by_weights: Vec<Option<SplitMesh>> = Vec::with_capacity(n);
     let mut any_weights = false;
-    for s in &part.shapes {
+    for (index, s) in part.shapes.iter().enumerate() {
         let split = if !s.cap && s.name.as_deref().is_none_or(|nm| fnv_actor::mesh::pipboy_sleeve(nm).is_none()) {
             s.skin
                 .as_ref()
-                .and_then(|(_, bones)| nvf_assets::actor::split_mesh_by_weights(&s.cpu, bones, first_person::partition_arm_triangles))
+                .and_then(|(_, bones)| nvf_assets::actor::split_mesh_by_weights(part_mesh(u, index, meshes), bones, include_body, first_person::partition_arm_triangles))
         } else {
             None
         };
@@ -2503,7 +2506,7 @@ fn select_upper_body_arms(part: &PreparedPart) -> (ArmsSource, Vec<Option<SplitM
 /// #3227) beside the worn Pip-Boy sleeve, hide other shapes
 /// by index, and drop third-person-only bone weights against `skel` [design, #3227].
 fn prepare_first_person_upper_body(u: &mut PartUse, armour: bool, skel: &PreparedSkeleton, meshes: &mut Assets<Mesh>) -> (ArmsSource, usize) {
-    let (source, splits) = select_upper_body_arms(&u.part);
+    let (source, splits) = select_upper_body_arms(u, meshes, false);
     u.allow_partial_skin = true;
     u.meshes.resize(u.part.shapes.len(), None);
     let mut kept = 0usize;
@@ -2581,7 +2584,7 @@ fn prepare_third_person_upper_body(
         if arms[p] != Some(Show::Arms) {
             continue;
         }
-        let (source, splits) = select_upper_body_arms(&uses[p].part);
+        let (source, splits) = select_upper_body_arms(&uses[p], meshes, true);
         if !matches!(source, ArmsSource::ByPartition | ArmsSource::ByWeights) {
             continue;
         }
@@ -6143,6 +6146,42 @@ mod tests {
 
     /// Regression test for #4176 review: `ArmsSource::ByName` keeps unnamed shapes drawn
     /// (hiding only named non-first-person shapes), matching pre-#3227 behaviour.
+    #[test]
+    fn partition_arms_keep_the_per_use_vertex_positions() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+        use nvf_assets::actor::PartShape;
+
+        let mut original = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        original.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 6]);
+        original.insert_indices(Indices::U32(vec![0, 1, 2, 3, 4, 5]));
+        let mut effective = original.clone();
+        effective.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[1.0, 2.0, 3.0]; 6]);
+        let mut meshes = Assets::<Mesh>::default();
+        let mut shape = PartShape::skinned_cpu(None, Arc::new(original), Vec::new(), Vec::new());
+        shape.partitions = Arc::new(vec![
+            Partition { body_part: 3, cap: false, indices: vec![0, 1, 2] },
+            Partition { body_part: 0, cap: false, indices: vec![3, 4, 5] },
+        ]);
+        let part = PartUse {
+            part: Arc::new(PreparedPart { shapes: vec![shape], ..Default::default() }),
+            materials: Vec::new(),
+            layers: Vec::new(),
+            meshes: vec![Some(meshes.add(effective))],
+            hidden_shapes: Vec::new(),
+            hidden_indices: Vec::new(),
+            allow_partial_skin: false,
+            by_ancestor: false,
+        };
+        let (source, mut shapes) = select_upper_body_arms(&part, &meshes, false);
+        assert_eq!(source, ArmsSource::ByPartition);
+        let split = shapes.pop().flatten().unwrap();
+        assert!(split.body.is_none());
+        assert_eq!(split.arm.indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2]);
+        let Some(VertexAttributeValues::Float32x3(positions)) = split.arm.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("expected vertex positions") };
+        assert_eq!(positions.as_slice(), &[[1.0, 2.0, 3.0]; 6]);
+    }
+
     #[test]
     fn by_name_first_person_upper_body_preserves_unnamed_shapes() {
         use bevy::asset::RenderAssetUsages;

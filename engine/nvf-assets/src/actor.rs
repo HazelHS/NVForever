@@ -1436,7 +1436,7 @@ pub fn skin_weights(m: &Mesh) -> Option<SkinWeights<'_>> {
 pub struct SplitMesh {
     /// Triangles belonging to the arms/hands (always non-empty).
     pub arm: Mesh,
-    /// Remaining non-arm triangles, or `None` when every drawn triangle belongs to the arms.
+    /// Remaining non-arm triangles if requested and present.
     pub body: Option<Mesh>,
 }
 
@@ -1459,7 +1459,7 @@ fn mesh_with_indices(cpu: &Mesh, idx: Vec<u32>) -> Mesh {
 
 /// Split `cpu` by its non-cap dismemberment `partitions` into arm and non-arm meshes
 /// [design, #3227]. Returns `None` if no non-cap arm partition has triangles.
-pub fn split_mesh_by_partitions(cpu: &Mesh, partitions: &[Partition], is_arm: impl Fn(&Partition) -> bool) -> Option<SplitMesh> {
+pub fn split_mesh_by_partitions(cpu: &Mesh, partitions: &[Partition], include_body: bool, is_arm: impl Fn(&Partition) -> bool) -> Option<SplitMesh> {
     let mut arm_idx = Vec::new();
     let mut body_idx = Vec::new();
     for p in partitions {
@@ -1468,7 +1468,7 @@ pub fn split_mesh_by_partitions(cpu: &Mesh, partitions: &[Partition], is_arm: im
         }
         if is_arm(p) {
             arm_idx.extend_from_slice(&p.indices);
-        } else {
+        } else if include_body {
             body_idx.extend_from_slice(&p.indices);
         }
     }
@@ -1476,7 +1476,7 @@ pub fn split_mesh_by_partitions(cpu: &Mesh, partitions: &[Partition], is_arm: im
         return None;
     }
     let arm = mesh_with_indices(cpu, arm_idx);
-    let body = (!body_idx.is_empty()).then(|| mesh_with_indices(cpu, body_idx));
+    let body = (include_body && !body_idx.is_empty()).then(|| mesh_with_indices(cpu, body_idx));
     Some(SplitMesh { arm, body })
 }
 
@@ -1487,6 +1487,7 @@ pub fn split_mesh_by_partitions(cpu: &Mesh, partitions: &[Partition], is_arm: im
 pub fn split_mesh_by_weights(
     cpu: &Mesh,
     bone_names: &[String],
+    include_body: bool,
     partition: impl FnOnce(&[u32], &[[u16; 4]], &[[f32; 4]], &[&str]) -> (Vec<u32>, Vec<u32>),
 ) -> Option<SplitMesh> {
     let (joints, weights) = skin_weights(cpu)?;
@@ -1497,15 +1498,31 @@ pub fn split_mesh_by_weights(
         return None;
     }
     let arm = mesh_with_indices(cpu, arm_idx);
-    let body = (!body_idx.is_empty()).then(|| mesh_with_indices(cpu, body_idx));
+    let body = (include_body && !body_idx.is_empty()).then(|| mesh_with_indices(cpu, body_idx));
     Some(SplitMesh { arm, body })
+}
+
+/// Side of a human skin joint. Both `Bip01 R UpperArm` and compact names such as
+/// `Bip01 RPauldron` occur in the outfit skeletons.
+fn skin_joint_side(name: &str) -> Option<usize> {
+    let name = name.trim().to_ascii_lowercase();
+    let rest = name.strip_prefix("bip01 ")?.trim_start();
+    let (side, part) = if let Some(part) = rest.strip_prefix('l') {
+        (0, part)
+    } else {
+        (1, rest.strip_prefix('r')?)
+    };
+    (part.starts_with(' ') || ["pauldron", "clavicle", "upperarm", "uparm", "forearm", "foretwist", "hand", "thumb", "finger"]
+        .iter().any(|prefix| part.starts_with(prefix))).then_some(side)
 }
 
 /// Zero vertex skin weights targeting bones absent from a skeleton (for example
 /// third-person-only pauldrons or twist drivers when binding an outfit to
 /// `characters\_1stperson\skeleton.nif`) and re-normalise each vertex's remaining weights
 /// [design, #3227]. If a vertex had weight only on missing bones, it falls back to the
-/// first present bone matching `prefer_bone` (or the first present bone). Returns `true`
+/// a present bone on the side carrying the greatest missing weight when possible,
+/// preferring arm bones. When no same-side bone is present, use the shape's general
+/// fallback. Returns `true`
 /// if any missing bone existed and weights were updated.
 pub fn drop_missing_skin_bones(
     mesh: &mut Mesh,
@@ -1526,6 +1543,14 @@ pub fn drop_missing_skin_bones(
         .find(|(i, n)| present[*i] && prefer_bone(n))
         .or_else(|| present.iter().enumerate().find(|(_, ok)| **ok).map(|(i, _)| (i, &bone_names[i])))
         .map(|(i, _)| i as u16);
+    let sides: Vec<_> = bone_names.iter().map(|name| skin_joint_side(name)).collect();
+    let on_side = |side, arm_only: bool| {
+        bone_names.iter().enumerate()
+            .find(|(i, name)| present[*i] && sides[*i] == Some(side) && (!arm_only || prefer_bone(name)))
+            .map(|(i, _)| i as u16)
+    };
+    let same_side = [0, 1].map(|side| on_side(side, true).or_else(|| on_side(side, false)));
+    let neutral = present.iter().zip(&sides).position(|(&ok, side)| ok && side.is_none()).map(|i| i as u16);
     for (j, w) in joints.iter_mut().zip(&mut weights) {
         let mut kept = *w;
         for c in 0..4 {
@@ -1536,9 +1561,19 @@ pub fn drop_missing_skin_bones(
         let sum: f32 = kept.iter().sum();
         if sum > 1e-4 {
             *w = kept.map(|x| x / sum);
-        } else if let Some(f) = fallback {
-            *j = [f, 0, 0, 0];
-            *w = [1.0, 0.0, 0.0, 0.0];
+        } else {
+            let mut side_weights = [0.0f32; 2];
+            for (&joint, &weight) in j.iter().zip(w.iter()) {
+                if let Some(&Some(side)) = sides.get(usize::from(joint)) {
+                    side_weights[side] += weight;
+                }
+            }
+            let side = usize::from(side_weights[1] > side_weights[0]);
+            let same_side = (side_weights[side] > 0.0).then_some(same_side[side].or(neutral)).flatten();
+            if let Some(f) = same_side.or(fallback) {
+                *j = [f, 0, 0, 0];
+                *w = [1.0, 0.0, 0.0, 0.0];
+            }
         }
     }
     mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(joints));
@@ -1763,6 +1798,22 @@ pub fn probe_skeleton(data: &GameData, path: &str) -> Result<PreparedSkeleton, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_pauldron_vertices_follow_their_own_arm() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::PrimitiveTopology;
+        let names = ["Bip01 L UpperArm", "Bip01 R UpperArm", "Bip01 LPauldron", "Bip01 RPauldron"].map(str::to_owned);
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 3]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[3, 0, 0, 0], [2, 0, 0, 0], [3, 2, 0, 0]]));
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, VertexAttributeValues::Float32x4(vec![[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.7, 0.3, 0.0, 0.0]]));
+        let upper_arm = |name: &str| name.ends_with("UpperArm");
+        assert!(drop_missing_skin_bones(&mut mesh, &names, upper_arm, upper_arm));
+        let (joints, weights) = skin_weights(&mesh).unwrap();
+        assert_eq!(joints, &[[1, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0]]);
+        assert_eq!(weights, &[[1.0, 0.0, 0.0, 0.0]; 3]);
+    }
 
     // [design, #2529] Authored fixtures, with no game meshes or copied vertices.
     fn head_shape(vertices: Vec<[f32; 3]>) -> PartShape {
@@ -2339,7 +2390,7 @@ mod tests {
         cpu.insert_indices(Indices::U32(vec![0, 1, 2, 3, 4, 5]));
 
         let is_arm = |n: &str| n.contains("UpperArm") || n.contains("Forearm");
-        let mut split = split_mesh_by_weights(&cpu, &bones, |idx, j, w, names| {
+        let mut split = split_mesh_by_weights(&cpu, &bones, true, |idx, j, w, names| {
             let arm_bone: Vec<bool> = names.iter().map(|n| is_arm(n)).collect();
             let (mut arm, mut body) = (Vec::new(), Vec::new());
             for tri in idx.as_chunks::<3>().0 {
