@@ -16,6 +16,7 @@ impl Game<'_> {
     }
 }
 
+
 fn form(args: &[XVal], k: usize) -> Option<FormId> {
     match args.get(k)? {
         XVal::Ref(0) => None,
@@ -171,10 +172,13 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // [observed: plugins1, Toughness's first entry].
         "getnthperkentryvalue2" | "setnthperkentryvalue2" => XVal::Num(-1.0),
         // [observed: plugins1, Recipe127mm 4 inputs, the first 00140AAA; category
-        // 00153621, subcategory 0013E44E]
+        // 00153621, subcategory 0013E44E; w6d2p2_29_lutana_list_getters_empty_and_types:
+        // non-RCPE returns ar_Null (-1)]. Returning ar_Null on an empty valid RCPE is [hypothesis].
         "getrecipeinputforms" => {
-            let ins: Vec<XVal> = form(args, 0).and_then(|f| crate::nvse_lutana::recipe(g, f)).map(|r| r.ingredients.iter().map(|(f, _)| XVal::Ref(f.0)).collect()).unwrap_or_default();
-            list(g, ins)
+            let Some(r) = form(args, 0).and_then(|f| crate::nvse_lutana::recipe(g, f)) else { return Some(Ok(XVal::Array(0))) };
+            let ins: Vec<XVal> = r.ingredients.iter().map(|(f, _)| XVal::Ref(f.0)).collect();
+            // [hypothesis: empty valid RCPE returns ar_Null]
+            if ins.is_empty() { XVal::Array(0) } else { list(g, ins) }
         }
         "getrecipecategory" | "getrecipesubcategory" => {
             let f = form(args, 0).unwrap_or(FormId(0));
@@ -255,12 +259,20 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let n = text(args, 0).to_ascii_lowercase();
             yes(DLLS.contains(&n.as_str()))
         }
-        // `on [ask]`: returns 1; GetAlwaysRun reads the engine's switch, which takes the
-        // ask at its next frame [observed: plugins1].
+        // `on [updateRunningFlag]`: returns 1; when `updateRunningFlag` is non-zero,
+        // also updates the player's running flag immediately [observed:
+        // w6d13_29_sneak_run_alwaysrun_forcesneak_forcerun_and_speeds,
+        // ar(1->0,ret=1/1)|run(1/1/0,rest=1)].
         "setalwaysrun" => {
             let on = num(args, 0, 1.0) != 0.0;
             g.gaps.always_run_request = Some(on);
             g.gaps.always_run = on;
+            if num(args, 1, 0.0) != 0.0 {
+                let mut m = g.motion(FormId::PLAYER_REF);
+                m.run_mode = on;
+                m.running = on;
+                g.set_motion(FormId::PLAYER_REF, m);
+            }
             XVal::Num(1.0)
         }
         "getalwaysrun" => yes(g.gaps.always_run),
@@ -275,12 +287,14 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             XVal::Num(((p[3] - p[0]).powi(2) + (p[4] - p[1]).powi(2) + (p[5] - p[2]).powi(2)).sqrt())
         }
         // Load-order override queries backed by `GameData::form_overrides`
-        // [documented: GECK wiki GetFormOverrideIndex, IsFormOverridden;
+        // [documented: GECK wiki GetFormOverrideIndex, IsFormOverridden ("overridden by a
+        // plugin lower in the load order than the calling script");
         // observed: plugins1, non-overridden Stimpak returns 0 and 0;
         // observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JohnnyGuitarNVSE 528,
-        // clean-room script probe jg_01_form_override_index_edge: overridden pistol=5,
-        // null=0, TempCloneForm=255, IsFormOverridden(clone)=0; no DLL or source consulted].
-        "isformoverridden" => yes(form(args, 0).or(subject).is_some_and(|f| g.data.is_form_overridden(f))),
+        // clean-room script probe jg_01_form_override_index_edge (runtime CompileScript
+        // caller): overridden pistol GetFormOverrideIndex=5, null=0, TempCloneForm=255,
+        // IsFormOverridden(pistol)=0, IsFormOverridden(clone)=0; no DLL or source consulted].
+        "isformoverridden" => yes(form(args, 0).or(subject).is_some_and(|f| g.data.is_form_overridden_after(f, &g.other.plugin))),
         "getformoverrideindex" => {
             let Some(f) = form(args, 0).or(subject) else { return Some(Ok(XVal::Num(0.0))) };
             let idx = if let Some(i) = g.data.form_override_index(f) {
@@ -356,9 +370,18 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let rec = g.world.placed.get(r).and_then(|p| p.marker_reputation);
             XVal::Ref(g.gaps.marker_reputations.get(&r).copied().unwrap_or(rec).map_or(0, |f| f.0))
         }
+        // Omitted argument clears the marker reputation; passing a valid REPU sets it;
+        // passing 0 or a non-REPU form is a no-op that preserves the prior reputation
+        // [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE
+        // 57.30 (5730), 2026-11-25, `w6d10_37_mapmarker_name_type_oob_and_reputation`:
+        // `rep(0=00104C22,nov=1,badEqNov=1,nullZ=0,omitZ=1)`].
         "setmapmarkerrep" => {
             if let Some(r) = subject {
-                g.gaps.marker_reputations.insert(r, form(args, 0));
+                if args.is_empty() {
+                    g.gaps.marker_reputations.insert(r, None);
+                } else if let Some(rep) = form(args, 0).filter(|&f| g.data.sig(f) == Some(*b"REPU")) {
+                    g.gaps.marker_reputations.insert(r, Some(rep));
+                }
             }
             zero
         }
@@ -442,7 +465,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // gr_10mmP.txt]. A model argument that is no form (an empty reference, a missing
         // master's form) changes nothing, as before [hypothesis: the original's no-op].
         "setweapon1stpersonmodel" => {
-            let Some(w) = form(args, 0) else { return Some(Ok(zero)) };
+            let Some(w) = form(args, 0).filter(|&w| g.data.sig(g.unclone(w)) == Some(*b"WEAP")) else { return Some(Ok(zero)) };
             let sub = match num(args, 1, -1.0) as i64 {
                 0 => "WNAM/".to_string(),
                 k @ 1..=7 => format!("WNM{k}/"),
@@ -450,7 +473,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             };
             let model = match args.get(2) {
                 None => 0,
-                Some(_) => match form(args, 2) {
+                Some(_) => match form(args, 2).filter(|&m| g.data.sig(g.unclone(m)) == Some(*b"STAT")) {
                     Some(m) => m.0,
                     None => return Some(Ok(zero)),
                 },
@@ -460,9 +483,13 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // `armor modelID(1-4) index3D`, success(0/1) [documented: ClearArmorAltTexture].
         // NVForever keeps no alternate textures on armour models [hypothesis], so there is
-        // nothing at any index to clear (0), while clearing them all (-1) succeeds
-        // [observed: plugin-odds, armour 00020423 model 1: index -1 gave 1, index 0 gave
-        // 0]; no form or a model ID outside 1-4 gives 0 [hypothesis].
+        // nothing at any index to clear (0), while clearing them all (-1) succeeds on
+        // modelID 1..=4 and fails (0) on modelID 0 or 5 or index 0 or 99 [observed:
+        // plugin-odds, armour 00020423 model 1: index -1 gave 1, index 0 gave 0; observed
+        // 2026-11-24: `w6t2_30_jg5_get_weapons_for_mod_and_armor_alt_tex`
+        // (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`):
+        // `clr(1m1=1,10=0,4m1=1,0m1=0,5m1=0,199=0)`; zero DLL, PDB, or third-party source
+        // consulted]; no form gives 0 [hypothesis].
         "cleararmoralttexture" => {
             yes(form(args, 0).is_some() && (1.0..=4.0).contains(&num(args, 1, 0.0)) && num(args, 2, 0.0) == -1.0)
         }
@@ -470,7 +497,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         "setjohnnyonstartquesteventhandler" | "setjohnnyonstopquesteventhandler" => {
             let start = name == "setjohnnyonstartquesteventhandler";
             let Some(f) = args.get(1).cloned() else { return Some(Ok(zero)) };
-            let quest = form(args, 3);
+            let quest = form(args, 3).filter(|&id| id != FormId(0x0000_003B));
             g.gaps.quest_handlers.retain(|(s, h, q)| !(*s == start && *h == f && *q == quest));
             if num(args, 0, 1.0) != 0.0 {
                 g.gaps.quest_handlers.push((start, f, quest));
@@ -577,12 +604,16 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 form(args, 1).map(|s| crate::functions::list_members(g, s)).unwrap_or_default()
             };
             let mut members = crate::functions::list_members(g, l);
-            let at = num(args, 2, 0.0);
-            if at < 0.0 || at as usize > members.len() {
+            let at = num(args, 2, 0.0) as i64;
+            let insert_at = if at == -2 {
+                members.len()
+            } else if at < 0 || at as usize > members.len() {
                 return Some(Ok(zero));
-            }
+            } else {
+                at as usize
+            };
             for (k, f) in add.into_iter().enumerate() {
-                members.insert(at as usize + k, f);
+                members.insert(insert_at + k, f);
             }
             g.list_edits.insert(l, members);
             XVal::Num(1.0)
@@ -620,10 +651,11 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             g.player.xp += num(args, 0, 0.0).trunc();
             zero
         }
-        // `set|remove function flag [code]` [documented: SetOnActorValueChangeEventHandler].
+        // `set|remove function flag [code]` [documented: SetOnActorValueChangeEventHandler;
+        // observed 2026-11-24: -1 is a wildcard like omitted].
         "setonactorvaluechangeeventhandler" => {
             let Some(f) = args.get(1).cloned() else { return Some(Ok(zero)) };
-            let code = args.get(3).and_then(|v| v.num().ok()).map(|c| c as u16);
+            let code = args.get(3).and_then(|v| v.num().ok()).filter(|&c| c >= 0.0).map(|c| c as u16);
             let exact = (num(args, 2, 0.0) as i64) & 1 != 0;
             g.gaps.av_handlers.retain(|(h, c, _)| !(*h == f && *c == code));
             if num(args, 0, 1.0) != 0.0 {
@@ -749,3 +781,11 @@ mod tests {
         assert_eq!([f("bounce", 0), f("bounce", 1), f("bounce", 2)], [273.0, 4726.0, 1171.0]);
     }
 }
+
+#[cfg(test)]
+#[path = "w6d10_mapmarker_rep_tests.rs"]
+mod w6d10_mapmarker_rep_tests;
+
+#[cfg(test)]
+#[path = "w6d11_listaddarray_tests.rs"]
+mod w6d11_listaddarray_tests;

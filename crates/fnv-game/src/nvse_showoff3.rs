@@ -141,7 +141,9 @@ fn slots_of(g: &Game, item: FormId) -> u32 {
 /// "If flags is omitted / set to 0, the function will check for every playable equipped
 /// item"; GetCalculatedEquippedWeight's example, unplayable items in the named slots
 /// "are still counted"; "will not return duplicates"]. The mask's further filters are on
-/// a template page the export lacks, so bits 20 and up are ignored [hypothesis]. Items
+/// a template page the export lacks, so bits 20 and up pick no slot: a mask of those bits
+/// alone picks nothing [observed: showoff3 so3.items.bit20, the original lists no item
+/// for 1 << 20 on a player wearing the Vault 21 jumpsuit, issue #2130]. Items
 /// without a slot (ammo) are not equipped items here [hypothesis: the functions count by
 /// slot, as the duplicates note says].
 fn equipped(g: &mut Game, actor: FormId, mask: u32) -> Vec<(FormId, fnv_sim::inventory::Extra)> {
@@ -158,7 +160,9 @@ fn equipped(g: &mut Game, actor: FormId, mask: u32) -> Vec<(FormId, fnv_sim::inv
         if slots == 0 {
             continue;
         }
-        let pick = if mask & SLOT_BITS == 0 { !g.is_item_non_playable(item) } else { slots & mask & SLOT_BITS != 0 };
+        // Omitted/0 mask selects all playable items; a nonzero mask with no bits in
+        // SLOT_BITS (e.g. 1 << 20) matches nothing [observed 2026-11-25: w6d7p2_32].
+        let pick = if mask == 0 { !g.is_item_non_playable(item) } else { slots & mask & SLOT_BITS != 0 };
         if pick {
             out.push((item, extra));
         }
@@ -465,8 +469,15 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `maxDistance [flags]`: the actors within the distance; flag 1 no dead ones, 2 no
         // invisible ones (Invisibility or Chameleon above 0), 4 only ones in combat the
         // calling reference detects [documented: GetNumActorsInRangeFromRef]. The calling
-        // reference does not count itself [observed: `so_14_actors_in_range_excludes_self`
-        // (`wave4a_extenders.json`), see docs/spec-notes/ext-showoff.md §5].
+        // reference does not count itself [observed 2026-11-23/24: Fallout: New Vegas
+        // 1.4.0.525 + xNVSE 6.4.9 + ShowOffNVSE 184, 10 official base masters,
+        // `GSDocMitchellHouse` (`0x00103DF9`), committed probes
+        // `so_14_actors_in_range_excludes_self` (`wave4a_extenders.json`) and
+        // `w6t2_08_showoff_equipped_weight_and_ally_temp`
+        // (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`): `rng(10=0,2k=1)`
+        // (range 10 returns 0 excluding Player; range 2000 returns 1 for Doc Mitchell),
+        // see docs/spec-notes/ext-showoff.md §5; zero DLL, PDB, or third-party source
+        // consulted].
         "getnumactorsinrangefromref" => {
             let Some(me) = subject else { return Some(Ok(zero)) };
             let max = num(args, 0, 0.0);
