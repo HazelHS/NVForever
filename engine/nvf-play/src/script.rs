@@ -280,15 +280,14 @@ impl ScriptState {
 
     /// Whether one-shot startup/load script hooks (`start_menu_frames`, `LoadGame` /
     /// `PostLoadGame`, `observe_inventory`, `Moment::Load` / `Moment::NewGame`) are still
-    /// pending and should execute under the loading screen's settle cover before gameplay
-    /// is uncovered [design: covered startup pre-tick].
+    /// runnable under the loading screen's settle cover. Model-dependent files that
+    /// cannot run yet wait on uncovered gameplay frames [design: covered startup pre-tick].
     pub(crate) fn needs_settle_prewarm(&self) -> bool {
         self.rt.as_ref().is_some_and(|rt| {
-            !rt.came_through || rt.loaded_pending.is_some() || rt.load_files || rt.new_game_files
+            !rt.came_through || rt.loaded_pending.is_some()
+                || ((rt.load_files || rt.new_game_files) && start_files_model_ready(rt))
         })
     }
-
-
 }
 
 /// The running game and what the engine side remembers between frames.
@@ -2345,21 +2344,29 @@ fn run_start_hooks(rt: &mut Runtime) {
     }
 }
 
-fn run_start_files(rt: &mut Runtime) {
+fn start_files_model_ready(rt: &Runtime) -> bool {
+    !rt.game.scene.uses_separate_player_models()
+        || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson)
+}
+
+fn run_start_files(rt: &mut Runtime, covered: bool) {
     // The new game's files run once the player's models are in place, as in the
     // original, where a new game's scripts start with the player loaded [observed: B42
     // Inertia's `ln_B42Inertia.txt` asks `Player.GetNifScale "NeckController" 2` one
     // frame after it runs; on NVForever's first frame the first-person tree was not yet
     // told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
     // log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
-    // log nvforever-20261125-153358-7876.log]. At most NEW_GAME_FILES_WAIT frames.
+    // log nvforever-20261125-153358-7876.log]. Only uncovered frames count
+    // towards the fallback: the cover may still be keeping the rig from being told.
     if rt.new_game_files || rt.load_files {
-        let ready = !rt.game.scene.uses_separate_player_models()
-            || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
+        let ready = start_files_model_ready(rt);
+        if covered && !ready {
+            return;
+        }
         rt.new_game_files_waited += 1;
         if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
             if !ready {
-                info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
+                info!("script runner: startup files run without the player's first-person model after {NEW_GAME_FILES_WAIT} uncovered frames");
             }
             rt.new_game_files_waited = 0;
             if std::mem::take(&mut rt.load_files) {
@@ -2380,11 +2387,15 @@ fn run_start_files(rt: &mut Runtime) {
 /// Ordinary game ticks, input and gameplay time remain held by the screen.
 fn settle_startup(rt: &mut Runtime) {
     let previous_dt = std::mem::replace(&mut rt.game.cfg.frame_seconds, 0.0);
+    // The hooks used to run on an uncovered frame. Only they see that state;
+    // other systems still see the cover and the ordinary game tick stays held.
+    let previous_loading = std::mem::replace(&mut rt.game.loading, false);
     run_start_hooks(rt);
     rt.observe_inventory();
     rt.follow_player();
-    run_start_files(rt);
+    run_start_files(rt, true);
     rt.snapshot_inventory();
+    rt.game.loading = previous_loading;
     rt.game.cfg.frame_seconds = previous_dt;
 }
 
@@ -2713,7 +2724,7 @@ pub(crate) fn run_scripts(
             info!("script: the player used {item}: {} effect(s) started", r.effects.len());
         }
         rt.follow_player();
-        run_start_files(rt);
+        run_start_files(rt, false);
         if std::mem::take(&mut rt.opening_pending) {
             // The extender's NewGame event as the new game begins; a `--cell` start is
             // the console's CenterOnCell from the main menu, which runs none
@@ -3611,6 +3622,71 @@ mod startup_tests {
                 hooks.push(hook);
             }
         });
+    }
+
+    #[test]
+    fn covered_post_load_handler_reads_gameplay_mode() {
+        use fnv_game::game::RunCtx;
+        use fnv_ui::MemSource;
+
+        let mut rt = ScriptState::over_no_plugins().rt.unwrap();
+        let source = MemSource::default().with(
+            "menus/startup.xml",
+            "<menu name=\"HUDMainMenu\"><_menu>-1</_menu><_moving>-1</_moving></menu>",
+        );
+        rt.game.ui_tree.load_menu(&source, "menus/startup.xml").unwrap();
+        rt.game.run_query(r#"
+Begin Function {}
+SetEventHandler "PostLoadGame" (Begin Function {int success}
+    SetUIFloat "HUDMainMenu/_menu" (MenuMode)
+    SetUIFloat "HUDMainMenu/_moving" (IsPlayerMovingIntoNewSpace)
+End)
+End
+"#, RunCtx::default()).unwrap();
+        rt.start_frames_before_load = true;
+        rt.loaded_pending = Some(PathBuf::from("startup-fixture.fos"));
+        rt.game.loading = true;
+        rt.game.cfg.frame_seconds = 0.125;
+
+        settle_startup(&mut rt);
+
+        assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_menu"), Some(0.0));
+        assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_moving"), Some(0.0));
+        assert!(rt.game.loading && rt.game.paused());
+        assert_eq!(rt.game.cfg.frame_seconds, 0.125);
+    }
+
+    #[test]
+    fn covered_start_files_wait_for_the_first_person_tree_without_spending_the_fallback() {
+        use fnv_game::nif_blocks::{ModelView, SceneNode};
+
+        let mut state = ScriptState::over_no_plugins();
+        let rt = state.rt.as_mut().unwrap();
+        rt.came_through = true;
+        rt.new_game_files = true;
+        rt.load_files = true;
+        rt.game.scene.use_separate_player_models();
+        rt.game.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, Vec::new());
+
+        for _ in 0..=NEW_GAME_FILES_WAIT {
+            run_start_files(rt, true);
+        }
+        assert!(rt.new_game_files && rt.load_files);
+        assert_eq!(rt.new_game_files_waited, 0);
+        assert!(!state.needs_settle_prewarm());
+
+        let rt = state.rt.as_mut().unwrap();
+        run_start_files(rt, false);
+        assert_eq!(rt.new_game_files_waited, 1);
+        rt.game.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, vec![SceneNode {
+            name: "Fixture".into(), parent: None, translation: [0.0; 3], rotation: [0.0; 3],
+            scale: 1.0, flags: 0, material: None, info: None,
+        }]);
+        assert!(state.needs_settle_prewarm());
+        let rt = state.rt.as_mut().unwrap();
+        run_start_files(rt, true);
+        assert!(!rt.new_game_files && !rt.load_files);
+        assert_eq!(rt.new_game_files_waited, 0);
     }
 
     #[test]

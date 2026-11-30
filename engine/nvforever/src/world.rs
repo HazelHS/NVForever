@@ -2536,8 +2536,10 @@ pub fn draw_waiting_actors(
         None
     };
     let mut candidates = std::mem::take(&mut s.waiting).into_iter();
+    let mut admitted = false;
     while let Some(w) = candidates.next() {
-        if deadline.is_some_and(|until| std::time::Instant::now() >= until) {
+        // Even an exhausted reference slice must admit the first ready actor.
+        if admitted && deadline.is_some_and(|until| std::time::Instant::now() >= until) {
             s.waiting.push(w);
             s.waiting.extend(candidates);
             break;
@@ -2552,7 +2554,7 @@ pub fn draw_waiting_actors(
             s.waiting.push(w);
             continue;
         }
-        spawn_or_wait(&mut commands, w, aw, sim.as_deref().map(|s| &s.world), &mut ahead, &mut ctx, None, &mut s.stats.actors);
+        admitted |= spawn_or_wait(&mut commands, w, aw, sim.as_deref().map(|s| &s.world), &mut ahead, &mut ctx, None, &mut s.stats.actors);
     }
     if s.interior.is_some() {
         s.settled = interior_settled(s.loaded.get(&INTERIOR_SLOT).copied(), s.waiting.iter().map(|actor| actor.cell));
@@ -2708,7 +2710,7 @@ fn is_marker(path: &str) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     #[test]
-    fn covered_interior_defers_ready_actors_when_its_reference_slice_is_spent() {
+    fn covered_interior_admits_one_ready_actor_even_when_its_reference_slice_is_spent() {
         use bevy::ecs::system::RunSystemOnce;
         use crate::outfits::tests::{asset_fixture, empty_world_data, OTHER};
         use nvf_play::loading::Loading;
@@ -2776,16 +2778,16 @@ pub(crate) mod tests {
         w.resource_mut::<Streamer>().ahead.interior_deadline = Some(std::time::Instant::now());
         w.run_system_once(draw_waiting_actors).unwrap();
         w.run_system_once(loading_gate).unwrap();
-        assert_eq!(w.resource::<Streamer>().waiting.iter().map(|a| a.reference).collect::<Vec<_>>(), references);
+        assert_eq!(w.resource::<Streamer>().waiting.iter().map(|a| a.reference).collect::<Vec<_>>(), references[1..]);
+        assert_eq!(w.resource::<Streamer>().stats.actors.record_spawns, 1);
         assert!(w.resource::<Loading>().starting() && w.resource::<Loading>().render_busy);
 
-        for _ in references {
+        for admitted in 2..=references.len() {
             w.run_system_once(stream).unwrap();
+            w.resource_mut::<Streamer>().ahead.interior_deadline = Some(std::time::Instant::now());
             w.run_system_once(draw_waiting_actors).unwrap();
             w.run_system_once(loading_gate).unwrap();
-            if !w.resource::<Loading>().render_busy {
-                break;
-            }
+            assert_eq!(w.resource::<Streamer>().stats.actors.record_spawns, admitted);
         }
         let streamer = w.resource::<Streamer>();
         assert!(streamer.waiting.is_empty() && streamer.settled);

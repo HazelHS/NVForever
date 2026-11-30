@@ -200,7 +200,8 @@ A travel asked for under it goes out behind it and is waited for too.
   thread); <n> cells read ahead under the picture hold, <s> s from the first cell to the
   last`. Test aid `NVF_START_POOL_PREP=0`: as before (logged). Travel adds no picture
   hold. Exterior cells follow the covered loading budget. For an interior destination,
-  references and waiting actors share a 33 ms admission slice each frame. The screen
+  references and waiting actors share a 33 ms admission slice each frame. If the
+  slice is spent, the actor pass still admits its first ready actor. The screen
   stays up until the destination cell is loaded and its placed actors are admitted.
   This also applies to an interior travel requested under the start's screen. Travel
   cells are excluded from the start's read-ahead log (`world::start_pool_cells`).

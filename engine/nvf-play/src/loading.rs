@@ -853,6 +853,7 @@ fn finish(
     mut loading: ResMut<Loading>,
     phys: Option<Res<PhysState>>,
     mut scripts: Option<ResMut<crate::script::ScriptState>>,
+    paused: Option<Res<crate::pause::Paused>>,
     real: Res<Time<Real>>,
     mut clock: ResMut<Time<Virtual>>,
     mut next: ResMut<NextState<PlayState>>,
@@ -926,12 +927,14 @@ fn finish(
             }
         } else if held_for_clouds(clouds, hold.ready, now) {
             return;
-        } else if phys.as_deref().is_some_and(|p| p.player.is_some())
+        } else if !paused.is_some_and(|p| p.0)
+            && phys.as_deref().is_some_and(|p| p.player.is_some())
             && scripts.as_deref().is_some_and(crate::script::ScriptState::needs_settle_prewarm)
             && waited < TIMEOUT_SECS
         {
             // [design: covered startup pre-tick] Let `script::run_scripts` finish its one-shot startup/load
-            // pre-tick under settle cover before dropping the loading screen.
+            // pre-tick under settle cover before dropping the loading screen. If
+            // paused, uncover so the player can dismiss the menu and scripts can resume.
             return;
         }
         loading.start = None;
@@ -1314,6 +1317,36 @@ mod tests {
         assert!(!app.world().resource::<Time<Virtual>>().is_paused());
         assert_eq!(app.world_mut().query::<&LoadingRoot>().iter(app.world()).count(), 0);
         assert!(!app.world().contains_resource::<StartCover>());
+    }
+
+    #[test]
+    fn a_paused_start_uncovering_does_not_wait_for_runnable_startup_hooks() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        let mut loading = Loading::starting_for_test(true);
+        loading.start.as_mut().unwrap().ready = Some((0.0, SETTLE_FRAMES));
+        world.insert_resource(loading);
+        let mut real = Time::<Real>::default();
+        real.advance_by(std::time::Duration::from_secs_f64(SETTLE_SECS * 2.0));
+        world.insert_resource(real);
+        world.init_resource::<Time<Virtual>>();
+        world.init_resource::<NextState<PlayState>>();
+        let mut phys = PhysState::default();
+        let feet = [0.0; 3];
+        phys.cells.insert(phys.cell_at(feet), Default::default());
+        phys.player = Some(phys.world.add_character(0, fnv_phys::CharacterParams::default(), feet));
+        assert!(phys.loading_done());
+        world.insert_resource(phys);
+        world.insert_resource(crate::script::ScriptState::over_no_plugins());
+        world.insert_resource(crate::pause::Paused(false));
+
+        world.run_system_once(finish).unwrap();
+        assert!(world.resource::<Loading>().starting(), "runnable hooks hold an unpaused cover");
+        world.resource_mut::<crate::pause::Paused>().0 = true;
+        world.run_system_once(finish).unwrap();
+        assert!(!world.resource::<Loading>().starting(), "the pause must be visible to the player");
+        assert!(world.resource::<crate::script::ScriptState>().needs_settle_prewarm());
     }
 
     #[test]
