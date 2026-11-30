@@ -824,8 +824,10 @@ for five minutes, at most 2048 per cache. Those numbers were set on the owner's 
 nvforever `memory_budget.rs` from the machine's RAM (`GlobalMemoryStatusEx`) and the GPU's
 memory budget (`VK_EXT_memory_budget`, read through wgpu's Vulkan device: the device-local
 heaps' `heapBudget`). Under 16 GB of RAM or an 8 GB budget they scale down by the smaller
-share, to no less than 30 s and 128 entries. An integrated GPU has no GPU budget: its
-memory is the RAM.
+share, to no less than 30 s and 128 entries. Desktop integrated GPUs use the RAM
+budget. On Android, unified GPU heap figures help size caches and feed diagnostics.
+System RAM drives cache pressure there, so the unified GPU reading cannot trigger
+the GPU warning or automatic graphics reductions [design, #5128].
 
 Every 2 s the GPU budget is read again (other programs change it) with this process's
 use of the same heaps (`heapUsage`: what the driver gave the process, blocks the

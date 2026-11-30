@@ -13,7 +13,8 @@
 //! [documented: Vulkan `VkPhysicalDeviceMemoryBudgetPropertiesEXT`]. Budget and use are the
 //! same memory, measured by the driver: what the process holds of it, blocks the allocator
 //! keeps empty included (#898). An integrated GPU's memory is the machine's RAM: it has no
-//! GPU budget here, and the RAM check covers it.
+//! GPU budget on desktop. Android reports device-local heap use and budget or capacity
+//! for unified GPUs, and uses the system RAM check for memory pressure [design, #5128].
 //!
 //! Where the driver does not give the extension (RADV: wgpu leaves it off there), Linux takes
 //! the card's VRAM from amdgpu's sysfs
@@ -100,6 +101,8 @@ pub const FULL_RAM_MB: u64 = 16 * 1024;
 pub const FULL_VRAM_MB: u64 = 8 * 1024;
 /// A share of the GPU budget used: over `.0` presses the caches, under `.1` lets go [design].
 pub const GPU_PRESSURE: (f64, f64) = (0.85, 0.75);
+/// Android's unified heap figures are for sizing and diagnostics. System RAM drives pressure.
+pub const USE_GPU_PRESSURE: bool = !cfg!(target_os = "android");
 /// A share of the RAM in use by the whole machine: over `.0` (under 10 % free) presses the
 /// caches, under `.1` lets go [design: what the machine has free is what paging follows;
 /// the game's own commit (about 5 GB in a soak) on an 8 GB machine leaves about a quarter
@@ -265,7 +268,7 @@ fn remember(budget_mb: u64) {
 /// What was read at the start (MB, test aids applied), and whether the caches are pressed.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct MemoryBudget {
-    /// The GPU budget, `None` when not read (not Vulkan, no extension, an integrated GPU).
+    /// The initial GPU budget or Android device-local heap capacity, if available.
     pub vram_mb: Option<u64>,
     /// The last check's figures, kept for the performance overlay (`perf_overlay`), which
     /// reads nothing a second time: this process's use of the GPU budget and the budget,
@@ -274,6 +277,8 @@ pub struct MemoryBudget {
     /// `None` where not read, and where the driver gives only the card's whole use (amdgpu
     /// sysfs), which is not this process's to compare with the budget.
     pub vram_use_mb: Option<(u64, u64)>,
+    /// Android device-local capacity when the driver exposes no process budget.
+    pub vram_capacity_mb: Option<u64>,
     pub ram_share: Option<f64>,
     /// The test aids' caps (MB), applied again at each check.
     aid_vram: Option<u64>,
@@ -387,14 +392,29 @@ fn read_ram() -> Option<(u64, u64)> {
     meminfo_ram(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
 
+/// Android can size caches and describe the system even without an available-RAM reading.
+#[cfg(target_os = "android")]
+pub(crate) fn read_total_ram_mb() -> Option<u64> {
+    let from_proc = std::fs::read_to_string("/proc/meminfo").ok().and_then(|text| meminfo_mb(&text, "MemTotal:"));
+    from_proc.filter(|&mb| mb > 0).or_else(|| {
+        // SAFETY: both sysconf keys query values without using caller-owned memory.
+        let (pages, page_size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+        let bytes = u64::try_from(pages).ok()?.checked_mul(u64::try_from(page_size).ok()?)?;
+        let mb = bytes / MB;
+        (mb > 0).then_some(mb)
+    })
+}
+
 /// `MemTotal` and `MemAvailable` from `/proc/meminfo`, kB, as MB: (total, free now).
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 fn meminfo_ram(text: &str) -> Option<(u64, u64)> {
-    fn kb(text: &str, key: &str) -> Option<u64> {
-        let line = text.lines().find(|l| l.starts_with(key))?;
-        Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
-    }
-    Some((kb(text, "MemTotal:")?, kb(text, "MemAvailable:")?))
+    Some((meminfo_mb(text, "MemTotal:")?, meminfo_mb(text, "MemAvailable:")?))
+}
+
+#[cfg(any(not(windows), test))]
+fn meminfo_mb(text: &str, key: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with(key))?;
+    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
 }
 
 /// The RAM's share in use, a test aid's cap taken as RAM the machine does not have.
@@ -405,8 +425,9 @@ fn ram_share(ram: (u64, u64), aid: Option<u64>) -> f64 {
     1.0 - free as f64 / cap.max(1) as f64
 }
 
-/// The GPU's heaps from `VK_EXT_memory_budget` and whether it is integrated, or why not.
-fn read_heaps(device: &RenderDevice) -> Result<Vec<Heap>, String> {
+/// Vulkan heap figures. The second value says whether the heaps carry an extension
+/// budget and process usage or just capacity and no usage.
+fn read_heaps(device: &RenderDevice, allow_capacity: bool) -> Result<(Vec<Heap>, bool), String> {
     use ash::vk;
     let wgpu_device = device.wgpu_device();
     // SAFETY: only reads through the hal device, which stays alive in the guard.
@@ -414,7 +435,14 @@ fn read_heaps(device: &RenderDevice) -> Result<Vec<Heap>, String> {
         return Err("not the Vulkan backend".into());
     };
     if !hal.enabled_device_extensions().contains(&ash::ext::memory_budget::NAME) {
-        return Err("VK_EXT_memory_budget is not enabled on this device (wgpu leaves it off on Mesa's RADV)".into());
+        if !allow_capacity {
+            return Err("VK_EXT_memory_budget is not enabled on this device (wgpu leaves it off on Mesa's RADV)".into());
+        }
+        let instance = hal.shared_instance().raw_instance();
+        // SAFETY: the physical device belongs to this live instance.
+        let props = unsafe { instance.get_physical_device_memory_properties(hal.raw_physical_device()) };
+        let heaps = props.memory_heaps[..props.memory_heap_count as usize].iter();
+        return Ok((heaps.map(|h| Heap { device_local: h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL), budget: h.size, usage: 0 }).collect(), false));
     }
     let instance = hal.shared_instance().raw_instance();
     let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
@@ -424,7 +452,7 @@ fn read_heaps(device: &RenderDevice) -> Result<Vec<Heap>, String> {
     unsafe { instance.get_physical_device_memory_properties2(hal.raw_physical_device(), &mut props) };
     let n = props.memory_properties.memory_heap_count as usize;
     let heaps = props.memory_properties.memory_heaps[..n].iter().enumerate();
-    Ok(heaps.map(|(i, h)| Heap { device_local: h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL), budget: budget.heap_budget[i], usage: budget.heap_usage[i] }).collect())
+    Ok((heaps.map(|(i, h)| Heap { device_local: h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL), budget: budget.heap_budget[i], usage: budget.heap_usage[i] }).collect(), true))
 }
 
 /// The GPU budget, and this process's use of it when the driver gives that, MB.
@@ -440,12 +468,13 @@ struct Vram {
 }
 
 /// The GPU budget and this process's use of it, MB, or why not.
+#[cfg(not(target_os = "android"))]
 fn read_vram(device: Option<&RenderDevice>, integrated: bool, pci_bus_id: Option<&str>) -> Result<Vram, String> {
     if integrated {
         return Err("an integrated GPU: its memory is the RAM".into());
     }
-    let from_extension = read_heaps(device.ok_or("no render device")?)
-        .and_then(|heaps| device_local(&heaps, false).ok_or_else(|| "no device-local heap budget".to_string()));
+    let from_extension = read_heaps(device.ok_or("no render device")?, false)
+        .and_then(|(heaps, _)| device_local(&heaps, false).ok_or_else(|| "no device-local heap budget".to_string()));
     match from_extension {
         Ok((b, u)) => Ok(Vram {
             budget_mb: b / MB,
@@ -457,9 +486,26 @@ fn read_vram(device: Option<&RenderDevice>, integrated: bool, pci_bus_id: Option
     }
 }
 
+#[cfg(target_os = "android")]
+fn read_vram(device: Option<&RenderDevice>, _integrated: bool, _pci_bus_id: Option<&str>) -> Result<Vram, String> {
+    let (heaps, has_budget) = read_heaps(device.ok_or("no render device")?, true)?;
+    android_vram(&heaps, has_budget).ok_or_else(|| "no device-local heap figures".into())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_vram(heaps: &[Heap], has_budget: bool) -> Option<Vram> {
+    let (limit, used) = device_local(heaps, false)?;
+    Some(Vram {
+        budget_mb: limit / MB,
+        used_mb: has_budget.then_some(used / MB),
+        source: if has_budget { "VK_EXT_memory_budget, device-local heaps" } else { "Vulkan device-local heap capacity" }.into(),
+        detail: None,
+    })
+}
+
 /// The budget read where the driver does not give the extension's figures: amdgpu's sysfs
 /// (Linux) has the card's VRAM, and its per-client fdinfo has this process's share of it.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn vram_beside_the_extension(pci_bus_id: Option<&str>, why: String) -> Result<Vram, String> {
     let id = pci_bus_id.ok_or_else(|| format!("{why}; the adapter has no PCI address"))?;
     let (b, card_used) = sysfs_vram(id).map_err(|e| format!("{why}; {e}"))?;
@@ -485,7 +531,7 @@ fn vram_beside_the_extension(pci_bus_id: Option<&str>, why: String) -> Result<Vr
 /// (`drm-memory-vram`, KiB [documented: `Documentation/gpu/drm-usage-stats.rst`]). A DRM file
 /// belongs to the card it was opened on, so only the files whose render node sits at the
 /// adapter's PCI address count. A `dup()`ed fd shares one `drm-client-id`, so those count once.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn process_vram_mb(pci_bus_id: &str) -> Option<u64> {
     let mut texts = Vec::new();
     for entry in std::fs::read_dir("/proc/self/fdinfo").ok()?.flatten() {
@@ -506,7 +552,7 @@ fn process_vram_mb(pci_bus_id: &str) -> Option<u64> {
 /// The VRAM these fdinfo texts report for their clients, MB: one figure per `drm-client-id`,
 /// so a `dup()`ed descriptor is not counted twice [documented: `drm-usage-stats.rst`]. A text
 /// with no client id counts on its own.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), any(not(target_os = "android"), test)))]
 fn vram_by_client<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<u64> {
     use std::collections::HashMap;
     let mut per_client: HashMap<String, u64> = HashMap::new();
@@ -520,13 +566,13 @@ fn vram_by_client<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<u64> {
 }
 
 /// `drm-client-id: 2771` as the client's id, which every fd of one open file shares.
-#[cfg(not(windows))]
+#[cfg(all(not(windows), any(not(target_os = "android"), test)))]
 fn fdinfo_client_id(text: &str) -> Option<&str> {
     text.lines().find(|l| l.starts_with("drm-client-id:"))?.split_whitespace().nth(1)
 }
 
 /// The card a `/dev/dri/renderD*` node belongs to, as its PCI address.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn drm_node_card(node: &std::path::Path) -> Option<String> {
     let drm = std::path::Path::new("/sys/class/drm").join(node.file_name()?);
     let device = std::fs::canonicalize(drm.join("device")).ok()?;
@@ -536,7 +582,7 @@ fn drm_node_card(node: &std::path::Path) -> Option<String> {
 /// `drm-memory-vram:   607296 KiB` as MB. amdgpu prints this key in KiB [documented:
 /// `Documentation/gpu/drm-usage-stats.rst` allows bytes, `KiB` or `MiB`; observed `KiB` on
 /// this machine's kernel 7.0.0].
-#[cfg(not(windows))]
+#[cfg(all(not(windows), any(not(target_os = "android"), test)))]
 fn fdinfo_vram_mb(text: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with("drm-memory-vram:"))?;
     Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
@@ -551,7 +597,7 @@ fn vram_beside_the_extension(_pci_bus_id: Option<&str>, why: String) -> Result<V
 /// The card's VRAM from amdgpu's sysfs, MB: (total, used). The adapter's PCI address names
 /// the card, since a machine with two GPUs has a `card*` for each. Both files are in bytes
 /// [documented: `Documentation/gpu/amdgpu/driver-misc.rst`].
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn sysfs_vram(id: &str) -> Result<(u64, u64), String> {
     let drm = format!("/sys/bus/pci/devices/{id}/drm");
     let entries = std::fs::read_dir(&drm).map_err(|e| format!("no VRAM figures: {drm}: {e}"))?;
@@ -572,7 +618,7 @@ fn sysfs_vram(id: &str) -> Result<(u64, u64), String> {
 }
 
 /// A sysfs counter in bytes as MB [documented: `Documentation/gpu/amdgpu/driver-misc.rst`].
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 fn read_sysfs_mb(path: &std::path::Path) -> Option<u64> {
     std::fs::read_to_string(path).ok()?.trim().parse::<u64>().ok().map(|b| b / MB)
 }
@@ -585,7 +631,10 @@ fn integrated(adapter: Option<&RenderAdapterInfo>) -> bool {
 fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapter: Option<Res<RenderAdapterInfo>>, mut budget: ResMut<MemoryBudget>) {
     let ram = read_ram();
     let aid_ram = aid_mb("NVF_PLAY_TEST_RAM_MB");
-    let ram_mb = capped(ram.map(|r| r.0), aid_ram);
+    let total_ram = ram.map(|r| r.0);
+    #[cfg(target_os = "android")]
+    let total_ram = total_ram.or_else(read_total_ram_mb);
+    let ram_mb = capped(total_ram, aid_ram);
     let vram = read_vram(device.as_deref(), integrated(adapter.as_deref()), adapter.as_deref().map(|a| a.device_pci_bus_id.as_str()));
     let aid_vram = aid_mb("NVF_PLAY_TEST_VRAM_MB");
     let vram_mb = match &vram {
@@ -603,6 +652,7 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
     let ram_text = match (ram, ram_mb) {
         (Some((t, free)), Some(mb)) if mb < t => format!("RAM {mb} MB (test aid; the machine has {t} MB, {free} free)"),
         (Some((t, free)), _) => format!("RAM {t} MB ({free} free)"),
+        (None, Some(mb)) if total_ram.is_some() => format!("RAM {mb} MB (available RAM not read)"),
         (None, Some(mb)) => format!("RAM {mb} MB (test aid; the machine's not read)"),
         (None, None) => "RAM not read".to_string(),
     };
@@ -617,7 +667,9 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
             info!("memory budget: {detail}");
         }
         // The device's own budget, not the test aid's: the next run's blocks follow it.
-        remember(v.budget_mb);
+        if USE_GPU_PRESSURE || v.used_mb.is_some() {
+            remember(v.budget_mb);
+        }
     }
     if let Some((blocks, why)) = BLOCKS_AT_START.get() {
         let size = match blocks {
@@ -627,9 +679,16 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
         info!("memory budget: GPU memory is taken in {size} blocks: {why}");
     }
     let vram_use_mb = vram.as_ref().ok().and_then(|v| v.used_mb.map(|used| (used, vram_mb.unwrap_or(v.budget_mb))));
+    let vram_capacity_mb = vram.as_ref().ok()
+        .filter(|v| cfg!(target_os = "android") && v.used_mb.is_none())
+        .map(|v| v.budget_mb);
     let ram_in_use = ram.map(|r| ram_share(r, aid_ram));
-    *budget = MemoryBudget { vram_mb, vram_use_mb, ram_share: ram_in_use, aid_vram, aid_ram, base, pressed: false, told: false, vram_peak_mb: vram_use_mb.map_or(0, |u| u.0), ..default() };
+    *budget = MemoryBudget { vram_mb, vram_use_mb, vram_capacity_mb, ram_share: ram_in_use, aid_vram, aid_ram, base, pressed: false, told: false, vram_peak_mb: vram_use_mb.map_or(0, |u| u.0), ..default() };
     commands.insert_resource(base);
+}
+
+fn gpu_for_pressure(gpu: Option<(u64, u64)>, use_gpu_pressure: bool) -> Option<(u64, u64)> {
+    gpu.filter(|_| use_gpu_pressure)
 }
 
 /// Every 2 s: this process's use of the GPU budget (both read again: other programs change
@@ -656,10 +715,12 @@ fn watch_use(
     budget.vram_use_mb = gpu.map(|(b, used)| (used, b));
     budget.ram_share = ram.map(|r| ram_share(r, budget.aid_ram));
     let mut shares = Vec::new();
-    if let Some((b, used)) = gpu {
+    if let Some((_, used)) = gpu {
+        budget.vram_peak_mb = budget.vram_peak_mb.max(used);
+    }
+    if let Some((b, used)) = gpu_for_pressure(gpu, USE_GPU_PRESSURE) {
         let share = used as f64 / b.max(1) as f64;
         shares.push((share, GPU_PRESSURE));
-        budget.vram_peak_mb = budget.vram_peak_mb.max(used);
         if share > TELL_SHARE && !budget.told {
             budget.told = true;
             warn!("memory budget: the GPU memory is almost full (this process holds {used} of {b} MB); the player is told once");
@@ -749,13 +810,14 @@ mod tests {
 
     /// The Linux RAM read: `/proc/meminfo`'s two lines, kB as MB; another key that starts the
     /// same way, or a missing line, does not fool it.
-    #[cfg(not(windows))]
     #[test]
     fn meminfo_gives_the_ram_and_what_of_it_is_available() {
         let sample = "MemTotal:       32143116 kB\nMemFree:         1234567 kB\n\
                       MemAvailable:   20000000 kB\nCached:           800000 kB\n";
         assert_eq!(meminfo_ram(sample), Some((32143116 / 1024, 20000000 / 1024)));
-        assert_eq!(meminfo_ram("MemTotal:       32143116 kB\n"), None, "no MemAvailable");
+        let total_only = "MemTotal:       32143116 kB\n";
+        assert_eq!(meminfo_mb(total_only, "MemTotal:"), Some(32143116 / 1024));
+        assert_eq!(meminfo_ram(total_only), None, "total alone does not yield pressure");
         assert_eq!(meminfo_ram(""), None);
         // MemFree is not MemAvailable: "Mem" alone must not match.
         assert_eq!(meminfo_ram("MemFree: 100 kB\nMemTotal: 200 kB\n"), None);
@@ -825,6 +887,33 @@ mod tests {
         // No device-local budget reported.
         assert_eq!(device_local(&[Heap { device_local: false, budget: 8 * G, usage: G }], false), None);
         assert_eq!(device_local(&[], false), None, "no extension: no heaps");
+    }
+
+    #[test]
+    fn android_reads_unified_device_local_heaps_and_preserves_desktop_integrated_policy() {
+        let heaps = [
+            Heap { device_local: true, budget: 2048 * MB, usage: 1024 * MB },
+            Heap { device_local: true, budget: 128 * MB, usage: 64 * MB },
+            Heap { device_local: false, budget: 8192 * MB, usage: 4096 * MB },
+        ];
+        let estimate = android_vram(&heaps, true).unwrap();
+        assert_eq!((estimate.budget_mb, estimate.used_mb), (2176, Some(1088)));
+        let capacity = android_vram(&heaps, false).unwrap();
+        assert_eq!((capacity.budget_mb, capacity.used_mb), (2176, None));
+        assert!(android_vram(&heaps[2..], true).is_none());
+        assert!(android_vram(&heaps[2..], false).is_none());
+        assert_eq!(device_local(&heaps, true), None);
+    }
+
+    #[test]
+    fn android_unified_heap_telemetry_does_not_drive_cache_or_graphics_pressure() {
+        let gpu = android_vram(&[Heap { device_local: true, budget: 1024 * MB, usage: 1000 * MB }], true).unwrap();
+        let gpu = gpu.used_mb.map(|used| (gpu.budget_mb, used));
+        assert_eq!(gpu, Some((1024, 1000)));
+        assert_eq!(gpu_for_pressure(gpu, true), gpu);
+        assert_eq!(gpu_for_pressure(gpu, false), None);
+        assert!(!pressed(false, &[(ram_share((8000, 1000), None), RAM_PRESSURE)]));
+        assert!(pressed(false, &[(ram_share((8000, 700), None), RAM_PRESSURE)]));
     }
 
     #[test]

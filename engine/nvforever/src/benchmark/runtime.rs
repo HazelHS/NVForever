@@ -247,7 +247,7 @@ pub(super) fn tick(
                     loaded_cells: inputs.streamer.loaded.len(),
                     entities: inputs.entities.iter().len(),
                     vram_used_mib: vram.map(|(use_mb, _)| use_mb),
-                    vram_budget_mib: vram.map(|(_, budget)| budget),
+                    vram_budget_mib: vram.map(|(_, budget)| budget).or_else(|| inputs.budget.as_ref().and_then(|b| b.vram_capacity_mb)),
                     physics_step_ms: inputs.simulation.as_ref().and_then(|sim| sim.step_ms),
                 });
                 run.gpu(&inputs, start, now);
