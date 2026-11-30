@@ -940,6 +940,8 @@ fn finish(
         loading.start = None;
         let status = if scripts.as_deref().is_some_and(crate::script::ScriptState::startup_hooks_pending) {
             "the start: startup script hooks deferred"
+        } else if loading.start_actors.is_some_and(|a| a.under_screen && a.left > 0) {
+            "the start: resident placement incomplete"
         } else if wait.is_empty() {
             "the start: cells, actors and scripts ready"
         } else {
@@ -1326,9 +1328,7 @@ mod tests {
         assert!(!app.world().contains_resource::<StartCover>());
     }
 
-    #[test]
-    fn a_paused_start_uncovering_does_not_wait_for_runnable_startup_hooks() {
-        use bevy::ecs::system::RunSystemOnce;
+    fn capture_logs() -> (bevy::log::tracing::subscriber::DefaultGuard, std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
         use bevy::log::{tracing, tracing_subscriber};
         use std::io::{self, Write};
         use std::sync::{Arc, Mutex};
@@ -1352,7 +1352,14 @@ mod tests {
                 move || LogWriter(Arc::clone(&output))
             })
             .finish();
-        let _subscriber = tracing::subscriber::set_default(subscriber);
+        (tracing::subscriber::set_default(subscriber), output)
+    }
+
+    #[test]
+    fn a_paused_start_uncovering_does_not_wait_for_runnable_startup_hooks() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (_subscriber, output) = capture_logs();
         let ready_cover = || {
             let mut loading = Loading::starting_for_test(true);
             loading.start.as_mut().unwrap().ready = Some((0.0, SETTLE_FRAMES));
@@ -1447,13 +1454,22 @@ mod tests {
     /// for, so the start comes down as it did before they were drawn under it.
     #[test]
     fn with_the_aid_off_the_start_does_not_wait_for_its_residents() {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        let (_subscriber, output) = capture_logs();
         let mut app = app();
+        // The subscriber is local to the test thread.
+        app.edit_schedule(Last, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
         app.insert_resource(StartCover);
         app.update();
         app.world_mut().resource_mut::<Loading>().start_actors = Some(StartActors { placed: 0, left: 16, under_screen: false, drawing: false });
         assert!(missing(app.world().resource::<Loading>(), None, None, true).is_empty());
         until_down(&mut app);
         assert_eq!(*app.world().resource::<State<PlayState>>().get(), PlayState::Playing);
+        let log = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(log.contains("the start: cells, actors and scripts ready"), "{log}");
         assert_eq!(start_actors_line(&StartActors { placed: 0, left: 16, under_screen: false, drawing: false }, false), "loading screen: start residents: 0 drawn under the screen, 16 in view left for after it (test aid NVF_START_ACTORS_UNDER_SCREEN=0: all drawn after it)");
         assert_eq!(start_actors_line(&StartActors { placed: 16, left: 0, under_screen: true, drawing: true }, false), "loading screen: start residents: 16 drawn under the screen, 0 in view left for after it");
     }
@@ -1514,7 +1530,14 @@ mod tests {
     /// under it.
     #[test]
     fn a_start_whose_residents_are_never_placed_comes_down_at_the_cap() {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        let (_subscriber, output) = capture_logs();
         let mut app = app();
+        // The subscriber is local to the test thread.
+        app.edit_schedule(Last, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
         app.insert_resource(StartCover);
         app.update();
         app.world_mut().resource_mut::<Loading>().start_actors = Some(StartActors { placed: 1, left: 4, under_screen: true, drawing: true });
@@ -1537,7 +1560,10 @@ mod tests {
         let p = l.last_phases.as_ref().expect("phases");
         let placing = p.until.iter().find(|(w, _)| *w == ACTORS_TO_PLACE).map(|(_, t)| *t).expect("named in the phases");
         assert!(p.total - placing >= SETTLE_SECS, "{p:?}");
-        assert_eq!(start_actors_line(&StartActors { placed: 1, left: 4, under_screen: true, drawing: false }, true), "loading screen: start residents: 1 drawn under the screen, 4 in view left for after it (the screen stopped waiting for them after its cap)");
+        let log = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(!log.contains("the start: cells, actors and scripts ready"), "{log}");
+        assert!(log.contains("the start: resident placement incomplete"), "{log}");
+        assert!(log.contains("4 in view left for after it (the screen stopped waiting for them after its cap)"), "{log}");
     }
 
     #[test]
