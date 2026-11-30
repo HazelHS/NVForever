@@ -29,7 +29,8 @@
 //! **Composed shaders** (`<cache>\pipelines\composed-shaders.bin`): the vendored bevy_shader
 //! keeps each composition with the sources it read (`bevy::shader::nvf_composed`) and uses
 //! it again while those sources are the same, so a launch after the first composes only what
-//! changed.
+//! changed. The composed and driver cache files are read and verified on the I/O pool
+//! during plugin readiness. The first pipeline still waits for startup to install both.
 //!
 //! **The driver's pipeline cache** (`<cache>\pipelines\<key>.bin`): Bevy creates every
 //! pipeline without one [documented: bevy_render 0.20.1 `pipeline_cache.rs`, `cache:
@@ -81,8 +82,8 @@
 //! [`QUIET_SECS`], at most every [`MIN_GAP_SECS`], when more were asked for since the last
 //! save (`pipeline_gate::PipelineGate`; a run that does not reach the world saves nothing),
 //! so a loading screen's and a new place's compiles are kept soon after they finish and a
-//! quiet game writes nothing. Each file is written on the I/O pool (the driver cache's
-//! contents are taken there too, not on the main thread) to a temporary file of this
+//! quiet game writes nothing. A dedicated worker serializes and writes each cache to a
+//! temporary file of this
 //! process's own (its PID and a count in the name, so two instances on one home never write
 //! the same one) that is renamed over the old one, so a crash mid-write leaves the previous
 //! one; the temporary file such a crash leaves is removed by a later run once it is
@@ -92,13 +93,13 @@
 use crate::pipeline_gate::PipelineGate;
 use bevy::prelude::*;
 use bevy::render::render_resource::{PipelineCache, PipelineManifest};
-use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
+use bevy::render::renderer::RenderDevice;
 use bevy::render::RenderApp;
 use bevy::shader::nvf_composed::ComposedStore;
-use bevy::tasks::IoTaskPool;
+use bevy::tasks::{futures::check_ready, IoTaskPool, Task};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// How long every pipeline must have been ready before a save.
@@ -168,14 +169,44 @@ impl Kept {
     }
 }
 
+/// File preparation before the first pipeline request.
+#[derive(Resource)]
+struct StartupCache {
+    kept: Kept,
+    dir: PathBuf,
+    reads: Mutex<StartupReads>,
+}
+
+#[derive(Default)]
+enum StartupReads {
+    #[default]
+    WaitingForAdapter,
+    Reading(Task<LoadedCaches>),
+    Ready(LoadedCaches),
+}
+
+struct DriverFile {
+    data: Option<Vec<u8>>,
+    path: PathBuf,
+}
+
+struct LoadedCaches {
+    composed: Option<(Arc<ComposedStore>, PathBuf)>,
+    driver: Option<DriverFile>,
+}
+
+fn start_cache_reads(dir: PathBuf, composed: bool, driver_key: Option<String>) -> Task<LoadedCaches> {
+    IoTaskPool::get().spawn(async move {
+        let composed = composed.then(|| read_composed(dir.join(COMPOSED_FILE)));
+        let driver = driver_key.map(|key| read_driver(dir.join(format!("{key}.bin"))));
+        LoadedCaches { composed, driver }
+    })
+}
+
 pub struct PipelineDiskCachePlugin;
 
 impl Plugin for PipelineDiskCachePlugin {
-    fn build(&self, _app: &mut App) {}
-
-    /// After `RenderPlugin::finish`, which puts the device and Bevy's pipeline cache into the
-    /// render world, and before its first frame queues a pipeline.
-    fn finish(&self, app: &mut App) {
+    fn build(&self, app: &mut App) {
         let kept = Kept::parse(
             std::env::var("NVF_PIPELINE_CACHE").ok().as_deref(),
             std::env::var("NVF_PIPELINE_MANIFEST").ok().as_deref(),
@@ -188,6 +219,36 @@ impl Plugin for PipelineDiskCachePlugin {
             return;
         }
         let Some(dir) = cache_dir() else { return };
+        if app.get_sub_app(RenderApp).is_some() {
+            app.insert_resource(StartupCache { kept, dir, reads: Mutex::default() });
+        }
+    }
+
+    fn ready(&self, app: &App) -> bool {
+        let Some(startup) = app.world().get_resource::<StartupCache>() else { return true };
+        let mut reads = startup.reads.lock().expect("startup pipeline cache");
+        if matches!(*reads, StartupReads::WaitingForAdapter) {
+            let driver_key = if startup.kept.driver {
+                let Some(key) = bevy::render::startup_pipeline_cache_key(app) else { return false };
+                key
+            } else {
+                None
+            };
+            *reads = StartupReads::Reading(start_cache_reads(startup.dir.clone(), startup.kept.composed, driver_key));
+        }
+        if let StartupReads::Reading(task) = &mut *reads {
+            let Some(loaded) = check_ready(task) else { return false };
+            *reads = StartupReads::Ready(loaded);
+        }
+        true
+    }
+
+    /// Install the file contents before the first pipeline is queued.
+    fn finish(&self, app: &mut App) {
+        let Some(StartupCache { kept, dir, reads }) = app.world_mut().remove_resource::<StartupCache>() else { return };
+        let StartupReads::Ready(LoadedCaches { composed, driver }) = reads.into_inner().expect("startup pipeline cache") else {
+            return;
+        };
         let stale_dir = dir.clone();
         IoTaskPool::get()
             .spawn(async move {
@@ -201,33 +262,7 @@ impl Plugin for PipelineDiskCachePlugin {
             .detach();
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         let world = render.world_mut();
-        // The composed shaders and the driver cache are read here, not on the I/O pool as the
-        // list is: both must be in place before the first pipeline is queued (the shader cache
-        // composes through the store, and each pipeline is created with the driver cache).
-        let composed = kept.composed.then(|| {
-            let file = dir.join(COMPOSED_FILE);
-            let began = Instant::now();
-            let bytes = std::fs::read(&file).unwrap_or_default();
-            // With its trailer, as the driver cache: a damaged composition would fail its
-            // pipeline for the run, so a file whose body does not match is not used at all.
-            let body = match trailed_body(&bytes) {
-                Ok(body) => body,
-                Err(why) if !bytes.is_empty() => {
-                    info!("composed shaders: {} bytes at {}, {why}: starting anew", bytes.len(), file.display());
-                    &[][..]
-                }
-                Err(_) => &[][..],
-            };
-            let store = Arc::new(ComposedStore::from_bytes(body));
-            info!(
-                "composed shaders: {} kept at {} (read in {:.0} ms)",
-                store.len(),
-                file.display(),
-                began.elapsed().as_secs_f64() * 1000.0
-            );
-            (store, file)
-        });
-        let driver = kept.driver.then(|| driver_cache(world, &dir)).flatten();
+        let driver = driver.and_then(|file| driver_cache(world, &dir, file));
         let list = kept.list.then(|| {
             let file = dir.join(LIST_FILE);
             let list = Arc::new(PipelineManifest::new());
@@ -299,26 +334,41 @@ fn note_screen_end(loading: Option<Res<nvf_play::loading::Loading>>, mut disk: R
     disk.at_screen_end = Some(s);
 }
 
-/// The driver's pipeline cache, from what an earlier run saved (module notes).
-fn driver_cache(world: &World, dir: &Path) -> Option<(wgpu::PipelineCache, PathBuf)> {
-    let (device, info) = (world.get_resource::<RenderDevice>()?, world.get_resource::<RenderAdapterInfo>()?);
-    if !device.features().contains(bevy::render::settings::WgpuFeatures::PIPELINE_CACHE) {
-        info!("pipeline cache: the device has none");
-        return None;
-    }
-    let Some(key) = wgpu::util::pipeline_cache_key(info) else {
-        info!("pipeline cache: none for this backend");
-        return None;
-    };
-    let file = dir.join(format!("{key}.bin"));
+fn read_composed(file: PathBuf) -> (Arc<ComposedStore>, PathBuf) {
     let began = Instant::now();
-    let data = std::fs::read(&file).ok().and_then(|d| match driver_body(&d) {
+    let bytes = std::fs::read(&file).unwrap_or_default();
+    let body = match trailed_body(&bytes) {
+        Ok(body) => body,
+        Err(why) if !bytes.is_empty() => {
+            info!("composed shaders: {} bytes at {}, {why}: starting anew", bytes.len(), file.display());
+            &[][..]
+        }
+        Err(_) => &[][..],
+    };
+    let store = Arc::new(ComposedStore::from_bytes(body));
+    info!("composed shaders: {} kept at {} (read in {:.0} ms)", store.len(), file.display(), began.elapsed().as_secs_f64() * 1000.0);
+    (store, file)
+}
+
+fn read_driver(path: PathBuf) -> DriverFile {
+    let began = Instant::now();
+    let data = std::fs::read(&path).ok().and_then(|bytes| match driver_body(&bytes) {
         Ok(body) => Some(body.to_vec()),
         Err(why) => {
-            info!("pipeline cache: {} bytes at {}, {why}: starting a new one", d.len(), file.display());
+            info!("pipeline cache: {} bytes at {}, {why}: starting a new one", bytes.len(), path.display());
             None
         }
     });
+    match &data {
+        Some(data) => info!("pipeline cache: read {} bytes from {} in {:.0} ms", data.len(), path.display(), began.elapsed().as_secs_f64() * 1000.0),
+        None => info!("pipeline cache: none yet at {}", path.display()),
+    }
+    DriverFile { data, path }
+}
+
+/// Install the driver's pipeline cache from the verified worker result.
+fn driver_cache(world: &World, dir: &Path, DriverFile { data, path: file }: DriverFile) -> Option<(wgpu::PipelineCache, PathBuf)> {
+    let device = world.get_resource::<RenderDevice>()?;
     // SAFETY: the body is what `get_data` gave on an earlier run, byte for byte: its hash
     // in the file's trailer matched (`driver_body`). wgpu then checks its header (adapter,
     // driver, cache UUID, length) and falls back to an empty cache when any does not match
@@ -330,10 +380,6 @@ fn driver_cache(world: &World, dir: &Path) -> Option<(wgpu::PipelineCache, PathB
             fallback: true,
         })
     };
-    match &data {
-        Some(d) => info!("pipeline cache: read {} bytes from {} in {:.0} ms", d.len(), file.display(), began.elapsed().as_secs_f64() * 1000.0),
-        None => info!("pipeline cache: none yet at {}", file.display()),
-    }
     let (dir, keep) = (dir.to_path_buf(), file.clone());
     IoTaskPool::get()
         .spawn(async move {
@@ -626,6 +672,182 @@ fn write_replacing(file: &Path, data: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    fn wait_for_startup_reads(app: &App) {
+        let give_up = Instant::now() + std::time::Duration::from_secs(5);
+        while !PipelineDiskCachePlugin.ready(app) {
+            assert!(Instant::now() < give_up, "startup cache worker timed out");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn startup_cache_worker_checks_the_driver_trailer() {
+        use bevy::tasks::{block_on, TaskPool};
+        IoTaskPool::get_or_init(TaskPool::new);
+        let dir = std::env::temp_dir().join(format!("nvf-pipeline-startup-read-test-{}", std::process::id()));
+        let body = b"verified driver bytes";
+        let trailer = driver_file(body, bevy::shader::nvf_composed::source_hash(body));
+        write_replacing(&dir.join("gpu.bin"), &trailer).unwrap();
+        let caches = block_on(start_cache_reads(dir.clone(), true, Some("gpu".into())));
+        assert_eq!(caches.driver.unwrap().data.as_deref(), Some(b"verified driver bytes".as_slice()));
+        assert!(caches.composed.unwrap().0.is_empty());
+
+        write_replacing(&dir.join("gpu.bin"), b"truncated").unwrap();
+        let caches = block_on(start_cache_reads(dir.clone(), false, Some("gpu".into())));
+        assert!(caches.driver.unwrap().data.is_none());
+        assert!(caches.composed.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn startup_plugin_installs_cache_hits_and_corrupt_fallback_before_pipeline_requests() {
+        use bevy::render::render_resource::ComputePipelineDescriptor;
+        use bevy::tasks::{block_on, TaskPool};
+
+        IoTaskPool::get_or_init(TaskPool::new);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: default(),
+            display: None,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions { enable: true, ..default() },
+                ..default()
+            },
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+        let (device, _) = block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let device = RenderDevice::from(device);
+        let dir = std::env::temp_dir().join(format!("nvf-cache-plugin-test-{}", std::process::id()));
+        let store = ComposedStore::default();
+        store.put("fixture".into(), "@compute @workgroup_size(1) fn main() {}".into(), default());
+        let body = store.to_bytes();
+
+        for corrupt in [false, true] {
+            let mut bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
+            if corrupt {
+                bytes[0] ^= 1;
+            }
+            write_replacing(&dir.join(COMPOSED_FILE), &bytes).unwrap();
+            let mut app = App::new();
+            let mut render = bevy::app::SubApp::new();
+            render.insert_resource(PipelineCache::new(device.clone(), true));
+            app.insert_sub_app(RenderApp, render);
+            app.insert_resource(StartupCache {
+                kept: Kept { composed: true, driver: false, list: false },
+                dir: dir.clone(),
+                reads: Mutex::default(),
+            });
+
+            wait_for_startup_reads(&app);
+            PipelineDiskCachePlugin.finish(&mut app);
+            assert!(!app.world().contains_resource::<StartupCache>());
+            let composed = &app.world().resource::<DiskCache>().composed.as_ref().unwrap().0;
+            assert_eq!(composed.len(), usize::from(!corrupt));
+            assert_eq!(Arc::strong_count(composed), 2, "the render pipeline cache retained the startup store");
+
+            let render = app.sub_app_mut(RenderApp);
+            let cache = render.world().resource::<PipelineCache>();
+            let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor::default());
+            assert!(matches!(cache.get_compute_pipeline_state(pipeline), bevy::render::render_resource::CachedPipelineState::Queued));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn startup_plugin_installs_driver_cache_and_corrupt_fallback_before_pipeline_requests() {
+        use bevy::render::renderer::RenderAdapterInfo;
+        use bevy::render::render_resource::{CachedPipelineState, ComputePipelineDescriptor};
+        use bevy::tasks::{block_on, TaskPool};
+
+        IoTaskPool::get_or_init(TaskPool::new);
+        let check_vulkan = std::env::var_os("NVF_TEST_VULKAN_PIPELINE_CACHE").is_some();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: if check_vulkan { wgpu::Backends::VULKAN } else { wgpu::Backends::NOOP },
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: default(),
+            display: None,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions { enable: !check_vulkan, ..default() },
+                ..default()
+            },
+        });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+        let (device, _) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: wgpu::Features::PIPELINE_CACHE,
+            ..default()
+        })).unwrap();
+        let mut info = adapter.get_info();
+        let body = if check_vulkan {
+            assert_eq!(info.backend, wgpu::Backend::Vulkan);
+            // SAFETY: A new cache requests no input bytes.
+            let seed = unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: None, data: None, fallback: false,
+            }) };
+            seed.get_data().expect("Vulkan supplies the cache bytes to reload")
+        } else {
+            // Exercise the Vulkan key on headless CI. The noop backend creates the
+            // cache handle; the worker verifies the synthetic bytes.
+            info.backend = wgpu::Backend::Vulkan;
+            info.vendor = 123;
+            info.device = 456;
+            b"driver cache fixture".to_vec()
+        };
+        let key = wgpu::util::pipeline_cache_key(&info).unwrap();
+        let adapter_info = RenderAdapterInfo::new(info);
+        let device = RenderDevice::from(device);
+        let dir = std::env::temp_dir().join(format!("nvf-driver-cache-plugin-test-{}", std::process::id()));
+        let file = dir.join(format!("{key}.bin"));
+
+        for corrupt in [false, true] {
+            let mut bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
+            if corrupt {
+                bytes[0] ^= 1;
+            }
+            write_replacing(&file, &bytes).unwrap();
+            let mut app = App::new();
+            app.insert_resource(device.clone()).insert_resource(adapter_info.clone());
+            let mut render = bevy::app::SubApp::new();
+            render.insert_resource(device.clone());
+            render.insert_resource(PipelineCache::new(device.clone(), true));
+            app.insert_sub_app(RenderApp, render);
+            app.insert_resource(StartupCache {
+                kept: Kept { composed: false, driver: true, list: false },
+                dir: dir.clone(),
+                reads: Mutex::default(),
+            });
+
+            wait_for_startup_reads(&app);
+            {
+                let startup = app.world().resource::<StartupCache>();
+                let reads = startup.reads.lock().unwrap();
+                let StartupReads::Ready(LoadedCaches { driver: Some(driver), .. }) = &*reads else {
+                    panic!("startup worker must read the adapter's cache file");
+                };
+                assert_eq!(driver.path, file);
+                assert_eq!(driver.data.as_deref(), (!corrupt).then_some(body.as_slice()));
+            }
+            let validation = device.wgpu_device().push_error_scope(wgpu::ErrorFilter::Validation);
+            PipelineDiskCachePlugin.finish(&mut app);
+            assert!(block_on(validation.pop()).is_none(), "pipeline cache creation must validate");
+            assert!(!app.world().contains_resource::<StartupCache>());
+            let disk = app.world().resource::<DiskCache>();
+            let (installed, installed_file) = disk.driver.as_ref().expect("driver cache installed");
+            assert_eq!(installed_file, &file);
+            if check_vulkan {
+                assert!(installed.get_data().is_some(), "Vulkan cache remains readable");
+            }
+
+            let render = app.sub_app(RenderApp);
+            let cache = render.world().resource::<PipelineCache>();
+            assert_eq!(cache.wgpu_pipeline_cache(), Some(installed));
+            let pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor::default());
+            assert!(matches!(cache.get_compute_pipeline_state(pipeline), CachedPipelineState::Queued));
+        }
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     use super::*;
 
     #[test]

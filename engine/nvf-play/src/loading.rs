@@ -377,7 +377,7 @@ impl Loading {
     }
 
     /// A start's screen that is up, and settling or not, for the tests of who follows it.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn starting_for_test(settling: bool) -> Loading {
         Loading { start: Some(StartHold { started: 0.0, ready: settling.then_some((0.0, 0)) }), ..default() }
     }
@@ -925,6 +925,13 @@ fn finish(
                 return;
             }
         } else if held_for_clouds(clouds, hold.ready, now) {
+            return;
+        } else if phys.as_deref().is_some_and(|p| p.player.is_some())
+            && scripts.as_deref().is_some_and(crate::script::ScriptState::needs_settle_prewarm)
+            && waited < TIMEOUT_SECS
+        {
+            // [design: covered startup pre-tick] Let `script::run_scripts` finish its one-shot startup/load
+            // pre-tick under settle cover before dropping the loading screen.
             return;
         }
         loading.start = None;
