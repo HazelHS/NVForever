@@ -70,7 +70,7 @@ use crate::sky::{Sun, ARMS_LAYER, BODY_LAYER, SHADOW_LAYER};
 use crate::world::WorldRoot;
 use crate::view_sway::{SwayInput, SwayPose, ViewSway};
 use crate::weapon_lower::{LowerInput, WeaponLower};
-use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems};
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::math::Affine3A;
 use bevy::mesh::VertexAttributeValues;
@@ -84,7 +84,7 @@ use fnv_actor::player_clips::{
 use fnv_actor::weapon::AnimType;
 use fnv_actor::Appearance;
 use fnv_sim::FormId;
-use nvf_assets::actor::{rigid_local, spawn_actor, ActorCtx, ActorParts, PartUse, PreparedPart, PreparedSkeleton, SplitMesh};
+use nvf_assets::actor::{dismember_mesh, rigid_local, spawn_actor, ActorCtx, ActorParts, PartUse, Partition, PreparedPart, PreparedSkeleton, SplitMesh};
 use nvf_assets::anim_blend::{Animator, ExtraNode, Mode, DEFAULT_FADE};
 use nvf_assets::material_anim::StoredLook;
 use nvf_assets::anim_play::Clip;
@@ -94,6 +94,7 @@ use nvf_play::combat::WeaponAnim;
 use nvf_play::control::{BodyView, PlayerControl};
 use nvf_play::phys::PhysState;
 use nvf_play::player::{MoveIntent, Player, MAX_PITCH};
+use nvf_play::script::ScriptState;
 use nvf_play::sim::SimState;
 use nvf_play::PlayWorld;
 use std::collections::{HashMap, HashSet};
@@ -1799,6 +1800,7 @@ impl Plugin for PlayerBodyPlugin {
             .init_resource::<crate::script_sequences::PlayerSequences>()
             .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, sync_runtime_extra, crate::script_sequences::prepare, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
             .add_systems(Update, toggle_iron_sights)
+            .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate))
             .add_systems(PostUpdate, follow_script_nodes.after(crate::nif_mirror::MirrorSystems).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
             .add_systems(PostUpdate, sequence_pose_aid::observe.after(bevy::transform::TransformSystems::Propagate))
@@ -2374,9 +2376,9 @@ fn select_upper_body_arms(part: &PreparedPart) -> (ArmsSource, Vec<Option<SplitM
 
 /// Filter a `Show::Arms` upper-body part for `View::First`: keep `Arms…` shapes (`ByName`),
 /// arm partitions (`ByPartition`, #2457), or arm/hand-weighted triangles (`ByWeights`,
-/// #3227) beside the worn Pip-Boy sleeve, hide all other shapes (including unnamed ones)
+/// #3227) beside the worn Pip-Boy sleeve, hide other shapes
 /// by index, and drop third-person-only bone weights against `skel` [design, #3227].
-fn prepare_first_person_upper_body(u: &mut PartUse, skel: &PreparedSkeleton, meshes: &mut Assets<Mesh>) -> (ArmsSource, usize) {
+fn prepare_first_person_upper_body(u: &mut PartUse, armour: bool, skel: &PreparedSkeleton, meshes: &mut Assets<Mesh>) -> (ArmsSource, usize) {
     let (source, splits) = select_upper_body_arms(&u.part);
     u.allow_partial_skin = true;
     u.meshes.resize(u.part.shapes.len(), None);
@@ -2389,7 +2391,13 @@ fn prepare_first_person_upper_body(u: &mut PartUse, skel: &PreparedSkeleton, mes
         match source {
             // Preserve pre-#3227 `ByName` behaviour: only named non-first-person shapes are
             // hidden; unnamed shapes stay drawn as before.
-            ArmsSource::ByName => keep_whole = s.name.as_deref().is_none_or(is_first_person_shape),
+            ArmsSource::ByName => {
+                if armour && !s.cap && s.name.as_deref().is_some_and(|n| mixed_arm_shape(n, &s.partitions)) {
+                    keep_split = Some(arm_partition_mesh(part_mesh(u, si, meshes), &s.partitions, true));
+                } else {
+                    keep_whole = s.name.as_deref().is_none_or(is_first_person_shape);
+                }
+            }
             ArmsSource::ByPartition | ArmsSource::ByWeights => {
                 if is_sleeve {
                     keep_whole = true;
@@ -2485,6 +2493,50 @@ fn prepare_third_person_upper_body(
     (arm_shapes, extra_arm_part)
 }
 
+fn mixed_arm_shape(name: &str, partitions: &[Partition]) -> bool {
+    first_person::mixed_arms_shape(name, partitions.iter().filter(|p| !p.cap && !p.indices.is_empty()).map(|p| p.body_part))
+}
+
+fn arm_partition_mesh(cpu: &Mesh, partitions: &[Partition], arms: bool) -> Mesh {
+    dismember_mesh(cpu, partitions, |p| !p.cap && first_person::is_arm_body_part(p.body_part) == arms)
+}
+
+fn part_mesh<'a>(u: &'a PartUse, index: usize, meshes: &'a Assets<Mesh>) -> &'a Mesh {
+    u.meshes.get(index).and_then(|h| h.as_ref()).and_then(|h| meshes.get(h)).unwrap_or(&u.part.shapes[index].cpu)
+}
+
+/// Split mixed arm shapes of worn armour into two draws on the body skeleton.
+/// The arm draw can move to the shadow layer while the rest stays on the camera's layer.
+fn body_arm_shapes(u: &mut PartUse, meshes: &mut Assets<Mesh>, show: Option<Show>, armour: bool) -> Vec<bool> {
+    let mut arms: Vec<_> = u.part.shapes.iter().map(|s| shape_shows(show, s.name.as_deref())).collect();
+    if !armour || show != Some(Show::Arms) {
+        return arms;
+    }
+    for (si, arm) in arms.iter_mut().enumerate() {
+        let s = &u.part.shapes[si];
+        if s.cap || !s.name.as_deref().is_some_and(|n| mixed_arm_shape(n, &s.partitions)) {
+            continue;
+        }
+        let cpu = part_mesh(u, si, meshes);
+        let arm_mesh = arm_partition_mesh(cpu, &s.partitions, true);
+        let body_mesh = arm_partition_mesh(cpu, &s.partitions, false);
+        let (arm_parts, body_parts) = s.partitions.iter().cloned().partition(|p| !p.cap && first_person::is_arm_body_part(p.body_part));
+        let mut arm_shape = s.clone();
+        arm_shape.partitions = Arc::new(arm_parts);
+        arm_shape.mesh = meshes.add(arm_mesh);
+        let shapes = &mut Arc::make_mut(&mut u.part).shapes;
+        shapes[si].partitions = Arc::new(body_parts);
+        shapes[si].mesh = meshes.add(body_mesh);
+        shapes.push(arm_shape);
+        u.meshes[si] = None;
+        u.meshes.push(None);
+        u.materials.push(u.materials[si].clone());
+        *arm = false;
+    }
+    arms.resize(u.part.shapes.len(), true);
+    arms
+}
+
 /// Spawn one rig of appearance `a` under `parent` (its transform set each frame).
 /// `shows` (first person): per part of `a`, how it shows.
 #[allow(clippy::too_many_arguments)]
@@ -2501,8 +2553,8 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         // (`ByWeights`, #3227). Log per upper-body model how its arms were found.
         for (i, u) in &mut uses {
             if shows[*i] == Show::Arms {
-                let (source, kept) = prepare_first_person_upper_body(u, &skel, &mut ctx.models.meshes);
                 let p = &a.parts[*i];
+                let (source, kept) = prepare_first_person_upper_body(u, p.role == "armor", &skel, &mut ctx.models.meshes);
                 info!("player First rig part {} {}: first-person arms {} ({kept} shapes)", p.form, p.model, source.as_str());
             }
         }
@@ -2541,6 +2593,9 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
     } else {
         (HashSet::new(), vec![false; uses.len()])
     };
+    let drawn_arms: Vec<_> = uses.iter_mut().enumerate().map(|(i, u)| {
+        body_arm_shapes(u, &mut ctx.models.meshes, arms[i], first_person_body && a.parts[part_index[i]].role == "armor")
+    }).collect();
     if view == View::First {
         // The arms take no shadow from the unseen body they are in the middle of.
         for u in &mut uses {
@@ -2559,7 +2614,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
     commands.entity(spawned.root).insert(Name::new(format!("Player body ({view:?} person)")));
     let drawn = (spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of))
         .map(|((&entity, &p), &s)| {
-            let arm = extra_arm_part[p] || arm_shapes.contains(&(p, s)) || shape_shows(arms[p], uses[p].part.shapes[s].name.as_deref());
+            let arm = extra_arm_part[p] || arm_shapes.contains(&(p, s)) || drawn_arms[p][s];
             Drawn { entity, head: hide[p], arm }
         })
         .collect();
@@ -3763,6 +3818,18 @@ fn show_rigs(body: &mut Body, commands: &mut Commands, visibility: &mut Query<&m
     }
 }
 
+/// Apply the conversation's visibility to the arms and weapon together, after both
+/// activation and NPC packages have run. `show_rigs` still drives the rig root's
+/// visibility for the current pose and camera.
+fn sync_dialogue_rig_visibility(body: Res<PlayerBody>, script: Option<Res<ScriptState>>, mut visibility: Query<&mut Visibility>) {
+    let Some([lens, _]) = body.body.as_ref().and_then(|b| b.first.as_ref()).and_then(|f| f.lens) else { return };
+    let Ok(mut visible) = visibility.get_mut(lens) else { return };
+    let talking = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.dialogue.is_some());
+    if visible.set_if_neq(if talking { Visibility::Hidden } else { Visibility::Inherited }) {
+        debug!("player body: dialogue {} first-person rig (weapon {:?})", if talking { "hides" } else { "releases" }, body.motion.hands.phase);
+    }
+}
+
 /// Switch the held weapon model's particle systems on and off as the seen rig's clips
 /// say (`Animator::emitter`): the dynamite's `##PCloud01` sparks at the fuse from the
 /// throw clip's lighting to its release (docs/spec-notes/particles.md §7.6). A system
@@ -4811,6 +4878,152 @@ fn drive_body(
 mod tests {
     use super::*;
 
+    fn check_npc_dialogue_rig_visibility(drawn: bool) {
+        use bevy::asset::{AssetApp, AssetPlugin};
+        use bevy::camera::visibility::VisibilityPlugin;
+        use fnv_esm::raw::{group_type, write_subrecords, Subrecord};
+
+        // [documented: schemas/fnv and crates/fnv-ai/tests/talk.rs] An authored NPC
+        // and one greeting, with INFO nested under its DIAL.
+        let npc = FormId(0x800);
+        let topic = FormId(0x801);
+        let info = FormId(0x802);
+        let record = |sig: &[u8; 4], id: FormId, fields: &[(&[u8; 4], &[u8])]| {
+            let fields: Vec<_> = fields.iter().map(|&(sig, data)| Subrecord { sig: *sig, data: data.to_vec(), extended: false }).collect();
+            let data = write_subrecords(&fields);
+            [&sig[..], &(data.len() as u32).to_le_bytes(), &[0; 4], &id.0.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &data].concat()
+        };
+        let group = |label: [u8; 4], kind: i32, data: &[u8]| {
+            [&b"GRUP"[..], &((24 + data.len()) as u32).to_le_bytes(), &label, &kind.to_le_bytes(), &[0; 8], data].concat()
+        };
+        let header = [1.34_f32.to_le_bytes(), 3_u32.to_le_bytes(), 0x803_u32.to_le_bytes()].concat();
+        let npc_group = group(*b"NPC_", group_type::TOP, &record(b"NPC_", npc, &[(b"EDID", b"Greeter\0")]));
+        let lines = record(b"INFO", info, &[(b"DATA", &[0; 4]), (b"TRDT", &[0; 24]), (b"NAM1", b"Hello.\0")]);
+        let dial = record(b"DIAL", topic, &[(b"EDID", b"GREETING\0"), (b"DATA", &[0; 2])]);
+        let children = group(topic.0.to_le_bytes(), group_type::TOPIC_CHILDREN, &lines);
+        let bytes = [
+            record(b"TES4", FormId(0), &[(b"HEDR", &header)]),
+            npc_group,
+            group(*b"DIAL", group_type::TOP, &[dial, children].concat()),
+        ].concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "Greeting.esp".into()).unwrap();
+        let mut scripts = ScriptState::over_plugins(&[plugin]);
+        let actor = scripts.rt.as_mut().unwrap().game.world.place(npc, None, [0.0; 3], [0.0; 3], 1).unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin))
+            .init_asset::<Mesh>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .add_plugins(VisibilityPlugin)
+            .insert_resource(scripts)
+            .insert_resource(PlayerControl { weapon_out: drawn, ..default() })
+            .add_systems(Update, move |mut scripts: ResMut<ScriptState>, mut frame: Local<u8>| {
+                let game = &mut scripts.rt.as_mut().unwrap().game;
+                match *frame {
+                    1 => assert_eq!(game.force_greet(actor, None), Ok(info)),
+                    2 => assert!(game.end_dialogue()),
+                    _ => {}
+                }
+                *frame += 1;
+            })
+            .add_systems(PostUpdate, sync_dialogue_rig_visibility.before(VisibilitySystems::VisibilityPropagate));
+        let world = app.world_mut();
+        let lens = world.spawn(Visibility::Inherited).id();
+        let inner = world.spawn((Visibility::Inherited, ChildOf(lens))).id();
+        let root = world.spawn((Visibility::Inherited, ChildOf(inner))).id();
+        let arms = world.spawn((Visibility::Inherited, ChildOf(root))).id();
+        let weapon = world.spawn((if drawn { Visibility::Inherited } else { Visibility::Hidden }, ChildOf(root))).id();
+        let third = world.spawn(Visibility::Inherited).id();
+        let rig = |root| (root, crate::limbs::ActorRig {
+            reference: FormId::PLAYER_REF.0, base: FormId::PLAYER_BASE.0, body: FormId::PLAYER_BASE.0,
+            skeleton: String::new(), skel: Arc::new(PreparedSkeleton::default()), nodes: vec![root], base_scale: 1.0,
+        });
+        let mut body = PlayerBody::synthetic_script_models(rig(third), Some(rig(root)));
+        body.body.as_mut().unwrap().first.as_mut().unwrap().lens = Some([lens, inner]);
+        let hands = WeaponHands { phase: if drawn { WeaponPhase::Drawn } else { WeaponPhase::Holstered }, in_hand: drawn, ..default() };
+        body.motion.hands = hands;
+        world.insert_resource(body);
+
+        let check = |world: &World, talking: bool| {
+            assert_eq!(world.get::<InheritedVisibility>(arms).unwrap().get(), !talking);
+            assert_eq!(world.get::<InheritedVisibility>(weapon).unwrap().get(), drawn && !talking);
+            assert!(world.get::<InheritedVisibility>(third).unwrap().get());
+            assert_eq!(world.resource::<PlayerBody>().motion.hands, hands);
+            assert_eq!(world.resource::<PlayerControl>().weapon_out, drawn);
+        };
+        app.update();
+        check(app.world(), false);
+        app.update();
+        check(app.world(), true);
+        app.update();
+        check(app.world(), false);
+    }
+
+    #[test]
+    fn npc_dialogue_hides_and_restores_drawn_first_person_weapon() {
+        check_npc_dialogue_rig_visibility(true);
+    }
+
+    #[test]
+    fn npc_dialogue_leaves_first_person_weapon_holstered() {
+        check_npc_dialogue_rig_visibility(false);
+    }
+
+    #[test]
+    fn mixed_named_arm_shape_splits_triangles_between_rigs() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::{Indices, PrimitiveTopology};
+
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 15]);
+        mesh.insert_indices(Indices::U32((0..15).collect()));
+        let partitions = [
+            Partition { body_part: 3, cap: false, indices: vec![0, 1, 2] },
+            Partition { body_part: 5000, cap: false, indices: vec![3, 4, 5] },
+            Partition { body_part: 0, cap: false, indices: vec![6, 7, 8] },
+            Partition { body_part: 7, cap: false, indices: vec![9, 10, 11] },
+            Partition { body_part: 203, cap: true, indices: vec![12, 13, 14] },
+        ];
+
+        let mut shape = nvf_assets::actor::PartShape::skinned_cpu(Some("Arms06".into()), Arc::new(mesh), Vec::new(), Vec::new());
+        shape.partitions = Arc::new(partitions.to_vec());
+        let mut uses = PartUse {
+            materials: vec![shape.material.clone()],
+            part: Arc::new(PreparedPart { shapes: vec![shape], ..default() }),
+            layers: Vec::new(),
+            meshes: vec![None],
+            hidden_shapes: Vec::new(),
+            hidden_indices: Vec::new(),
+            allow_partial_skin: false,
+            by_ancestor: false,
+        };
+        let mut meshes = Assets::<Mesh>::default();
+        let mut first = uses.clone();
+        let (source, kept) = prepare_first_person_upper_body(&mut first, true, &PreparedSkeleton::default(), &mut meshes);
+        assert_eq!((source, kept), (ArmsSource::ByName, 1));
+        let first_person = part_mesh(&first, 0, &meshes);
+        assert_eq!(first_person.indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(body_arm_shapes(&mut uses, &mut meshes, Some(Show::Arms), false), [true]);
+        assert_eq!(body_arm_shapes(&mut uses, &mut meshes, Some(Show::Arms), true), [false, true]);
+        let body = meshes.get(&uses.part.shapes[0].mesh).unwrap();
+        let arms = meshes.get(&uses.part.shapes[1].mesh).unwrap();
+        assert_eq!(body.indices().unwrap().iter().collect::<Vec<_>>(), [6, 7, 8, 9, 10, 11]);
+        assert_eq!(arms.indices().unwrap().iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn pure_named_arm_shape_uses_the_whole_shape() {
+        let name = "Arms02";
+        let partitions = [
+            Partition { body_part: 3, cap: false, indices: vec![0, 1, 2] },
+            Partition { body_part: 5000, cap: false, indices: vec![3, 4, 5] },
+            Partition { body_part: 203, cap: true, indices: vec![6, 7, 8] },
+            Partition { body_part: 0, cap: false, indices: Vec::new() },
+        ];
+        assert!(shape_shows(Some(Show::Arms), Some(name)));
+        assert!(!mixed_arm_shape(name, &partitions));
+    }
+
     #[test]
     fn the_glance_draws_the_arm_smaller_and_fully_so_at_its_hold() {
         use nvf_play::pipboy::{glance::GLANCE_HOLD, CLIP_SECONDS, HOLD_SECONDS};
@@ -5620,7 +5833,7 @@ mod tests {
             allow_partial_skin: false,
             by_ancestor: false,
         };
-        let (source, kept) = prepare_first_person_upper_body(&mut fp_use, &skel, &mut meshes);
+        let (source, kept) = prepare_first_person_upper_body(&mut fp_use, true, &skel, &mut meshes);
         assert_eq!(source, ArmsSource::ByWeights);
         assert_eq!(kept, 1);
         assert!(fp_use.hidden_indices.is_empty());
@@ -5711,7 +5924,7 @@ mod tests {
             allow_partial_skin: false,
             by_ancestor: false,
         };
-        let (source, kept) = prepare_first_person_upper_body(&mut fp_use, &skel, &mut meshes);
+        let (source, kept) = prepare_first_person_upper_body(&mut fp_use, true, &skel, &mut meshes);
         assert_eq!(source, ArmsSource::ByName);
         assert_eq!(kept, 2, "Arms:0 and the unnamed shape stay drawn");
         assert_eq!(fp_use.hidden_indices, vec![1], "only named non-first-person UpperBody:0 is hidden");
