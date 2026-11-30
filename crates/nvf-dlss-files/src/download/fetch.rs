@@ -96,29 +96,9 @@ pub(super) use http::Http;
 pub(crate) use http::http_agent;
 
 #[cfg(windows)]
-pub(super) fn http_agent() -> ureq::Agent {
-    use std::time::Duration;
-
-    const CONNECT: Duration = Duration::from_secs(20);
-    const READ: Duration = Duration::from_secs(30);
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::config_builder()
-        .tls_config(tls)
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .accept_encoding("identity")
-        .timeout_resolve(Some(CONNECT))
-        .timeout_connect(Some(CONNECT))
-        .timeout_recv_response(Some(READ))
-        .timeout_per_read(Some(READ))
-        .user_agent(concat!("NVForever/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
-}
-
-#[cfg(windows)]
 mod http {
     use std::io::Read;
+    use std::time::Duration;
 
     use super::super::{ASSET_SIZE, ASSET_URL, Failure, RangeSource, TEST_URL_VAR};
     use super::{check_range, is_loopback_http, redirect_allowed};

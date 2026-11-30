@@ -19,6 +19,13 @@ allow retry after a failure. The existing Off, FSR 3.1 and DLSS modes retain the
 This change does not execute the DLL. A native renderer integration needs a validated
 Vulkan host contract and a hardened loader before exposing ANR as a selectable mode.
 
+[design] A future Vulkan loader should pin read-only file handles, verify the identity
+of the loaded module, and refuse an `<exe>.local` marker beside the executable.
+Microsoft documents that DLL redirection can affect a load requested with a full path.
+The marker check and library load are separate operations, so the proposed check
+leaves a race in a writable executable directory.
+[Microsoft DLL redirection documentation](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-redirection)
+
 ## Release pins
 
 ANR release artifact verification via HTTPS matched the ZIP bytes to the publisher's
@@ -55,8 +62,10 @@ tree must verify as-is, including refusal of hard-linked files. The installer ne
 names, file identities and pins after the rename.
 
 [design] Roll back a failed post-publication check by renaming the installer-owned
-directory by its handle to a fresh staging name. NTFS can refuse directory rename
-with open descendants. A refused rollback can leave the destination occupied. Cleanup
+directory by its handle to a fresh staging name. The Windows regression test
+`anr_rollback_failure_preserves_replacement_and_retry_leaves_it_alone`
+holds a replacement descendant open and observes NTFS refusing the rollback rename.
+A refused rollback can leave the destination occupied. Cleanup
 is best-effort and uses relative opens, recorded identities and delete-on-close for
 this attempt's own entries. Directory deletion requires that it be empty. A process
 terminated during staging can leave a uniquely named staging folder.

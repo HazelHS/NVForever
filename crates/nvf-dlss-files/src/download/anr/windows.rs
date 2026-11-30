@@ -24,7 +24,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::{invalid, verify_archive, DownloadFile, Payload, ASSET_SIZE, ASSET_URL};
-use crate::download::fetch;
+use crate::download::{body_time, fetch, http_agent};
 
 // Open the directory itself and deny rename/delete while its children are used.
 fn open_directory(path: &Path, access: u32) -> io::Result<File> {
@@ -478,12 +478,12 @@ fn install(
 }
 
 fn fetch_archive() -> io::Result<Payload> {
-    let agent = fetch::http_agent();
+    let agent = http_agent();
     let request = |url: &str| {
         agent
             .get(url)
             .config()
-            .timeout_recv_body(Some(fetch::body_time(ASSET_SIZE)))
+            .timeout_recv_body(Some(body_time(ASSET_SIZE)))
             .build()
             .call()
             .map_err(|_| io::Error::other("Could not fetch the ANR release over HTTPS"))

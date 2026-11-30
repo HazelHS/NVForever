@@ -24,6 +24,8 @@ pub use download::anr;
 #[cfg(windows)]
 pub mod security;
 
+pub use download::anr;
+
 /// NVIDIA's licence for the downloaded `nvngx_*.dll`, as it comes in their archive
 /// (`streamline-sdk-v2.14.16.zip`, `bin/x64/nvngx_dlss.license.txt`): NVIDIA's text, not under
 /// NVForever's licence, here only so the player can read it before accepting (LEGAL.md). Never
