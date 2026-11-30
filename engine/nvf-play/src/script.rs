@@ -278,6 +278,18 @@ impl ScriptState {
         self.pending_game.is_some()
     }
 
+    /// Whether any startup hooks or files still need to run, including files waiting for the model.
+    pub(crate) fn startup_hooks_pending(&self) -> bool {
+        self.rt.as_ref().is_some_and(|rt| {
+            !rt.came_through || rt.loaded_pending.is_some() || rt.load_files || rt.new_game_files
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_startup_for_test(&mut self) {
+        settle_startup(self.rt.as_mut().unwrap());
+    }
+
     /// Whether one-shot startup/load script hooks (`start_menu_frames`, `LoadGame` /
     /// `PostLoadGame`, `observe_inventory`, `Moment::Load` / `Moment::NewGame`) are still
     /// runnable under the loading screen's settle cover. Model-dependent files that

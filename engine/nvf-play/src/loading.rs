@@ -938,7 +938,14 @@ fn finish(
             return;
         }
         loading.start = None;
-        info!("loading screen down after {waited:.2} s (the start: cells, actors and scripts ready); the test aids and --run-seconds count from now");
+        let status = if scripts.as_deref().is_some_and(crate::script::ScriptState::startup_hooks_pending) {
+            "the start: startup script hooks deferred"
+        } else if wait.is_empty() {
+            "the start: cells, actors and scripts ready"
+        } else {
+            "the start: load timed out"
+        };
+        info!("loading screen down after {waited:.2} s ({status}); the test aids and --run-seconds count from now");
         if let Some(a) = loading.start_actors.take() {
             info!("{}", start_actors_line(&a, loading.placing_capped));
         }
@@ -1322,11 +1329,37 @@ mod tests {
     #[test]
     fn a_paused_start_uncovering_does_not_wait_for_runnable_startup_hooks() {
         use bevy::ecs::system::RunSystemOnce;
+        use bevy::log::{tracing, tracing_subscriber};
+        use std::io::{self, Write};
+        use std::sync::{Arc, Mutex};
 
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer({
+                let output = Arc::clone(&output);
+                move || LogWriter(Arc::clone(&output))
+            })
+            .finish();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        let ready_cover = || {
+            let mut loading = Loading::starting_for_test(true);
+            loading.start.as_mut().unwrap().ready = Some((0.0, SETTLE_FRAMES));
+            loading
+        };
         let mut world = World::new();
-        let mut loading = Loading::starting_for_test(true);
-        loading.start.as_mut().unwrap().ready = Some((0.0, SETTLE_FRAMES));
-        world.insert_resource(loading);
+        world.insert_resource(ready_cover());
         let mut real = Time::<Real>::default();
         real.advance_by(std::time::Duration::from_secs_f64(SETTLE_SECS * 2.0));
         world.insert_resource(real);
@@ -1346,7 +1379,18 @@ mod tests {
         world.resource_mut::<crate::pause::Paused>().0 = true;
         world.run_system_once(finish).unwrap();
         assert!(!world.resource::<Loading>().starting(), "the pause must be visible to the player");
-        assert!(world.resource::<crate::script::ScriptState>().needs_settle_prewarm());
+        assert!(world.resource::<crate::script::ScriptState>().startup_hooks_pending());
+        let deferred = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(deferred.contains("the start: startup script hooks deferred"), "{deferred}");
+        assert!(!deferred.contains("the start: cells, actors and scripts ready"), "{deferred}");
+
+        world.resource_mut::<crate::pause::Paused>().0 = false;
+        world.resource_mut::<crate::script::ScriptState>().settle_startup_for_test();
+        world.insert_resource(ready_cover());
+        world.run_system_once(finish).unwrap();
+        let complete = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(complete.contains("the start: cells, actors and scripts ready"), "{complete}");
+        assert!(!complete.contains("the start: startup script hooks deferred"), "{complete}");
     }
 
     #[test]
