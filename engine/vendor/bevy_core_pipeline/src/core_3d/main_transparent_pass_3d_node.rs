@@ -1,6 +1,6 @@
 use crate::{
     core_3d::Transparent3d,
-    oit::{resolve::OitResolvePipelineId, OrderIndependentTransparencySettings},
+    oit::{OrderIndependentTransparencySettings, resolve::OitResolvePipelineId},
 };
 use bevy_camera::{MainPassResolutionOverride, Viewport};
 use bevy_ecs::prelude::*;
@@ -8,13 +8,47 @@ use bevy_log::error;
 #[cfg(feature = "trace")]
 use bevy_log::info_span;
 use bevy_render::{
+    RenderApp,
     camera::ExtractedCamera,
     diagnostic::RecordDiagnostics,
+    extract_component::ExtractComponent,
     render_phase::ViewSortedRenderPhases,
-    render_resource::{PipelineCache, RenderPassDescriptor, StoreOp},
+    render_resource::{PipelineCache, RenderPassDescriptor, StoreOp, TextureUsages},
     renderer::{RenderContext, ViewQuery},
     view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
 };
+
+/// Allows the transparent pass to discard the view's main depth and multisampled color
+/// after their last use. The app must keep later passes from attaching either texture or
+/// copying the main depth. Later passes can still read the prepass depth and resolved color.
+/// Shared attachments and depth with shader access are retained even on an opted-in view.
+#[derive(Component, Clone, Copy, ExtractComponent)]
+#[extract_app(RenderApp)]
+pub struct DiscardUnusedMainPassAttachments;
+
+fn main_pass_store_ops(
+    discard: bool,
+    has_oit: bool,
+    depth_usage: TextureUsages,
+    depth_shared: bool,
+    has_resolve_target: bool,
+    msaa_color_shared: bool,
+) -> (StoreOp, StoreOp) {
+    let store = |discard| {
+        if discard {
+            StoreOp::Discard
+        } else {
+            StoreOp::Store
+        }
+    };
+    // COPY_SRC is used by the earlier depth prepass to take its own snapshot.
+    let depth_is_attachment =
+        (depth_usage - TextureUsages::COPY_SRC) == TextureUsages::RENDER_ATTACHMENT;
+    (
+        store(discard && !has_oit && depth_is_attachment && !depth_shared),
+        store(discard && !has_oit && has_resolve_target && !msaa_color_shared),
+    )
+}
 
 pub fn main_transparent_pass_3d(
     world: &World,
@@ -26,7 +60,10 @@ pub fn main_transparent_pass_3d(
         Option<&MainPassResolutionOverride>,
         Has<OrderIndependentTransparencySettings>,
         Option<&OitResolvePipelineId>,
+        Has<DiscardUnusedMainPassAttachments>,
     )>,
+    depth_textures: Query<(Entity, &ViewDepthStencilTexture)>,
+    view_targets: Query<(Entity, &ViewTarget)>,
     transparent_phases: Res<ViewSortedRenderPhases<Transparent3d>>,
     mut ctx: RenderContext,
 ) {
@@ -40,6 +77,7 @@ pub fn main_transparent_pass_3d(
         resolution_override,
         has_oit,
         oit_resolve_pipeline_id,
+        discard,
     ) = view.into_inner();
 
     let Some(transparent_phase) = transparent_phases.get(&extracted_view.retained_view_entity)
@@ -70,16 +108,34 @@ pub fn main_transparent_pass_3d(
             }
         }
 
+        let mut color_attachment = target.get_color_attachment();
+        let depth_texture = depth.texture();
+        let (depth_store, color_store) = main_pass_store_ops(
+            discard,
+            has_oit,
+            depth_texture.usage(),
+            discard
+                && depth_textures.iter().any(|(entity, other)| {
+                    entity != view_entity && other.texture().id() == depth_texture.id()
+                }),
+            color_attachment.resolve_target.is_some(),
+            discard
+                && target.sampled_main_texture().is_some_and(|sampled| {
+                    view_targets.iter().any(|(entity, other)| {
+                        entity != view_entity
+                            && other
+                                .sampled_main_texture()
+                                .is_some_and(|other| other.id() == sampled.id())
+                    })
+                }),
+        );
+        color_attachment.ops.store = color_store;
         let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("main_transparent_pass_3d"),
-            color_attachments: &[Some(target.get_color_attachment())],
-            // NOTE: For the transparent pass we load the depth buffer. There should be no
-            // need to write to it, but store is set to `true` as a workaround for issue #3776,
-            // https://github.com/bevyengine/bevy/issues/3776
-            // so that wgpu does not clear the depth buffer.
-            // As the opaque and alpha mask passes run first, opaque meshes can occlude
-            // transparent ones.
-            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+            color_attachments: &[Some(color_attachment)],
+            // Load the opaque depth for testing transparent fragments. Keep it by default
+            // for any later users (including the case in bevyengine/bevy#3776).
+            depth_stencil_attachment: Some(depth.get_attachment(depth_store)),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
@@ -115,5 +171,64 @@ pub fn main_transparent_pass_3d(
         };
 
         ctx.command_encoder().begin_render_pass(&pass_descriptor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PREPASS_SOURCE: TextureUsages =
+        TextureUsages::RENDER_ATTACHMENT.union(TextureUsages::COPY_SRC);
+
+    #[test]
+    fn opted_in_view_discards_depth_and_msaa_source_after_resolving() {
+        assert_eq!(
+            main_pass_store_ops(true, false, PREPASS_SOURCE, false, true, false),
+            (StoreOp::Discard, StoreOp::Discard)
+        );
+    }
+
+    #[test]
+    fn single_sample_color_and_the_default_path_are_stored() {
+        assert_eq!(
+            main_pass_store_ops(true, false, PREPASS_SOURCE, false, false, false),
+            (StoreOp::Discard, StoreOp::Store)
+        );
+        assert_eq!(
+            main_pass_store_ops(false, false, PREPASS_SOURCE, false, true, false),
+            (StoreOp::Store, StoreOp::Store)
+        );
+    }
+
+    #[test]
+    fn oit_and_sampled_depth_keep_their_inputs() {
+        assert_eq!(
+            main_pass_store_ops(true, true, PREPASS_SOURCE, false, true, false),
+            (StoreOp::Store, StoreOp::Store)
+        );
+        assert_eq!(
+            main_pass_store_ops(
+                true,
+                false,
+                PREPASS_SOURCE | TextureUsages::TEXTURE_BINDING,
+                false,
+                true,
+                false,
+            ),
+            (StoreOp::Store, StoreOp::Discard)
+        );
+    }
+
+    #[test]
+    fn each_shared_attachment_is_stored_independently() {
+        assert_eq!(
+            main_pass_store_ops(true, false, PREPASS_SOURCE, true, true, false),
+            (StoreOp::Store, StoreOp::Discard)
+        );
+        assert_eq!(
+            main_pass_store_ops(true, false, PREPASS_SOURCE, false, true, true),
+            (StoreOp::Discard, StoreOp::Store)
+        );
     }
 }
