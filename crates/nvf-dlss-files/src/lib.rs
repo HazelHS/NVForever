@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub mod download;
 pub mod ffx;
+pub use download::anr;
 #[cfg(windows)]
 pub mod security;
 

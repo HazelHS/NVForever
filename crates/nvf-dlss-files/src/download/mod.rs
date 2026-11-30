@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(any(windows, test))]
 mod decode;
+pub mod anr;
 #[cfg(any(windows, test))]
 mod fetch;
 mod files;

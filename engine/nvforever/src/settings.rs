@@ -1632,15 +1632,32 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             app,
             Setting { key: FRAME_GENERATION_KEY, group: GROUP_GRAPHICS, label: "Frame generation", note: FRAME_GENERATION_NOTE, switches: FRAME_GENERATION_SWITCHES, get: |_| false, set: |_, _| {}, slider: None },
             ChoiceList {
-                names: |_| crate::frame_gen::FrameGenKind::ALL.iter().map(|k| k.name().to_string()).collect(),
+                names: |world| {
+                    let mut choices: Vec<_> = crate::frame_gen::FrameGenKind::ALL.iter().map(|kind| kind.name().to_string()).collect();
+                    if crate::anr_download::offered(world) {
+                        choices.push(crate::anr_download::CHOICE.to_string());
+                    }
+                    choices
+                },
                 chosen: frame_generation_chosen,
-                pick: pick_frame_generation,
+                pick: |world, name| {
+                    if crate::anr_download::is_choice(name) {
+                        return crate::anr_download::ask(world);
+                    }
+                    pick_frame_generation(world, name)
+                },
                 save: frame_generation_saved,
                 load: pick_frame_generation,
                 ask_keep: false,
             },
         );
-        nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |_, name| fnv_util::words::tr_str(name).to_string());
+        nvf_play::settings::set_choice_action(app, FRAME_GENERATION_KEY, crate::anr_download::is_choice);
+        nvf_play::settings::set_choice_labels(app, FRAME_GENERATION_KEY, |world, name| {
+            if crate::anr_download::is_choice(name) {
+                return crate::anr_download::label(world);
+            }
+            fnv_util::words::tr_str(name).to_string()
+        });
         nvf_play::settings::set_choice_unavailable(app, FRAME_GENERATION_KEY, frame_generation_unavailable);
         add_choice_list(
             app,

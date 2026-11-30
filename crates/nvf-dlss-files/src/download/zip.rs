@@ -149,6 +149,8 @@ fn checked(dir: Directory, end_at: u64) -> Result<Directory, String> {
 pub(super) struct Entry {
     /// As the archive spells it, backslashes made slashes.
     pub(super) name: String,
+    pub(super) external_attributes: u32,
+    pub(super) archive_name: String,
     pub(super) method: u16,
     pub(super) flags: u16,
     pub(super) crc32: u32,
@@ -179,9 +181,10 @@ pub(super) fn read_directory(bytes: &[u8], dir: &Directory) -> Result<Vec<Entry>
         let comment_len = c.u16().map_err(short)? as usize;
         let disk32 = c.u16().map_err(short)?;
         let _internal = c.u16().map_err(short)?;
-        let _external = c.u32().map_err(short)?;
+        let external_attributes = c.u32().map_err(short)?;
         let offset32 = c.u32().map_err(short)?;
-        let name = String::from_utf8_lossy(c.bytes(name_len).map_err(short)?).replace('\\', "/");
+        let archive_name = String::from_utf8_lossy(c.bytes(name_len).map_err(short)?).into_owned();
+        let name = archive_name.replace('\\', "/");
         let extra = c.bytes(extra_len).map_err(short)?;
         c.bytes(comment_len).map_err(short)?;
         // The ZIP64 field holds, in this order, each value saturated in the fixed part (§4.5.3).
@@ -211,7 +214,7 @@ pub(super) fn read_directory(bytes: &[u8], dir: &Directory) -> Result<Vec<Entry>
         if local_offset >= dir.offset {
             return Err(format!("{name}: its local header is not before the central directory"));
         }
-        entries.push(Entry { name, method, flags, crc32, compressed, uncompressed, local_offset });
+        entries.push(Entry { name, external_attributes, archive_name, method, flags, crc32, compressed, uncompressed, local_offset });
     }
     Ok(entries)
 }

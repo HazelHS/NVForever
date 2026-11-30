@@ -1558,3 +1558,12 @@ name = "Русский"
 "Code mod selection applies on the next game load or new game." = "Выбор вступит в силу при следующей загрузке или начале новой игры."
 "Code mod setting saved." = "Настройка мода сохранена."
 "Could not save the code mod change. Check the setting's type and bounds." = "Не удалось сохранить изменение. Проверьте тип и границы значения."
+
+
+# [design, #5015] ANR download action and acknowledgment.
+"Download Apex Neural Rendering…" = "Загрузить Apex Neural Rendering…"
+"Downloading Apex Neural Rendering…" = "Загрузка Apex Neural Rendering…"
+"Apex Neural Rendering files installed" = "Файлы Apex Neural Rendering установлены"
+"Apex Neural Rendering download failed. Retry…" = "Не удалось загрузить Apex Neural Rendering. Повторить…"
+"Download Apex Neural Rendering?" = "Загрузить Apex Neural Rendering?"
+"Download the FG V.B20 beta binaries and model files from Apex Compute's GitHub release? Apex Compute has published no open-source license for these files. This download only installs the files. NVForever cannot use them for frame generation yet." = "Загрузить двоичные файлы и модели бета-версии FG V.B20 из релиза Apex Compute на GitHub? Apex Compute не опубликовала лицензию с открытым исходным кодом для этих файлов. При загрузке файлы только устанавливаются. NVForever пока не может использовать их для генерации кадров."

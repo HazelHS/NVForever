@@ -632,7 +632,12 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   Latency reduction turns on with either. The HUD and menus are not generated; menus and
   loading screens show real frames only. Best from 60 real frames a second. Not in the
   original.
-- Command-line switches: `--frame-generation`
+- Windows action: **Download Apex Neural Rendering…** asks for acknowledgment before
+  downloading the FG V.B20 beta provider and model files to the program's `anr` folder.
+  The action keeps the selected frame generation mode. The files are for a future
+  integration and do not enable ANR frame generation in NVForever.
+- Command-line switches: `--frame-generation`. `--no-default-network` hides and blocks
+  the ANR download action.
 - More: docs/design/frame-generation.md, docs/design/dlss-frame-generation.md
 - Registered in `engine/nvforever/src/settings.rs`
 
