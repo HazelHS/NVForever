@@ -2194,6 +2194,20 @@ expect = [
 ]
 
 [[scenario]]
+name = "sights-fire-bbgun"
+source = "issue #4960 (the CG02 BB gun's fire clip down the sights, 2hrattackrightis.kf, works the lever by turning the gun up to 78 degrees off the sights hold; the true iron sights kept the gun on the eye and turned the whole arms rig the other way, so the right forearm and sleeve hung into the view): the BB gun 0x000C0327 drawn, down the sights and fired three times 1.5 s apart, the view level; stills 0.1/0.35/0.6/0.8/1.0 s after the second shot (the original throws the hand, the sleeve and the barrel through the camera there: docs/spec-notes/animation.md section 9.5)"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/iron_sights.rs"]
+env = { NVF_PLAY_TEST_MOTION_TRACE = "sights-fire-bbgun.csv", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_LOOK = "5:0:-5,6.4:0:-5,7.9:0:-5,9.4:0:-5", NVF_PLAY_TEST_CONTROL = "3:equip=000C0327,3.5:weapon,5.5:aim,6.5:fire,6.6:fire,8:fire,8.1:fire,9.5:fire,9.6:fire", NVF_PLAY_TEST_SHOTS = "8.1:sights_fire_bbgun_a.png,8.35:sights_fire_bbgun_b.png,8.6:sights_fire_bbgun_c.png,8.8:sights_fire_bbgun_d.png,9.0:sights_fire_bbgun_e.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1280x720"]
+run_seconds = 12
+expect = [
+  { text = "true iron sights: the sights are on the eye", label = "the BB gun is down its sights for the shots" },
+  { re = 'while a clip moved the gun down the sights it turned it up to (\d+\.\d) degrees off its hold', range = [30, 180], label = "the BB gun's fire clip turns the gun far off its hold (the lever stroke)" },
+  { re = 'and the sights turned the arms up to (\d+\.\d) degrees off the held gun', range = [0, 3], label = "the sights leave the arms where they line up the held gun while the shot's clip plays" },
+]
+
+[[scenario]]
 name = "movement-inertia-trace-run-jump"
 source = "owner 2026-11-17 (\"when holding W - moving forward and jumping, the landing animation has a lag/hitch\"; engine/nvforever/src/player_body.rs MotionTrace): a frame-by-frame trace of jumps while running east down Goodsprings' main street with the rifle out (10/12.5/15 s) and back west with it put away (23/25.5/28 s), the street clear ahead both ways (the cell's start ran into a house), for finding a hitch at the landing (tools/smoke/motion_trace.py reads it)"
 areas = ["player-body"]
@@ -35241,6 +35255,27 @@ expect = [
 ]
 
 [[scenario]]
+name = "strip-north-gate-tourist"
+source = "Issue #4990 and docs/spec-notes/actor-behaviour.md: the Strip North Gate's vanilla trigger sends the Securitrons after VFSVaporizedTouristREF."
+note = "Arrive outside the kill zone in FreesideWorld. Enable the initially disabled tourist at his editor location at 6 s. His vanilla package walks him into the kill zone at about 15 s. The gate's OnTrigger starts combat and the Securitrons must shoot and kill him before the run ends."
+areas = ["combat", "alert", "scripts"]
+paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/combat_group.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvf-play/src/script_trigger.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "6:enable:VFSVaporizedTouristREF" }
+args = ["--play", "--plugins", "FalloutNV.esm", "--world", "FreesideWorld", "--pos=-6850,-10120,1040", "--heading", "40", "--hour", "13", "--no-voice", "--no-messages", "--size", "1280x720"]
+run_seconds = 24
+order = [[
+  { text = "script: VFSVaporizedTouristREF entered trigger VFSVegasAnnihilationVolumeREF", label = "the tourist walks into the gate's kill zone" },
+  { re = 'npc combat: VFSSecuritron(?:Greeter|[1-4])REF .* opens fire on VFSVaporizedTouristREF', label = "a gate Securitron fires at the tourist" },
+  { re = 'battle: VFSVaporizedTouristREF 0x00169CC2 killed by VFSSecuritron(?:Greeter|[1-4])REF', label = "a Securitron kills the tourist before the run ends" },
+]]
+expect = [
+  { gap = ["script: VFSVaporizedTouristREF entered trigger VFSVegasAnnihilationVolumeREF", { re = 'battle: VFSVaporizedTouristREF 0x00169CC2 killed by VFSSecuritron(?:Greeter|[1-4])REF' }], range = [0, 7], label = "the tourist dies within seven seconds of entering" },
+]
+forbid = [
+  { text = "script: player entered trigger VFSVegasAnnihilationVolumeREF", label = "the observing player stays outside the kill zone" },
+]
+
+[[scenario]]
 name = "turret-base-stays"
 source = "#2561 (owner's screenshots 2026-11-14, engine/nvforever/src/turret_aim.rs): a floor turret turned its whole model to the player, base and feet included; the skeleton hangs Bip01 Yaw from the base by a hinge, so the base stays as placed and the yaw bone carries the turn"
 note = "a Mark VI floor turret (SVFloorTurret, sentryturret skeleton) placed at the player (GOD) at 3 s and set on the player; the player is put 300 units east of it at 6 s, a quarter turn from the heading it was placed with. The log line measures both bones on the drawn skeleton: their world rotations against those they had before the turn"
@@ -36955,7 +36990,7 @@ run_seconds = 14
 manual = "env_saloon.png, env_saloon_b.png: the two bottles on the floor ahead and the pistol in hand show grey-white reflection streaks that move between the two angles; the whiskey bottle (no mask) reflects over its whole surface, the Sarsaparilla bottle and the pistol only where their masks allow"
 expect = [
   { re = '(?i)ssbottle02\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinybright_e\.dds, scale 1\.20, masked, ', label = "the Sarsaparilla bottle reflects, masked, at its scale" },
-  { re = '(?i)whiskeybottle01empty\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinydull_e\.dds, scale 1\.00, no mask, ', label = "the whiskey bottle reflects at full strength (no slot-5 mask)" },
+  { re = '(?i)whiskeybottle01empty\.nif: \d+ shape\(s\) with an environment map, no window flag: .*textures.effects.shinydull_e\.dds, scale 1\.00, normal-map alpha as mask, ', label = "the whiskey bottle reflects by its normal map's alpha (no slot-5 mask, #4783)" },
   { re = '(?i)10mmpistol\.nif: \d+ shape\(s\) with an environment map, no window flag: .*, masked, ', label = "the pistol's masked shapes reflect" },
   { re = 'test aid: screenshot .*env_saloon\.png', label = "the frame is saved" },
   { re = 'test aid: screenshot .*env_saloon_b\.png', label = "the second angle is saved" },
@@ -38261,4 +38296,40 @@ run_seconds = 40
 expect = [
   { text = "dialogue: 0x0014F408 EvaluatePackage drops its pending StartConversation walk-up (#4919)", label = "explorer 01's evp drops his walk-up" },
   { re = 'actors in the player.s way: .*the nearest, 0014F408 .* is (?P<n>[\d.]+) units from touching the player', range = [900, 1400], label = "he is still about 1,200 units off at the end (the original: nobody came in 200 s)" },
+]
+
+[[scenario]]
+name = "automated-fps-benchmark"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "rendering"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "saloon-interior", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| saloon-interior \| [1-9][0-9]* \|', label = "report contains measured frames for the requested scene" },
+]
+
+[[scenario]]
+name = "benchmark-ttw-missing"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "ttw", "--plugins", "FalloutNV.esm"]
+run_seconds = 10
+ends = "benchmark complete:"
+expect = [
+  { re = '^benchmark: ttw-.* skipped\.', count = 3, label = "each TTW scene skips on the stock load order" },
+]
+
+[[scenario]]
+name = "benchmark-procedural-physics"
+source = "[design, #4973] docs/design/benchmark-mode.md"
+areas = ["benchmark", "physics"]
+paths = ["engine/nvforever/src/benchmark/**"]
+args = ["--benchmark", "torture-physics", "--size", "960x540"]
+run_seconds = 24
+ends = "benchmark complete:"
+expect = [
+  { re = '^\| vanilla \| torture-physics \| 0 \| 0 \| 0 \| 0 \| 0 \| 1152 \| [0-9.]', label = "report contains the procedural body population and a solver time" },
 ]
