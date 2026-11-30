@@ -244,6 +244,14 @@ const ATTACK_FADE: f32 = 0.03;
 /// The body in first person: how far behind the camera its eyes stand, in the skeleton's
 /// units, so the open neck stays out of the picture looking down [engineering choice].
 const OWN_BODY_BACK: f32 = 4.0;
+
+/// [design] Ease the upright first-person body back at steep downward angles so the
+/// camera sees the front of the outfit rather than through its open neck.
+fn upright_body_offset(root: Transform, eye: Vec3, body_eye: Vec3, pitch: f32) -> Vec3 {
+    let down = nvf_play::ease::smoothstep(45.0, 76.0, -pitch.to_degrees());
+    let back = root.rotation * Vec3::Y * ((OWN_BODY_BACK + 8.0 * down) * root.scale.x);
+    Vec3::new(eye.x - body_eye.x - back.x, eye.y - body_eye.y - back.y, 0.0)
+}
 /// The body in first person on furniture: how far the view turns to either side of the
 /// way the body faces, radians [owner decision 2026-10-10: "limited to a real person's
 /// head movement"; engineering choice: 80 degrees, about what a neck turns].
@@ -4963,9 +4971,8 @@ fn drive_body(
     // The body in first person stands where its eyes are under the camera (and a little
     // behind), feet on the ground: the view is the arms rig's, the body is moved to it.
     if let (true, Some(cam), Some(head)) = (frame.upright, first_eye, third_eye) {
-        let back = root.rotation * Vec3::new(0.0, OWN_BODY_BACK * root.scale.x, 0.0);
         if let Ok(mut t) = transforms.get_mut(body.third.root) {
-            t.translation += Vec3::new(cam.x - head.x - back.x, cam.y - head.y - back.y, 0.0);
+            t.translation += upright_body_offset(root, cam, head, player.pitch);
         }
     }
 
@@ -5583,6 +5590,20 @@ mod tests {
         }).unwrap();
         assert_eq!(*world.get::<Visibility>(first_root).unwrap(), Visibility::Hidden);
         assert!(!world.resource::<PlayerBody>().first_person_drawn());
+    }
+
+    #[test]
+    fn upright_first_person_body_eases_back_without_moving_its_feet_vertically() {
+        let root = Transform::from_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+            .with_scale(Vec3::splat(1.5));
+        let eye = Vec3::new(4.0, 6.0, 9.0);
+        let body_eye = Vec3::new(3.0, 4.0, 5.0);
+        let offset = |pitch: f32| upright_body_offset(root, eye, body_eye, pitch.to_radians());
+        assert!(offset(0.0).abs_diff_eq(Vec3::new(7.0, 2.0, 0.0), 1e-5));
+        assert_eq!(offset(-45.0), offset(0.0));
+        assert!(offset(-60.0).x > offset(0.0).x && offset(-60.0).x < offset(-76.0).x);
+        assert!(offset(-76.0).abs_diff_eq(Vec3::new(19.0, 2.0, 0.0), 1e-5));
+        assert!(offset(-86.0).abs_diff_eq(offset(-76.0), 1e-5));
     }
 
     #[test]

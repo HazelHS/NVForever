@@ -231,6 +231,10 @@ actor meshes`]:
   `Bip01 R ForeTwistDriver` zeroed and re-normalised) and split into companion `arm: true`
   draws on the third-person body [design, #3227]. Each upper-body model logs how its
   first-person arms were found (`by name`, `by partition`, `by weights`, or `none`).
+  [design] The upright first-person body retains its ordinary horizontal alignment through
+  45 degrees down. Ease it eight additional skeleton units backward by 76 degrees down to
+  move the open collar away from the bottom of the view. This moves the visible body rig
+  along the floor while keeping the view, weapon rig and simulation position fixed.
 - Hair-shader shapes (BSShaderFlags bit 18) carry a mask in their vertex colours, not a
   colour: red 0.04–0.39 with green and blue at 1 in `hairbase.nif` and
   `beardmustachecurly.nif` [observed]; multiplied in, hair turns cyan. They are not
