@@ -1,6 +1,7 @@
 //! Android's optional system counters and its per-process readings (#5128).
 
-use std::io;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use super::{cpu_percent, cpu_ticks};
 
@@ -26,7 +27,7 @@ fn working_set_mb(status: &str) -> Option<u64> {
     Some(rss / 1024)
 }
 
-/// KGSL publishes busy and total from the last completed driver interval.
+/// KGSL publishes busy and total deltas accumulated within the last driver interval.
 fn adreno_percent(text: &str) -> Option<f32> {
     let mut fields = text.split_whitespace();
     let busy = fields.next()?.parse::<u64>().ok()?;
@@ -34,20 +35,70 @@ fn adreno_percent(text: &str) -> Option<f32> {
     (fields.next().is_none() && total > 0).then(|| (100.0 * busy as f32 / total as f32).min(100.0))
 }
 
-/// Vendor GPU load nodes can publish a ready-made percent, optionally with a percent sign.
-fn mali_percent(text: &str) -> Option<f32> {
+/// A GPU device's utilization attribute is a percentage. Some drivers add a percent sign.
+fn utilization_percent(text: &str) -> Option<f32> {
     let text = text.trim();
     let value = text.strip_suffix('%').unwrap_or(text).trim().parse::<f32>().ok()?;
-    value.is_finite().then(|| value.clamp(0.0, 100.0))
+    (value.is_finite() && value >= 0.0).then(|| value.min(100.0))
+}
+
+/// Rockchip devfreq reports load and the current clock together. Some devfreq drivers
+/// report only the percentage.
+fn devfreq_load_percent(text: &str) -> Option<f32> {
+    let text = text.trim();
+    let Some((load, clock)) = text.split_once('@') else {
+        return utilization_percent(text);
+    };
+    clock.strip_suffix("Hz")?.parse::<u64>().ok()?;
+    let load = load.parse::<u64>().ok()?;
+    Some(load.min(100) as f32)
+}
+
+fn gpu_device_name(name: &str) -> bool {
+    let device = name.rsplit_once('.')
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(name, |(device, _)| device);
+    matches!(device, "gpu" | "mali") || device.ends_with(".gpu") || device.ends_with(".mali")
+}
+
+fn gpu_devices(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| gpu_device_name(&entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+}
+
+fn gpu_percent(sys: &Path) -> Option<f32> {
+    let read = |path: &Path, parse: fn(&str) -> Option<f32>| parse(&fs::read_to_string(path).ok()?);
+    read(&sys.join("class/kgsl/kgsl-3d0/gpubusy"), adreno_percent)
+        .or_else(|| {
+            // Pixel attaches utilization to the GPU's platform device even without devfreq.
+            gpu_devices(&sys.join("devices/platform"))
+                .chain(gpu_devices(&sys.join("bus/platform/devices")))
+                .filter_map(|dir| read(&dir.join("utilization"), utilization_percent))
+                .reduce(f32::max)
+        })
+        .or_else(|| {
+            gpu_devices(&sys.join("class/devfreq"))
+                .filter_map(|dir| {
+                    read(&dir.join("load"), devfreq_load_percent)
+                        .or_else(|| read(&dir.join("utilization"), utilization_percent))
+                        .or_else(|| read(&dir.join("device/utilization"), utilization_percent))
+                })
+                .reduce(f32::max)
+        })
 }
 
 #[cfg(target_os = "android")]
 mod platform {
     use std::fs;
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use super::super::{step, Baselines, Shared, Source};
-    use super::{adreno_percent, machine_percent, mali_percent, working_set_mb};
+    use super::{gpu_percent, machine_percent, working_set_mb};
 
     pub(super) fn run(shared: &Shared) {
         const PERIOD: Duration = Duration::from_secs(1);
@@ -71,8 +122,7 @@ mod platform {
         }
 
         fn gpu(&mut self) -> Option<f32> {
-            let adreno = fs::read_to_string("/sys/class/kgsl/kgsl-3d0/gpubusy").ok().and_then(|s| adreno_percent(&s));
-            adreno.or_else(devfreq_gpu)
+            gpu_percent(Path::new("/sys"))
         }
 
         fn forget(&mut self, cpu: bool, _gpu: bool) {
@@ -92,23 +142,6 @@ mod platform {
         fn now(&mut self) -> f64 {
             self.start.elapsed().as_secs_f64()
         }
-    }
-
-    fn devfreq_gpu() -> Option<f32> {
-        fs::read_dir("/sys/class/devfreq")
-            .ok()?
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                // Other devfreq devices include memory controllers and interconnects.
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                name.split(['.', '-', '_']).any(|part| matches!(part, "gpu" | "mali"))
-            })
-            .flat_map(|entry| {
-                let dir = entry.path();
-                [dir.join("load"), dir.join("utilization"), dir.join("device/utilization")]
-            })
-            .filter_map(|path| mali_percent(&fs::read_to_string(path).ok()?))
-            .reduce(f32::max)
     }
 }
 
@@ -157,12 +190,73 @@ mod tests {
     }
 
     #[test]
-    fn mali_reads_finite_percentages() {
-        assert_eq!(mali_percent("66.5 %\n"), Some(66.5));
-        assert_eq!(mali_percent("40"), Some(40.0));
-        assert_eq!(mali_percent("110"), Some(100.0));
-        assert_eq!(mali_percent("NaN"), None);
-        assert_eq!(mali_percent("30 MHz"), None);
+    fn pixel_utilization_reads_plain_percent_and_rejects_invalid_values() {
+        assert_eq!(utilization_percent("40\n"), Some(40.0));
+        assert_eq!(utilization_percent("66.5 %\n"), Some(66.5));
+        assert_eq!(utilization_percent("110"), Some(100.0));
+        for invalid in ["", "-1", "NaN", "inf", "30 MHz", "42@800000000Hz"] {
+            assert_eq!(utilization_percent(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn devfreq_load_reads_rockchip_and_plain_percent_formats() {
+        assert_eq!(devfreq_load_percent("42@800000000Hz\n"), Some(42.0));
+        assert_eq!(devfreq_load_percent("0@0Hz"), Some(0.0));
+        assert_eq!(devfreq_load_percent("101@800000000Hz"), Some(100.0));
+        assert_eq!(devfreq_load_percent("33 %"), Some(33.0));
+        for invalid in ["", "-1@800000000Hz", "42@800MHz", "42@xyzHz", "42@Hz", "42@800000000Hz extra"] {
+            assert_eq!(devfreq_load_percent(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn gpu_probe_reads_platform_and_devfreq_paths_and_skips_invalid_or_unreadable_nodes() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "nvf-android-gpu-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        fs::create_dir(&root).unwrap();
+        let fixture = Fixture(root);
+        let write = |path: &str, contents: &str| {
+            let path = fixture.0.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        };
+
+        // A directory standing in for a counter errors on read on all test platforms.
+        fs::create_dir_all(fixture.0.join("devices/platform/1000.mali/utilization")).unwrap();
+        write("devices/platform/2000.gpu/utilization", "N/A");
+        write("class/devfreq/gpu-bw/load", "99@800000000Hz");
+        assert_eq!(gpu_percent(&fixture.0), None);
+
+        write("devices/platform/2000.gpu/utilization", "39");
+        assert_eq!(gpu_percent(&fixture.0), Some(39.0));
+        write("devices/platform/2000.gpu/utilization", "N/A");
+        write("class/devfreq/3000.gpu/load", "42@800000000Hz");
+        assert_eq!(gpu_percent(&fixture.0), Some(42.0));
+        write("class/devfreq/3000.gpu/load", "42@badHz");
+        write("class/devfreq/3000.gpu/device/utilization", "44");
+        assert_eq!(gpu_percent(&fixture.0), Some(44.0));
+        write("class/devfreq/3000.gpu/utilization", "46");
+        assert_eq!(gpu_percent(&fixture.0), Some(46.0));
+
+        write("devices/platform/2000.gpu/utilization", "39");
+        assert_eq!(gpu_percent(&fixture.0), Some(39.0));
+        write("bus/platform/devices/4000.mali/utilization", "55");
+        assert_eq!(gpu_percent(&fixture.0), Some(55.0));
+        write("class/kgsl/kgsl-3d0/gpubusy", "15 20");
+        assert_eq!(gpu_percent(&fixture.0), Some(75.0));
+        write("class/kgsl/kgsl-3d0/gpubusy", "0 0");
+        assert_eq!(gpu_percent(&fixture.0), Some(55.0));
     }
 
     #[test]

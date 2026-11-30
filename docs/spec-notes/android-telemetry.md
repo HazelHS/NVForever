@@ -15,8 +15,11 @@ calling-thread CPU time. Bionic exposes `_SC_PHYS_PAGES` and `_SC_PAGESIZE`.
 KGSL `gpubusy` publishes the busy and total times from the previous driver interval.
 The driver rolls over those values periodically, so the ratio is taken within one read.
 [documented: Pixel Shusky 6.1 Android 16, [pixel_gpu_sysfs.c](https://android.googlesource.com/kernel/google-modules/gpu/+/refs/heads/android-gs-shusky-6.1-android16/mali_kbase/platform/pixel/pixel_gpu_sysfs.c) and [pixel_gpu_dvfs.h](https://android.googlesource.com/kernel/google-modules/gpu/+/refs/heads/android-gs-raviole-5.10-android13/mali_kbase/platform/pixel/pixel_gpu_dvfs.h)]
-The Pixel Mali `utilization` attribute prints the GPU's integer utilization percentage.
-GPU counters and paths vary with drivers and access policy.
+The Pixel Mali driver registers `utilization` on the GPU's platform device and
+prints an integer percentage.
+[documented: Rockchip `develop-5.10`, [devfreq.c, `load_show`](https://github.com/rockchip-linux/kernel/blob/develop-5.10/drivers/devfreq/devfreq.c#L1808-L1840)]
+Rockchip devfreq `load` prints the integer percentage and GPU clock as
+`<percent>@<frequency>Hz`. GPU counters and paths vary with drivers and access policy.
 
 [documented: Khronos, [VK_EXT_memory_budget revision 1](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_memory_budget.html) and [VkMemoryHeap](https://docs.vulkan.org/refpages/latest/refpages/source/VkMemoryHeap.html)]
 The extension reports per-heap estimates of process usage and allocation budget, and
@@ -26,15 +29,21 @@ the base Vulkan heap properties report capacity in bytes.
 The RSS fallback requires the anonymous and file components and adds the shared
 component when present. Denied or invalid machine CPU data discards its previous
 sample. Game cores come from the process CPU-time delta divided by elapsed wall time.
-GPU probes prefer KGSL at `/sys/class/kgsl/kgsl-3d0/gpubusy`, then try `load` and
-`utilization` on GPU-named `/sys/class/devfreq` entries and `utilization` on their
-backing devices. The GPU row reports device-wide use and clamps finite readings to
-0–100%. An unreadable or unsupported counter leaves its value unavailable.
+GPU probes prefer KGSL at `/sys/class/kgsl/kgsl-3d0/gpubusy`, using each driver
+interval's busy/total deltas. Next they read the plain `utilization` percentage
+from GPU devices in `/sys/devices/platform` or `/sys/bus/platform/devices`.
+The devfreq fallback tries `load`, then `utilization` and `device/utilization`
+in GPU device directories under `/sys/class/devfreq`. The load reader accepts
+Rockchip's clock suffix or a plain percentage. GPU names match the `gpu` or
+`mali` device name, including address prefixes and numeric instance suffixes.
+The GPU row reports device-wide use bounded to 0–100%. Invalid or unreadable
+counters allow fallback, and a missing reading stays unavailable.
 
 [design] Android reports the sum of device-local Vulkan heaps, including integrated
 GPUs. NVForever uses heap capacity when the extension is unavailable and leaves process
-usage unknown. The overlay shows a dash for missing usage, and the benchmark falls back
-to capacity in its existing `vram_budget_mib` field while leaving `vram_used_mib` empty.
+usage unknown. The overlay shows capacity alongside a dash for missing usage. The
+benchmark fills `vram_used_mib` and `vram_budget_mib` only from the live driver pair.
+A capacity-only reading leaves both fields empty and the benchmark schema is unchanged.
 GPU estimates and capacity can inform initial cache sizing. Only a real driver budget
 is saved for future allocator hints. System RAM alone drives cache pressure on Android.
 
