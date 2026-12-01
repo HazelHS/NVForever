@@ -256,6 +256,7 @@ mod swimming;
 mod ssao;
 mod ssao_lighting;
 mod sss;
+mod ssgi;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
@@ -926,6 +927,12 @@ struct Args {
     /// pixels (a new run taking over a load keeps the old window's place, handoff.rs).
     #[arg(long, value_parser = |s: &str| handoff::parse_at(s).ok_or("expected X,Y"))]
     window_at: Option<IVec2>,
+    /// With --play: host a network Co-op lobby on this UDP port.
+    #[arg(long, requires = "play", conflicts_with_all = ["join", "split", "split_p2"], value_parser = clap::value_parser!(u16).range(1..))]
+    host: Option<u16>,
+    /// With --play: join a Co-op lobby by code or address.
+    #[arg(long, requires = "play", conflicts_with_all = ["split", "split_p2"])]
+    join: Option<String>,
     /// Split screen (split.rs): once in the world, host a lobby for this PC only, take the
     /// top half of the screen and start player 2's game on the bottom half. A load restarts
     /// it with the same (handoff). Needs the Co-op switch, which this turns on for the run.
@@ -990,12 +997,14 @@ struct Args {
     #[arg(long, requires = "play")]
     first_person_body: bool,
     /// Weapon Inertia: the first-person arms and weapon lag behind turns and steps, bob,
-    /// breathe and recoil (view_sway.rs); off unless given (the owner, 2026-11-16: Advanced
-    /// Movement's parts off by default but Advanced Recoil); a switch of the settings page.
+    /// breathe and recoil (view_sway.rs); on by default (the owner, 2026-11-30: the bob
+    /// where the clips leave the arms still, #4682 and #4940, is this row's); given, a test
+    /// run keeps it on over a saved choice (nvf_play::settings); a switch of the settings
+    /// page.
     #[arg(long, requires = "play", conflicts_with = "no_weapon_sway")]
     weapon_sway: bool,
     /// Keep the first-person arms and weapon still while turning and moving: no sway or
-    /// bob (view_sway.rs), the default; a switch of the settings page.
+    /// bob (view_sway.rs); a switch of the settings page.
     #[arg(long, requires = "play")]
     no_weapon_sway: bool,
     /// Camera Motion: in first person the view bobs with each step, breathes and jolts when
@@ -2236,7 +2245,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
     .add_plugins((medium_air_grid::MediumAirPlugin, medium_air_light::AirLightPlugin))
-    // Its solid cores of blended shapes (only while the light is drawn).
+    // Its solid cores of blended shapes (most only while the light is drawn).
     .add_plugins(solid_cores::SolidCoresPlugin)
     // The sun visibility factor: cloud and terrain shadows on the sun (off until a producer sets it).
     // Physical lighting's image-based light from the sky (graphics-enhanced.md §3.25); idle
@@ -2553,11 +2562,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creator_view::CreatorViewPlugin { light_scale: args.light_scale });
             // The Vigor Tester's machine: its camera and lights, the room behind it.
             app.add_plugins(vigor_view::VigorViewPlugin);
-            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: args.weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
+            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
             // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
-            // movement features are off by default except the improved/advanced recoil"].
+            // movement features are off by default except the improved/advanced recoil"];
+            // Weapon Inertia (`PlayerBody`, above) is on too since the owner's decision of
+            // 2026-11-30 (#4682, #4940).
             let mut inertia = nvf_play::inertia::MovementInertia::switched(args.movement_inertia);
             inertia.weapon_handling = args.weapon_handling;
             inertia.smooth = args.animation_smoothing;
@@ -2571,7 +2582,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // Split screen's player 2 joins the lobby player 1's game opened for this PC.
             let p2_join = args.split_p2.as_deref().and_then(split::p2_join).map(|(at, secret)| split::join_text(at.port(), secret));
             let coop_name = if args.split_p2.is_some() { split::P2_NAME.to_string() } else { "Courier".to_string() };
-            app.add_plugins(coop::CoopPlugin(coop::Config { host: None, join: p2_join, name: coop_name }));
+            app.add_plugins(coop::CoopPlugin(coop::Config { host: args.host, join: p2_join.or_else(|| args.join.clone()), name: coop_name }));
             // Emotes on the player's body and the other players' puppets (emote_play.rs).
             app.add_plugins(emote_play::EmotePlayPlugin);
             // The other players' name tags over their drawn heads, seated or not (mate_heads.rs).
@@ -2967,15 +2978,14 @@ fn start_days(day: Option<f32>, sky_day: Option<f32>, plugins: Option<f32>) -> (
     (game, sky_day.map_or(game, f32::floor))
 }
 
-/// The arguments of this run without those a save or the window decide (with their
-/// values, in both the `--flag value` and `--flag=value` forms), for the run that takes
-/// over a load (handoff.rs).
+/// The arguments handed to the next run (handoff.rs). Drop flags chosen by the save or
+/// the window, and one-time lobby requests. An active host carries its lobby separately.
 fn restart_args(args: &[String]) -> Vec<String> {
     const VALUED: &[&str] = &[
         "--load", "--load-refused", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather",
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         "--preview-weather",
-        "--world", "--eye-height", "--size", "--window-at", "--handoff",
+        "--world", "--eye-height", "--size", "--window-at", "--handoff", "--host", "--join",
     ];
     let mut out = Vec::new();
     let mut i = 0;
@@ -3421,6 +3431,29 @@ mod tests {
         for a in [&[][..], &["--data", "D"], &["--data=D", "--run-seconds", "20", "--size", "1600x900", "--no-music"]] {
             let args = parse(a);
             assert!(args.play && args.menu && !args.explore, "{a:?}");
+            assert!(args.host.is_none() && args.join.is_none(), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn coop_cli_requires_an_explicit_host_or_join() {
+        assert_eq!(parse(&["--host", "1"]).host, Some(1));
+        assert_eq!(parse(&["--host", "65535"]).host, Some(65535));
+        assert_eq!(parse(&["--join=127.0.0.1:47960"]).join.as_deref(), Some("127.0.0.1:47960"));
+        for flags in [
+            &["--host=0"][..],
+            &["--host=65536"],
+            &["--host=47960", "--join=127.0.0.1"],
+            &["--host=47960", "--split"],
+            &["--join=127.0.0.1", "--split"],
+            &["--host=47960", "--split-p2=session"],
+            &["--join=127.0.0.1", "--split-p2=session"],
+        ] {
+            assert!(Args::try_parse_from(["nvforever", "--play"].into_iter().chain(flags.iter().copied())).is_err(), "{flags:?}");
+        }
+        for flags in [["--host", "47960"].as_slice(), ["--join=127.0.0.1:47960"].as_slice()] {
+            let args: Vec<String> = ["--play"].into_iter().chain(flags.iter().copied()).map(String::from).collect();
+            assert_eq!(restart_args(&args), ["--play"]);
         }
     }
 
