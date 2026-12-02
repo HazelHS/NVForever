@@ -94,6 +94,7 @@ fn pipboy_rigid_hierarchy_keeps_root_and_children_aligned_under_scripted_reset()
         layers: Vec::new(),
         hidden_shapes: Vec::new(),
         by_ancestor: false,
+        no_shadow: false,
     };
 
     let mut app = App::new();
