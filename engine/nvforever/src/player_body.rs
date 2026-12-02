@@ -146,6 +146,31 @@ pub const FIRST_PERSON_FOV: f32 = 55.0;
 /// `nvf_play::pipboy::glance::GLANCE_HOLD`].
 pub const GLANCE_FOV: f32 = 70.0;
 
+/// How much of the first-person arm sway (`view_sway.rs`: the walking bob, the breathing at rest,
+/// the lag behind a turn and a start) the arm shows while the live Pip-Boy (the glance) is up
+/// [design, #5023: a very slight bob so the arm is not a still picture; the sway the arms already have, a third of it, so the screen stays readable and the
+/// pointer, which is found on the posed model, keeps its rows].
+pub const GLANCE_SWAY: f32 = 0.35;
+
+/// How much smaller the live Pip-Boy's picture is drawn than the arms' view gives it, and where its
+/// centre moves to (rig units across the view: x right, y up), so it sits small in the lower left
+/// corner of the screen, about a quarter of it, the screen facing the viewer (the clip held near its `Hit` key, `GLANCE_HOLD`) and still readable [design,
+/// #5023: small and low].
+pub const GLANCE_SCALE: f32 = 0.46;
+pub const GLANCE_SHIFT: Vec2 = Vec2::new(-7.2, -1.9);
+
+/// [`GLANCE_SCALE`] and [`GLANCE_SHIFT`].
+fn glance_frame() -> (f32, Vec2) {
+    (GLANCE_SCALE, GLANCE_SHIFT)
+}
+
+/// Whether the arms' sway runs this frame: as it always did (`advanced` movement inertia, the
+/// Weapon Inertia switch, first person, no idle holding the view) and not under the full Pip-Boy,
+/// but under the live one, which keeps it ([`GLANCE_SWAY`]).
+pub fn sway_runs(advanced: bool, switch: bool, third_view: bool, idle_holds: bool, pipboy_up: bool, live: bool) -> bool {
+    advanced && switch && !third_view && !idle_holds && (!pipboy_up || live)
+}
+
 /// How much of the Pip-Boy clip shows at `t` seconds into it: up over its first
 /// [`PIPBOY_BLEND`], down over its last (smoothstep).
 pub fn pipboy_ease(t: f32) -> f32 {
@@ -246,12 +271,41 @@ const ATTACK_FADE: f32 = 0.03;
 /// The body in first person: how far behind the camera its eyes stand, in the skeleton's
 /// units, so the open neck stays out of the picture looking down [engineering choice].
 const OWN_BODY_BACK: f32 = 4.0;
+/// How much further back it stands with the view straight down, and the pitch (radians
+/// below level) from which that sets in: 4 units keep the neck out of a view up to about
+/// 70 degrees down, but straight down the camera stood over the open neck and saw into
+/// the body through it [observed: owner report 2026-12-02, #5328, Raider Blastmaster
+/// Armor; the same in a frame at 89 degrees down in Goodsprings]. A person looking down
+/// their front sees chest and feet, the neck behind the view [engineering choice].
+const OWN_BODY_BACK_DOWN: f32 = 12.0;
+const OWN_BODY_BACK_DOWN_FROM: f32 = 0.96;
 
-/// [design] Ease the upright first-person body back at steep downward angles so the
-/// camera sees the front of the outfit rather than through its open neck.
+/// How far behind the camera the body's eyes stand in first person at view pitch `pitch`
+/// (radians, negative looks down), in the skeleton's units: [`OWN_BODY_BACK`], eased up
+/// by [`OWN_BODY_BACK_DOWN`] between [`OWN_BODY_BACK_DOWN_FROM`] and straight down.
+fn own_body_back(pitch: f32) -> f32 {
+    let t = ((-pitch - OWN_BODY_BACK_DOWN_FROM) / (std::f32::consts::FRAC_PI_2 - OWN_BODY_BACK_DOWN_FROM)).clamp(0.0, 1.0);
+    OWN_BODY_BACK + OWN_BODY_BACK_DOWN * t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod own_body_back_tests {
+    use super::*;
+
+    #[test]
+    fn the_body_stands_further_back_only_near_straight_down() {
+        assert_eq!(own_body_back(0.4), OWN_BODY_BACK);
+        assert_eq!(own_body_back(0.0), OWN_BODY_BACK);
+        assert_eq!(own_body_back(-50f32.to_radians()), OWN_BODY_BACK);
+        let (a, b) = (own_body_back(-70f32.to_radians()), own_body_back(-80f32.to_radians()));
+        assert!(OWN_BODY_BACK < a && a < b && b < OWN_BODY_BACK + OWN_BODY_BACK_DOWN);
+        assert!((own_body_back(-std::f32::consts::FRAC_PI_2) - (OWN_BODY_BACK + OWN_BODY_BACK_DOWN)).abs() < 1e-4);
+    }
+}
+
+/// Align the visible body with the camera in the ground plane.
 fn upright_body_offset(root: Transform, eye: Vec3, body_eye: Vec3, pitch: f32) -> Vec3 {
-    let down = nvf_play::ease::smoothstep(45.0, 76.0, -pitch.to_degrees());
-    let back = root.rotation * Vec3::Y * ((OWN_BODY_BACK + 8.0 * down) * root.scale.x);
+    let back = root.rotation * Vec3::new(0.0, own_body_back(pitch) * root.scale.x, 0.0);
     Vec3::new(eye.x - body_eye.x - back.x, eye.y - body_eye.y - back.y, 0.0)
 }
 /// The body in first person on furniture: how far the view turns to either side of the
@@ -3762,12 +3816,13 @@ fn keep_sights_facing(a: &mut Animator, spine: usize) -> f32 {
 /// second camera [design]. The rig's root keeps the place [`pose_rig`] gave it, under
 /// the lens nodes: the outer node stands at the eye looking along `forward`, the inner
 /// one scales across that look.
-fn place_lens(rig: &Rig, eye: Vec3, forward: Vec3, k: f32, transforms: &mut Query<&mut Transform>) {
+#[allow(clippy::too_many_arguments)]
+fn place_lens(rig: &Rig, eye: Vec3, forward: Vec3, k: f32, shift: Vec2, ahead: f32, turn: Quat, transforms: &mut Query<&mut Transform>) {
     let Some([outer, inner]) = rig.lens else { return };
     let Ok(root) = transforms.get(rig.root).copied() else { return };
     let at = Transform { translation: eye, rotation: Quat::from_rotation_arc(Vec3::Y, forward.normalize_or(Vec3::Y)), scale: Vec3::ONE };
     let local = Transform::from_matrix(at.to_matrix().inverse() * root.to_matrix());
-    for (e, t) in [(outer, at), (inner, Transform::from_scale(Vec3::new(k, 1.0, k))), (rig.root, local)] {
+    for (e, t) in [(outer, at), (inner, Transform { translation: Vec3::new(shift.x, ahead, shift.y), rotation: turn, scale: Vec3::new(k, 1.0, k) }), (rig.root, local)] {
         if let Ok(mut m) = transforms.get_mut(e) {
             *m = t;
         }
@@ -4235,11 +4290,11 @@ fn drive_body(
     mut transforms: Query<&mut Transform>,
     mut visibility: Query<&mut Visibility>,
     mut anim: ResMut<WeaponAnim>,
-    (furniture, mut idles, mut seat, (pip, glance, mut check), cams, first_fov, limbs, (death, knock), (zoom, combat, mut true_sights, scope, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
+    (furniture, mut idles, mut seat, (pip, glance, mut check, glance_face), cams, first_fov, limbs, (death, knock), (zoom, combat, mut true_sights, scope, mut lens3d, lens_sway), (ahead, mut lunge, s1st, vats, inertia, mut blows, photo)): (
         Res<crate::furniture::BodyOverride>,
         ResMut<PlayerIdles>,
         ResMut<nvf_play::furniture::PlayerSeat>,
-        (Res<nvf_play::pipboy::PipBoy>, Res<nvf_play::pipboy::glance::Glance>, ResMut<crate::pipboy_check::PlayerCheck>),
+        (Res<nvf_play::pipboy::PipBoy>, Res<nvf_play::pipboy::glance::Glance>, ResMut<crate::pipboy_check::PlayerCheck>, Res<nvf_play::pipboy::glance::GlanceFace>),
         Query<&Projection, With<nvf_play::PlayerCamera>>,
         (Option<Res<nvf_play::free_cam::FirstPersonFov>>, Option<Res<crate::Args>>, Option<Res<nvf_play::pipboy::touch_presentation::PipBoySize>>, Option<Res<crate::split::view::HalfAspect>>),
         Option<Res<nvf_play::combat::PlayerLimbs>>,
@@ -4727,7 +4782,9 @@ fn drive_body(
         asked_fov.as_ref().and_then(|f| f.0).or_else(|| args.as_ref().map(|a| a.viewmodel_fov)).unwrap_or(FIRST_PERSON_FOV)
     };
     let sway_share = arms_magnification(1.0, FIRST_PERSON_FOV) / arms_magnification(1.0, viewmodel_fov).max(1e-3);
-    // The arms sway in first person by themselves: not under the Pip-Boy or an idle.
+    // The arms sway in first person by themselves: not under the full Pip-Boy or an idle; under the
+    // live one (the glance) a little, with no weapon's doings (it is hidden).
+    let live = pip.live && pipboy.is_some();
     let sway = body.first.as_ref().map_or(SwayPose::NONE, |f| {
         m.sway.update(SwayInput {
             dt,
@@ -4736,32 +4793,32 @@ fn drive_body(
             velocity: m.velocity,
             vertical,
             phase: f.animator.phase,
-            sights: control.aiming,
+            sights: control.aiming && !live,
             sneaking: stance == Stance::Sneak,
             airborne: m.falling,
-            heft: crate::view_sway::heft(weight),
+            heft: crate::view_sway::heft(if live { 0.0 } else { weight }),
             breathing: true,
             hard_landings,
             // How far the gun is up to aim or block: the true iron sights' own share
             // while they ran last frame, else the aim or block clip asked for.
-            raised: if m.sights_ran { m.sights_eased } else { f32::from(u8::from(control.aiming && m.hands.in_hand)) },
+            raised: if live { 0.0 } else if m.sights_ran { m.sights_eased } else { f32::from(u8::from(control.aiming && m.hands.in_hand)) },
             // How far the weapon is drawn: with movement inertia the draw's and the holster's
             // own progress, so their trail moves with the clip; a step at the draw's end
             // dipped the gun 1.4 units after the clip had settled (ninth playtest's trace).
-            drawn: match (equip_at, m.hands.phase) {
+            drawn: if live { 0.0 } else { match (equip_at, m.hands.phase) {
                 (Some(at), WeaponPhase::Drawing) => at,
                 (Some(at), WeaponPhase::Holstering) => 1.0 - at,
                 _ => f32::from(u8::from(m.hands.in_hand && m.hands.phase == WeaponPhase::Drawn)),
-            },
-            kick,
-            punch,
+            } },
+            kick: if live { 0.0 } else { kick },
+            punch: if live { Vec3::ZERO } else { punch },
             exertion: if advanced && state.head_bob { m.head.exertion() } else { 0.0 },
-            reloading: f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))),
-            on: advanced && state.weapon_sway && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none(),
+            reloading: if live { 0.0 } else { f32::from(u8::from(f.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))) },
+            on: sway_runs(advanced, state.weapon_sway, third_view, idles.held.is_some() || idles.first.covers(), pipboy.is_some(), live),
             sprint: sprint_share,
         })
     });
-    let sway = crate::view_sway::rescale(sway, sway_share);
+    let sway = crate::view_sway::rescale(sway, sway_share * if live { GLANCE_SWAY } else { 1.0 });
     let mut moved = [sway != SwayPose::NONE, false];
     // The head bob in first person moves the whole arms rig, camera node, arms and
     // weapon together (`head_bob.rs`).
@@ -4924,11 +4981,27 @@ fn drive_body(
         // seen past it.
         let pip_size = &first_fov.2;
         let first_fov = viewmodel_fov;
+        let mut shift = Vec2::ZERO;
+        let mut turn = Quat::IDENTITY;
+        let mut ahead = 0.0;
         let k = match (pipboy, vfov) {
             (Some(t), Some(v)) => {
                 let normal = arms_magnification(v, first_fov);
-                let (to, ease) = if pip.on_arm() { (pip_size.as_deref().map_or(PIPBOY_FOV, |s| s.device_fov(PIPBOY_FOV)), pipboy_ease(t)) } else { (GLANCE_FOV, glance_ease(t)) };
-                normal + (arms_magnification(v, to) - normal) * ease
+                let full = pip.on_arm() && !pip.live;
+                let (to, ease) = if full { (pip_size.as_deref().map_or(PIPBOY_FOV, |s| s.device_fov(PIPBOY_FOV)), pipboy_ease(t)) } else { (GLANCE_FOV, glance_ease(t)) };
+                // The live Pip-Boy sits small in the lower left corner (`GLANCE_SCALE`,
+                // `GLANCE_SHIFT`), the full one as before.
+                let (scale, at) = if full { (1.0, Vec2::ZERO) } else { glance_frame() };
+                shift = at * ease;
+                if !full {
+                    turn = Quat::IDENTITY.slerp(Quat::from_rotation_z(glance_face.yaw) * Quat::from_rotation_x(glance_face.pitch), ease);
+                    // Turned about the screen's middle: the shift moves with it, the middle stays.
+                    let (c, base) = (Vec3::from(glance_face.centre), Vec3::new(shift.x, 0.0, shift.y));
+                    let moved = turn * (base - c) + c;
+                    shift = Vec2::new(moved.x, moved.z);
+                    ahead = moved.y;
+                }
+                normal + (arms_magnification(v, to) * scale - normal) * ease
             }
             (None, Some(v)) => {
                 let k = arms_magnification(v, first_fov);
@@ -4937,7 +5010,7 @@ fn drive_body(
             _ => 1.0,
         };
         let forward = Vec3::from_array(nvf_play::space::look_dir(player.heading, player.pitch));
-        place_lens(f, eye, forward, k, &mut transforms);
+        place_lens(f, eye, forward, k, shift, ahead, turn, &mut transforms);
         lens_k = k;
     }
     match first.and_then(|(_, v)| v) {
@@ -5321,6 +5394,54 @@ mod tests {
         assert!(!mixed_arm_shape(name, &partitions));
     }
 
+    /// The arms' sway runs under the live Pip-Boy and not under the full one: a slight bob, so
+    /// the glance is not a still picture of the arm.
+    /// The live Pip-Boy is drawn smaller than the arms' view gives it and moved down and left,
+    /// the full one as it was.
+    #[test]
+    fn the_live_pipboy_sits_small_in_the_lower_left() {
+        const { assert!(GLANCE_SCALE < 1.0 && GLANCE_SCALE > 0.3) };
+        const { assert!(GLANCE_SHIFT.x < 0.0 && GLANCE_SHIFT.y < 0.0) };
+        
+    }
+
+    #[test]
+    fn the_arm_sways_under_the_live_pipboy_but_not_the_full_one() {
+        // advanced, switch on, first person, no idle, no Pip-Boy: as ever.
+        assert!(sway_runs(true, true, false, false, false, false));
+        // The full Pip-Boy (up, not live): still.
+        assert!(!sway_runs(true, true, false, false, true, false));
+        // The live one: sways.
+        assert!(sway_runs(true, true, false, false, true, true));
+        // Everything else that stops it still does: the switch, third person, an idle, inertia off.
+        assert!(!sway_runs(true, false, false, false, true, true));
+        assert!(!sway_runs(true, true, true, false, true, true));
+        assert!(!sway_runs(true, true, false, true, true, true));
+        assert!(!sway_runs(false, true, false, false, true, true));
+    }
+
+    /// What the live Pip-Boy shows is the sway's own breathing at rest and its bob walking, a
+    /// third of it: small, still, and more walking than standing.
+    #[test]
+    fn the_live_arm_breathes_standing_and_bobs_more_walking_but_only_slightly() {
+        use crate::view_sway::{rescale, SwayInput, ViewSway};
+        fn peak(speed: f32, share: f32) -> f32 {
+            let mut sway = ViewSway::default();
+            let mut peak: f32 = 0.0;
+            for i in 0..600 {
+                let pose = sway.update(SwayInput { dt: 1.0 / 60.0, velocity: Vec2::new(0.0, speed), phase: (i as f32 / 72.0).fract(), on: true, ..Default::default() });
+                let pose = rescale(pose, share);
+                peak = peak.max(pose.offset.length()).max(pose.rotation.to_scaled_axis().length() * 10.0);
+            }
+            peak
+        }
+        let (still, walking, full) = (peak(0.0, GLANCE_SWAY), peak(150.0, GLANCE_SWAY), peak(150.0, 1.0));
+        assert!(still > 0.0, "it breathes at rest: {still}");
+        assert!(walking > still, "it bobs more walking: {walking} against {still}");
+        assert!(walking < full, "and less than the weapon's sway: {walking} against {full}");
+        assert!(walking < 2.0, "slightly: {walking} units at most");
+    }
+
     #[test]
     fn the_glance_draws_the_arm_smaller_and_fully_so_at_its_hold() {
         use nvf_play::pipboy::{glance::GLANCE_HOLD, CLIP_SECONDS, HOLD_SECONDS};
@@ -5663,10 +5784,11 @@ mod tests {
         let body_eye = Vec3::new(3.0, 4.0, 5.0);
         let offset = |pitch: f32| upright_body_offset(root, eye, body_eye, pitch.to_radians());
         assert!(offset(0.0).abs_diff_eq(Vec3::new(7.0, 2.0, 0.0), 1e-5));
-        assert_eq!(offset(-45.0), offset(0.0));
-        assert!(offset(-60.0).x > offset(0.0).x && offset(-60.0).x < offset(-76.0).x);
-        assert!(offset(-76.0).abs_diff_eq(Vec3::new(19.0, 2.0, 0.0), 1e-5));
-        assert!(offset(-86.0).abs_diff_eq(offset(-76.0), 1e-5));
+        assert_eq!(offset(-50.0), offset(0.0));
+        let (down, straight_down) = (offset(-70.0), offset(-90.0));
+        assert!(offset(0.0).x < down.x && down.x < straight_down.x);
+        assert_eq!(down.z, 0.0);
+        assert!(straight_down.abs_diff_eq(Vec3::new(25.0, 2.0, 0.0), 1e-5));
     }
 
     #[test]
