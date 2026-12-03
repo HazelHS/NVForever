@@ -13,6 +13,22 @@ that flight while an explosive may fire a replacement from the corrected pose.
 It changes source before subsequent grenade/mine/knife outcomes. Original source
 and assets remain private and are not copied into the tests.
 
+### Quickthrow's interior launch origin (#5655)
+
+NVForever diagnosis on the 255-plugin TTW profile: Quickthrow called FireWeapon
+on its placed `xlrQTThrower` reference. A collision query in the same interior
+found a static wall between the player and the resulting launch point. A downward
+ray found the floor on the player's side and found no floor under the launch
+point. The original flight in NVForever started past the wall, so its first sweep
+never crossed that wall and the fuse expired outside the room.
+
+[design] For an interior scripted grenade shot from the known Quickthrow proxy,
+test the lateral offset from the player's position at launch height with the
+existing world-cover query. If the offset crosses solid cover, launch half a
+game unit before the first obstruction along that segment, clamped to the start.
+This is the same clearance magnitude used by the lobber's contact nudge. The
+normal flight then handles wall and floor contacts and the existing fuse.
+
 [design] A successful canonical SetPos on an active engine shot queues its complete
 position for the actual flight consumer. Consume the latest queued position once
 before publishing the next physical position. Preserve velocity, age, travelled
