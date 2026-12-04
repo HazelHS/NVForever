@@ -151,6 +151,15 @@ enum Until {
     Day(f32),
 }
 
+impl Until {
+    fn due(self, game: &Game) -> bool {
+        match self {
+            Self::Time(t) => game.time >= t,
+            Self::Day(d) => game.world.calendar().map_or(true, |c| c.days_passed >= d),
+        }
+    }
+}
+
 /// A behaviour chosen and what it takes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
@@ -160,6 +169,12 @@ pub struct Choice {
     /// The way to face there (an idle marker's).
     pub heading: Option<f32>,
     until: Until,
+}
+
+impl Choice {
+    pub(crate) fn missed_schedule(&self, game: &Game) -> bool {
+        matches!(self.until, Until::Day(_)) && self.until.due(game)
+    }
 }
 
 /// A small deterministic generator (SplitMix64): a sandbox must not disturb the script
@@ -363,10 +378,7 @@ impl Sandbox {
 
     /// Whether the behaviour in hand is over.
     pub fn due(&self, game: &Game) -> bool {
-        match self.until {
-            Until::Time(t) => game.time >= t,
-            Until::Day(d) => game.world.calendar().map_or(true, |c| c.days_passed >= d),
-        }
+        self.until.due(game)
     }
 
     /// Give up the current choice when another behaviour takes control [design].
@@ -456,9 +468,29 @@ impl Sandbox {
 
     /// Choose what to do next, standing at `at`.
     pub fn next(&mut self, game: &Game, nav: &NavGraph, taken: &BTreeMap<FormId, FormId>, actor: FormId, at: Place, eligibility: &mut Eligibility) -> Choice {
+        self.choose(game, nav, taken, actor, at, eligibility, false).expect("an ordinary sandbox can always stand")
+    }
+
+    /// During Wait, only the calendar advances. Keep an unexpired sleep or meal
+    /// and choose only scheduled activities against the new hour.
+    pub(crate) fn during_wait(&mut self, game: &Game, nav: &NavGraph, taken: &BTreeMap<FormId, FormId>, actor: FormId, at: Place, eligibility: &mut Eligibility) -> Option<Choice> {
+        if (!self.allowed.sleeping && !self.allowed.eating)
+            || (matches!(self.until, Until::Day(_)) && !self.due(game))
+        {
+            return None;
+        }
+        let choice = self.choose(game, nav, taken, actor, at, eligibility, true)?;
         self.interrupted = false;
+        Some(choice)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn choose(&mut self, game: &Game, nav: &NavGraph, taken: &BTreeMap<FormId, FormId>, actor: FormId, at: Place, eligibility: &mut Eligibility, scheduled_only: bool) -> Option<Choice> {
+        if !scheduled_only {
+            self.interrupted = false;
+            self.chosen_at = game.time;
+        }
         self.roll(game);
-        self.chosen_at = game.time;
         let cal = game.world.calendar().ok();
         let (hour, days) = cal.map_or((12.0, 0.0), |c| (c.hour, c.days_passed));
         let data = game.data;
@@ -474,7 +506,7 @@ impl Sandbox {
         // Night: to bed, if there is one.
         if self.allowed.sleeping {
             if let (Some(left), Some(bed)) = (Self::left(self.sleep.0, self.sleep.1, hour), nearest(furniture::SLEEP)) {
-                return Choice { doing: Doing::Sleeping(bed.0), target: place(bed.1), heading: None, until: Until::Day(days + left / 24.0) };
+                return Some(Choice { doing: Doing::Sleeping(bed.0), target: place(bed.1), heading: None, until: Until::Day(days + left / 24.0) });
             }
         }
         // Mealtimes: on a seat, and only when one is free. With none (no seat in the area,
@@ -486,10 +518,17 @@ impl Sandbox {
         if self.allowed.eating {
             if let Some(left) = self.meals.iter().find_map(|m| Self::left(m.0, m.1, hour)) {
                 if let Some(seat) = nearest(furniture::SIT).filter(|_| self.allowed.furniture) {
-                    return Choice { doing: Doing::Eating(Some(seat.0)), target: place(seat.1), heading: None, until: Until::Day(days + left / 24.0) };
+                    return Some(Choice { doing: Doing::Eating(Some(seat.0)), target: place(seat.1), heading: None, until: Until::Day(days + left / 24.0) });
                 }
-                self.seatless_meals += 1;
+                if !scheduled_only {
+                    self.seatless_meals += 1;
+                }
             }
+        }
+        if scheduled_only {
+            return matches!(self.until, Until::Day(_)).then_some(Choice {
+                doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time),
+            });
         }
         // [design, #1505, #2715] Candidates per kind, without
         // the object just used, unless it is the only one open and the actor has done
@@ -533,7 +572,7 @@ impl Sandbox {
         }
         let total: f32 = w.iter().sum();
         if total <= 0.0 {
-            return Choice { doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time + 10.0) };
+            return Some(Choice { doing: Doing::Standing, target: None, heading: None, until: Until::Time(game.time + 10.0) });
         }
         let mut roll = self.rng.next() * total;
         let kind = (0..3).find(|k| {
@@ -559,7 +598,7 @@ impl Sandbox {
                 })
                 .unwrap_or(&list[list.len() - 1])
         };
-        match kind {
+        Some(match kind {
             FURNITURE => {
                 let o = pick(&seats);
                 let seconds = (45.0 + 120.0 * (1.0 - e) as f64) * jitter;
@@ -573,7 +612,7 @@ impl Sandbox {
                 Choice { doing: Doing::AtIdleMarker(o.0), target: place(o.1), heading: Some(o.2), until: Until::Time(game.time + seconds) }
             }
             _ => Choice { doing: Doing::Wandering, target: spot, heading: None, until: Until::Time(game.time + wander_stay) },
-        }
+        })
     }
 
     /// The behaviour of `choice` begins now (the actor is at its place).
