@@ -1107,7 +1107,7 @@ pub(crate) fn activate(
             return;
         }
         Ok(crate::script::ByHand::Refused) => {
-            info!("activate 0x{:08X} {}: destroyed, it cannot be activated", t.form_id, t.name);
+            info!("activate 0x{:08X} {}: default action refused", t.form_id, t.name);
             return;
         }
         Ok(crate::script::ByHand::Greeted) => {

@@ -1,6 +1,8 @@
 //! Targeting, activation and visual sync in a small Bevy app over a hand-built
 //! simulation (forms and references in memory) and physics world (no game data).
 
+mod itr_pre_pickup;
+
 use super::*;
 use bevy::camera::primitives::Aabb;
 use crate::phys::PhysState;

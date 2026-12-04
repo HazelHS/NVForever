@@ -5388,6 +5388,10 @@ impl<'a> Game<'a> {
     /// twice)]. OnDeath and OnActivate are sent where they happen, with their own
     /// arguments.
     /// Whether an extender handler is set for `event` (lower case).
+    pub(crate) fn handling_event(&self, event: &str) -> bool {
+        self.event_names.iter().any(|name| name.eq_ignore_ascii_case(event))
+    }
+
     pub(crate) fn handled(&self, event: &str) -> bool {
         self.handlers.iter().any(|h| h.event == event)
     }
@@ -7350,11 +7354,23 @@ impl<'a> Game<'a> {
         on: Option<FormId>,
         action_ref: Option<FormId>,
         initial_allowed: bool,
-        mut build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
+        build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
     ) -> bool {
+        self.dispatch_pre_event_with_status(event, on, action_ref, initial_allowed, build_args).0
+    }
+
+    /// Return whether the action was allowed and whether a matching callback ran.
+    fn dispatch_pre_event_with_status(
+        &mut self,
+        event: &str,
+        on: Option<FormId>,
+        action_ref: Option<FormId>,
+        initial_allowed: bool,
+        mut build_args: impl FnMut(bool) -> Vec<fnv_script::vm::XVal>,
+    ) -> (bool, bool) {
         use fnv_script::vm::XVal;
         let mut handlers: Vec<_> = self.handlers.iter().filter(|h| h.event.eq_ignore_ascii_case(event)).cloned().collect();
-        if handlers.is_empty() { return initial_allowed; }
+        if handlers.is_empty() { return (initial_allowed, false); }
         handlers.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
         // A callback may unregister an array-filtered later callback. Keep the
         // dispatch snapshot's filters alive while its current allowed flag changes.
@@ -7364,12 +7380,14 @@ impl<'a> Game<'a> {
         self.event_names.push(event.into());
         let door_run = self.npc_door_run.take();
         let mut allowed = initial_allowed;
+        let mut ran = false;
         for handler in &handlers {
             // Skip any later handler unregistered mid-dispatch by an earlier handler
             // [observed: `w6d1_13_pre_scripted_lambda_and_unregister`, `lateRan=0`].
             if !self.handlers.iter().any(|live| live.seq == handler.seq) { continue; }
             let args = build_args(allowed);
             if !self.handler_matches(handler, &args, on) { continue; }
+            ran = true;
             let ctx = RunCtx { self_ref: on, action_ref, ..RunCtx::default() };
             match self.run_function(&handler.func, on.map(|r| Value::Ref(r.0)), args, None, ctx) {
                 Ok(XVal::Num(value)) if self.udf_value_set && value == 0.0 => allowed = false,
@@ -7382,7 +7400,7 @@ impl<'a> Game<'a> {
         for handler in &handlers {
             for (_, filter) in &handler.filters { self.ext.release(filter); }
         }
-        allowed
+        (allowed, ran)
     }
 
     /// Regular activation only: after OnActivate observers and before a block or
@@ -7427,7 +7445,7 @@ impl<'a> Game<'a> {
         if !self.activation_begins(player, target) {
             return Ok(None);
         }
-        self.run_default_activation(player, target, true, false).map(Some)
+        self.run_default_activation(player, target, true, false)
     }
 
     /// The default action of an activation (Layer 4), with its Layer 5 consequences:
@@ -7438,13 +7456,48 @@ impl<'a> Game<'a> {
     /// have its inventory accessed by the player until the actor gets up again"]. An ash
     /// or goo pile opens the inventory of the actor it came from (`crate::ash_piles`).
     pub fn default_activation(&mut self, actor: FormId, target: FormId, by_hand: bool) -> Result<serde_json::Value, String> {
-        let done = self.run_default_activation(actor, target, by_hand, true)?;
+        let Some(done) = self.run_default_activation(actor, target, by_hand, true)? else {
+            return Ok(serde_json::json!({"result": "prevented"}));
+        };
         serde_json::to_value(&done.activation).map_err(|e| e.to_string())
+    }
+
+    /// `None` allows the pickup without a callback. `Some(true)` allows it after
+    /// a callback ran. `Some(false)` vetoes it or refuses a reentrant pickup.
+    /// Inventory stacks have no world reference.
+    pub fn pre_pickup(&mut self, actor: FormId, base_item: FormId, item_ref: Option<FormId>) -> Option<bool> {
+        use fnv_script::vm::XVal;
+        const EVENT: &str = "ITR:OnPrePickUp";
+        if self.handling_event(EVENT) {
+            return Some(false);
+        }
+        if !self.handled("itr:onprepickup") {
+            return None;
+        }
+        let (allowed, ran) = self.dispatch_pre_event_with_status(EVENT, Some(actor), None, true, |_| {
+            vec![XVal::Ref(base_item.0), XVal::Ref(item_ref.map_or(0, |r| r.0))]
+        });
+        ran.then_some(allowed)
+    }
+
+    fn activate_world(&mut self, actor: FormId, target: FormId, by_hand: bool) -> Result<Option<fnv_sim::world::Activation>, fnv_sim::world::SimError> {
+        if let Some(base) = functions::base_of(self, target).filter(|&base| {
+            if by_hand { self.world.can_take_item_by_hand(base) } else { self.world.forms.item(base).is_some() }
+        }) {
+            if self.pre_pickup(actor, base, Some(target)) == Some(false) {
+                return Ok(None);
+            }
+        }
+        if by_hand {
+            self.world.activate(actor, target).map(Some)
+        } else {
+            self.world.activate_scripted(actor, target).map(Some)
+        }
     }
 
     /// [`Game::default_activation`]; `enter_cell`: a player sent through a door enters the
     /// new cell now, else the caller sees to [`Game::player_entered`].
-    fn run_default_activation(&mut self, actor: FormId, target: FormId, by_hand: bool, enter_cell: bool) -> Result<HandActivation, String> {
+    fn run_default_activation(&mut self, actor: FormId, target: FormId, by_hand: bool, enter_cell: bool) -> Result<Option<HandActivation>, String> {
         let base = functions::base_of(self, target);
         // Where the player was, for whoever follows them through a door
         // (`Game::bring_teammates`).
@@ -7459,10 +7512,9 @@ impl<'a> Game<'a> {
         } else if dead_actor && self.present(target) {
             let script = base.and_then(|b| self.world.forms.get(b)).and_then(|b| b.script);
             fnv_sim::world::Activation { outcome: Outcome::OpenedContainer { container: target }, unlocked_with: None, script }
-        } else if by_hand {
-            self.world.activate(actor, target).map_err(|e| e.to_string())?
         } else {
-            self.world.activate_scripted(actor, target).map_err(|e| e.to_string())?
+            let Some(activation) = self.activate_world(actor, target, by_hand).map_err(|e| e.to_string())? else { return Ok(None) };
+            activation
         };
         let v = serde_json::to_value(&act).map_err(|e| e.to_string())?;
         // The player's tweak: a key's opening earns a share of the picking's experience
@@ -7527,15 +7579,16 @@ impl<'a> Game<'a> {
                 // The player's tweak picks the disarmed mine up [design: docs/design/tweaks.md].
                 if let (true, Outcome::Disarmed { placed: Some(p), .. }) = (self.tweaks.pick_up_disarmed, &act.outcome) {
                     let p = *p;
-                    match self.world.activate(actor, p) {
-                        Ok(_) => tracing::info!("mines: disarmed {p} picked up (tweak)"),
+                    match self.activate_world(actor, p, true) {
+                        Ok(Some(_)) => tracing::info!("mines: disarmed {p} picked up (tweak)"),
+                        Ok(None) => {},
                         Err(e) => tracing::info!("mines: disarmed {p} not picked up: {e}"),
                     }
                 }
             }
             _ => {}
         }
-        Ok(HandActivation { activation: act, activated_event, item_added_event })
+        Ok(Some(HandActivation { activation: act, activated_event, item_added_event }))
     }
 
     /// The water an activator gives to drink (ACTI WNAM), when it names one.

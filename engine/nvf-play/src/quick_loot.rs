@@ -169,6 +169,11 @@ pub struct Shown {
 }
 
 impl Shown {
+    fn take(&mut self, sim: &mut SimState, script: Option<&mut crate::script::ScriptState>, cmd: Command) -> crate::menu::model::Applied {
+        self.model.focus = Side::Container;
+        crate::menu::apply_in_play(&mut self.model, sim, script, cmd)
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.model.list(Side::Container).rows
     }
@@ -849,8 +854,7 @@ pub(crate) fn follow(
         return;
     }
     let forms = sim.world.forms;
-    s.model.focus = Side::Container;
-    let a = s.model.apply(&mut sim.world, cmd);
+    let a = s.take(&mut sim, script.as_deref_mut(), cmd);
     if !a.taken.is_empty() || !a.picked.is_empty() {
         TOOK.store(true, Ordering::Relaxed);
     }
@@ -1182,6 +1186,46 @@ mod tests {
             row("Sunset Sarsaparilla Star Bottle Cap", 1057, false),
             row("Scrap Metal", 1, false),
         ]
+    }
+
+    #[test]
+    fn itr_pre_pickup_quick_loot_honors_allow_and_veto() {
+        use crate::script::ScriptState;
+        use crate::sim::test_world::{item_base, placed, sim};
+        use fnv_sim::forms::Container;
+
+        let item = FormId(0x810);
+        let holder = FormId(0x811);
+        for cmd in [Command::Stack, Command::TakeAll] {
+            for allow in [false, true] {
+                let mut base = item_base(0x812);
+                base.sig = *b"CONT";
+                base.data = BaseData::Container(Container { entries: Vec::new(), respawns: false });
+                let mut loot = item_base(item.0);
+                loot.name = Some("Loot".into());
+                let mut sim = sim(vec![base, loot], vec![placed(holder.0, 0x812)]);
+                sim.world.add_item(holder, item, 2).unwrap();
+                let mut script = ScriptState::over_no_plugins();
+                let rt = script.rt.as_mut().unwrap();
+                rt.game.run_source(&format!(r#"SetEventHandler "ITR:OnPrePickUp" (Begin Function {{ref baseItem, ref itemRef}}
+ref actor
+let actor := GetSelf
+PrintC "%i|%i|%i" baseItem itemRef actor
+SetFunctionValue {}
+End)"#, u8::from(allow)), Default::default()).unwrap();
+                let target = crate::activate::Targeted {
+                    form_id: holder.0, name: "Box".into(), action: Action::Open, distance: 50.0,
+                    source: crate::activate::pick::Source::Collision, crime: false, empty: false, through: None,
+                };
+                let mut shown = open(&target, Kind::Container, &mut sim, rt).unwrap();
+                let applied = shown.take(&mut sim, Some(&mut script), cmd);
+                let count = if allow { 2 } else { 0 };
+                assert_eq!(applied.changed, allow);
+                assert_eq!(sim.world.item_count(FormId::PLAYER_REF, item).unwrap(), count);
+                assert_eq!(sim.world.item_count(holder, item).unwrap(), 2 - count);
+                assert_eq!(script.rt.as_ref().unwrap().game.console_out, ["00000810|00000000|00000014"]);
+            }
+        }
     }
 
     /// The faces the list is drawn in: the stand-ins of the game's fonts 7 and 3, and the
