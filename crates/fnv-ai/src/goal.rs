@@ -882,17 +882,20 @@ fn flee(game: &Game, nav: &NavGraph, actor: FormId, def: &PackageDef) -> Goal {
 ///   furniture [observed: under Travel
 ///   packages to a chair EasyPeteRef and a settler were sitting, GetSitting 3, in 7,395
 ///   samples; packages.md §4];
-/// - for a Sleep package, the nearest bed of the actor's cell within the location's
-///   radius, or anywhere in the cell for an "in cell" location [documented: GECK wiki,
-///   Sleep Package];
-/// - for an Eat package, the nearest seat within 256 units [documented: "sitting down
-///   if furniture is available", Eat Package; the distance is our choice].
+/// - for Sleep or Eat, the nearest suitable bed or chair to the package location's
+///   centre [design], within its radius. An "in cell" location searches the named cell
+///   [documented: GECK wiki, Sleep Package, Eat Package and Standard Location].
 ///
 /// Furniture given to another actor (`taken`: furniture to its user) is left alone.
 /// Sandbox and Wander packages choose for themselves (`crate::sandbox`). What the actor
 /// has no clips for is not given; what is searched for is not a cross either, what is
 /// named or linked may be ([`crate::furniture`]).
 pub fn package_furniture(game: &Game, taken: &std::collections::BTreeMap<FormId, FormId>, actor: FormId, def: &PackageDef, at: Place, eligibility: &mut crate::furniture::Eligibility) -> Option<FormId> {
+    package_furniture_at_goal(game, taken, actor, def, at, None, eligibility)
+}
+
+/// Use the location centre already resolved for this package when carrying it out.
+pub(crate) fn package_furniture_at_goal(game: &Game, taken: &std::collections::BTreeMap<FormId, FormId>, actor: FormId, def: &PackageDef, at: Place, goal: Option<&Goal>, eligibility: &mut crate::furniture::Eligibility) -> Option<FormId> {
     let refs = game.world.placed;
     let flags = |r: FormId| refs.get(r).and_then(|p| game.data.furniture.get(&p.base)).copied();
     let free = |r: &FormId| taken.get(r).is_none_or(|a| *a == actor);
@@ -913,24 +916,50 @@ pub fn package_furniture(game: &Game, taken: &std::collections::BTreeMap<FormId,
             return (free(&r) && eligibility.fits_assigned(game, actor, r)).then_some(r);
         }
     }
-    let (want, reach) = match (def.ty, loc.kind) {
-        (PackageType::Sleep, LocationKind::InCell(_)) => (furniture::SLEEP, f32::INFINITY),
-        (PackageType::Sleep, _) => (furniture::SLEEP, (loc.radius as f32).max(256.0)),
-        (PackageType::Eat, _) => (furniture::SIT, 256.0),
+    let want = match def.ty {
+        PackageType::Sleep => furniture::SLEEP,
+        PackageType::Eat => furniture::SIT,
         _ => return None,
     };
-    let cell = cell_of_place(refs, &at)?;
-    let near: Vec<(f32, FormId)> = refs
-        .by_cell
-        .get(&cell)?
-        .iter()
+    // [design] Without a positive radius, keep the original 256-unit fallback.
+    let reach = if loc.radius > 0 { loc.radius as f32 } else { 256.0 };
+    let in_cell = matches!(loc.kind, LocationKind::InCell(_));
+    let centre = match (loc.kind, goal) {
+        (LocationKind::InCell(_) | LocationKind::NearCurrent, _) => at,
+        (_, Some(Goal::Near { place, .. })) => *place,
+        (LocationKind::NearEditor, _) => editor_place_of(game, actor)?,
+        _ => place_of_ref(game, location_reference(game, actor, loc.kind)?)?,
+    };
+    let cells: Vec<FormId> = match (loc.kind, centre.space) {
+        (LocationKind::InCell(cell), _) => vec![cell?],
+        (_, Space::Interior(cell)) => vec![FormId(cell)],
+        (_, Space::World(world)) => {
+            let [x, y, _] = centre.pos;
+            let (min_x, min_y) = fnv_world::cell_of(x - reach, y - reach);
+            let (max_x, max_y) = fnv_world::cell_of(x + reach, y + reach);
+            refs.world_grid.get(&FormId(world))?
+                .range((min_x, i32::MIN)..=(max_x, i32::MAX))
+                .filter(|(grid, _)| (min_y..=max_y).contains(&grid.1))
+                .map(|(_, &cell)| cell)
+                .collect()
+        }
+    };
+    let near: Vec<(f32, FormId)> = cells.iter()
+        .flat_map(|cell| refs.by_cell.get(cell).into_iter().flatten())
         .filter(|r| free(r) && flags(**r).is_some_and(|f| f & want != 0))
         .filter_map(|r| {
             let p = refs.get(*r)?;
-            let d = (p.pos[0] - at.pos[0]).hypot(p.pos[1] - at.pos[1]);
-            (d <= reach && (p.pos[2] - at.pos[2]).abs() < 200.0).then_some((d, *r))
+            if in_cell {
+                return Some((dist(p.pos, at.pos), *r));
+            }
+            let d = (p.pos[0] - centre.pos[0]).hypot(p.pos[1] - centre.pos[1]);
+            (d <= reach && (p.pos[2] - centre.pos[2]).abs() < 200.0).then_some((d, *r))
         })
         .collect();
     let excluded = eligibility.excluded_casual(game, actor, near.iter().map(|x| x.1));
     near.into_iter().filter(|x| !excluded.contains(&x.1)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
 }
+
+#[cfg(test)]
+#[path = "goal/package_furniture_tests.rs"]
+mod package_furniture_tests;
