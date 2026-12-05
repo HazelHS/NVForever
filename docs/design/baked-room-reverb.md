@@ -1,0 +1,135 @@
+# Baked room reverb from the world's collision (proposal)
+
+**Status: a proposal; nothing is built.** It is all NVForever's own design [design]: the
+original game plays no reverb on PC as shipped (`bEnableEnviroEffectsOnPC=0`,
+docs/spec-notes/audio.md §14.6), so no part of this is a claim about it or a parity target.
+
+## Why
+
+As built, reverb is one environment per cell: the cell's acoustic space (ASPC, `XCAS`)
+names one of DirectSound's 30 I3DL2 presets, played by NVForever's own processor
+(`engine/nvf-play/src/reverb.rs`, audio.md §14.6). A whole house is one Small Room, a
+corridor sounds like the hall it opens on, and outdoors is dry or Mountains everywhere.
+
+The data cannot give room-by-room reverb. Placed acoustic-space boxes exist but are not
+read, since the GECK wiki says they do not work in New Vegas, and they are sparse: 49
+boxes in 39 of FalloutNV.esm's 388 interiors, none in its 14 worldspaces [observed
+2026-12-05: `fnvtool world refs`, references whose base is an ASPC]. So the volumes have
+to be made: **baked from the world's collision**, on the player's machine.
+
+## Principles
+
+- **Bake locally, never ship a pack.** The boxes and values are derived from Bethesda's
+  level geometry, so the repository ships the baker and not its output (CLAUDE.md:
+  no game-derived dumps). It runs the way generated LOD does (generated-lod.md §3): on
+  first need, into `<home>\cache\acoustics\<key>\`, `<key>` an FNV-1a hash of the baker's
+  version, its settings and the load order. A changed load order bakes again; deleting
+  the cache only costs a bake. Nothing is written to the game folder.
+- **Collision, not render meshes.** The physics world (`fnv-phys`, built headless as
+  `fnvtool phys cell` does) is simpler than the drawn meshes, leaves out grass and
+  decals, and every ray hit carries the triangle's Havok material (`RayHit::material`,
+  numbered as nif.xml's `Fallout3HavokMaterial` [documented: audio.md §11.1]). Rays pass
+  what a sound passes (as #6029's `occlusion::sound_filter`: no actors, loose objects,
+  clutter, debris, trees, water, triggers).
+- **Output is parameters, not presets.** Each volume holds what the existing processor
+  already takes from a preset (Room, Room HF, Decay Time, Decay HF Ratio, Reflections and
+  Reverb levels and delays, Diffusion, Density), so the runtime change is where the
+  numbers come from, not how they sound.
+- **The authored preset stays the fallback.** No bake, or a listener outside every
+  volume, plays the cell's acoustic space as today. Hand-written files override baked
+  ones, so a modder can tune a famous room or a total conversion can ship its own.
+
+## Interiors: rooms from flooded air
+
+1. **Air grid.** Points every 64 units through the cell's bounds. Keep those reachable
+   from where a player can stand (flooded from the cell's doors and the navmesh), as the
+   bounce-light solver floods its grid (`engine/nvf-rtgi` `reach.rs`, `grid.rs`: reuse,
+   not a copy). A point inside a collider (its first ray starts in one) is dropped.
+2. **Measure.** At each point, 64 rays over a Fibonacci sphere, each up to 4096 units:
+   the mean and spread of hit distances, the share that escape (hit nothing), the mean
+   absorption of the materials hit (a table from Havok material to absorption, low and
+   high bands [design]), and the nearest hits' distances (first reflections).
+3. **Regions.** Where the cell has room markers and portals (`engine/nvforever/src/rooms.rs`
+   reads them for culling), each room box seeds a region. Elsewhere, grow regions over
+   the grid's neighbours while the measures stay alike, and cut where the air narrows
+   (doorways: a few points across) or the mean hit distance jumps. Merge regions under a
+   minimum size into a neighbour. Each region is stored as a few axis-aligned boxes in
+   cell space, made from its points.
+4. **Acoustics per region.** Volume `V` = its points × 64³; surface `S` and mean absorption
+   `ā` from the rays' hits; mean free path `4V / S` [documented: the standard room
+   acoustics relation]. Decay time by Sabine, `T60 = 0.161 V / (S ā)` in metres and
+   seconds, or by Eyring where `ā` is high [documented: textbook room acoustics].
+   Reflections Delay from the mean nearest-hit distance at the speed of sound; Room and
+   Reverb levels from size and enclosure (1 − escape share); Decay HF Ratio from the
+   high band's absorption against the low band's. Every value is clamped to the range the
+   30 presets span, so nothing sounds stranger than a stock environment.
+5. **Openings.** Where two regions touch, store the opening (its centre and area). The
+   runtime does not need it at first; it is the portal graph that sound around corners
+   (#6028's next step) needs.
+
+## Exteriors: a 2D grid at head height
+
+Outdoors has no rooms, but streets, canyons, alleys and the space under a bridge do echo.
+
+1. **Probes.** For each exterior cell (4096 units), a 16 × 16 grid (256 apart). Each probe
+   stands at the ground under it (a vertical ray against terrain and statics, as
+   `fnvtool phys heights` finds ground) plus a head height of 120 units [design]. Probes
+   under water or inside geometry are marked empty.
+2. **Measure.** 32 rays: a ring of 16 level ones, 12 aimed up at 30° and 60°, and 4 nearly
+   straight up, each up to 4096 units. Kept: openness (share escaping), the ring's
+   nearest and mean wall distance, how many ring directions are walled (a street walls
+   two sides, a canyon more), and cover overhead.
+3. **Acoustics per probe.** Open desert stays dry. Walls add early reflections at their
+   distance (a slap-back echo off a cliff or a building front), and enclosure raises the
+   wet level. Decay stays short outside, longer under cover (a bridge, an overhang).
+4. **Storage.** Four quantized bytes per probe: openness, wall distance, wall share,
+   cover. 256 probes are 1 KB a cell.
+5. **Runtime.** Blend the 4 probes around the listener (bilinear); an empty probe takes
+   its neighbours' values. The grid is 2D: a listener on a roof reads the street's probe.
+   This is accepted for a first version.
+
+## The files
+
+- `<home>\cache\acoustics\<key>\<plugin>\<cell FormID>.bin`: an interior's regions
+  (boxes, parameters, openings) or an exterior cell's probe grid. The format is
+  NVForever's own, versioned.
+- `Data\acoustics\<plugin>\<cell>.toml` (read only, from a mod): hand-written regions or
+  probes that win over the bake for that cell, like the PBR packs under `textures\pbr\`.
+
+## At runtime
+
+- The listener's region (a point-in-box test over the cell's few boxes) or blended probe
+  gives the environment. Crossing into another region fades the parameters over about
+  0.5 s [design].
+- Each sound also takes the region it starts in, so a shot in the next room rings with
+  that room. The listener's environment is used when the sound's region is not known.
+- One Sound tab row, off by default; whether it belongs on NVF Features is the owner's
+  decision. A `baked reverb summary` line, and a smoke scenario per stage.
+
+## Cost [hypothesis, to be measured in the first slice]
+
+A large interior is about 60,000 air points × 64 rays, roughly 4 M rays: seconds on all
+cores. All 388 interiors take a few minutes. Exteriors: about 30,000 cells × 256 probes ×
+32 rays, roughly 250 M rays, a few minutes more. The runtime cost is a box test and a
+parameter fade.
+
+## Stages (one pull request each)
+
+1. `fnvtool acoustics probe`: the air grid and the per-point measures for one cell, as
+   JSON. No game change; it lets the measures be checked against the authored presets
+   (caves should come out cave-like).
+2. Interior regions from room markers only, with their acoustics, the cache, and the
+   runtime with the fallback. This is the first stage you can hear.
+3. Regions grown where a cell has no room markers, and openings.
+4. The exterior probe grid and its blending.
+5. Hand-written overrides from `Data\acoustics\`, and the per-sound region.
+6. Sound through openings, using the stored openings (with #6028).
+
+## Open
+
+- The absorption per Havok material, and the mapping from measures to parameters: both
+  are tuned by ear, with no reference to hold them against.
+- Region splitting in irregular spaces (stairwells, caves). Stage 2 sidesteps it by using
+  room markers. How many interiors have markers is to be counted in stage 1.
+- Whether packs may be shared between players (a player's own bake, as people share LOD
+  packs) is the owner's call; the repository never hosts one.
