@@ -830,16 +830,42 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   cube.
 - **When.** [documented: `scene_cube.rs` `refresh_reason`; the constants are NVForever's
   choices, not tuned] After a room is loaded (the first, an interior, a door's travel, once
-  its cells are in), again 2 s later (models and pipelines that came in after the first
-  capture), when the camera has moved 256 units from the last capture's eye, and when the
-  synthetic cube's content was refilled since the last capture started (the hour, the
-  weather, the room's light or lamps moved past that cube's steps: its fill count is the
-  signal, so the steps are reflection_sky.rs's). The move and refill captures start at most
-  twice a second. A capture under way and its fade are finished before the next starts;
-  only a change of room drops them.
-- **Not there.** One cube for the whole view, captured at the eye: no parallax, so near
-  things reflect as if far away; the left-out things above; the original's own
-  environment-mapped shapes are drawn as the main view draws them.
+  its cells are in and, indoors, once the synthetic cube was filled for it), again 2 s later
+  (models and pipelines that came in after the first capture), and then at most twice a
+  second: outdoors when the camera has moved 256 units from the last capture's eye; indoors
+  when the room's box is another (its centre moved more than half its smaller horizontal
+  half extent and at least 128 units, a size changed by more than 40 %, or another room
+  marker or kind of box: the player walked into the next room of the cell), and never for a
+  move. A change of light starts a capture, indoors or out, only when the light the
+  synthetic cube was last filled under (`reflection_sky.rs` `LightKey`: outdoors the dome's
+  colours, the ambient and the directional light; indoors the cell's ambient, fog colour
+  and directional light; lamps left out, since the lamps in reach change as the camera
+  moves) differs from the light at the last capture by more than 0.05 in a display value
+  or 10 degrees in the light's direction, and no sooner than 10 s after the last capture: a
+  refill of the synthetic cube alone starts nothing. So a player standing outdoors at noon
+  gets no capture for long stretches and a passing hour a handful, each faded. A capture
+  under way and its fade are finished before the next starts; only a change of room drops
+  them. Why: each refill used to start a capture [observed: play, 2026-12-05: a standing
+  session made 111 captures for light and none for a move, about one a second].
+- **Where from.** [design; documented: `scene_cube.rs` `room_point`, `pull_in`] Outdoors
+  the camera's eye. Indoors the room the synthetic fill measured (`reflection_sky.rs`
+  `ShownFill`: the box of the room marker the eye is in, else the physics rays' box; the
+  default box is drawn around the eye and anchors nothing): its centre across, at a
+  standing eye's height (120 units) over its floor but no higher than its middle, at least
+  16 units inside floor and ceiling, pulled back toward the eye, 16 units short, if the line
+  of sight from the eye to it hits the physics world. Without such a box, the eye where the
+  room's first capture was made. So indoors the reflection does not change as the player
+  walks about the room [design; the jumping it replaces observed in play, 2026-12-05, in the
+  Prospector Saloon]. Something without collision (a hanging sign, glass) can still stand
+  between the eye and the point, and a room marker's box can hold a pillar the line of sight
+  misses: the point may then sit inside a mesh, whose inner side Bevy culls, so the capture
+  sees through it.
+- **Not there.** One cube for the whole view: no parallax. Outdoors it is captured at the
+  eye, so near things reflect as if far away. Indoors it is captured at the room's point
+  and read without a projection onto the room's box, so it is placed approximately (as the
+  synthetic room's cube is) but stays put as the camera moves; projecting it onto the box is
+  the later step. The left-out things above; the original's own environment-mapped shapes
+  are drawn as the main view draws them.
 - **What the runs showed.** [observed: the main session's runs of 2026-12-05, with the
   developer aid before the row existed, a pack mounted] In Goodsprings and in the Vault 21
   gift shop the first capture finished 9 frames after it started, the cube was bound, the
@@ -856,7 +882,9 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   `authored-reflections-sky`, the three rows pinned on): the capture's start, its binding
   (once: a fade does not bind again) and the exit summary, no fall-back. Unit tests in
   `scene_cube.rs`: each face's camera looks where Bevy reads that face's texels (against
-  `reflection_cube::world_direction`), the start rules and their rate, the fade (a room's
+  `reflection_cube::world_direction`), the start rules and their rate (no move captures
+  indoors, a new box, the light's steps and interval, the outdoor rules), the indoor
+  capture point (eye height, inside the box, short of a hit), the fade (a room's
   first capture at once, start, progress, completion only once the render world wrote it,
   no capture during a fade, a room change during one, the cost mode at once), the row's
   default and its needs, and that off nothing is registered.
