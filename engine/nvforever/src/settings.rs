@@ -1963,7 +1963,7 @@ pub(crate) fn reflections_after_ini(command_line: bool, given: Option<&nvf_play:
 
 /// The Reflect the scene row's note (#6035): it needs Reflections on authored materials and
 /// takes effect at the next start (main.rs).
-pub(crate) const SCENE_REFLECTIONS_NOTE: &str = "On: pack materials reflect the world around you, drawn again into a small cube. Costs frame rate. Needs Reflections on authored materials. Takes effect at the next start.";
+pub(crate) const SCENE_REFLECTIONS_NOTE: &str = "On: pack materials reflect the world around them, at a cost. Needs Reflections on authored materials. Takes effect at the next start.";
 
 /// The run's Reflect the scene state (#6035), by [`reflections_after_ini`]'s rule: the
 /// command line's (`--graphics-only scene-reflections`, else off), then the INI's stored row.
