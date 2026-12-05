@@ -37,21 +37,37 @@
 //!   last capture, and when the synthetic cube's content was refilled since the last capture
 //!   (reflection_sky.rs refills it when the hour, the weather, the room's light or its lamps
 //!   moved past its steps: [`ReflectionCube::generation`] is that signal). The moved and
-//!   refilled captures start at most every [`MIN_GAP_SECS`]. A capture under way is finished
-//!   before the next starts; only a change of room drops it (its faces show the place left).
+//!   refilled captures start at most every [`MIN_GAP_SECS`]. A capture under way, and its
+//!   fade, are finished before the next starts; only a change of room drops them (they show
+//!   the place left). Worst case while moving, at 60 frames a second: a capture's 6 frames,
+//!   2 or 3 frames with the filter on (it stays on until the main world sees it ran), then
+//!   the 30 frames of the fade; the gap is over by then, so a cycle is about 39 frames, about
+//!   1.5 captures a second, 4 to 5 filtered frames a second and a blend in 30 frames of 39.
 //! - **Filter** [design]: Bevy's runtime filter (`GeneratedEnvironmentMapLight`, bevy_pbr
-//!   `light_probe/generate.rs`) on a plain entity ([`SceneCubeFilter`], no camera, no light
-//!   probe, so its generated `EnvironmentMapLight` lights nothing itself). The component is
-//!   put on only after the six faces are in and taken off once the render world has seen
-//!   the filter run ([`observe_filter`]): Bevy filters such an entity every frame it is on.
-//!   The generated specular cube (radiance levels from roughness 0 to 1, [`SIDE`] down to 1)
-//!   is then bound on the world camera with the synthetic pair's black diffuse cube and the
-//!   synthetic cube's intensity, so the ambient stays the game's flat colour and the units
-//!   are the synthetic cube's (texel = what the main view writes before tone mapping).
+//!   `light_probe/generate.rs`) on two plain entities ([`SceneCubeFilter`], no camera, no
+//!   light probe, so their generated `EnvironmentMapLight`s light nothing themselves), one
+//!   filtered cube each: a capture is filtered into the one not shown ([`Shown::spare`]). The
+//!   component is put on only after the six faces are in and taken off once the render world
+//!   has seen the filter run ([`observe_filter`]): Bevy filters such an entity every frame it
+//!   is on. The filtered cubes have radiance levels from roughness 0 to 1, [`SIDE`] down to 1.
+//! - **Fade** [design; the popping it replaces observed in play, 2026-12-05]: the world camera
+//!   is bound to a third cube of the same shape (the shown cube), written by a small compute
+//!   pass ([`blend_cubes`], scene_cube_blend.wesl) as `mix(shown capture, new capture, t)`
+//!   over every level, `t` from 0 to 1 over [`FADE_SECS`]. The filter is linear (a copy, a
+//!   downsampling and convolutions with fixed weights), so the mix of two filtered cubes is
+//!   the filtered mix of the two captures: the filter still runs once a capture, and a fade
+//!   costs one dispatch a level a frame (about 131,000 texels in all). A room's first capture
+//!   switches at once (nothing of the room to fade from; the synthetic cube is another
+//!   shape), and so does every capture in `always` mode, which measures the capture's cost.
+//!   A new capture starts only once the fade is over, so none lands during one. The shown
+//!   cube is bound with the synthetic pair's black diffuse cube and the synthetic cube's
+//!   intensity, so the ambient stays the game's flat colour and the units are the synthetic
+//!   cube's (texel = what the main view writes before tone mapping).
 //! - **Log** (grep `scene cube:`): one info line at the start and one when the capture
 //!   starts (mechanism and face size); one debug line per finished refresh; an info line for
 //!   each fall-back to the synthetic cube and why; the exit summary `scene cube summary: ...`.
 
+use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::camera::{Hdr, RenderTarget};
 use bevy::core_pipeline::schedule::camera_driver;
@@ -63,15 +79,20 @@ use bevy::pbr::DistanceFog;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_asset::RenderAssets;
-use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor, TextureViewDimension};
-use bevy::render::renderer::{RenderContext, RenderGraph, RenderGraphSystems};
+use bevy::render::render_resource::binding_types::{texture_2d_array, texture_storage_2d_array, uniform_buffer};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedComputePipelineId, CachedPipelineState, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, PipelineCache, ShaderStages, StorageTextureAccess, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureViewDescriptor, TextureViewDimension, UniformBuffer,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue};
+use bevy::shader::Shader;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{DebandDither, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use bevy::transform::TransformSystems;
 use nvf_assets::reflection_cube::{self, ReflectionCube};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::fly::FlyCam;
@@ -97,6 +118,20 @@ pub const SETTLE_SECS: f64 = 2.0;
 /// session's runs of 2026-12-05 measured back-to-back capture at about 5 % of the frames in
 /// a Goodsprings view (2105 against 2002 frames in 15 s), so this caps it near half that].
 pub const MIN_GAP_SECS: f64 = 0.5;
+/// Real seconds a new capture takes to replace the shown one (module notes, "Fade")
+/// [design: as long as [`MIN_GAP_SECS`], so while the eye keeps moving the reflection keeps
+/// gliding toward the newest capture instead of resting and then stepping; at 60 frames a
+/// second the difference is spread over 30 frames, at 30 over 15, steps too small to see in
+/// a reflection already blurred by roughness; longer would leave the reflection further
+/// behind the eye, a capture being some frames old when it starts to show. The popping it
+/// replaces: observed in play, 2026-12-05, 19 moved and 25 light refreshes in one session,
+/// each a step].
+pub const FADE_SECS: f64 = 0.5;
+/// The shown cube's levels: [`SIDE`] down to 1, as Bevy's filter makes them (generate.rs
+/// `compute_mip_count`).
+pub const LEVELS: u32 = SIDE.trailing_zeros() + 1;
+/// scene_cube_blend.wesl.
+const BLEND_SHADER: Handle<Shader> = uuid_handle!("3c9e5a1f-7b2d-4e8a-9f61-0d4b7c2e8a53");
 /// Frames to wait for a scheduled face's copy before it is drawn again [design].
 const RETRY_FRAMES: u64 = 4;
 /// Real seconds without an attached synthetic cube before the waiting is logged once.
@@ -241,6 +276,84 @@ pub fn refresh_reason(mode: Mode, due: Due) -> Option<Reason> {
     (due.moved > MOVE_REFRESH).then_some(Reason::Moved)
 }
 
+/// A fade from one filtered capture to the next (module notes, "Fade"): the shown cube is
+/// written as `mix(from, to, t)` each frame, `t` going from 0 to 1 over `secs`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fade {
+    /// The filtered cube shown so far (none: nothing of this room yet, an instant switch).
+    pub from: Option<usize>,
+    /// The filtered cube the new capture went into.
+    pub to: usize,
+    /// Real time it started.
+    pub start: f64,
+    /// Its length: [`FADE_SECS`], or 0 for an instant switch.
+    pub secs: f64,
+    /// The refresh it shows, which the render world reports once it wrote `t` = 1.
+    pub id: u64,
+}
+
+impl Fade {
+    /// How far it is at `now`, 0 to 1.
+    pub fn t(&self, now: f64) -> f32 {
+        if self.secs <= 0.0 { 1.0 } else { ((now - self.start) / self.secs).clamp(0.0, 1.0) as f32 }
+    }
+}
+
+/// Which of the two filtered cubes the shown cube holds, and the fade toward the other.
+/// The rule for a capture that would finish during a fade [design]: none can, since a new
+/// capture starts only once the fade is over ([`Shown::can_capture`]), and so its filter never
+/// writes into a cube a fade reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shown {
+    /// The filtered cube the shown cube equals; none before this room's first capture.
+    pub cur: Option<usize>,
+    pub fade: Option<Fade>,
+}
+
+impl Shown {
+    /// The filtered cube the next capture goes into: the one not shown.
+    pub fn spare(&self) -> usize {
+        self.cur.map_or(0, |c| 1 - c)
+    }
+
+    /// A capture may start: no fade is running.
+    pub fn can_capture(&self) -> bool {
+        self.fade.is_none()
+    }
+
+    /// Start showing the capture just filtered into [`spare`](Self::spare): a fade from the
+    /// shown cube, or an instant switch when there is none (this room's first capture) or
+    /// `instant` (the cost-measuring mode). None while a fade runs.
+    pub fn start(&mut self, now: f64, id: u64, instant: bool) -> Option<usize> {
+        if self.fade.is_some() {
+            return None;
+        }
+        let to = self.spare();
+        let secs = if self.cur.is_none() || instant { 0.0 } else { FADE_SECS };
+        self.fade = Some(Fade { from: self.cur, to, start: now, secs, id });
+        Some(to)
+    }
+
+    /// The blend to write now: (from, to, t); an instant switch writes `to` into both.
+    pub fn order(&self, now: f64) -> Option<(usize, usize, f32)> {
+        self.fade.map(|f| (f.from.unwrap_or(f.to), f.to, f.t(now)))
+    }
+
+    /// Done once `t` is 1 and the render world wrote it (`blended`, the last fade id it wrote
+    /// at 1): the shown cube is then the new capture. Returns the finished fade.
+    pub fn finish(&mut self, now: f64, blended: u64) -> Option<Fade> {
+        let f = self.fade.filter(|f| f.t(now) >= 1.0 && blended >= f.id)?;
+        self.cur = Some(f.to);
+        self.fade = None;
+        Some(f)
+    }
+
+    /// A change of room: the shown cube holds another place; nothing of it is kept.
+    pub fn room_changed(&mut self) {
+        *self = Shown::default();
+    }
+}
+
 /// The faces copied for `refresh`, from the render world's packed word (refresh << 8 | mask).
 pub fn copied_mask(word: u64, refresh: u64) -> u64 {
     if word >> 8 == refresh { word & FULL } else { 0 }
@@ -264,6 +377,10 @@ struct Shared {
     /// Bevy's filter: 0 not known yet, 1 ready, 2 unavailable (no compute), 3 a pipeline
     /// failed.
     filter: AtomicU8,
+    /// The last fade the render world wrote at `t` = 1.
+    blended: AtomicU64,
+    /// The blend pipeline failed (not a shader still loading).
+    blend_failed: AtomicBool,
 }
 
 /// The main world's order for this frame, extracted ([`extract_order`]).
@@ -275,6 +392,17 @@ struct Order {
     camera: Option<Entity>,
     target: Option<AssetId<Image>>,
     raw: Option<AssetId<Image>>,
+    blend: Option<Blend>,
+}
+
+/// One frame of a fade for the render world ([`blend_cubes`]).
+#[derive(Clone, Copy, Debug)]
+struct Blend {
+    from: AssetId<Image>,
+    to: AssetId<Image>,
+    shown: AssetId<Image>,
+    t: f32,
+    id: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,7 +410,9 @@ enum Stage {
     Idle,
     /// Faces asked for (a mask) and the frame the last was asked in.
     Capturing { scheduled: u64, last: u64 },
-    Filtering { since: u64 },
+    /// Filtering into filtered cube `into`.
+    Filtering { since: u64, into: usize },
+    Fading,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,7 +431,13 @@ struct SceneCube {
     raw: Handle<Image>,
     target: Handle<Image>,
     camera: Option<Entity>,
-    filter: Option<Entity>,
+    /// The two entities Bevy's filter runs on, one filtered cube each.
+    filters: Option<[Entity; 2]>,
+    /// The cube bound on the world camera, written by the fades.
+    shown_cube: Handle<Image>,
+    shown: Shown,
+    /// The frame the last filter was seen.
+    filtered_frame: u64,
     refresh: u64,
     reason: Option<Reason>,
     started_frame: u64,
@@ -326,6 +462,7 @@ struct SceneCube {
     faces: u64,
     retries: u64,
     fallbacks: u64,
+    fades: u64,
 }
 
 impl SceneCube {
@@ -338,7 +475,10 @@ impl SceneCube {
             raw: Handle::default(),
             target: Handle::default(),
             camera: None,
-            filter: None,
+            filters: None,
+            shown_cube: Handle::default(),
+            shown: Shown::default(),
+            filtered_frame: 0,
             refresh: 0,
             reason: None,
             started_frame: 0,
@@ -358,6 +498,7 @@ impl SceneCube {
             faces: 0,
             retries: 0,
             fallbacks: 0,
+            fades: 0,
         }
     }
 
@@ -368,9 +509,10 @@ impl SceneCube {
             Phase::On => {
                 let reasons: Vec<String> = Reason::ALL.iter().zip(self.refreshes).map(|(r, n)| format!("{n} {}", r.name())).collect();
                 format!(
-                    "{} refreshes finished ({}), {} faces drawn, {} faces drawn again, {} fall-backs to the synthetic cube; captures on {}",
+                    "{} refreshes finished ({}), {} faded in, {} faces drawn, {} faces drawn again, {} fall-backs to the synthetic cube; captures on {}",
                     self.refreshes.iter().sum::<u64>(),
                     reasons.join(", "),
+                    self.fades,
                     self.faces,
                     self.retries,
                     self.fallbacks,
@@ -381,14 +523,19 @@ impl SceneCube {
     }
 }
 
-/// The raw cube (six layers, one level; the filter's source) and the face picture.
-fn images(images: &mut Assets<Image>) -> (Handle<Image>, Handle<Image>) {
+/// The raw cube (six layers, one level; the filter's source), the face picture, and the shown
+/// cube (six layers, [`LEVELS`] levels, written by the fades, read by the world camera).
+fn images(images: &mut Assets<Image>) -> (Handle<Image>, Handle<Image>, Handle<Image>) {
     let mut raw = Image::new_uninit(Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 6 }, TextureDimension::D2, TextureFormat::Rgba16Float, default());
     raw.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
     raw.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
     let mut face = Image::new_uninit(Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba16Float, default());
     face.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT;
-    (images.add(raw), images.add(face))
+    let mut shown = Image::new_uninit(Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 6 }, TextureDimension::D2, TextureFormat::Rgba16Float, default());
+    shown.texture_descriptor.mip_level_count = LEVELS;
+    shown.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING;
+    shown.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), mip_level_count: Some(LEVELS), ..default() });
+    (images.add(raw), images.add(face), images.add(shown))
 }
 
 type World3d<'w, 's> = Query<
@@ -417,6 +564,7 @@ fn drive(
     let frame = state.frame;
     order.0.face = None;
     order.0.filter_refresh = None;
+    order.0.blend = None;
     if let Phase::Off(_) = state.phase {
         return;
     }
@@ -460,7 +608,7 @@ fn drive(
             }
             return;
         };
-        let (raw, target) = images(&mut assets);
+        let (raw, target, shown_cube) = images(&mut assets);
         let (near, far) = match projection {
             Projection::Perspective(p) => (p.near, p.far),
             _ => (5.0, crate::sky::OUTDOOR_FAR),
@@ -488,23 +636,37 @@ fn drive(
                 Transform::from_translation(gt.translation()),
             ))
             .id();
-        let filter = commands.spawn((Name::new("Scene cube filter"), SceneCubeFilter, bevy::render::sync_world::SyncToRenderWorld::default())).id();
+        let filters = [0, 1].map(|i| commands.spawn((Name::new(format!("Scene cube filter {i}")), SceneCubeFilter, bevy::render::sync_world::SyncToRenderWorld::default())).id());
         order.0.camera = Some(camera);
         order.0.target = Some(target.id());
         order.0.raw = Some(raw.id());
         state.raw = raw;
         state.target = target;
         state.camera = Some(camera);
-        state.filter = Some(filter);
+        state.filters = Some(filters);
+        state.shown_cube = shown_cube;
         state.phase = Phase::On;
         info!(
-            "scene cube: on ({}): one camera (order {CAPTURE_ORDER}) turned to one face per frame, drawing a {SIDE}x{SIDE} Rgba16Float HDR picture copied into that layer of a {SIDE}x{SIDE} cube after the camera driver; six frames a capture; filtered by Bevy's GeneratedEnvironmentMapLight into {} radiance levels and bound on the world camera in place of the synthetic cube once filtered; no sun shadow cascades, no water, body, arms or decals in it",
+            "scene cube: on ({}): one camera (order {CAPTURE_ORDER}) turned to one face per frame, drawing a {SIDE}x{SIDE} Rgba16Float HDR picture copied into that layer of a {SIDE}x{SIDE} cube after the camera driver; six frames a capture; filtered by Bevy's GeneratedEnvironmentMapLight into {} radiance levels, faded in over {FADE_SECS} s (the first of a room at once) on a cube bound on the world camera in place of the synthetic cube; no sun shadow cascades, no water, body, arms or decals in it",
             state.mode.name(),
             SIDE.trailing_zeros() + 1
         );
         return;
     }
     let Ok((mut camera, mut transform, mut global, mut projection, mut capture_fog)) = capture.single_mut() else { return };
+    if state.shared.blend_failed.load(Ordering::Acquire) {
+        camera.is_active = false;
+        state.phase = Phase::Off("the blend pipeline failed");
+        if let (Some((fly_entity, ..)), Some((cube, _))) = (fly, synthetic) {
+            if state.bound.is_some() {
+                commands.entity(fly_entity).insert(cube.light());
+                state.fallbacks += 1;
+            }
+        }
+        state.bound = None;
+        info!("scene cube: falls back to the synthetic cube (the blend pipeline failed)");
+        return;
+    }
     let Some((fly_entity, gt, _, env, fly_projection, fly_fog)) = fly else {
         camera.is_active = false;
         return;
@@ -535,9 +697,12 @@ fn drive(
         state.settle_at = None;
         // A capture under way is dropped (its faces show the place left); a filter left on
         // would run every frame.
-        if let (Stage::Filtering { .. }, Some(filter)) = (state.stage, state.filter) {
-            commands.entity(filter).remove::<GeneratedEnvironmentMapLight>();
+        if let (Stage::Filtering { into, .. }, Some(filters)) = (state.stage, state.filters) {
+            commands.entity(filters[into]).remove::<GeneratedEnvironmentMapLight>();
         }
+        // A fade under way stops; the shown cube is no longer bound below and is written
+        // whole by the new room's first capture.
+        state.shown.room_changed();
         state.stage = Stage::Idle;
         if !first && state.bound.is_some() {
             commands.entity(fly_entity).insert(cube.light());
@@ -548,7 +713,7 @@ fn drive(
     }
     let loaded = streamer.as_ref().is_none_or(|s| s.settled && s.spawning.is_empty());
     match state.stage {
-        Stage::Idle => {
+        Stage::Idle if state.shown.can_capture() => {
             let due = Due {
                 room_pending: state.room_pending,
                 loaded,
@@ -575,7 +740,7 @@ fn drive(
                 state.told_filter_wait = false;
             }
         }
-        Stage::Capturing { .. } | Stage::Filtering { .. } => {}
+        Stage::Idle | Stage::Capturing { .. } | Stage::Filtering { .. } | Stage::Fading => {}
     }
     order.0.refresh = state.refresh;
     match state.stage {
@@ -583,21 +748,22 @@ fn drive(
             camera.is_active = false;
             // A finished capture not yet on this world camera (a new camera entity): bind it.
             if state.has_result && state.bound != Some(fly_entity) && attached {
-                bind(&mut commands, &mut state, &filters, fly_entity, cube);
+                bind(&mut commands, &mut state, fly_entity, cube);
             }
         }
         Stage::Capturing { mut scheduled, mut last } => {
             let copied = copied_mask(state.shared.copied.load(Ordering::Acquire), state.refresh);
             if copied == FULL {
                 camera.is_active = false;
-                if let Some(filter) = state.filter {
-                    commands.entity(filter).insert(GeneratedEnvironmentMapLight {
+                let into = state.shown.spare();
+                if let Some(filters) = state.filters {
+                    commands.entity(filters[into]).insert(GeneratedEnvironmentMapLight {
                         environment_map: state.raw.clone(),
                         intensity: reflection_cube::light_unit(),
                         ..default()
                     });
                 }
-                state.stage = Stage::Filtering { since: frame };
+                state.stage = Stage::Filtering { since: frame, into };
                 return;
             }
             if scheduled == FULL && frame - last >= RETRY_FRAMES {
@@ -626,13 +792,30 @@ fn drive(
             }
             order.0.face = Some(face);
         }
-        Stage::Filtering { since } => {
+        Stage::Filtering { since, into } => {
             camera.is_active = false;
             order.0.filter_refresh = Some(state.refresh);
             if state.shared.filtered.load(Ordering::Acquire) >= state.refresh {
-                if let Some(filter) = state.filter {
-                    commands.entity(filter).remove::<GeneratedEnvironmentMapLight>();
+                if let Some(filters) = state.filters {
+                    commands.entity(filters[into]).remove::<GeneratedEnvironmentMapLight>();
                 }
+                state.filtered_frame = frame;
+                // `always` measures the capture's cost: its captures switch at once.
+                let instant = state.mode == Mode::Always;
+                let refresh = state.refresh;
+                let started = state.shown.start(now, refresh, instant);
+                debug_assert_eq!(started, Some(into), "the filter went into the spare cube");
+                state.stage = Stage::Fading;
+                write_blend(&mut order.0, &state, &filters, now);
+            } else if !state.told_filter_wait && frame - since > 600 {
+                state.told_filter_wait = true;
+                info!("scene cube: still on the synthetic cube: the filter of refresh {} has not run after 600 frames (pipelines or the blue-noise texture not ready)", state.refresh);
+            }
+        }
+        Stage::Fading => {
+            camera.is_active = false;
+            let blended = state.shared.blended.load(Ordering::Acquire);
+            if let Some(fade) = state.shown.finish(now, blended) {
                 state.stage = Stage::Idle;
                 state.has_result = true;
                 if let Some(reason) = state.reason {
@@ -640,31 +823,41 @@ fn drive(
                         state.refreshes[i] += 1;
                     }
                 }
+                state.fades += u64::from(fade.secs > 0.0);
                 debug!(
-                    "scene cube: refresh {} done ({}; {} frames from the first face to the filter, eye {:.0?})",
+                    "scene cube: refresh {} done ({}; {} frames from the first face to the filter, {}, eye {:.0?})",
                     state.refresh,
                     state.reason.map_or("?", Reason::name),
-                    frame - state.started_frame,
+                    state.filtered_frame - state.started_frame,
+                    if fade.secs > 0.0 { format!("faded in over {:.2} s ({} frames)", now - fade.start, frame - state.filtered_frame) } else { "shown at once".to_string() },
                     eye.to_array()
                 );
                 if attached || state.bound == Some(fly_entity) {
-                    bind(&mut commands, &mut state, &filters, fly_entity, cube);
+                    bind(&mut commands, &mut state, fly_entity, cube);
                 }
-            } else if !state.told_filter_wait && frame - since > 600 {
-                state.told_filter_wait = true;
-                info!("scene cube: still on the synthetic cube: the filter of refresh {} has not run after 600 frames (pipelines or the blue-noise texture not ready)", state.refresh);
+            } else {
+                write_blend(&mut order.0, &state, &filters, now);
             }
         }
     }
 }
 
-/// Put the filtered cube on the world camera: the generated specular cube, the synthetic
-/// pair's black diffuse cube, the synthetic cube's intensity (module notes).
-fn bind(commands: &mut Commands, state: &mut SceneCube, filters: &Query<Option<&EnvironmentMapLight>, (With<SceneCubeFilter>, Without<FlyCam>)>, fly: Entity, cube: &ReflectionCube) {
-    let Some(generated) = state.filter.and_then(|f| filters.get(f).ok().flatten()) else { return };
+/// This frame's blend for the render world: the fade's two filtered cubes (the generated
+/// specular cubes of the two filter entities) into the shown cube at the fade's `t`.
+fn write_blend(order: &mut Order, state: &SceneCube, filters: &Query<Option<&EnvironmentMapLight>, (With<SceneCubeFilter>, Without<FlyCam>)>, now: f64) {
+    let (Some((from, to, t)), Some(entities), Some(fade)) = (state.shown.order(now), state.filters, state.shown.fade) else { return };
+    let cube = |i: usize| filters.get(entities[i]).ok().flatten().map(|l| l.specular_map.id());
+    if let (Some(from), Some(to)) = (cube(from), cube(to)) {
+        order.blend = Some(Blend { from, to, shown: state.shown_cube.id(), t, id: fade.id });
+    }
+}
+
+/// Put the shown cube on the world camera: the cube the fades write, the synthetic pair's
+/// black diffuse cube, the synthetic cube's intensity (module notes).
+fn bind(commands: &mut Commands, state: &mut SceneCube, fly: Entity, cube: &ReflectionCube) {
     commands.entity(fly).insert(EnvironmentMapLight {
         diffuse_map: cube.diffuse.clone(),
-        specular_map: generated.specular_map.clone(),
+        specular_map: state.shown_cube.clone(),
         intensity: reflection_cube::light_unit(),
         ..default()
     });
@@ -749,6 +942,81 @@ fn observe_filter(order: Res<Order>, shared: Res<RenderShared>, images: Res<Rend
     }
 }
 
+/// The blend pipeline, queued at the first fade.
+#[derive(Resource, Default)]
+struct BlendPipeline {
+    id: Option<CachedComputePipelineId>,
+    told: bool,
+}
+
+/// scene_cube_blend.wesl's group: the two filtered cubes' level as 2D arrays, the shown
+/// cube's level as a write-only storage array, and `t`.
+fn blend_layout() -> BindGroupLayoutDescriptor {
+    let level = TextureSampleType::Float { filterable: true };
+    BindGroupLayoutDescriptor::new(
+        "scene_cube_blend",
+        &BindGroupLayoutEntries::sequential(ShaderStages::COMPUTE, (texture_2d_array(level), texture_2d_array(level), texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly), uniform_buffer::<Vec4>(false))),
+    )
+}
+
+/// A view of one level of a cube texture as a 2D array of its six faces.
+fn level_view(texture: &bevy::render::render_resource::Texture, level: u32) -> bevy::render::render_resource::TextureView {
+    texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), base_mip_level: level, mip_level_count: Some(1), ..default() })
+}
+
+/// Write `mix(from, to, t)` into every level of the shown cube (module notes, "Fade"): one
+/// compute dispatch a level, 8 x 8 texels a group, the six faces as the third dimension,
+/// recorded before the cameras' passes (in `Render`, ahead of `RenderSystems::Render`, as
+/// Bevy's own filter is) so the world camera reads this frame's mix. The filter is linear, so
+/// mixing its results is the filter of the mixed captures and the filter itself runs once a
+/// capture. Reports the fade's id once it wrote `t` = 1.
+#[allow(clippy::too_many_arguments)]
+fn blend_cubes(order: Res<Order>, shared: Res<RenderShared>, images: Res<RenderAssets<GpuImage>>, cache: Res<PipelineCache>, device: Res<RenderDevice>, queue: Res<RenderQueue>, mut pipeline: ResMut<BlendPipeline>, mut ctx: RenderContext) {
+    let Some(blend) = order.blend else { return };
+    let layout = blend_layout();
+    let id = *pipeline.id.get_or_insert_with(|| {
+        cache.queue_compute_pipeline(ComputePipelineDescriptor { label: Some("scene_cube_blend".into()), layout: vec![layout.clone()], shader: BLEND_SHADER, entry_point: Some("blend".into()), ..default() })
+    });
+    if let CachedPipelineState::Err(e) = cache.get_compute_pipeline_state(id) {
+        if !crate::pipeline_gate::retried(e) {
+            if !pipeline.told {
+                pipeline.told = true;
+                error!("scene cube: the blend pipeline failed: {e}");
+            }
+            shared.0.blend_failed.store(true, Ordering::Release);
+        }
+        return;
+    }
+    let Some(compute) = cache.get_compute_pipeline(id) else { return };
+    let (Some(from), Some(to), Some(shown)) = (images.get(blend.from), images.get(blend.to), images.get(blend.shown)) else { return };
+    let levels = shown.texture_descriptor.mip_level_count;
+    let same = |g: &GpuImage| g.texture_descriptor.size == shown.texture_descriptor.size && g.texture_descriptor.mip_level_count >= levels && g.texture_descriptor.format == shown.texture_descriptor.format;
+    if !same(from) || !same(to) || shown.texture_descriptor.size.width != SIDE {
+        return;
+    }
+    let mut t = UniformBuffer::from(Vec4::new(blend.t, 0.0, 0.0, 0.0));
+    t.write_buffer(&device, &queue);
+    let layout = cache.get_bind_group_layout(&layout);
+    let groups: Vec<_> = (0..levels)
+        .map(|level| {
+            let (a, b, out) = (level_view(&from.texture, level), level_view(&to.texture, level), level_view(&shown.texture, level));
+            device.create_bind_group("scene_cube_blend", &layout, &BindGroupEntries::sequential((&a, &b, &out, &t)))
+        })
+        .collect();
+    {
+        let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some("scene_cube_blend"), timestamp_writes: None });
+        pass.set_pipeline(compute);
+        for (level, group) in groups.iter().enumerate() {
+            let side = (SIDE >> level).max(1);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 6);
+        }
+    }
+    if blend.t >= 1.0 {
+        shared.0.blended.fetch_max(blend.id, Ordering::AcqRel);
+    }
+}
+
 /// The captured scene (module notes); added only by [`install`].
 pub struct SceneCubePlugin {
     pub mode: Mode,
@@ -776,13 +1044,16 @@ impl Plugin for SceneCubePlugin {
     // In `finish`: main.rs adds this plugin before DefaultPlugins, so the render app does
     // not exist yet in `build` (found in the first run: the render systems were never added).
     fn finish(&self, app: &mut App) {
+        // Here, not in `build`: the shader assets exist once the render plugins are in.
+        load_internal_asset!(app, BLEND_SHADER, "scene_cube_blend.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/scene_cube_blend.wesl"));
         let shared = app.world().resource::<SceneCube>().shared.clone();
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .insert_resource(RenderShared(shared))
                 .init_resource::<Order>()
                 .add_systems(ExtractSchedule, extract_order)
-                .add_systems(Render, observe_filter.after(RenderSystems::PrepareBindGroups).before(RenderSystems::Render))
+                .init_resource::<BlendPipeline>()
+                .add_systems(Render, (observe_filter, blend_cubes).after(RenderSystems::PrepareBindGroups).before(RenderSystems::Render))
                 .add_systems(RenderGraph, copy_face.in_set(RenderGraphSystems::Render).after(camera_driver));
         }
     }
@@ -886,6 +1157,78 @@ mod tests {
         let mut on = App::new();
         install(&mut on, Some(Mode::Moved), "the row");
         assert!(on.is_plugin_added::<SceneCubePlugin>() && on.world().contains_resource::<SceneCube>());
+    }
+
+    /// A room's first capture, shown: the shown cube holds filtered cube 0.
+    fn shown_once() -> Shown {
+        let mut s = Shown::default();
+        assert_eq!(s.start(0.0, 1, false), Some(0));
+        assert!(s.finish(0.0, 1).is_some());
+        s
+    }
+
+    #[test]
+    fn a_rooms_first_capture_switches_at_once() {
+        let mut s = Shown::default();
+        assert_eq!(s.spare(), 0);
+        assert_eq!(s.start(10.0, 1, false), Some(0));
+        assert_eq!(s.order(10.0), Some((0, 0, 1.0)), "nothing to fade from: the new capture whole");
+        assert_eq!(s.finish(10.0, 0), None, "not before the render world wrote it");
+        assert_eq!(s.finish(10.0, 1).map(|f| f.secs), Some(0.0));
+        assert_eq!((s.cur, s.fade), (Some(0), None));
+        assert_eq!(s.spare(), 1, "the next capture goes into the other cube");
+    }
+
+    #[test]
+    fn a_fade_starts_progresses_and_completes() {
+        let mut s = shown_once();
+        assert_eq!(s.start(100.0, 2, false), Some(1));
+        assert_eq!(s.order(100.0), Some((0, 1, 0.0)), "starts on the shown capture");
+        let (_, _, half) = s.order(100.0 + FADE_SECS / 2.0).unwrap();
+        assert!((half - 0.5).abs() < 1e-6);
+        assert_eq!(s.finish(100.0 + FADE_SECS / 2.0, 2), None, "half way");
+        assert_eq!(s.order(100.0 + 2.0 * FADE_SECS), Some((0, 1, 1.0)), "held at 1 past its end");
+        assert_eq!(s.finish(100.0 + FADE_SECS, 1), None, "the render world has not written t = 1 for this fade yet");
+        let done = s.finish(100.0 + FADE_SECS, 2).expect("done");
+        assert_eq!((done.from, done.to, done.secs), (Some(0), 1, FADE_SECS));
+        assert_eq!((s.cur, s.fade, s.spare()), (Some(1), None, 0));
+    }
+
+    #[test]
+    fn no_capture_starts_or_lands_while_a_fade_runs() {
+        let mut s = shown_once();
+        s.start(5.0, 2, false);
+        assert!(!s.can_capture(), "the next capture waits for the fade's end");
+        assert_eq!(s.start(5.1, 3, false), None, "and a finished one could not start a second fade");
+        assert_eq!(s.order(5.1).map(|(a, b, _)| (a, b)), Some((0, 1)), "the running fade is untouched");
+        s.finish(5.0 + FADE_SECS, 2).expect("done");
+        assert!(s.can_capture());
+        assert_eq!(s.start(6.0, 3, false), Some(0), "then from the new capture to the next");
+        assert_eq!(s.order(6.0), Some((1, 0, 0.0)));
+    }
+
+    #[test]
+    fn a_room_change_during_a_fade_drops_it() {
+        let mut s = shown_once();
+        s.start(5.0, 2, false);
+        s.room_changed();
+        assert_eq!(s, Shown::default(), "nothing of the place left is kept");
+        assert!(s.can_capture());
+        assert_eq!(s.start(9.0, 3, false).and_then(|_| s.fade).map(|f| f.secs), Some(0.0), "the new room's first capture switches at once");
+    }
+
+    #[test]
+    fn the_cost_mode_switches_at_once() {
+        let mut s = shown_once();
+        s.start(5.0, 2, true);
+        assert_eq!(s.order(5.0), Some((0, 1, 1.0)));
+        assert!(s.finish(5.0, 2).is_some());
+    }
+
+    #[test]
+    fn the_fade_is_as_long_as_the_gap_and_the_cube_has_its_levels() {
+        assert!((FADE_SECS - MIN_GAP_SECS).abs() < 1e-9, "while moving the reflection keeps gliding, never rests then steps");
+        assert_eq!(LEVELS, 8, "128 down to 1, as Bevy's filter makes them");
     }
 
     #[test]
