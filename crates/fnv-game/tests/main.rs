@@ -38,6 +38,7 @@ mod companion_wheel;
 mod console_call_words_nested_error;
 mod container_anim_playing;
 mod container_sound_getters;
+mod cpi_ini_scan;
 mod crime;
 mod itr_crime_events;
 mod critical_player_state;

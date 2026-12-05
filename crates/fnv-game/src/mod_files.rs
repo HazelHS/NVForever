@@ -2130,6 +2130,15 @@ pub(crate) fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVa
                     }
                 }
             }
+            // [design] Limit the INI-only listing to CPI's unfiltered startup
+            // scan. The v5.07 framework's INIs ship in Config\ConsistentPipboyIcons.
+            if !folders
+                && args.len() == 1
+                && g.other.plugin == "scriptrunner\\gr_cpi.txt"
+                && p.trim_end_matches('\\').eq_ignore_ascii_case("Config\\ConsistentPipboyIcons")
+            {
+                names.retain(|name| name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ini")));
+            }
             names.sort_by_key(|n| n.to_ascii_lowercase());
             let entries = names.into_iter().enumerate().map(|(i, n)| (XKey::Num(i as f64), XVal::Str(n))).collect();
             XVal::Array(g.ext.new_array(ArrayKind::List, entries))
