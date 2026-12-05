@@ -1214,7 +1214,7 @@ mod tests {
         s.room_changed();
         assert_eq!(s, Shown::default(), "nothing of the place left is kept");
         assert!(s.can_capture());
-        assert_eq!(s.start(9.0, 3, false).and_then(|_| s.fade).map(|f| f.secs), Some(0.0), "the new room's first capture switches at once");
+        assert_eq!(s.start(9.0, 3, false).and(s.fade).map(|f| f.secs), Some(0.0), "the new room's first capture switches at once");
     }
 
     #[test]
