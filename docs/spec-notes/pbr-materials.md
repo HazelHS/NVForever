@@ -796,10 +796,30 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   runtime filter (`GeneratedEnvironmentMapLight`) turns the capture into radiance levels,
   level `mip` at roughness `mip / (levels - 1)`, the level Bevy reads for a surface's
   perceptual roughness (`environment_map.rs`); for 128 x 128 that is eight levels against
-  the synthetic cube's six. It runs on an entity of its own only while a capture waits to
-  be filtered, since Bevy filters every frame the component is on [documented:
-  `scene_cube.rs` `observe_filter`]; its diffuse result is not used.
-- **Units.** [design] The filtered cube is bound with the synthetic pair's black diffuse
+  the synthetic cube's six. It runs on two entities of their own, one filtered cube each,
+  a capture going into the one not shown, and only while a capture waits to be filtered,
+  since Bevy filters every frame the component is on [documented: `scene_cube.rs`
+  `observe_filter`]; its diffuse result is not used.
+- **Fade.** [design] A new capture does not replace the reflection in one frame: the world
+  camera is bound to a third cube of the same shape, which a small compute pass
+  (`scene_cube.rs` `blend_cubes`, `engine/nvforever/src/scene_cube_blend.wesl`) writes each
+  frame as the mix of the shown capture's filtered cube and the new one's, over every
+  level, the new one's share rising from 0 to 1 in 0.5 s (`FADE_SECS`, as long as the
+  shortest gap between captures, so while the camera keeps moving the reflection keeps
+  gliding toward the newest capture; at 60 frames a second the change is spread over 30
+  frames). The filter is linear, so the mix of the filtered cubes is the filtered mix of
+  the captures, and it still runs once a capture; a fade costs one dispatch a level a
+  frame, about 131,000 texels in all. A room's first capture is shown at once (nothing of
+  the room to fade from; the synthetic cube is another shape), and so is every capture in
+  the cost-measuring mode `always`. A new capture starts only once the fade is over, so
+  none lands during one; a change of room drops a fade under way. Worst case while moving,
+  at 60 frames a second: 6 frames of capture, 2 or 3 with the filter on, the 30 frames of
+  the fade, then the next capture: about 1.5 captures, 4 to 5 filtered frames and 30
+  frames of blending in every 39. Why: each capture used to swap the reflection in one
+  frame, which showed as steps on metals while walking [observed: play, 2026-12-05: 48
+  refreshes in one session, 19 for a move and 25 for a change of light, each a visible
+  step].
+- **Units.** [design] The shown cube is bound with the synthetic pair's black diffuse
   cube and the synthetic cube's intensity (`light_unit()`), so the ambient stays the game's
   flat colour and a texel is, as above, what the main view writes before tone mapping: the
   capture camera has Bevy's default exposure and no tone mapping. Unlike the synthetic
@@ -815,8 +835,8 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   synthetic cube's content was refilled since the last capture started (the hour, the
   weather, the room's light or lamps moved past that cube's steps: its fill count is the
   signal, so the steps are reflection_sky.rs's). The move and refill captures start at most
-  twice a second. A capture under way is finished before the next starts; only a change of
-  room drops it.
+  twice a second. A capture under way and its fade are finished before the next starts;
+  only a change of room drops them.
 - **Not there.** One cube for the whole view, captured at the eye: no parallax, so near
   things reflect as if far away; the left-out things above; the original's own
   environment-mapped shapes are drawn as the main view draws them.
@@ -834,10 +854,12 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   the feature.
 - **Checking it.** The smoke scenario `scene-reflections-capture` (the generated sets of
   `authored-reflections-sky`, the three rows pinned on): the capture's start, its binding
-  and the exit summary, no fall-back. Unit tests in `scene_cube.rs`: each face's camera
-  looks where Bevy reads that face's texels (against `reflection_cube::world_direction`),
-  the start rules and their rate, the row's default and its needs, and that off nothing is
-  registered.
+  (once: a fade does not bind again) and the exit summary, no fall-back. Unit tests in
+  `scene_cube.rs`: each face's camera looks where Bevy reads that face's texels (against
+  `reflection_cube::world_direction`), the start rules and their rate, the fade (a room's
+  first capture at once, start, progress, completion only once the render world wrote it,
+  no capture during a fade, a room change during one, the cost mode at once), the row's
+  default and its needs, and that off nothing is registered.
 
 ## Metal base colour
 
