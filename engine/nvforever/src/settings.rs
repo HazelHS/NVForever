@@ -1530,7 +1530,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
     );
-    let switches: [Switch; 28] = [
+    let switches: [Switch; 29] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1627,6 +1627,16 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             AUTHORED_MATERIALS_SWITCHES,
             |w| w.resource::<Graphics>().authored_reflections,
             |w, on| w.resource_mut::<Graphics>().authored_reflections = on,
+        ),
+        // #6035: read once at the start like the row above it, which it needs (main.rs,
+        // scene_cube.rs); the row keeps the next start's choice.
+        (
+            crate::graphics::SCENE_REFLECTIONS_KEY,
+            "Reflect the scene",
+            SCENE_REFLECTIONS_NOTE,
+            AUTHORED_MATERIALS_SWITCHES,
+            |w| w.resource::<Graphics>().scene_reflections,
+            |w, on| w.resource_mut::<Graphics>().scene_reflections = on,
         ),
         (
             "terrain-height-blend",
@@ -1777,7 +1787,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     }
     // Read once at the start, before the first material or shader hook (main.rs
     // `authored_after_ini` and its siblings): a change takes effect at the next start.
-    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, crate::graphics::SCENE_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
     // Read once at the start like Authored materials; the row keeps the next start's choice
@@ -1948,6 +1958,18 @@ pub(crate) const AUTHORED_REFLECTIONS_NOTE: &str = "On: pack materials reflect t
 pub(crate) fn reflections_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
     let Some(given) = given else { return command_line };
     let stored = stored_at_start(crate::graphics::AUTHORED_REFLECTIONS_KEY).and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, AUTHORED_MATERIALS_SWITCHES)
+}
+
+/// The Reflect the scene row's note (#6035): it needs Reflections on authored materials and
+/// takes effect at the next start (main.rs).
+pub(crate) const SCENE_REFLECTIONS_NOTE: &str = "On: pack materials reflect the world around you, drawn again into a small cube. Costs frame rate. Needs Reflections on authored materials. Takes effect at the next start.";
+
+/// The run's Reflect the scene state (#6035), by [`reflections_after_ini`]'s rule: the
+/// command line's (`--graphics-only scene-reflections`, else off), then the INI's stored row.
+pub(crate) fn scene_reflections_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start(crate::graphics::SCENE_REFLECTIONS_KEY).and_then(|v| nvf_play::settings::parse_switch(&v));
     nvf_play::settings::switch_after_ini(command_line, stored, given, AUTHORED_MATERIALS_SWITCHES)
 }
 
@@ -3652,6 +3674,7 @@ dlss-model=Preset K
             ("anisotropic", &["--graphics", "--graphics-only"]),
             (crate::graphics::AUTHORED_MATERIALS_KEY, &["--graphics-only"]),
             (crate::graphics::AUTHORED_REFLECTIONS_KEY, &["--graphics-only"]),
+            (crate::graphics::SCENE_REFLECTIONS_KEY, &["--graphics-only"]),
             ("terrain-height-blend", &["--graphics", "--graphics-only"]),
             ("terrain-anti-tiling", &["--graphics", "--graphics-only"]),
             ("terrain-parallax", &["--graphics-only"]),
@@ -3870,6 +3893,25 @@ dlss-model=Preset K
         assert_eq!(nvf_play::settings::flip(app.world_mut(), i), Some(false));
         assert!(!app.world().resource::<Graphics>().authored_reflections);
         assert!(app.world().resource::<Graphics>().authored_materials, "the materials row is its own");
+    }
+
+    /// #6035: the Reflect the scene row comes right after Reflections on authored materials,
+    /// is off in a vanilla start, switches `Graphics::scene_reflections` for the next start
+    /// and is greyed while the row above it is off (`settings_layout::NEEDS`).
+    #[test]
+    fn the_scene_row_follows_the_reflections_row_and_is_off_by_default() {
+        let mut app = rows_app();
+        let i = row(&app, crate::graphics::SCENE_REFLECTIONS_KEY);
+        assert_eq!(i, row(&app, crate::graphics::AUTHORED_REFLECTIONS_KEY) + 1, "right after Reflections on authored materials");
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Reflect the scene", SCENE_REFLECTIONS_NOTE, "--graphics-only"));
+        assert_eq!(nvf_play::settings::note_over_budget(s.note), None);
+        assert!(!(s.get)(app.world()), "off in a vanilla start");
+        assert!(app.world().resource::<Settings>().applies_at_start(s.key), "read at the start");
+        assert_eq!(nvf_play::settings::flip(app.world_mut(), i), Some(true));
+        assert!(app.world().resource::<Graphics>().scene_reflections);
+        assert!(app.world().resource::<Graphics>().authored_reflections, "the reflections row is its own");
+        assert_eq!(nvf_play::settings_layout::needs(crate::graphics::SCENE_REFLECTIONS_KEY).iter().map(|r| r.parent).collect::<Vec<_>>(), [crate::graphics::AUTHORED_REFLECTIONS_KEY], "greyed without the row above");
     }
 
     /// A settings page with the INI at `path` holding `text`, `apply_stored` run once.
@@ -4478,7 +4520,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "smooth-terrain", "subsurface-scattering"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "scene-reflections", "smooth-terrain", "subsurface-scattering"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

@@ -486,6 +486,7 @@ mod shared_table_tests {
         ("anisotropic", "Graphics"),
         ("authored-materials", "Graphics"),
         ("authored-reflections", "Graphics"),
+        ("scene-reflections", "Graphics"),
         ("terrain-height-blend", "Graphics"),
         ("terrain-anti-tiling", "Graphics"),
         ("terrain-parallax", "Graphics"),
@@ -806,6 +807,7 @@ mod shared_table_tests {
         assert_eq!(at("terrain-anti-tiling"), "Graphics > Detail and Distance", "beside terrain height blending (#2551)");
         assert_eq!(at("authored-materials"), "Graphics > Detail and Distance", "beside anisotropic filtering, the other texture row (#2981)");
         assert_eq!(at("authored-reflections"), "Graphics > Detail and Distance", "right after Authored materials (#2981 reflections)");
+        assert_eq!(at("scene-reflections"), "Graphics > Detail and Distance", "right after Reflections on authored materials (#6035)");
         assert_eq!(at("mesh-terrain-blend"), "Graphics > Detail and Distance", "beside the terrain rows (#2661)");
         assert_eq!(at("terrain-parallax"), "Graphics > Detail and Distance", "after terrain anti-tiling (#3322)");
         assert_eq!(nvf_settings_layout::needs("terrain-parallax").iter().map(|r| r.parent).collect::<Vec<_>>(), ["authored-materials", "terrain-anti-tiling"], "it draws the authored height maps, and never marches under anti-tiling (#5135)");

@@ -1662,6 +1662,25 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/spec-notes/pbr-materials.md
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `scene-reflections`: Reflect the scene
+
+- On the page: On: pack materials reflect the world around you, drawn again into a small
+  cube. Costs frame rate. Needs Reflections on authored materials. Takes effect at the next
+  start.
+- In full: [design, #6035] The reflection cube of Reflections on authored materials is
+  captured from the scene around the camera instead of the synthetic sky and room: a second
+  camera draws the six sides of a small cube, one a frame, after a place is loaded, when the
+  camera has moved some way, and when the hour, weather or room light changed the
+  reflections; the cube is then blurred for rough surfaces. Water, the player, decals and
+  sun shadows are left out of it, and everything in it reflects as if far away. Until the
+  first capture is ready the synthetic cube is shown. Greyed while Reflections on authored
+  materials is off; nothing changes without a pack, and nothing under Physical lighting. Off
+  in both looks. Read once at the start, so a change applies at the next start. Not in the
+  original.
+- Command-line switches: `--graphics-only` (`--graphics-only scene-reflections`)
+- More: docs/spec-notes/pbr-materials.md ("The captured scene")
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `terrain-height-blend`: Terrain height blending
 
 - On the page: On: where ground textures meet, the new one shows through its brighter stones

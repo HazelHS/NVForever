@@ -253,6 +253,12 @@ pub struct Graphics {
     /// changes). Read once at the start (nvf_assets `reflection_cube::set_enabled`, main.rs);
     /// this field is the settings row's value for the next start.
     pub authored_reflections: bool,
+    /// The world camera's reflection cube is captured from the scene around it instead of the
+    /// synthetic sky and room (scene_cube.rs, #6035; docs/spec-notes/pbr-materials.md "The
+    /// captured scene"; off in both looks: an addition of our own, and it costs a camera).
+    /// Needs `authored_reflections`. Read once at the start (main.rs); this field is the
+    /// settings row's value for the next start.
+    pub scene_reflections: bool,
     /// Glows of placed lights beyond the loaded cells at night (distant_lights.rs; off in
     /// both presets) [design, #3013].
     pub distant_lights: bool,
@@ -291,10 +297,13 @@ pub const AUTHORED_MATERIALS_KEY: &str = "authored-materials";
 /// The settings key of the Reflections on authored materials row (#2981).
 pub const AUTHORED_REFLECTIONS_KEY: &str = "authored-reflections";
 
+/// The settings key of the Reflect the scene row (#6035).
+pub const SCENE_REFLECTIONS_KEY: &str = "scene-reflections";
+
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object and cloud-level choices that are not vanilla's, in the
 /// order of [`Graphics::describe`].
-pub const KEYS: [&str; 35] = [
+pub const KEYS: [&str; 36] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -330,6 +339,7 @@ pub const KEYS: [&str; 35] = [
     "subsurface-scattering",
     "ssgi",
     "distant-lights",
+    "scene-reflections",
 ];
 
 impl Graphics {
@@ -397,6 +407,9 @@ impl Graphics {
             authored_materials: true,
             // On in both looks [design, #2981]: without a pack nothing reflects.
             authored_reflections: true,
+            // Off in both looks: an addition of our own that draws the scene again [design,
+            // #6035 asks the maintainer].
+            scene_reflections: false,
             // Off in both looks: an addition of our own [design, #3013].
             distant_lights: false,
             // An addition of our own for machines with GPU headroom: the 7 x 7 ring in
@@ -449,6 +462,7 @@ impl Graphics {
             "ssgi" => &mut self.ssgi,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
             AUTHORED_REFLECTIONS_KEY => &mut self.authored_reflections,
+            SCENE_REFLECTIONS_KEY => &mut self.scene_reflections,
             "distant-lights" => &mut self.distant_lights,
             "volumetric-light" => &mut self.volumetric_light,
             _ => return None,
@@ -526,6 +540,7 @@ impl Graphics {
             (self.desert_haze, "desert haze"),
             (!self.authored_materials, "no authored materials"),
             (!self.authored_reflections, "no authored reflections"),
+            (self.scene_reflections, "scene reflections"),
             (self.full_detail != crate::full_detail::FullDetail::Off, self.full_detail.describe()),
             (self.distant_objects != crate::distant_objects::DistantObjects::Off, self.distant_objects.describe()),
             (self.volumetric_clouds, "volumetric clouds"),
@@ -1794,6 +1809,18 @@ mod tests {
         let mut g = Graphics::preset(Preset::Vanilla);
         *g.switch(AUTHORED_REFLECTIONS_KEY).unwrap() = false;
         assert!(!g.authored_reflections);
+    }
+
+    #[test]
+    fn scene_reflections_are_off_in_both_looks_and_have_their_own_key() {
+        assert!(!Graphics::preset(Preset::Vanilla).scene_reflections && !Graphics::preset(Preset::Enhanced).scene_reflections);
+        let on = Graphics::only(&[SCENE_REFLECTIONS_KEY.into()]).expect("scene-reflections");
+        assert!(on.scene_reflections && on.authored_reflections && on.authored_materials, "the rows it needs stay on");
+        assert_eq!(on.describe(), "light glow, scene reflections");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch(SCENE_REFLECTIONS_KEY).expect("settings key") = true;
+        assert_eq!(g, on);
+        assert!(KEYS.contains(&SCENE_REFLECTIONS_KEY));
     }
 
     #[test]
