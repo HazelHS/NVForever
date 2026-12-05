@@ -356,6 +356,23 @@ pub fn room_moved(now: Option<&(BoxSource, RoomBox)>, last: Option<&(BoxSource, 
     }
 }
 
+/// While the eye is inside the anchored room's box grown by this, game units, the room is the
+/// same whatever the rays measure now [design: [observed: a walk round the Prospector Saloon,
+/// 2026-12-05] the rays' box moved its centre by up to 300 units and more between
+/// measurements from different spots of one room, past [`ROOM_MOVE_SHARE`], and made 20
+/// captures in 20 s; the box a capture was anchored to still holds the eye there].
+pub const ROOM_STAY_MARGIN: f32 = 64.0;
+
+/// Whether the eye has left the room the last capture was anchored to: never while it is
+/// inside that room's box grown by [`ROOM_STAY_MARGIN`]; outside it, when the room measured
+/// now is another ([`room_moved`]).
+pub fn room_left(eye: Vec3, now: Option<&(BoxSource, RoomBox)>, last: Option<&(BoxSource, RoomBox)>) -> bool {
+    match last {
+        Some((_, b)) if b.contains(eye, ROOM_STAY_MARGIN) => false,
+        _ => room_moved(now, last),
+    }
+}
+
 /// The capture point in a room's box: its centre across, at a standing eye's height over its
 /// floor (reflection_sky.rs `EYE_HEIGHT`) but no higher than its middle, and at least
 /// [`POINT_MARGIN`] inside its floor and ceiling [design: reflections are seen from about
@@ -867,7 +884,7 @@ fn drive(
                 settle_due: state.settle_at.is_some_and(|t| now >= t),
                 indoors,
                 moved: if state.has_result { eye.distance(state.eye) } else { 0.0 },
-                box_moved: state.has_result && room_moved(room_now.as_ref(), state.room_at.as_ref()),
+                box_moved: state.has_result && room_left(eye, room_now.as_ref(), state.room_at.as_ref()),
                 light_moved: state.has_result && fill.zip(state.light_at).is_some_and(|(f, l)| light_moved(&f.light, &l)),
                 since_last: state.started_at.map_or(f64::INFINITY, |t| now - t),
             };
@@ -877,11 +894,17 @@ fn drive(
                 state.started_frame = frame;
                 state.started_at = Some(now);
                 state.light_at = fill.map(|f| f.light);
-                state.room_at = room_now;
                 state.eye = eye;
                 let fresh_room = matches!(reason, Reason::First | Reason::Room);
+                // A settle or light capture of the room a capture is anchored to is drawn from
+                // the same point: only a new room (first, room, box) moves it.
+                let stays = indoors && !fresh_room && reason != Reason::Box && matches!(state.anchor, Anchor::Room(_)) && state.room_at.is_some();
+                if !stays {
+                    state.room_at = room_now;
+                }
                 let (point, anchor) = match (indoors, room_now) {
                     (false, _) => (eye, Anchor::Eye),
+                    (true, _) if stays => (state.point, state.anchor),
                     (true, Some((source, b))) => {
                         let point = room_point(&b);
                         let hit = phys.as_deref_mut().and_then(|p| sight(p, eye, point));
@@ -1296,7 +1319,7 @@ mod tests {
         assert_eq!(refresh_reason(m, Due { light_moved: true, since_last: LIGHT_INTERVAL_SECS - 0.1, ..idle() }), None, "no more than one a LIGHT_INTERVAL_SECS");
         assert_eq!(refresh_reason(m, Due { light_moved: true, indoors: true, since_last: LIGHT_INTERVAL_SECS, ..idle() }), Some(Reason::Light), "indoors too");
         assert_eq!(refresh_reason(m, Due { light_moved: true, room_pending: true, loaded: false, ..idle() }), None, "a room load waits for its cells");
-        assert!(LIGHT_INTERVAL_SECS >= 5.0, "several seconds");
+        const { assert!(LIGHT_INTERVAL_SECS >= 5.0, "several seconds") };
         // The threshold, on the synthetic cube's light (refills come in steps of 1/128).
         let noon = LightKey { colours: [Vec3::splat(0.5); 5], dir: Vec3::Y, lit: true };
         let step = |dc: f32, turn: f32| LightKey { colours: [Vec3::splat(0.5 + dc); 5], dir: Vec3::new(turn.to_radians().sin(), turn.to_radians().cos(), 0.0), lit: true };
@@ -1345,6 +1368,12 @@ mod tests {
         let small = room(BoxSource::Rays, Vec3::ZERO, Vec3::new(100.0, 100.0, 128.0));
         assert!(!room_moved(Some(&room(BoxSource::Rays, Vec3::new(ROOM_MOVE_MIN - 1.0, 0.0, 0.0), Vec3::new(100.0, 100.0, 128.0))), Some(&small)), "at least ROOM_MOVE_MIN even in a small room");
         assert_eq!(anchor_room(Some(room(BoxSource::Default, Vec3::ZERO, Vec3::ONE))), None, "the default box follows the eye and anchors nothing");
+        // Inside the anchored box the room is the same, whatever is measured now.
+        assert!(!room_left(Vec3::new(400.0, -500.0, 0.0), Some(&next), Some(&saloon)), "another box measured, the eye still in the anchored one");
+        assert!(!room_left(Vec3::new(500.0 + ROOM_STAY_MARGIN - 1.0, 0.0, 0.0), Some(&next), Some(&saloon)), "within the margin");
+        assert!(room_left(Vec3::new(700.0, 0.0, 0.0), Some(&next), Some(&saloon)), "outside it, in another room");
+        assert!(!room_left(Vec3::new(700.0, 0.0, 0.0), Some(&wobble), Some(&saloon)), "outside it, but the room measured is the same");
+        assert!(room_left(Vec3::ZERO, Some(&saloon), None), "no anchor yet");
         assert!(anchor_room(Some(saloon)).is_some());
     }
 

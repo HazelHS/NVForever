@@ -836,7 +836,12 @@ it is made: no camera, texture, render pass or changed shader [documented: `scen
   when the room's box is another (its centre moved more than half its smaller horizontal
   half extent and at least 128 units, a size changed by more than 40 %, or another room
   marker or kind of box: the player walked into the next room of the cell), and never for a
-  move. A change of light starts a capture, indoors or out, only when the light the
+  move. The box is not compared at all while the eye is inside the box the room was
+  anchored to, grown by 64 units (`room_left`, `ROOM_STAY_MARGIN`): the rays' box is
+  measured again from each place the player stands and differs each time [observed: the
+  main session's run of 2026-12-05, a 20 s walk in the Prospector Saloon: 20 captures
+  for a new box without the rule, none with it]. The later captures of such a room (the
+  2 s one, a change of light) keep its point and its box. A change of light starts a capture, indoors or out, only when the light the
   synthetic cube was last filled under (`reflection_sky.rs` `LightKey`: outdoors the dome's
   colours, the ambient and the directional light; indoors the cell's ambient, fog colour
   and directional light; lamps left out, since the lamps in reach change as the camera
