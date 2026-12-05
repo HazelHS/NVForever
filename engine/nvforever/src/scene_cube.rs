@@ -367,6 +367,9 @@ fn drive(
         Some((cube, env.is_some_and(|l| l.specular_map.id() == cube.specular.id())))
     });
     if state.phase == Phase::Waiting {
+        if frame % 120 == 1 {
+            debug!("scene cube: waiting: {} world camera(s) match, cube {:?}, filter state {}", world.iter().count(), synthetic.map(|(c, attached)| (c.ready(), c.generation(), attached)), state.shared.filter.load(Ordering::Acquire));
+        }
         if nvf_assets::authored::physical_pbr() {
             state.phase = Phase::Off("Physical lighting: its sky light and the cube share the environment map, #5367; left as it is");
             info!("scene cube: falls back to the synthetic cube (Physical lighting: left as it is, #5367); nothing is captured");
@@ -649,7 +652,16 @@ fn observe_filter(order: Res<Order>, shared: Res<RenderShared>, images: Res<Rend
         return;
     };
     let ids = [pipelines.downsample_first, pipelines.downsample_second, pipelines.copy, pipelines.radiance, pipelines.irradiance];
-    if ids.iter().any(|id| matches!(cache.get_compute_pipeline_state(*id), CachedPipelineState::Err(_))) {
+    // Not yet loaded shaders are a passing state (found in the first run), not a failure.
+    let failed = |id: &_| match cache.get_compute_pipeline_state(*id) {
+        CachedPipelineState::Err(bevy::shader::ShaderCacheError::ShaderNotLoaded(_) | bevy::shader::ShaderCacheError::ShaderImportNotYetAvailable) => false,
+        CachedPipelineState::Err(e) => {
+            error!("scene cube: a filter pipeline failed: {e}");
+            true
+        }
+        _ => false,
+    };
+    if ids.iter().any(failed) {
         shared.0.filter.store(3, Ordering::Release);
         return;
     }
@@ -673,7 +685,7 @@ impl Plugin for SceneCubePlugin {
     fn build(&self, app: &mut App) {
         let shared = Arc::new(Shared::default());
         let (mode, value) = (self.mode, self.value.clone());
-        app.insert_resource(SceneCube::new(mode, shared.clone()))
+        app.insert_resource(SceneCube::new(mode, shared))
             .init_resource::<SceneCubeOrder>()
             .add_systems(Startup, move || info!("scene cube: {ENV}={value}: mode {}; acts once the world camera's synthetic reflection cube is attached", mode.name()))
             .add_systems(
@@ -684,6 +696,12 @@ impl Plugin for SceneCubePlugin {
                     .before(SimulationLightSystems::UpdateDirectionalLightCascades),
             )
             .add_systems(Last, report);
+    }
+
+    // In `finish`: main.rs adds this plugin before DefaultPlugins, so the render app does
+    // not exist yet in `build` (found in the first run: the render systems were never added).
+    fn finish(&self, app: &mut App) {
+        let shared = app.world().resource::<SceneCube>().shared.clone();
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .insert_resource(RenderShared(shared))
