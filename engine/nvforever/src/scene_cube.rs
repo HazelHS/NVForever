@@ -33,16 +33,29 @@
 //!   their metallic is held at 0 there, as in any view without a cube). World streaming does
 //!   not count it as another camera beside the main view (world.rs `note_other_cameras`).
 //! - **When** ([`refresh_reason`]): after a room is loaded (the first, an interior, a door's
-//!   travel), [`SETTLE_SECS`] after that, when the eye has moved [`MOVE_REFRESH`] since the
-//!   last capture, and when the synthetic cube's content was refilled since the last capture
-//!   (reflection_sky.rs refills it when the hour, the weather, the room's light or its lamps
-//!   moved past its steps: [`ReflectionCube::generation`] is that signal). The moved and
-//!   refilled captures start at most every [`MIN_GAP_SECS`]. A capture under way, and its
-//!   fade, are finished before the next starts; only a change of room drops them (they show
-//!   the place left). Worst case while moving, at 60 frames a second: a capture's 6 frames,
-//!   2 or 3 frames with the filter on (it stays on until the main world sees it ran), then
-//!   the 30 frames of the fade; the gap is over by then, so a cycle is about 39 frames, about
-//!   1.5 captures a second, 4 to 5 filtered frames a second and a blend in 30 frames of 39.
+//!   travel; indoors also once the synthetic cube was filled for it), [`SETTLE_SECS`] after
+//!   that, and then, at most every [`MIN_GAP_SECS`]: outdoors when the eye has moved
+//!   [`MOVE_REFRESH`] since the last capture; indoors when the room's box is another
+//!   ([`room_moved`]: the player walked into the next room of the cell), never for a move;
+//!   and indoors or out when the synthetic cube's light (reflection_sky.rs `LightKey`, from
+//!   the inputs of its last fill, apart from the eye) moved past [`LIGHT_STEP`] or
+//!   [`LIGHT_DEGREES`] since the last capture, no sooner than [`LIGHT_INTERVAL_SECS`] after
+//!   it. A refill of the synthetic cube alone starts nothing (it refills on steps of 1/128,
+//!   up to four times a second: 111 captures in a standing session before, #6035). A
+//!   capture under way, and its fade, are finished before the next starts; only a change of
+//!   room drops them (they show the place left). Worst case while moving outdoors, at 60
+//!   frames a second: a capture's 6 frames, 2 or 3 frames with the filter on (it stays on
+//!   until the main world sees it ran), then the 30 frames of the fade; the gap is over by
+//!   then, so a cycle is about 39 frames, about 1.5 captures a second, 4 to 5 filtered frames
+//!   a second and a blend in 30 frames of 39.
+//! - **Where from** [design]: outdoors the eye. Indoors the room the synthetic fill measured
+//!   (reflection_sky.rs `ShownFill`: the box from the room marker the eye is in, else from
+//!   the physics rays; the default box follows the eye and anchors nothing): [`room_point`],
+//!   its centre at a standing eye's height, pulled back toward the eye if the line of sight
+//!   to it hits something ([`pull_in`]). Without such a box, the eye where the room's first
+//!   capture was made. So indoors the reflection does not change as the player walks about
+//!   the room. Read without a box projection it is placed as if far away, as the synthetic
+//!   room's is: projecting the cube onto the box is a later step.
 //! - **Filter** [design]: Bevy's runtime filter (`GeneratedEnvironmentMapLight`, bevy_pbr
 //!   `light_probe/generate.rs`) on two plain entities ([`SceneCubeFilter`], no camera, no
 //!   light probe, so their generated `EnvironmentMapLight`s light nothing themselves), one
@@ -96,6 +109,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use crate::fly::FlyCam;
+use crate::reflection_sky::{BoxSource, LightKey};
+use nvf_assets::reflection_room::RoomBox;
 
 /// The developer aid's variable (module notes, "Switch").
 pub const ENV: &str = "NVF_PLAY_DEBUG_SCENE_CUBE";
@@ -204,6 +219,33 @@ pub fn face_rotation(face: usize) -> Quat {
     Quat::from_mat3(&Mat3::from_cols(right, up, -forward))
 }
 
+/// Real seconds from the start of one capture to the earliest start of a capture for a change
+/// of light [design: the light of the hour and the weather drifts slowly (a game hour is two
+/// real minutes at the default time scale of 30), so a capture for it is worth having only
+/// after a while; ten seconds keeps a passing hour to a dozen captures at most, each faded,
+/// and a player standing still pays nothing in between].
+pub const LIGHT_INTERVAL_SECS: f64 = 10.0;
+/// A change of light counts once a colour of the synthetic cube's light (reflection_sky.rs
+/// `LightKey`, display values) moved this far since the last capture started [design: about
+/// six of reflection_sky.rs's refill steps of 1/128, a change a reflection shows; the
+/// refills themselves come four times a second at most and are not captures].
+pub const LIGHT_STEP: f32 = 0.05;
+/// Or the directional light turned this far, degrees [design: the sun turns 15 degrees a game
+/// hour, so a few captures an hour for it].
+pub const LIGHT_DEGREES: f32 = 10.0;
+/// Indoors a room's box counts as another once its centre moved more than this share of its
+/// smaller horizontal half extent (and at least [`ROOM_MOVE_MIN`] game units), or a full
+/// size changed by more than [`ROOM_SIZE_SHARE`], or its source is another room marker or
+/// kind [design: the rays' box is measured again from the eye as it moves
+/// (reflection_sky.rs `CENTRE_STEP`) and wobbles with what the rays hit (a bar, a table);
+/// walking into the next room of the cell moves it by about a room's width].
+pub const ROOM_MOVE_SHARE: f32 = 0.5;
+pub const ROOM_MOVE_MIN: f32 = 128.0;
+pub const ROOM_SIZE_SHARE: f32 = 0.4;
+/// The capture point keeps this far inside the room's box and back from what the line of sight
+/// from the eye hits, game units [design].
+pub const POINT_MARGIN: f32 = 16.0;
+
 /// Why a refresh started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -213,22 +255,25 @@ pub enum Reason {
     Room,
     /// [`SETTLE_SECS`] after a first or room capture.
     Settle,
-    /// The eye moved [`MOVE_REFRESH`].
+    /// Outdoors, the eye moved [`MOVE_REFRESH`].
     Moved,
-    /// The synthetic cube was refilled (the hour, the weather, the room's light).
+    /// Indoors, the room's box is another ([`room_moved`]).
+    Box,
+    /// The synthetic cube's light changed past [`LIGHT_STEP`] or [`LIGHT_DEGREES`].
     Light,
     /// `always`.
     Always,
 }
 
 impl Reason {
-    const ALL: [Reason; 6] = [Reason::First, Reason::Room, Reason::Settle, Reason::Moved, Reason::Light, Reason::Always];
+    const ALL: [Reason; 7] = [Reason::First, Reason::Room, Reason::Settle, Reason::Moved, Reason::Box, Reason::Light, Reason::Always];
     fn name(self) -> &'static str {
         match self {
             Reason::First => "first",
             Reason::Room => "room",
             Reason::Settle => "settle",
             Reason::Moved => "moved",
+            Reason::Box => "box",
             Reason::Light => "light",
             Reason::Always => "always",
         }
@@ -240,23 +285,27 @@ impl Reason {
 pub struct Due {
     /// A room load not yet captured.
     pub room_pending: bool,
-    /// Its cells are in.
+    /// Its cells are in (and indoors the synthetic cube was filled for it).
     pub loaded: bool,
     /// No capture yet this run.
     pub first: bool,
     /// The settle time passed.
     pub settle_due: bool,
-    /// The eye's distance from the last capture's.
+    /// Indoors: captures are anchored to the room and never made for a move.
+    pub indoors: bool,
+    /// The eye's distance from the last capture's (outdoors).
     pub moved: f32,
-    /// The synthetic cube was refilled since the last capture started.
-    pub refilled: bool,
+    /// Indoors, the room's box is another than at the last capture ([`room_moved`]).
+    pub box_moved: bool,
+    /// The synthetic cube's light changed past the steps since the last capture ([`light_moved`]).
+    pub light_moved: bool,
     /// Real seconds since the last capture started (infinite before the first).
     pub since_last: f64,
 }
 
 /// Whether to start a capture now (module notes, "When"): a room first, then the settle, then
-/// back to back under `always`; a refill or a move only [`MIN_GAP_SECS`] after the last
-/// capture started.
+/// back to back under `always`; then, [`MIN_GAP_SECS`] after the last capture started, a new
+/// room box indoors or a move outdoors; a change of light only [`LIGHT_INTERVAL_SECS`] after it.
 pub fn refresh_reason(mode: Mode, due: Due) -> Option<Reason> {
     if due.room_pending {
         return due.loaded.then_some(if due.first { Reason::First } else { Reason::Room });
@@ -270,10 +319,88 @@ pub fn refresh_reason(mode: Mode, due: Due) -> Option<Reason> {
     if due.since_last < MIN_GAP_SECS {
         return None;
     }
-    if due.refilled {
-        return Some(Reason::Light);
+    if due.indoors && due.box_moved {
+        return Some(Reason::Box);
     }
-    (due.moved > MOVE_REFRESH).then_some(Reason::Moved)
+    if !due.indoors && due.moved > MOVE_REFRESH {
+        return Some(Reason::Moved);
+    }
+    (due.light_moved && due.since_last >= LIGHT_INTERVAL_SECS).then_some(Reason::Light)
+}
+
+/// Whether the light `now` differs from the light at the last capture past [`LIGHT_STEP`] or
+/// [`LIGHT_DEGREES`].
+pub fn light_moved(now: &LightKey, last: &LightKey) -> bool {
+    let (colour, angle) = now.change(last);
+    colour > LIGHT_STEP || angle > LIGHT_DEGREES
+}
+
+/// The room a capture can be anchored to: the synthetic fill's box from a room marker or the
+/// rays. The default box is drawn around the eye and follows it, so it anchors nothing.
+pub fn anchor_room(room: Option<(BoxSource, RoomBox)>) -> Option<(BoxSource, RoomBox)> {
+    room.filter(|(source, _)| *source != BoxSource::Default)
+}
+
+/// Whether the anchor room `now` is another than `last` (both from [`anchor_room`]): one there
+/// and not the other, another room marker or kind of source, or the box moved or resized
+/// past [`ROOM_MOVE_SHARE`], [`ROOM_MOVE_MIN`] and [`ROOM_SIZE_SHARE`].
+pub fn room_moved(now: Option<&(BoxSource, RoomBox)>, last: Option<&(BoxSource, RoomBox)>) -> bool {
+    match (now, last) {
+        (None, None) => false,
+        (Some((s, a)), Some((t, b))) => {
+            let reach = (ROOM_MOVE_SHARE * b.half.x.min(b.half.y)).max(ROOM_MOVE_MIN);
+            let resized = (0..3).any(|k| (a.half[k] - b.half[k]).abs() > ROOM_SIZE_SHARE * b.half[k].max(1.0));
+            s != t || a.centre.distance(b.centre) > reach || resized
+        }
+        _ => true,
+    }
+}
+
+/// The capture point in a room's box: its centre across, at a standing eye's height over its
+/// floor (reflection_sky.rs `EYE_HEIGHT`) but no higher than its middle, and at least
+/// [`POINT_MARGIN`] inside its floor and ceiling [design: reflections are seen from about
+/// where the player's eyes are, so counters and tables reflect at their own height; the
+/// box's axes keep the game's order, the third its height (reflection_sky.rs
+/// `box_from_game`)].
+pub fn room_point(b: &RoomBox) -> Vec3 {
+    let h = b.half.z;
+    let margin = POINT_MARGIN.min(h);
+    let up = (crate::reflection_sky::EYE_HEIGHT - h).min(0.0).clamp(-h + margin, h - margin);
+    b.centre + b.axes.col(2) * up
+}
+
+/// The point pulled back toward the eye when the line of sight from `eye` to `point` hits
+/// something at `hit` (game units from the eye): [`POINT_MARGIN`] short of it. The rays' box
+/// is empty space only along its six rays, and a room marker's box holds walls, pillars and
+/// furniture: so the point is kept where the eye can see. Something with no collision (a
+/// hanging sign, glass) can still stand between.
+pub fn pull_in(eye: Vec3, point: Vec3, hit: Option<f32>) -> Vec3 {
+    let d = point - eye;
+    match hit {
+        Some(h) if h < d.length() => eye + d.normalize_or_zero() * (h - POINT_MARGIN).max(0.0),
+        _ => point,
+    }
+}
+
+/// Where a capture was drawn from (the per-refresh line and the summary).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// Outdoors: the eye.
+    Eye,
+    /// Indoors without a room box: the eye where the room's first capture was made.
+    RoomEye,
+    /// Indoors: the room's box (its source).
+    Room(BoxSource),
+}
+
+impl std::fmt::Display for Anchor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Anchor::Eye => write!(f, "the eye"),
+            Anchor::RoomEye => write!(f, "the eye at the room's first capture (no room box)"),
+            Anchor::Room(source) => write!(f, "the room (box from {source})"),
+        }
+    }
 }
 
 /// A fade from one filtered capture to the next (module notes, "Fade"): the shown cube is
@@ -443,8 +570,13 @@ struct SceneCube {
     started_frame: u64,
     /// Real time the last capture started.
     started_at: Option<f64>,
-    /// The synthetic cube's generation when the last capture started.
-    generation: Option<u64>,
+    /// The synthetic cube's light when the last capture started.
+    light_at: Option<LightKey>,
+    /// The anchor room at the last capture (indoors).
+    room_at: Option<(BoxSource, RoomBox)>,
+    /// Where the last capture is drawn from, and why there.
+    point: Vec3,
+    anchor: Anchor,
     eye: Vec3,
     room: Option<(Option<u32>, u64)>,
     room_pending: bool,
@@ -458,11 +590,12 @@ struct SceneCube {
     told_waiting: bool,
     told_filter_wait: bool,
     // The summary's counts.
-    refreshes: [u64; 6],
+    refreshes: [u64; 7],
     faces: u64,
     retries: u64,
     fallbacks: u64,
     fades: u64,
+    room_anchored: u64,
 }
 
 impl SceneCube {
@@ -483,7 +616,10 @@ impl SceneCube {
             reason: None,
             started_frame: 0,
             started_at: None,
-            generation: None,
+            light_at: None,
+            room_at: None,
+            point: Vec3::ZERO,
+            anchor: Anchor::Eye,
             eye: Vec3::ZERO,
             room: None,
             room_pending: true,
@@ -494,11 +630,12 @@ impl SceneCube {
             waiting_since: None,
             told_waiting: false,
             told_filter_wait: false,
-            refreshes: [0; 6],
+            refreshes: [0; 7],
             faces: 0,
             retries: 0,
             fallbacks: 0,
             fades: 0,
+            room_anchored: 0,
         }
     }
 
@@ -509,9 +646,10 @@ impl SceneCube {
             Phase::On => {
                 let reasons: Vec<String> = Reason::ALL.iter().zip(self.refreshes).map(|(r, n)| format!("{n} {}", r.name())).collect();
                 format!(
-                    "{} refreshes finished ({}), {} faded in, {} faces drawn, {} faces drawn again, {} fall-backs to the synthetic cube; captures on {}",
+                    "{} refreshes finished ({}), {} room-anchored, {} faded in, {} faces drawn, {} faces drawn again, {} fall-backs to the synthetic cube; captures on {}",
                     self.refreshes.iter().sum::<u64>(),
                     reasons.join(", "),
+                    self.room_anchored,
                     self.fades,
                     self.faces,
                     self.retries,
@@ -559,6 +697,8 @@ fn drive(
     filters: Query<Option<&EnvironmentMapLight>, (With<SceneCubeFilter>, Without<FlyCam>)>,
     streamer: Option<Res<crate::world::Streamer>>,
     time: Res<Time<Real>>,
+    sky: Option<Res<crate::reflection_sky::ReflectionSky>>,
+    mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
 ) {
     state.frame += 1;
     let frame = state.frame;
@@ -712,15 +852,23 @@ fn drive(
         }
     }
     let loaded = streamer.as_ref().is_none_or(|s| s.settled && s.spawning.is_empty());
+    let cell = streamer.as_ref().and_then(|s| s.interior);
     match state.stage {
         Stage::Idle if state.shown.can_capture() => {
+            // The synthetic cube's last fill, if it is of this place: indoors it gives the room's
+            // box and both give the light (reflection_sky.rs `ShownFill`).
+            let indoors = cell.is_some();
+            let fill = sky.as_ref().and_then(|s| s.shown().copied()).filter(|f| f.indoors == indoors && (!indoors || f.cell == cell));
+            let room_now = if indoors { fill.and_then(|f| anchor_room(f.room)) } else { None };
             let due = Due {
                 room_pending: state.room_pending,
-                loaded,
+                loaded: loaded && fill.is_some(),
                 first: state.refresh == 0,
                 settle_due: state.settle_at.is_some_and(|t| now >= t),
+                indoors,
                 moved: if state.has_result { eye.distance(state.eye) } else { 0.0 },
-                refilled: state.has_result && state.generation.is_some_and(|g| g != cube.generation()),
+                box_moved: state.has_result && room_moved(room_now.as_ref(), state.room_at.as_ref()),
+                light_moved: state.has_result && fill.zip(state.light_at).is_some_and(|(f, l)| light_moved(&f.light, &l)),
                 since_last: state.started_at.map_or(f64::INFINITY, |t| now - t),
             };
             if let Some(reason) = refresh_reason(state.mode, due) {
@@ -728,8 +876,22 @@ fn drive(
                 state.reason = Some(reason);
                 state.started_frame = frame;
                 state.started_at = Some(now);
-                state.generation = Some(cube.generation());
+                state.light_at = fill.map(|f| f.light);
+                state.room_at = room_now;
                 state.eye = eye;
+                let fresh_room = matches!(reason, Reason::First | Reason::Room);
+                let (point, anchor) = match (indoors, room_now) {
+                    (false, _) => (eye, Anchor::Eye),
+                    (true, Some((source, b))) => {
+                        let point = room_point(&b);
+                        let hit = phys.as_deref_mut().and_then(|p| sight(p, eye, point));
+                        (pull_in(eye, point, hit), Anchor::Room(source))
+                    }
+                    (true, None) if fresh_room || state.anchor != Anchor::RoomEye => (eye, Anchor::RoomEye),
+                    (true, None) => (state.point, Anchor::RoomEye),
+                };
+                state.point = point;
+                state.anchor = anchor;
                 state.room_pending = false;
                 state.settle_at = match reason {
                     Reason::First | Reason::Room => Some(now + SETTLE_SECS),
@@ -779,7 +941,7 @@ fn drive(
             state.faces += 1;
             state.stage = Stage::Capturing { scheduled, last };
             camera.is_active = true;
-            *transform = Transform { translation: state.eye, rotation: face_rotation(face as usize), scale: Vec3::ONE };
+            *transform = Transform { translation: state.point, rotation: face_rotation(face as usize), scale: Vec3::ONE };
             *global = GlobalTransform::from(*transform);
             if let (Projection::Perspective(p), Projection::Perspective(main)) = (&mut *projection, fly_projection) {
                 if p.near != main.near || p.far != main.far {
@@ -824,13 +986,15 @@ fn drive(
                     }
                 }
                 state.fades += u64::from(fade.secs > 0.0);
+                state.room_anchored += u64::from(matches!(state.anchor, Anchor::Room(_)));
                 debug!(
-                    "scene cube: refresh {} done ({}; {} frames from the first face to the filter, {}, eye {:.0?})",
+                    "scene cube: refresh {} done ({}; {} frames from the first face to the filter, {}, drawn from {:.0?}, {})",
                     state.refresh,
                     state.reason.map_or("?", Reason::name),
                     state.filtered_frame - state.started_frame,
                     if fade.secs > 0.0 { format!("faded in over {:.2} s ({} frames)", now - fade.start, frame - state.filtered_frame) } else { "shown at once".to_string() },
-                    eye.to_array()
+                    crate::world::bevy_to_game(state.point).to_array(),
+                    state.anchor
                 );
                 if attached || state.bound == Some(fly_entity) {
                     bind(&mut commands, &mut state, fly_entity, cube);
@@ -840,6 +1004,19 @@ fn drive(
             }
         }
     }
+}
+
+/// The distance along the line of sight from `eye` to `point` (Bevy space) at which the physics
+/// world is hit, game units, with reflection_sky.rs `ray_box`'s filter (no actors, no dynamic
+/// bodies, nothing a character passes through).
+fn sight(phys: &mut nvf_play::phys::PhysState, eye: Vec3, point: Vec3) -> Option<f32> {
+    let (from, to) = (crate::world::bevy_to_game(eye), crate::world::bevy_to_game(point));
+    let length = from.distance(to);
+    if length < 1.0 {
+        return None;
+    }
+    let filter = fnv_phys::Filter { no_actors: true, no_dynamic: true, exclude_layers: fnv_phys::layers::character_ignores(), ..Default::default() };
+    phys.ray(from.to_array(), ((to - from) / length).to_array(), length, filter).map(|h| h.distance)
 }
 
 /// This frame's blend for the render world: the fade's two filtered cubes (the generated
@@ -1113,24 +1290,88 @@ mod tests {
     }
 
     #[test]
-    fn a_refill_of_the_synthetic_cube_captures_again() {
-        assert_eq!(refresh_reason(Mode::Moved, Due { refilled: true, ..idle() }), Some(Reason::Light));
-        assert_eq!(refresh_reason(Mode::Moved, Due { refilled: true, moved: MOVE_REFRESH + 1.0, ..idle() }), Some(Reason::Light), "one capture for both");
-        assert_eq!(refresh_reason(Mode::Moved, Due { refilled: true, room_pending: true, loaded: false, ..idle() }), None, "a room load waits for its cells, refill or not");
+    fn a_change_of_light_captures_only_past_its_steps_and_its_interval() {
+        let m = Mode::Moved;
+        assert_eq!(refresh_reason(m, Due { light_moved: true, since_last: LIGHT_INTERVAL_SECS, ..idle() }), Some(Reason::Light));
+        assert_eq!(refresh_reason(m, Due { light_moved: true, since_last: LIGHT_INTERVAL_SECS - 0.1, ..idle() }), None, "no more than one a LIGHT_INTERVAL_SECS");
+        assert_eq!(refresh_reason(m, Due { light_moved: true, indoors: true, since_last: LIGHT_INTERVAL_SECS, ..idle() }), Some(Reason::Light), "indoors too");
+        assert_eq!(refresh_reason(m, Due { light_moved: true, room_pending: true, loaded: false, ..idle() }), None, "a room load waits for its cells");
+        assert!(LIGHT_INTERVAL_SECS >= 5.0, "several seconds");
+        // The threshold, on the synthetic cube's light (refills come in steps of 1/128).
+        let noon = LightKey { colours: [Vec3::splat(0.5); 5], dir: Vec3::Y, lit: true };
+        let step = |dc: f32, turn: f32| LightKey { colours: [Vec3::splat(0.5 + dc); 5], dir: Vec3::new(turn.to_radians().sin(), turn.to_radians().cos(), 0.0), lit: true };
+        assert!(!light_moved(&step(3.0 / 128.0, 0.0), &noon), "a few refill steps are no capture");
+        assert!(light_moved(&step(LIGHT_STEP + 0.01, 0.0), &noon));
+        assert!(!light_moved(&step(0.0, LIGHT_DEGREES - 1.0), &noon), "the sun's few degrees are no capture");
+        assert!(light_moved(&step(0.0, LIGHT_DEGREES + 1.0), &noon));
+        let night = LightKey { lit: false, ..noon };
+        assert!(!light_moved(&LightKey { dir: Vec3::X, ..night }, &night), "the direction of no light does not count");
     }
 
     #[test]
-    fn moves_and_refills_start_at_most_two_captures_a_second() {
-        let soon = MIN_GAP_SECS - 0.01;
-        assert!((MIN_GAP_SECS - 0.5).abs() < 1e-9, "about two a second");
-        assert_eq!(refresh_reason(Mode::Moved, Due { moved: 10.0 * MOVE_REFRESH, since_last: soon, ..idle() }), None);
-        assert_eq!(refresh_reason(Mode::Moved, Due { refilled: true, since_last: soon, ..idle() }), None);
-        assert_eq!(refresh_reason(Mode::Moved, Due { moved: 10.0 * MOVE_REFRESH, since_last: MIN_GAP_SECS, ..idle() }), Some(Reason::Moved));
-        // The room, the settle and the cost-measuring mode are not held back.
-        assert_eq!(refresh_reason(Mode::Moved, Due { room_pending: true, since_last: 0.0, ..idle() }), Some(Reason::Room));
-        assert_eq!(refresh_reason(Mode::Moved, Due { settle_due: true, since_last: 0.0, ..idle() }), Some(Reason::Settle));
-        assert_eq!(refresh_reason(Mode::Always, Due { since_last: 0.0, ..idle() }), Some(Reason::Always));
-        assert_eq!(refresh_reason(Mode::Moved, Due { moved: MOVE_REFRESH + 1.0, since_last: f64::INFINITY, ..idle() }), Some(Reason::Moved), "before the first capture");
+    fn indoors_there_are_no_move_captures_and_a_new_box_captures() {
+        let m = Mode::Moved;
+        assert_eq!(refresh_reason(m, Due { indoors: true, moved: 10.0 * MOVE_REFRESH, ..idle() }), None, "walking around a room captures nothing");
+        assert_eq!(refresh_reason(m, Due { indoors: true, box_moved: true, ..idle() }), Some(Reason::Box));
+        assert_eq!(refresh_reason(m, Due { indoors: true, box_moved: true, since_last: MIN_GAP_SECS - 0.01, ..idle() }), None, "the gap holds for it too");
+        assert_eq!(refresh_reason(m, Due { box_moved: true, ..idle() }), None, "outdoors there is no box");
+    }
+
+    #[test]
+    fn outdoors_the_rules_are_as_before() {
+        let m = Mode::Moved;
+        assert_eq!(refresh_reason(m, Due { moved: MOVE_REFRESH + 1.0, ..idle() }), Some(Reason::Moved));
+        assert_eq!(refresh_reason(m, Due { moved: MOVE_REFRESH + 1.0, light_moved: true, since_last: LIGHT_INTERVAL_SECS, ..idle() }), Some(Reason::Moved), "one capture for both, as a move");
+        assert_eq!(refresh_reason(m, Due { room_pending: true, first: true, ..idle() }), Some(Reason::First));
+    }
+
+    fn room(source: BoxSource, centre: Vec3, half: Vec3) -> (BoxSource, RoomBox) {
+        (source, RoomBox { centre, axes: Mat3::IDENTITY, half })
+    }
+
+    #[test]
+    fn a_box_counts_as_another_only_materially() {
+        let saloon = room(BoxSource::Rays, Vec3::ZERO, Vec3::new(500.0, 600.0, 128.0));
+        let wobble = room(BoxSource::Rays, Vec3::new(120.0, 0.0, 0.0), Vec3::new(520.0, 560.0, 128.0));
+        assert!(!room_moved(Some(&wobble), Some(&saloon)), "the rays hitting a table: the same room");
+        let next = room(BoxSource::Rays, Vec3::new(700.0, 0.0, 0.0), Vec3::new(300.0, 300.0, 128.0));
+        assert!(room_moved(Some(&next), Some(&saloon)), "the next room of the cell");
+        let resized = room(BoxSource::Rays, Vec3::ZERO, Vec3::new(500.0, 200.0, 128.0));
+        assert!(room_moved(Some(&resized), Some(&saloon)), "a size changed by more than ROOM_SIZE_SHARE");
+        let marker = room(BoxSource::Marker(7), Vec3::ZERO, Vec3::new(500.0, 600.0, 128.0));
+        assert!(room_moved(Some(&marker), Some(&saloon)), "another source");
+        assert!(room_moved(Some(&room(BoxSource::Marker(8), Vec3::ZERO, Vec3::new(500.0, 600.0, 128.0))), Some(&marker)), "another marker");
+        assert!(room_moved(Some(&saloon), None) && room_moved(None, Some(&saloon)) && !room_moved(None, None));
+        let small = room(BoxSource::Rays, Vec3::ZERO, Vec3::new(100.0, 100.0, 128.0));
+        assert!(!room_moved(Some(&room(BoxSource::Rays, Vec3::new(ROOM_MOVE_MIN - 1.0, 0.0, 0.0), Vec3::new(100.0, 100.0, 128.0))), Some(&small)), "at least ROOM_MOVE_MIN even in a small room");
+        assert_eq!(anchor_room(Some(room(BoxSource::Default, Vec3::ZERO, Vec3::ONE))), None, "the default box follows the eye and anchors nothing");
+        assert!(anchor_room(Some(saloon)).is_some());
+    }
+
+    #[test]
+    fn the_capture_point_sits_at_eye_height_inside_the_room() {
+        let eye_height = crate::reflection_sky::EYE_HEIGHT;
+        // The saloon of the logs: 995 x 1208 x 257 game units, here in Bevy axes (height on Y).
+        let r = crate::reflection_sky::box_from_game(Vec3::new(100.0, 200.0, 128.5), Mat3::IDENTITY, Vec3::new(497.5, 604.0, 128.5));
+        let p = room_point(&r);
+        let floor = r.centre - r.axes.col(2) * r.half.z;
+        assert!(((p - floor).dot(r.axes.col(2)) - eye_height).abs() < 1e-3, "a standing eye's height over the floor");
+        assert!(((p - r.centre) - r.axes.col(2) * (p - r.centre).dot(r.axes.col(2))).length() < 1e-3, "the centre across");
+        assert!(r.contains(p, 0.0));
+        // A low box: no higher than its middle, inside floor and ceiling.
+        let low = crate::reflection_sky::box_from_game(Vec3::ZERO, Mat3::IDENTITY, Vec3::new(200.0, 200.0, 40.0));
+        assert!((room_point(&low) - low.centre).length() < 1e-3, "a box lower than two eye heights: its middle");
+        let flat = crate::reflection_sky::box_from_game(Vec3::ZERO, Mat3::IDENTITY, Vec3::new(200.0, 200.0, 4.0));
+        assert!(flat.contains(room_point(&flat), 0.0));
+    }
+
+    #[test]
+    fn the_capture_point_stays_where_the_eye_can_see() {
+        let (eye, point) = (Vec3::ZERO, Vec3::new(300.0, 0.0, 0.0));
+        assert_eq!(pull_in(eye, point, None), point, "nothing in the way");
+        assert_eq!(pull_in(eye, point, Some(400.0)), point, "a hit beyond the point");
+        assert!((pull_in(eye, point, Some(100.0)) - Vec3::new(100.0 - POINT_MARGIN, 0.0, 0.0)).length() < 1e-3, "short of a pillar");
+        assert_eq!(pull_in(eye, point, Some(4.0)), eye, "never behind the eye");
     }
 
     #[test]

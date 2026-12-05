@@ -553,6 +553,63 @@ impl Inputs {
     }
 }
 
+/// The light a fill was made under, apart from where the eye is (scene_cube.rs compares it
+/// between its captures, #6035): outdoors the dome's three colours (display values), the
+/// ambient and the directional light; indoors the cell's ambient, fog colour and directional
+/// light. Lamps are left out: which lamps are in reach changes as the eye moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LightKey {
+    pub colours: [Vec3; 5],
+    /// Toward the directional light (unit), and whether it is above a step at all.
+    pub dir: Vec3,
+    pub lit: bool,
+}
+
+impl LightKey {
+    pub fn of(inputs: &Inputs) -> LightKey {
+        let dome = |v: Vec3| v.map(crate::lights::linear_to_display);
+        match inputs {
+            Inputs::Outdoors { horizon, lower, upper, ambient, sun, sun_dir, .. } => {
+                LightKey { colours: [dome(*horizon), dome(*lower), dome(*upper), *ambient, *sun], dir: *sun_dir, lit: sun.max_element() > COLOUR_STEP }
+            }
+            Inputs::Indoors { ambient, fog, room, .. } => {
+                let (sun, dir) = room.as_ref().map_or((Vec3::ZERO, Vec3::Y), |r| (r.sun, r.sun_dir));
+                LightKey { colours: [*ambient, *fog, sun, Vec3::ZERO, Vec3::ZERO], dir, lit: sun.max_element() > COLOUR_STEP }
+            }
+        }
+    }
+
+    /// The largest change of a colour channel (display value) and of the light's direction
+    /// (degrees, 0 while neither light is above a step) from `last`.
+    pub fn change(&self, last: &LightKey) -> (f32, f32) {
+        let colour = self.colours.iter().zip(&last.colours).map(|(a, b)| (*a - *b).abs().max_element()).fold(0.0, f32::max);
+        let angle = if self.lit || last.lit { self.dir.normalize_or_zero().dot(last.dir.normalize_or_zero()).clamp(-1.0, 1.0).acos().to_degrees() } else { 0.0 };
+        (colour, angle)
+    }
+}
+
+/// What the synthetic cube shows now, for scene_cube.rs (#6035): its fill count, indoors or
+/// not, the interior cell, the room's box and its source (indoors with a room), and the
+/// light it was made under.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownFill {
+    pub fills: u64,
+    pub indoors: bool,
+    pub cell: Option<u32>,
+    pub room: Option<(BoxSource, RoomBox)>,
+    pub light: LightKey,
+}
+
+impl ShownFill {
+    pub fn of(inputs: &Inputs, fills: u64) -> ShownFill {
+        let (cell, room) = match inputs {
+            Inputs::Indoors { cell, room, .. } => (*cell, room.as_ref().map(|r| (r.source, r.room))),
+            Inputs::Outdoors { .. } => (None, None),
+        };
+        ShownFill { fills, indoors: inputs.indoors(), cell, room, light: LightKey::of(inputs) }
+    }
+}
+
 /// The cube's content for one set of inputs (module notes, "What"): each hemisphere's
 /// colour by sine of elevation as converted texels, their means, and the lobe.
 #[derive(Clone, Debug)]
@@ -1100,6 +1157,8 @@ pub struct ReflectionSky {
     logged_room_fill: Option<(Option<u32>, bool)>,
     /// The last interior whose fill with stage 1's content was logged.
     logged_plain_cell: Option<Option<u32>>,
+    /// The last fill applied, as scene_cube.rs reads it.
+    shown: Option<ShownFill>,
 }
 
 impl ReflectionSky {
@@ -1114,6 +1173,11 @@ impl ReflectionSky {
         }
         self.logged_room_fill = Some((cell, has_lamps));
         true
+    }
+
+    /// The last fill applied to the world camera's cube (scene_cube.rs, #6035).
+    pub fn shown(&self) -> Option<&ShownFill> {
+        self.shown.as_ref()
     }
 
     /// The summary line (without its prefix).
@@ -1417,6 +1481,7 @@ fn apply_fill(
     let apply_ms = started.elapsed().as_secs_f32() * 1000.0;
     state.slowest_apply_ms = state.slowest_apply_ms.max(apply_ms);
     let FillRequest { inputs, reason, gather_ms, .. } = request;
+    state.shown = Some(ShownFill::of(&inputs, state.fills_outdoors + state.fills_indoors + 1));
     if let Some(i) = Refill::ALL.iter().position(|&r| Some(r) == reason) {
         state.refills[i] += 1;
     }
