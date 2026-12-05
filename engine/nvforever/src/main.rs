@@ -218,6 +218,7 @@ mod talk_clips;
 mod readahead;
 mod reflection;
 mod reflection_sky;
+mod scene_cube;
 mod rtgi_volume;
 mod minimap_render;
 mod refraction;
@@ -2258,6 +2259,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         )
     });
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
+    // Stage 0 spike, a debug aid off by default: the world camera's cube captured from the
+    // scene (scene_cube.rs). Unset, nothing of it is added.
+    if let Some((mode, value)) = scene_cube::mode_from_env() {
+        app.add_plugins(scene_cube::SceneCubePlugin { mode, value });
+    }
     let start_upscaler = {
         let ini = start_given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
         settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), start_given.as_ref())
