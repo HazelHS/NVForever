@@ -1,6 +1,6 @@
 use crate::{
     core_3d::Transparent3d,
-    oit::{OrderIndependentTransparencySettings, resolve::OitResolvePipelineId},
+    oit::{resolve::OitResolvePipelineId, OrderIndependentTransparencySettings},
 };
 use bevy_camera::{MainPassResolutionOverride, Viewport};
 use bevy_ecs::prelude::*;
@@ -133,8 +133,12 @@ pub fn main_transparent_pass_3d(
         let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("main_transparent_pass_3d"),
             color_attachments: &[Some(color_attachment)],
-            // Load the opaque depth for testing transparent fragments. Keep it by default
-            // for any later users (including the case in bevyengine/bevy#3776).
+            // NOTE: For the transparent pass we load the depth buffer. There should be no
+            // need to write to it, but store is set to `true` as a workaround for issue #3776,
+            // https://github.com/bevyengine/bevy/issues/3776
+            // so that wgpu does not clear the depth buffer.
+            // As the opaque and alpha mask passes run first, opaque meshes can occlude
+            // transparent ones.
             depth_stencil_attachment: Some(depth.get_attachment(depth_store)),
             timestamp_writes: None,
             occlusion_query_set: None,

@@ -2413,7 +2413,12 @@ fn follow_volume(
     mut proxy: Query<&mut Transform, (With<CloudVolumeProxy>, Without<FlyCam>)>,
     mut active: ResMut<VolumeActive>,
     streamer: Option<Res<crate::world::Streamer>>,
-    (noise_set, mut state): (Option<Res<CloudNoise>>, Local<Follow>),
+    (noise_set, mut state, presets, creator): (
+        Option<Res<CloudNoise>>,
+        Local<Follow>,
+        Option<Res<crate::tone_presets::TonePresets>>,
+        Option<Res<nvf_play::creator::CreatorMenu>>,
+    ),
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     tune: Option<Res<crate::volumetric_clouds_tune::CloudTune>>,
 ) {
@@ -2430,7 +2435,7 @@ fn follow_volume(
             *request = MediumRequest { sky_cuts: request.sky_cuts, ..default() };
         }
         if let Some(e) = state.entity.take() {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
             if let Some(m) = state.material.take() {
                 materials.remove(&m);
             }
@@ -2466,8 +2471,8 @@ fn follow_volume(
     }
     // Asked for again below once it is known there is something to trace this frame.
     // Indoors by the cell the camera is in (the streamer's), not by whether that cell brought
-    // lighting of its own.
-    let indoors = streamer.as_ref().is_some_and(|s| s.interior.is_some()) || sky.as_deref().is_some_and(|s| s.interior.is_some());
+    // lighting of its own ([`crate::sky::indoors`]).
+    let indoors = crate::sky::indoors(streamer.as_deref(), sky.as_deref());
     // A trace is to come once what it needs is there (the dome, the cover): a loading screen waits
     // for it (medium.rs `clouds_wait`). Under water none is ([`trace_above_water`]), nor without a
     // cloud layer to compose a cover from.
@@ -2612,8 +2617,15 @@ fn follow_volume(
         return;
     }
     let (Some(sky), Some(c), Some(blended)) = (sky.as_deref(), cover.0.as_ref(), blended) else { return };
+    // A visual preset's sky brightness and saturation on the light from above (outdoors only
+    // here; `[1.0, 1.0]` without a preset, as in the character creator's studio).
+    let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
+    let sky_preset = presets.as_deref().map_or([1.0, 1.0], |t| {
+        let v = t.effective_values(in_studio);
+        [v.lighting.resolve(false, sky.sun_elevation()).sky, v.atmosphere.sky_saturation]
+    });
     // The live tuning's effective aids on top of the start values (#3032 stage 2e).
-    let input = inputs(sky, c, &blended, temporal);
+    let input = inputs(sky, c, &blended, temporal, sky_preset);
     let input = physical_sun_hue(aids.apply(input), nvf_assets::authored::physical_pbr());
     // The level's probe spacing (the far buffer's scale is the medium's, by the request's level).
     let input = drawn_inputs(VolumeInputs { probe: Some(level.probe_factor()), ..input });
@@ -2631,7 +2643,8 @@ fn follow_volume(
     let mut params = START.frame_uniform(&input);
     if input.view == CloudView::None && START.air > 0.0 {
         if let (Some(probe), Some(mesh)) = (&state.air_dome, meshes.get(&dome_mesh.0)) {
-            probe.write(mesh, &input, &mut params, START.air);
+            // Under Physical lighting the haze is the physical dome's, as the clouds' light is (`inputs`).
+            probe.write(mesh, &input, &mut params, START.air, nvf_assets::authored::physical_pbr().then_some(sky));
         }
     }
     request.trace = Some(SourceFrame {
@@ -2648,7 +2661,7 @@ fn follow_volume(
             "volumetric clouds: on, slab {:.0}..{:.0} (the cloud shadows' plane), quality {} ({}), {LIGHT_STEPS} light steps over at most {LIGHT_REACH:.0}, placed by our own field (amount {:.2}: sky share {:.2}, threshold {:.3}, cells {:.2} a repeat), types sheet/cumulus/tower {:.2}/{:.2}/{:.2}{}, local heights from {SHEET:.0} to {:.0}, domes over the masses times {VIGOUR_LOW}..{VIGOUR_HIGH} by the vigour, flat bases, bent to meet the horizon at {:.0} (shell radius {:.0}), fading from {:.0}, range {:.0}, density x{:.2}, cover {:.2}, traced into the medium's far buffer{}",
             params.slab.x,
             params.slab.x + params.slab.y,
-            START.aids.steps,
+            aids.steps,
             format!(
                 "the refined march: the support probed every {:.0} units, fine steps of {:.0} units near, up to {STEP_FOOTPRINT:.0} footprints far within the finest detail, at most {RAY_BUDGET} evaluations a ray",
                 params.profile.z, params.march.x
@@ -2750,8 +2763,8 @@ const UNUSABLE: &str = "a weather value the volume cannot use (not a finite numb
 
 /// Whether every value the march reads from the weather, on both sides of a fade, and from its
 /// cover is a finite number: the fog distances, the light and cloud colours as they reach the
-/// uniform, the sky level, the sun's direction, the cover's scale, drift, plane and
-/// shares. A weather with any other is shown flat, never repaired into a volume;
+/// uniform, the sky level, the sun's direction, MoonlightNVSE.ini's moon factor, the cover's
+/// scale, drift, plane and shares. A weather with any other is shown flat, never repaired into a volume;
 /// finite values keep their bounds in [`uniform`] ([`MAX_LIGHT`]) with no range guessed.
 pub fn usable_values(sky: &SkyState, c: &CloudCoverOutput, i: &VolumeInputs) -> bool {
     let fading = sky.prev.as_ref().filter(|_| sky.fade < 1.0);
@@ -2769,6 +2782,7 @@ pub fn usable_values(sky: &SkyState, c: &CloudCoverOutput, i: &VolumeInputs) -> 
         && rgb(i.ambient)
         && rgb(i.sky.upper) && rgb(i.sky.horizon) && rgb(i.sky.ambient) && i.sky.elevation.is_finite()
         && i.sky_scale.is_finite()
+        && i.moon_extra.is_finite()
         && c.plane_height.is_finite()
         && c.uv_scale.is_finite()
         && c.drift.iter().all(|v| v.is_finite())
@@ -2798,7 +2812,7 @@ fn count_sky_jumps(
     let mark = crate::medium::SkyMark {
         weather: s.weather.form_id,
         fading_from: s.prev.as_ref().filter(|_| s.fade < 1.0).map(|w| w.form_id),
-        indoors: streamer.as_ref().is_some_and(|st| st.interior.is_some()) || s.interior.is_some(),
+        indoors: crate::sky::indoors(streamer.as_deref(), Some(s)),
         // The simulation's continuous game time (its days passed, a float) where there is one.
         game_hours: sim.as_ref().and_then(|sim| sim.world.calendar().ok()).map(|c| c.days_passed * 24.0),
         hour: s.hour,
@@ -2839,8 +2853,14 @@ fn physical_sun_hue(input: VolumeInputs, physical: bool) -> VolumeInputs {
 }
 
 /// The uniform's inputs from the live sky, the cover and this frame's blend of the weathers'
-/// own covers (the amount and the tint shares, [`blend_covers`]).
-fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal: bool) -> VolumeInputs {
+/// own covers (the amount and the tint shares, [`blend_covers`]). `sky_preset` is a visual
+/// preset's sky brightness and saturation (`tone_presets.rs`, `[1.0, 1.0]` for none): the light
+/// from above (SkyUpper, Horizon, or the physical sky's) follows it as the dome does (sky.rs
+/// `apply_sky_color_preset`, an exact no-op at 1); the light from below, the clouds' own
+/// colour and the sun on them do not.
+fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal: bool, sky_preset: [f32; 2]) -> VolumeInputs {
+    let [sky_mult, sky_sat] = sky_preset;
+    let graded = |rgb: [f32; 3]| crate::sky::apply_sky_color_preset(rgb, sky_mult, sky_sat);
     let (light_dir, light_strength) = direct_light(sky.sun_dir(), sky.sun_elevation(), sky.climate.has_moon());
     // Under Physical lighting the clouds are lit as the dome they lie on is drawn: the
     // surfaces' sun colour and the physical sky's, in linear light (sky.rs
@@ -2862,8 +2882,8 @@ fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal
         display_clip: crate::lights::display_clip(),
         temporal,
         sky: crate::volumetric_clouds_light::SkyLight {
-            upper: daylight.map_or_else(|| sky.color(ColorType::SkyUpper), |d| d.upper),
-            horizon: daylight.map_or_else(|| sky.color(ColorType::Horizon), |d| d.horizon),
+            upper: graded(daylight.map_or_else(|| sky.color(ColorType::SkyUpper), |d| d.upper)),
+            horizon: graded(daylight.map_or_else(|| sky.color(ColorType::Horizon), |d| d.horizon)),
             ambient: daylight.map_or_else(|| sky.color(ColorType::Ambient), |d| d.ground),
             elevation: sky.sun_elevation(),
         },
@@ -4579,7 +4599,7 @@ pub(crate) mod tests {
             "t = c0 + offset * dt;",
             "                rel = ray.dir * t;",
             "                width = spread * t;",
-            "emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, width, column, v);",
+            "emitted = vc_incident(d, depth, sampled, ray_light, shading, rel, ray.origin, pwidth, column, v);",
             "return ambient + direct;",
             "return VcShading(vc_view_code(v), v.lmode, v.lupper.rgb, v.llower.rgb, v.loct, v.lfloor, v.light_dir.y, vec2<f32>(0.0));",
             "let kept = exp(-d.x * d.y * dt);",
@@ -4647,6 +4667,9 @@ pub(crate) mod tests {
         assert_eq!(physical_sun_hue(i, false), i);
         assert_eq!(physical_sun_hue(i, true).light_aids.sun_colour_share(), 1.0, "the physical sun's own hue");
         assert!(shader.contains("if compose.flags.y > 0.5 {\n        return vec4<f32>(0.0);"), "held: nothing added (premultiplied zero)");
+        // A texel with next to no coverage adds nothing rather than its colour unconverted (#5078).
+        assert!(shader.contains("if c.a <= 1e-4 {\n        return vec4<f32>(0.0);\n    }\n"), "a bare texel: premultiplied zero");
+        assert!(shader.contains("return vec4<f32>(cloud_radiance(c.rgb / c.a) * c.a, c.a);\n}"), "every other texel converted");
     }
 
     /// The volume maps its colour through the sky's own tonemapper input (one table, in
@@ -4746,8 +4769,21 @@ pub(crate) mod tests {
         };
         let mut sky = crate::sky::SkyState::default();
         let blended = blend_covers(crate::cloud_shadows::live_weathers(&sky), &cover.weathers).expect("the live weather's cover");
-        let ok = inputs(&sky, &cover, &blended, false);
+        let ok = inputs(&sky, &cover, &blended, false, [1.0, 1.0]);
         assert!(usable_values(&sky, &cover, &ok));
+        // A visual preset's sky brightness and saturation reach the light from above only, and
+        // neutral values leave every input as it was.
+        let (raw_upper, raw_horizon) = if nvf_assets::authored::physical_pbr() {
+            let d = sky.physical_cloud_light();
+            (d.upper, d.horizon)
+        } else {
+            (sky.color(ColorType::SkyUpper), sky.color(ColorType::Horizon))
+        };
+        assert_eq!((ok.sky.upper, ok.sky.horizon), (raw_upper, raw_horizon));
+        let dim = inputs(&sky, &cover, &blended, false, [0.5, 0.0]);
+        assert_eq!(dim.sky.upper, crate::sky::apply_sky_color_preset(raw_upper, 0.5, 0.0));
+        assert_eq!(dim.sky.horizon, crate::sky::apply_sky_color_preset(raw_horizon, 0.5, 0.0));
+        assert_eq!((dim.sky.ambient, dim.sky.elevation, dim.sunlight, dim.ambient), (ok.sky.ambient, ok.sky.elevation, ok.sunlight, ok.ambient));
         assert!(usable_values(&sky, &cover, &VolumeInputs { sky_scale: 3e38, ..ok }), "finite: kept (and bounded)");
         assert!(!usable_values(&sky, &cover, &VolumeInputs { sky_scale: f32::INFINITY, ..ok }));
         assert!(!usable_values(&sky, &cover, &VolumeInputs { sunlight: [f32::NAN, 0.0, 0.0], ..ok }));
@@ -4757,6 +4793,11 @@ pub(crate) mod tests {
         // #3032 stage 2a: the unwrapped drift, the plane's height over the ground and the fade.
         assert!(!usable_values(&sky, &CloudCoverOutput { drift: [f64::NAN, 0.0], ..cover.clone() }, &ok));
         assert!(!usable_values(&sky, &cover, &VolumeInputs { above_ground: f32::INFINITY, ..ok }));
+        // MoonlightNVSE.ini's factor (#5078): a finite one is kept (and held at 0 or above in the
+        // lighting), one that is not a number is not.
+        assert!(usable_values(&sky, &cover, &VolumeInputs { moon_extra: -1.0, ..ok }));
+        assert!(!usable_values(&sky, &cover, &VolumeInputs { moon_extra: f32::NAN, ..ok }));
+        assert!(!usable_values(&sky, &cover, &VolumeInputs { moon_extra: f32::INFINITY, ..ok }));
         assert!(usable_values(&sky, &CloudCoverOutput { drift: [-1.0e6, 3.0e6], ..cover.clone() }, &ok), "a long drift is finite: kept");
         let fade = sky.fade;
         sky.fade = f32::NAN;
