@@ -39890,3 +39890,30 @@ expect = [
   { re = 'baked reverb: square \(-17,0\) of [0-9A-F]{8}: (open: dry|decay \d+\.\d\d s)', label = "the square plays what its probes say" },
   { re = 'baked reverb summary: on, .*, [1-9]\d* squares heard', label = "the summary counts the square" },
 ]
+
+[[scenario]]
+name = "baked-reverb-hand-doc-mitchell"
+source = "baked room reverb stage 5 (docs/design/baked-room-reverb.md, audio.md section 14.13): a hand-written acoustics file in a mod folder (the fixture, mounted as a layer for the run; nothing is written to Data) wins over the bake: its region over the whole house plays Bathroom with the decay it writes (2026-12-06)"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/baked_reverb.rs", "crates/fnv-acoustics/src/overrides.rs", "tools/smoke/fixtures/acoustics-hand/"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--baked-reverb", "--no-voice", "--no-messages", "--mod-layer", "{repo}/tools/smoke/fixtures/acoustics-hand"]
+run_seconds = 25
+expect = [
+  { re = 'baked reverb: acoustics\\FalloutNV\.esm\\GSDocMitchellHouse\.toml: 1 hand-written regions', label = "the file was found in the mod folder and read" },
+  { re = 'baked reverb: interior [0-9A-F]{8}: hand-written region the whole house \(acoustics\\FalloutNV\.esm\\GSDocMitchellHouse\.toml\): Hand-written room: decay 0\.90 s, reflections -370 mB at 7\.0 ms, reverb 1030 mB', label = "the player's room is the file's: Bathroom's levels, the decay it writes" },
+  { re = 'baked reverb summary: on, .*, 0 cache writes failed, 1 hand-written files read \(0 refused\), 1 hand-written regions heard, \d+ sounds through their own place', label = "the summary counts the file and its region" },
+]
+
+[[scenario]]
+name = "baked-reverb-hand-goodsprings"
+source = "baked room reverb stage 5 (audio.md section 14.13): a hand-written file that replaces a square's probes (the fixture, mounted as a mod layer): the square is not baked and its region plays Mountains (2026-12-06)"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/baked_reverb.rs", "crates/fnv-acoustics/src/overrides.rs", "tools/smoke/fixtures/acoustics-hand/"]
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67758,2867,8900", "--hour", "12", "--baked-reverb", "--mod-layer", "{repo}/tools/smoke/fixtures/acoustics-hand"]
+run_seconds = 25
+expect = [
+  { re = 'baked reverb: acoustics\\FalloutNV\.esm\\WastelandNV_-17_0\.toml: 1 hand-written regions, in place of the bake', label = "the file was read" },
+  { re = 'baked reverb: square \(-17,0\) of [0-9A-F]{8}: hand-written region the square \(acoustics\\FalloutNV\.esm\\WastelandNV_-17_0\.toml\): Mountains: decay 1\.49 s', label = "the square plays the file's environment" },
+  { re = 'baked reverb: square \(-17,0\) of [0-9A-F]{8}( baked in|: probes read from)', count = 0, label = "the square was not baked: the file replaces it" },
+  { re = 'baked reverb summary: on, .*, 1 hand-written files read \(0 refused\), 1 hand-written regions heard', label = "the summary counts the file" },
+]

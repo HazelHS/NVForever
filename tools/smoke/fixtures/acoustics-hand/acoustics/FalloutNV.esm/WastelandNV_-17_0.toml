@@ -1,0 +1,9 @@
+# A hand-written acoustics file for the smoke test `baked-reverb-hand-goodsprings`
+# (docs/spec-notes/audio.md section 14.13). Our own file: the square in place of its
+# probes, one region over all of it playing Mountains.
+replace = true
+
+[[region]]
+name = "the square"
+boxes = [{ min = [-69632, 0, 0], max = [-65536, 4096, 16000] }]
+preset = "Mountains"

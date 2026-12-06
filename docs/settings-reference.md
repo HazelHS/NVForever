@@ -989,7 +989,9 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   Outdoors, a grid of points at head height over each square you walk in is measured the
   same way: open ground stays dry, walls and cover bring an echo. Both are kept in
   NVForever's cache, never the game's folder. Where nothing was measured the place's own
-  echo plays. NVForever's own; the original plays no reverb on PC.
+  echo plays. A sound in another room rings with that room. A mod can set a place's echo
+  by hand with a file under `acoustics\` (audio.md §14.13), which wins over the
+  measurement. NVForever's own; the original plays no reverb on PC.
 - Command-line switches: `--baked-reverb`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 

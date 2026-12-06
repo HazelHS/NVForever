@@ -948,11 +948,13 @@ the bullet and note the ruling in the spec it links to.
   an interior, each room (by the cell's room markers, else found from the shape of its
   air) echoes by its own size and walls, measured from the place's collision, instead of
   the cell's one authored preset; outdoors, a grid of points at head height over each
-  square gives open ground no echo and streets, canyons and underpasses their own. The original plays no reverb on PC at all, so nothing
+  square gives open ground no echo and streets, canyons and underpasses their own. A shot
+  in the next room rings with that room, and a mod can tune a place by hand with a file
+  under `acoustics\`. The original plays no reverb on PC at all, so nothing
   here is parity. Chosen: off by default, a Sound tab row (Baked room reverb, greyed
   without Reverb). Ruling otherwise: on by default, or on the NVF Features tab. Also yours:
   whether players may share their bakes (game-derived; the repository never hosts one)
-  ([audio §14.10-14.12](spec-notes/audio.md)).
+  ([audio §14.10-14.13](spec-notes/audio.md)).
 
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 

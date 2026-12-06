@@ -933,6 +933,11 @@ pub struct Sfx {
     /// The listener's reverb environment now ([`crate::reverb::RoomReverb`] keeps it),
     /// and how many sounds were played through one.
     pub room_reverb: Option<Preset>,
+    /// The environments of the sounds' own places (`crate::baked_reverb::SoundPlaces`),
+    /// while baked room reverb sets the listener's; and how many sounds played through
+    /// their own place's instead of the listener's.
+    pub sound_places: Option<std::sync::Arc<crate::baked_reverb::SoundPlaces>>,
+    pub own_place: u32,
     pub reverbed: u32,
     /// Sounds kept out of the room's reverb by their Reverb Attenuation Control (100),
     /// and the sum of the sends of those played through one (`crate::reverb::send_of`).
@@ -1025,6 +1030,8 @@ impl Sfx {
             silent: 0,
             failed: 0,
             room_reverb: None,
+            sound_places: None,
+            own_place: 0,
             reverbed: 0,
             reverb_kept_out: 0,
             reverb_send_sum: 0.0,
@@ -1513,6 +1520,13 @@ fn file_in_use(h: &Handle<PcmSound>, assets: &Assets<PcmSound>) -> bool {
 }
 
 impl Sfx {
+    /// The environment of the place a sound starting at `at` is in, when that is its own
+    /// and not the listener's (`crate::baked_reverb::SoundPlaces::at`; `Some(None)`: no
+    /// reverb there); `None` for the listener's ([`Sfx::room_reverb`]).
+    pub fn own_reverb(&self, at: Option<[f32; 3]>) -> Option<Option<Preset>> {
+        at.zip(self.sound_places.as_deref()).and_then(|(p, places)| places.at(p))
+    }
+
     /// The decoded files kept: (files, those nothing plays, their samples' bytes).
     pub fn file_share(&self, assets: &Assets<PcmSound>) -> (usize, usize, u64) {
         let (mut n, mut idle, mut bytes) = (0, 0, 0u64);
@@ -2376,7 +2390,10 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     log_key("starts");
     let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain)).with_speed(speed);
     let category = SoundCategory::of_effect(s.edid.as_deref());
-    let reverb = crate::reverb::for_sound(sfx.room_reverb, settings, s);
+    // A sound at a place in a room of its own rings with that room (crate::baked_reverb).
+    let own = sfx.own_reverb(at);
+    let reverb = crate::reverb::for_sound(own.unwrap_or(sfx.room_reverb), settings, s);
+    sfx.own_place += (own.is_some() && reverb.is_some()) as u32;
     if reverb.is_none() && sfx.room_reverb.is_some() && settings.reverb && crate::reverb::send_of(s.reverb_attenuation_percent) <= 0.0 {
         sfx.reverb_kept_out += 1;
     }

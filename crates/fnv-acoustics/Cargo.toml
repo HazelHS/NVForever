@@ -12,6 +12,7 @@ fnv-phys = { path = "../fnv-phys" }
 fnv-world = { path = "../fnv-world" }
 rayon = "1"
 serde.workspace = true
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
 fnv-collide = { path = "../fnv-collide" }

@@ -1,0 +1,10 @@
+# A hand-written acoustics file for the smoke test `baked-reverb-hand-doc-mitchell`
+# (docs/spec-notes/audio.md section 14.13). Our own file: one region over the whole house,
+# Bathroom's environment with a shorter decay, winning over the bake's rooms.
+replace = false
+
+[[region]]
+name = "the whole house"
+boxes = [{ min = [-8000, -8000, -8000], max = [8000, 8000, 8000] }]
+preset = "Bathroom"
+decay_time = 0.9

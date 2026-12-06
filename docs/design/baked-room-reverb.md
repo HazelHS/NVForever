@@ -1,10 +1,11 @@
 # Baked room reverb from the world's collision (proposal)
 
-**Status: stages 1 to 4 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`,
+**Status: stages 1 to 5 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`,
 `survey`, `outdoor` and `outdoor-survey`; in the game, the Sound tab's Baked room reverb,
-`engine/nvf-play/src/baked_reverb.rs`; audio.md §14.9 to §14.12). Every interior with air
+`engine/nvf-play/src/baked_reverb.rs`; audio.md §14.9 to §14.13). Every interior with air
 plays its rooms (by room markers, else grown); outdoors, each square the player walks in
-plays its probe grid. It is all NVForever's own design [design]: the
+plays its probe grid; a mod's hand-written file wins over the bake; each sound at a place
+rings with the room it starts in. It is all NVForever's own design [design]: the
 original game plays no reverb on PC as shipped (`bEnableEnviroEffectsOnPC=0`,
 docs/spec-notes/audio.md §14.6), so no part of this is a claim about it or a parity target.
 
@@ -111,6 +112,10 @@ Outdoors has no rooms, but streets, canyons, alleys and the space under a bridge
   `manifest.txt` beside the files says what was hashed.
 - `Data\acoustics\<plugin>\<cell>.toml` (read only, from a mod): hand-written regions or
   probes that win over the bake for that cell, like the PBR packs under `textures\pbr\`.
+  Built (stage 5, audio.md §14.13): regions of boxes, each a stock environment, parameters
+  written out, or the bake's with some changed; `replace` leaves the bake out. An exterior
+  square's file is `<worldspace>_<x>_<y>.toml`. Probes are not written by hand: a region
+  over a stretch of a square does it.
 
 ## At runtime
 
@@ -119,6 +124,8 @@ Outdoors has no rooms, but streets, canyons, alleys and the space under a bridge
   0.5 s [design].
 - Each sound also takes the region it starts in, so a shot in the next room rings with
   that room. The listener's environment is used when the sound's region is not known.
+  Built (stage 5): sound effects, placed loops and lines said at a place; outdoors a
+  sound takes its spot's blend when that rings, the listener's on open ground.
 - One Sound tab row, off by default; whether it belongs on NVF Features is the owner's
   decision. A `baked reverb summary` line, and a smoke scenario per stage.
 

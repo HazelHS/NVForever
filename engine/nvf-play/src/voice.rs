@@ -728,8 +728,10 @@ fn play(
                 let filtered = !g.tweaks.no_voice_filter && crate::voice_filter::speaker_filtered(&sim, s.speaker);
                 // Said through an intercom: its mild EQ (crate::voice_filter, #4486).
                 let intercom = !filtered && s.intercom;
-                // Said at a place: into the listener's room, cut at the line's end.
-                let room = sfx.as_ref().and_then(|x| x.room_reverb);
+                // Said at a place: into the listener's room, or the speaker's own when that
+                // is another (crate::baked_reverb), cut at the line's end.
+                let said_at = heard.flatten().map(|h| h.0);
+                let room = sfx.as_ref().and_then(|x| x.own_reverb(said_at).unwrap_or(x.room_reverb));
                 let reverb_on = sfx_settings.as_ref().is_some_and(|x| x.reverb);
                 let reverb = crate::reverb::for_voice(room, reverb_on, settings.reverb, pan.is_some() && out_of_hearing.is_none());
                 let entity = match (settings.play, cry.as_ref(), cut_sounds.as_mut()) {

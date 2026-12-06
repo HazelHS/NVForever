@@ -11,6 +11,9 @@
 /parity-lab/goldens/
 *.esm
 *.esp
+# A folder named after a plugin, holding only hand-written TOML (the smoke fixture of
+# baked room reverb's acoustics files, audio.md section 14.13); a plugin file in it stays ignored.
+!/tools/smoke/fixtures/acoustics-hand/acoustics/FalloutNV.esm/
 *.bsa
 *.nif
 *.dds

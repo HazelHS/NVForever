@@ -1,6 +1,6 @@
 //! Baked room reverb: the place the listener is in gives the reverb, its parameters baked
-//! from the world's collision (docs/design/baked-room-reverb.md, stages 2 to 4;
-//! docs/spec-notes/audio.md §14.10-14.12). NVForever's own design [design]: the original
+//! from the world's collision (docs/design/baked-room-reverb.md, stages 2 to 5;
+//! docs/spec-notes/audio.md §14.10-14.13). NVForever's own design [design]: the original
 //! plays no reverb on PC as shipped (audio.md §14.6).
 //!
 //! - **Indoors, which rooms** (`fnv_acoustics::region`): the cell's room markers
@@ -21,13 +21,27 @@
 //!   marker's box holding the listener's ear (grown by [`GROW`]); else a grown region's
 //!   box holding it, else one within [`GROW`]. Moving into another room or square fades
 //!   the parameters over [`FADE`] seconds; within a square they follow the blend as the
-//!   listener moves. Each sound takes the environment of the moment it starts, as before.
-//!   A change to or from no reverb is a step.
+//!   listener moves. A change to or from no reverb is a step.
+//! - **Hand-written files** (`fnv_acoustics::overrides`, stage 5): `acoustics\<plugin>\
+//!   <cell>.toml` (or `<worldspace>_<x>_<y>.toml`) in the game's files, a mod's folder
+//!   included, read once per place. Their regions win over the bake's; each plays a stock
+//!   environment, the parameters written, or the bake's at its middle with them
+//!   ([`resolve`]). `replace = true` leaves the bake out: an interior is not baked, and
+//!   outside the file's regions the authored environment plays. A file that cannot be read
+//!   is said once and the bake plays.
+//! - **Each sound** ([`SoundPlaces`]): a sound at a place (an effect, a placed loop, a line
+//!   said there) starts in the environment of the room or spot it is in when that is not
+//!   the listener's, so a shot in the next room rings with that room [design: the I3DL2
+//!   reverb is an effect on each sound buffer, crate::reverb]. Indoors: the sound's region
+//!   when it has one and it is another than the listener's. Outdoors: the blend at the
+//!   sound when that rings, or the hand-written region it is in; a sound on open ground
+//!   is heard through the listener's environment (the listener's walls answer it). Else,
+//!   and for sounds at no place, the listener's environment, as before.
 //! - **Switch**: the Sound tab's Baked room reverb row (`baked-reverb`, off by default;
 //!   `nvforever --baked-reverb`); it needs Reverb. Off, nothing here changes what plays.
 //!
-//! Logs: `baked reverb: …` on each bake, cache read, change of room and change of square,
-//! and a `baked reverb summary` line at the end.
+//! Logs: `baked reverb: …` on each bake, cache read, hand-written file, change of room and
+//! change of square, and a `baked reverb summary` line at the end.
 
 use crate::phys::cells::{PhysCell, Space};
 use crate::phys::PhysState;
@@ -40,6 +54,7 @@ use fnv_acoustics::bake::bake_interior;
 use fnv_acoustics::cache::{self, BakedCell};
 use fnv_acoustics::grid::FloodConfig;
 use fnv_acoustics::outdoor::{bake_exterior, blend_at, ProbeGrid};
+use fnv_acoustics::overrides::{self, Base, Hand};
 use fnv_acoustics::params::{Outdoor, Params};
 use fnv_acoustics::region::region_at;
 use fnv_acoustics::rooms;
@@ -56,6 +71,8 @@ pub const FADE: f32 = 0.5;
 pub const GROW: f32 = 32.0;
 /// The name a baked environment goes by in the logs.
 pub const BAKED: &str = "Baked room";
+/// The name of a hand-written region's environment whose parameters the file sets.
+pub const HAND: &str = "Hand-written room";
 
 /// An exterior square: worldspace, x, y.
 pub type Square = (u32, i32, i32);
@@ -151,12 +168,143 @@ impl<D, R> Slot<D, R> {
     }
 }
 
+/// A region of an interior: a hand-written one or a baked one, by its place in the
+/// file's regions or the bake's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Hand(usize),
+    Baked(usize),
+}
+
 /// Where the listener is, as far as a change of environment goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Where {
-    /// An interior and its region (by its place in the bake), or none of them.
-    Room(u32, Option<usize>),
+    /// An interior and its region, or none of them.
+    Room(u32, Option<Pick>),
+    /// A square, the environment following the blend of its probes.
     Square(Square),
+    /// A square's hand-written region, by its place in the file.
+    SquareHand(Square, usize),
+}
+
+/// A place a hand-written file is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Place {
+    Cell(u32),
+    Square(Square),
+}
+
+/// A hand-written file as it plays: its regions (those it names an unknown environment
+/// for left out) and what each plays, `None` no reverb.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandPlace {
+    pub path: String,
+    pub hand: Hand,
+    pub plays: Vec<Option<Preset>>,
+}
+
+/// A file's regions with what each plays (module notes): a stock environment, the bake's
+/// at the region's middle (`bake_at`: `None` nothing baked there, `Some(None)` no reverb)
+/// or, with `replace` or nothing baked there, the authored one; then the parameters the
+/// file writes, over Generic's where it starts from no reverb. The warnings say what was
+/// left out.
+pub fn resolve(path: &str, hand: &Hand, authored: Option<Preset>, bake_at: impl Fn([f32; 3]) -> Option<Option<Preset>>) -> (HandPlace, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut kept = Hand { replace: hand.replace, regions: Vec::new() };
+    let mut plays = Vec::new();
+    for r in &hand.regions {
+        let base = match &r.base {
+            Base::Preset(n) if n.eq_ignore_ascii_case("None") => None,
+            Base::Preset(n) => match crate::reverb::preset(Some(n)) {
+                Some(p) => Some(*p),
+                None => {
+                    warnings.push(format!("{path}: {}: no environment is named \"{n}\"; the region is left out", r.name));
+                    continue;
+                }
+            },
+            Base::Bake if hand.replace => authored,
+            Base::Bake => bake_at(r.middle()).unwrap_or(authored),
+        };
+        let generic = || *crate::reverb::preset(Some("Generic")).expect("a stock environment");
+        let plays_here = if r.set.is_empty() { base } else { Some(preset_named(&r.set.apply(params_of(&base.unwrap_or_else(generic))), HAND)) };
+        kept.regions.push(r.clone());
+        plays.push(plays_here);
+    }
+    (HandPlace { path: path.to_string(), hand: kept, plays }, warnings)
+}
+
+/// What an interior plays at `p`: its region (a hand-written one first) and that
+/// region's environment; `None` outside every region.
+pub fn room_at(baked: &BakedCell, hand: Option<&HandPlace>, p: [f32; 3]) -> Option<(Pick, Option<Preset>)> {
+    if let Some(h) = hand {
+        if let Some(i) = h.hand.at(p) {
+            return Some((Pick::Hand(i), h.plays[i]));
+        }
+        if h.hand.replace {
+            return None;
+        }
+    }
+    region_at(&baked.regions, |r| (r.marker, r.boxes.as_slice()), p, GROW).map(|i| (Pick::Baked(i), Some(preset_of(&baked.regions[i].params))))
+}
+
+/// What a square plays at `p`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OutAt {
+    /// A hand-written region, by its place in the file, and its environment.
+    Hand(usize, Option<Preset>),
+    /// The probes' blend; `None` when the 4 around are empty.
+    Probes(Option<Outdoor>),
+    /// Nothing: no probes (a `replace` file's square), outside its regions.
+    Nothing,
+}
+
+/// [`OutAt`] at `p`: a hand-written region first, then the probes unless the file
+/// replaces them.
+pub fn square_at(g: &ProbeGrid, hand: Option<&HandPlace>, p: [f32; 3]) -> OutAt {
+    if let Some(h) = hand {
+        if let Some(i) = h.hand.at(p) {
+            return OutAt::Hand(i, h.plays[i]);
+        }
+        if h.hand.replace {
+            return OutAt::Nothing;
+        }
+    }
+    if g.probes.is_empty() {
+        return OutAt::Nothing;
+    }
+    OutAt::Probes(square_plays(g, p))
+}
+
+/// What the sounds' own places play (module notes, "Each sound"): the listener's place
+/// and the bakes and files about it, as the frame's [`follow`] left them.
+#[derive(Debug, Clone)]
+pub struct SoundPlaces {
+    listener: Where,
+    inside: Option<(Arc<BakedCell>, Option<Arc<HandPlace>>)>,
+    squares: Vec<(Square, Arc<ProbeGrid>, Option<Arc<HandPlace>>)>,
+}
+
+impl SoundPlaces {
+    /// The environment a sound starting at `p` plays through when its place has one of
+    /// its own (`Some(None)`: no reverb); `None` leaves it the listener's.
+    pub fn at(&self, p: [f32; 3]) -> Option<Option<Preset>> {
+        match self.listener {
+            Where::Room(_, here) => {
+                let (baked, hand) = self.inside.as_ref()?;
+                let (pick, plays) = room_at(baked, hand.as_deref(), p)?;
+                (Some(pick) != here).then_some(plays)
+            }
+            Where::Square(_) | Where::SquareHand(..) => {
+                let (x, y) = fnv_world::cell_of(p[0], p[1]);
+                let (s, g, hand) = self.squares.iter().find(|(s, ..)| (s.1, s.2) == (x, y))?;
+                match square_at(g, hand.as_deref(), p) {
+                    OutAt::Hand(i, plays) => (self.listener != Where::SquareHand(*s, i)).then_some(plays),
+                    OutAt::Probes(Some(Outdoor::Reverb(params))) => Some(Some(preset_of(&params))),
+                    OutAt::Probes(_) | OutAt::Nothing => None,
+                }
+            }
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -192,12 +340,26 @@ pub struct BakedReverb {
     pub squares_heard: BTreeSet<Square>,
     pub squares_wet: BTreeSet<Square>,
     pub dry_wet_changes: u32,
+    /// Each place's hand-written file as read (`None`: none, or refused), and as it plays.
+    hand_files: HashMap<Place, Option<Arc<(String, Hand)>>>,
+    hands: HashMap<Place, Arc<HandPlace>>,
+    pub hand_read: u32,
+    pub hand_refused: u32,
+    /// Hand-written regions the listener was in.
+    pub hand_heard: BTreeSet<(Place, usize)>,
+    /// The sounds' places are to be made again ([`SoundPlaces`]).
+    places_stale: bool,
 }
 
 /// The processor's preset of a baked region.
 pub fn preset_of(p: &Params) -> Preset {
+    preset_named(p, BAKED)
+}
+
+/// [`preset_of`] by another name.
+pub fn preset_named(p: &Params, name: &'static str) -> Preset {
     Preset {
-        name: BAKED,
+        name,
         room: p.room,
         room_hf: p.room_hf,
         room_rolloff: 0.0,
@@ -210,6 +372,31 @@ pub fn preset_of(p: &Params) -> Preset {
         diffusion: p.diffusion,
         density: p.density,
         hf_reference: p.hf_reference,
+    }
+}
+
+/// A preset's parameters (Room Rolloff Factor is 0 in every one, and not kept).
+pub fn params_of(p: &Preset) -> Params {
+    Params {
+        room: p.room,
+        room_hf: p.room_hf,
+        decay_time: p.decay_time,
+        decay_hf_ratio: p.decay_hf_ratio,
+        reflections: p.reflections,
+        reflections_delay: p.reflections_delay,
+        reverb: p.reverb,
+        reverb_delay: p.reverb_delay,
+        diffusion: p.diffusion,
+        density: p.density,
+        hf_reference: p.hf_reference,
+    }
+}
+
+/// How an environment is said in the logs.
+fn describe(p: Option<Preset>) -> String {
+    match p {
+        Some(p) => format!("{}: decay {:.2} s, reflections {} mB at {:.1} ms, reverb {} mB", p.name, p.decay_time, p.reflections, p.reflections_delay * 1000.0, p.reverb),
+        None => "no reverb".to_string(),
     }
 }
 
@@ -266,6 +453,8 @@ impl BakedReverb {
     /// Take in the bakes that finished.
     fn poll(&mut self) {
         let done: Vec<(u32, Option<Done>)> = self.slots.iter().filter_map(|(&c, s)| s.take().map(|d| (c, d))).collect();
+        let squares_done: Vec<(Square, Option<SquareDone>)> = self.squares.iter().filter_map(|(&s, slot)| slot.take().map(|d| (s, d))).collect();
+        self.places_stale |= !done.is_empty() || !squares_done.is_empty();
         for (c, d) in done {
             let Some(d) = d else {
                 warn!("baked reverb: the bake of interior {c:08X} stopped without a result; the cell's environment plays");
@@ -288,8 +477,7 @@ impl BakedReverb {
             );
             self.slots.insert(c, Slot::Ready(Arc::new(d.cell)));
         }
-        let done: Vec<(Square, Option<SquareDone>)> = self.squares.iter().filter_map(|(&s, slot)| slot.take().map(|d| (s, d))).collect();
-        for ((w, x, y), d) in done {
+        for ((w, x, y), d) in squares_done {
             let Some(d) = d else {
                 warn!("baked reverb: the bake of square ({x},{y}) of {w:08X} stopped without a result; the authored environment plays");
                 self.squares.insert((w, x, y), Slot::Ready(Arc::new(ProbeGrid { world: w, grid: (x, y), probes: Vec::new() })));
@@ -304,12 +492,58 @@ impl BakedReverb {
         }
     }
 
-    /// Start what `cell` needs: nothing while its collision is not loaded; else the cache,
-    /// else a bake on a thread.
-    fn want(&mut self, cell: u32, d: &PlayWorld, phys: &PhysState, cache: Option<&BakedReverbCache>) {
-        if self.slots.contains_key(&cell) || !phys.cells.contains_key(&PhysCell::Interior(cell)) {
+    /// `place`'s hand-written file, read the first time it is asked for: the first of
+    /// `paths` the game's files hold (module notes).
+    fn read_hand(&mut self, place: Place, paths: Vec<String>, vfs: &fnv_vfs::Vfs) -> Option<Arc<(String, Hand)>> {
+        if let Some(h) = self.hand_files.get(&place) {
+            return h.clone();
+        }
+        let got = paths.into_iter().find(|p| vfs.exists(p)).and_then(|path| {
+            let read = vfs.read_prefix(&path, overrides::MAX_BYTES + 1).map_err(|e| e.to_string());
+            match read.and_then(|b| String::from_utf8(b).map_err(|e| e.to_string())).and_then(|t| overrides::parse(&t)) {
+                Ok(h) => {
+                    self.hand_read += 1;
+                    info!("baked reverb: {path}: {} hand-written regions{}", h.regions.len(), if h.replace { ", in place of the bake" } else { "" });
+                    Some(Arc::new((path, h)))
+                }
+                Err(e) => {
+                    self.hand_refused += 1;
+                    warn!("baked reverb: {path}: not read ({e}); the bake plays");
+                    None
+                }
+            }
+        });
+        self.hand_files.insert(place, got.clone());
+        got
+    }
+
+    /// `place`'s file as it plays, made the first time it is asked for ([`resolve`]).
+    fn hand_place(&mut self, place: Place, file: &(String, Hand), authored: Option<Preset>, bake_at: impl Fn([f32; 3]) -> Option<Option<Preset>>) -> Arc<HandPlace> {
+        if let Some(h) = self.hands.get(&place) {
+            return h.clone();
+        }
+        let (h, warnings) = resolve(&file.0, &file.1, authored, bake_at);
+        for w in warnings {
+            warn!("baked reverb: {w}");
+        }
+        let h = Arc::new(h);
+        self.hands.insert(place, h.clone());
+        self.places_stale = true;
+        h
+    }
+
+    /// Start what `cell` needs: with a file that replaces the bake, nothing; else nothing
+    /// while its collision is not loaded; else the cache, else a bake on a thread.
+    fn want(&mut self, cell: u32, d: &PlayWorld, phys: Option<&PhysState>, cache: Option<&BakedReverbCache>, replace: bool) {
+        if self.slots.contains_key(&cell) {
             return;
         }
+        if replace {
+            info!("baked reverb: interior {cell:08X}: not baked (its hand-written file replaces the bake)");
+            self.slots.insert(cell, Slot::Ready(Arc::new(BakedCell { cell, ..BakedCell::default() })));
+            return;
+        }
+        let Some(phys) = phys.filter(|p| p.cells.contains_key(&PhysCell::Interior(cell))) else { return };
         let (lo, schema) = (d.lo, d.schema);
         let Some(c) = d.index.cells.get(&cell) else { return };
         let markers = rooms::room_markers(lo, schema, c);
@@ -421,16 +655,21 @@ impl BakedReverb {
 }
 
 /// The interior's region at `eye`, its environment and what to log of it.
-fn in_room(b: &mut BakedReverb, baked: &BakedCell, eye: [f32; 3], authored: Option<Preset>) -> (Where, Option<Preset>, Option<String>) {
-    let id = region_at(&baked.regions, |r| (r.marker, r.boxes.as_slice()), eye, GROW);
-    let at = Where::Room(baked.cell, id);
+fn in_room(b: &mut BakedReverb, baked: &BakedCell, hand: Option<&HandPlace>, eye: [f32; 3], authored: Option<Preset>) -> (Where, Option<Preset>, Option<String>) {
+    let found = room_at(baked, hand, eye);
+    let at = Where::Room(baked.cell, found.map(|f| f.0));
     if b.at == Some(at) && b.active {
         return (at, b.to, None);
     }
-    let found = id.map(|i| &baked.regions[i]);
-    let target = found.map(|r| preset_of(&r.params)).or(authored);
+    let target = found.map_or(authored, |f| f.1);
     let line = match found {
-        Some(r) => {
+        Some((Pick::Hand(i), plays)) => {
+            let h = hand.expect("a hand-written region has its file");
+            b.hand_heard.insert((Place::Cell(baked.cell), i));
+            format!("baked reverb: interior {:08X}: hand-written region {} ({}): {}", baked.cell, h.hand.regions[i].name, h.path, describe(plays))
+        }
+        Some((Pick::Baked(i), _)) => {
+            let r = &baked.regions[i];
             b.rooms_heard.insert((baked.cell, r.id, r.marker));
             let name = if r.marker { format!("room {:08X}", r.id) } else { format!("grown region {} ({} boxes)", r.id, r.boxes.len()) };
             format!(
@@ -472,6 +711,50 @@ fn in_square(b: &mut BakedReverb, s: Square, g: &ProbeGrid, eye: [f32; 3], autho
     (target, Some(format!("baked reverb: square ({},{}) of {:08X}: {what}", s.1, s.2, s.0)))
 }
 
+/// The interior's or the square's hand-written file, when the game's files hold one.
+fn hand_file(b: &mut BakedReverb, d: &PlayWorld, vfs: Option<&fnv_vfs::Vfs>, place: Place) -> Option<Arc<(String, Hand)>> {
+    if let Some(h) = b.hand_files.get(&place) {
+        return h.clone();
+    }
+    let vfs = vfs?;
+    let plugin = |form_id: u32| d.lo.plugins.get((form_id >> 24) as usize).map(|p| p.name.clone());
+    let paths = match place {
+        Place::Cell(c) => overrides::interior_paths(&plugin(c)?, d.index.cells.get(&c).and_then(|x| x.edid.as_deref()), c),
+        Place::Square((w, x, y)) => overrides::exterior_paths(&plugin(w)?, d.index.worldspaces.get(&w).and_then(|x| x.edid.as_deref()), w, (x, y)),
+    };
+    b.read_hand(place, paths, vfs)
+}
+
+/// The listener in a square: where, the environment, whether it moves with the listener,
+/// and a line to log when it is new; `None` when nothing is known there.
+fn out_here(b: &mut BakedReverb, s: Square, g: &ProbeGrid, hand: Option<&HandPlace>, eye: [f32; 3], authored: Option<Preset>) -> Option<(Where, Option<Preset>, bool, Option<String>)> {
+    let fresh = |b: &BakedReverb, at: Where| !b.active || b.at != Some(at);
+    let (w, x, y) = s;
+    match square_at(g, hand, eye) {
+        OutAt::Hand(i, plays) => {
+            let at = Where::SquareHand(s, i);
+            let line = fresh(b, at).then(|| {
+                let h = hand.expect("a hand-written region has its file");
+                b.squares_heard.insert(s);
+                b.hand_heard.insert((Place::Square(s), i));
+                format!("baked reverb: square ({x},{y}) of {w:08X}: hand-written region {} ({}): {}", h.hand.regions[i].name, h.path, describe(plays))
+            });
+            Some((at, plays, false, line))
+        }
+        OutAt::Probes(_) => {
+            let at = Where::Square(s);
+            let (target, line) = in_square(b, s, g, eye, authored, fresh(b, at));
+            Some((at, target, true, line))
+        }
+        OutAt::Nothing => {
+            hand?;
+            let at = Where::Square(s);
+            let line = fresh(b, at).then(|| format!("baked reverb: square ({x},{y}) of {w:08X}: outside its hand-written regions: {}", authored.map_or("no reverb", |p| p.name)));
+            Some((at, authored, false, line))
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn follow(
     mut b: ResMut<BakedReverb>,
@@ -483,6 +766,7 @@ fn follow(
     player: Option<Res<Player>>,
     phys: Option<Res<PhysState>>,
     cache: Option<Res<BakedReverbCache>>,
+    data: Option<Res<nvf_assets::GameData>>,
     sfx: Option<ResMut<Sfx>>,
 ) {
     let (Some(mut sfx), Some(player)) = (sfx, player) else { return };
@@ -490,30 +774,51 @@ fn follow(
     let on = settings.baked_reverb && settings.reverb;
     let eye = player.eye();
     let authored = room.preset.copied();
+    let vfs = data.as_deref().map(|g| &*g.vfs);
     // Where the listener is, the environment there, whether it moves with the listener,
-    // and a line to log when it is new.
-    let here: Option<(Where, Option<Preset>, bool, Option<String>)> = if !on {
+    // and a line to log when it is new; and what the sounds' places are made from.
+    type Here = (Where, Option<Preset>, bool, Option<String>);
+    let mut inside: Option<(Arc<BakedCell>, Option<Arc<HandPlace>>)> = None;
+    let mut square: Option<Square> = None;
+    let here: Option<Here> = if !on {
         None
     } else if let Some(c) = loc.interior {
-        if let Some(phys) = phys.as_deref() {
-            b.want(c, &d, phys, cache.as_deref());
-        }
-        let baked = b.slots.get(&c).and_then(Slot::ready).filter(|c| !c.regions.is_empty());
-        baked.map(|baked| {
-            let (at, target, line) = in_room(&mut b, &baked, eye, authored);
-            (at, target, false, line)
+        let file = hand_file(&mut b, &d, vfs, Place::Cell(c));
+        let replace = file.as_ref().is_some_and(|f| f.1.replace);
+        b.want(c, &d, phys.as_deref(), cache.as_deref(), replace);
+        let baked = b.slots.get(&c).and_then(Slot::ready);
+        baked.and_then(|baked| {
+            let hand = file.map(|f| b.hand_place(Place::Cell(c), &f, authored, |p| room_at(&baked, None, p).map(|r| r.1)));
+            if baked.regions.is_empty() && hand.is_none() {
+                return None;
+            }
+            let (at, target, line) = in_room(&mut b, &baked, hand.as_deref(), eye, authored);
+            inside = Some((baked, hand));
+            Some((at, target, false, line))
         })
     } else {
         let (x, y) = fnv_world::cell_of(eye[0], eye[1]);
         let s = (loc.world, x, y);
-        if let Some(phys) = phys.as_deref() {
+        square = Some(s);
+        let file = hand_file(&mut b, &d, vfs, Place::Square(s));
+        let replace = file.as_ref().is_some_and(|f| f.1.replace);
+        if let Some(phys) = phys.as_deref().filter(|_| !replace) {
             b.want_square(s, phys, cache.as_deref());
         }
-        let grid = b.squares.get(&s).and_then(Slot::ready).filter(|g| !g.probes.is_empty());
-        grid.map(|g| {
-            let fresh = !b.active || b.at != Some(Where::Square(s));
-            let (target, line) = in_square(&mut b, s, &g, eye, authored, fresh);
-            (Where::Square(s), target, true, line)
+        if replace {
+            // No probes: the file's regions play, the authored environment elsewhere.
+            b.squares.entry(s).or_insert_with(|| Slot::Ready(Arc::new(ProbeGrid { world: s.0, grid: (x, y), probes: Vec::new() })));
+        }
+        let grid = b.squares.get(&s).and_then(Slot::ready);
+        grid.and_then(|g| {
+            let hand = file.map(|f| {
+                b.hand_place(Place::Square(s), &f, authored, |p| match square_at(&g, None, p) {
+                    OutAt::Probes(Some(Outdoor::Dry)) => Some(None),
+                    OutAt::Probes(Some(Outdoor::Reverb(params))) => Some(Some(preset_of(&params))),
+                    _ => None,
+                })
+            });
+            out_here(&mut b, s, &g, hand.as_deref(), eye, authored)
         })
     };
     let Some((at, target, moving, line)) = here else {
@@ -522,10 +827,12 @@ fn follow(
             b.at = None;
             b.now = None;
             sfx.room_reverb = authored;
+            sfx.sound_places = None;
         }
         return;
     };
-    if !b.active || b.at != Some(at) {
+    let moved = !b.active || b.at != Some(at);
+    if moved {
         if let Some(line) = line {
             info!("{line}");
         }
@@ -542,15 +849,31 @@ fn follow(
     }
     b.advance(time.delta_secs());
     sfx.room_reverb = b.now;
+    if moved || b.places_stale {
+        b.places_stale = false;
+        // Outdoors, the 3 × 3 squares about the listener that are known.
+        let squares = square.map_or_else(Vec::new, |(w, x, y)| {
+            (-1..=1)
+                .flat_map(|dy| (-1..=1).map(move |dx| (w, x + dx, y + dy)))
+                .filter_map(|s| {
+                    let hand = b.hands.get(&Place::Square(s)).cloned();
+                    let grid = b.squares.get(&s).and_then(Slot::ready)?;
+                    Some((s, grid, hand))
+                })
+                .collect()
+        });
+        sfx.sound_places = Some(Arc::new(SoundPlaces { listener: at, inside, squares }));
+    }
 }
 
-fn report(mut exit: MessageReader<AppExit>, b: Res<BakedReverb>, settings: Res<SfxSettings>) {
-    if exit.read().last().is_none() || (b.baked == 0 && b.from_cache == 0 && b.squares_baked == 0 && b.squares_from_cache == 0) {
+fn report(mut exit: MessageReader<AppExit>, b: Res<BakedReverb>, settings: Res<SfxSettings>, sfx: Option<Res<Sfx>>) {
+    let nothing = b.baked == 0 && b.from_cache == 0 && b.squares_baked == 0 && b.squares_from_cache == 0 && b.hand_read == 0 && b.hand_refused == 0;
+    if exit.read().last().is_none() || nothing {
         return;
     }
     let mean = |ms: u128, n: u32| if n > 0 { ms / n as u128 } else { 0 };
     info!(
-        "baked reverb summary: {}, {} interiors baked (mean {} ms), {} read from the cache, {} without regions, {} changes of room, {} rooms heard ({} grown), {} squares baked (mean {} ms, world copies {} ms in all), {} squares read from the cache, {} squares heard ({} with reverb), {} changes between dry and reverb, {} cache writes failed",
+        "baked reverb summary: {}, {} interiors baked (mean {} ms), {} read from the cache, {} without regions, {} changes of room, {} rooms heard ({} grown), {} squares baked (mean {} ms, world copies {} ms in all), {} squares read from the cache, {} squares heard ({} with reverb), {} changes between dry and reverb, {} cache writes failed, {} hand-written files read ({} refused), {} hand-written regions heard, {} sounds through their own place's environment",
         if settings.baked_reverb { "on" } else { "off" },
         b.baked,
         mean(b.bake_ms, b.baked),
@@ -566,7 +889,11 @@ fn report(mut exit: MessageReader<AppExit>, b: Res<BakedReverb>, settings: Res<S
         b.squares_heard.len(),
         b.squares_wet.len(),
         b.dry_wet_changes,
-        b.write_errors
+        b.write_errors,
+        b.hand_read,
+        b.hand_refused,
+        b.hand_heard.len(),
+        sfx.map_or(0, |s| s.own_place)
     );
 }
 
@@ -640,6 +967,111 @@ mod tests {
         // Nothing known where every probe is empty.
         g.probes = vec![Bytes::EMPTY; GRID * GRID];
         assert_eq!(square_plays(&g, [100.0, 100.0, 0.0]), None);
+    }
+
+    /// A baked cell of two rooms side by side: x 0..400 and 400..800, a marker each.
+    fn two_rooms() -> BakedCell {
+        use fnv_acoustics::cache::BakedRegion;
+        let room = |id: u32, x0: f32, decay: f32| BakedRegion {
+            id,
+            marker: true,
+            boxes: vec![fnv_acoustics::rooms::RoomBox { id, center: [x0 + 200.0, 200.0, 150.0], rot: fnv_world::transform::IDENTITY, half: [200.0, 200.0, 150.0] }],
+            params: Params { decay_time: decay, ..params_of(preset(Some("Medium Room")).unwrap()) },
+            volume_m3: 100.0,
+        };
+        BakedCell { cell: 0x10, regions: vec![room(1, 0.0, 0.8), room(2, 400.0, 2.5)], openings: Vec::new() }
+    }
+
+    fn file(text: &str) -> fnv_acoustics::overrides::Hand {
+        fnv_acoustics::overrides::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_hand_written_region_starts_from_a_preset_the_bake_or_generic() {
+        let baked = two_rooms();
+        let h = file(
+            r#"
+            [[region]]
+            name = "closet"
+            boxes = [{ min = [700, 0, 0], max = [800, 100, 300] }]
+            decay_time = 0.3
+
+            [[region]]
+            name = "hall"
+            boxes = [{ min = [0, 0, 0], max = [100, 100, 300] }]
+            preset = "hallway"
+
+            [[region]]
+            name = "quiet"
+            boxes = [{ min = [0, 300, 0], max = [100, 400, 300] }]
+            preset = "None"
+
+            [[region]]
+            name = "typo"
+            boxes = [{ min = [0, 0, 0], max = [10, 10, 10] }]
+            preset = "Halway"
+
+            [[region]]
+            name = "dry but set"
+            boxes = [{ min = [200, 300, 0], max = [300, 400, 300] }]
+            preset = "None"
+            reverb = -3000
+            "#,
+        );
+        let authored = Some(*preset(Some("Cave")).unwrap());
+        let (place, warnings) = resolve("acoustics\\Base.esm\\Test.toml", &h, authored, |p| room_at(&baked, None, p).map(|r| r.1));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("\"Halway\""));
+        assert_eq!(place.hand.regions.len(), 4);
+        // The bake's room 2 at the closet's middle, its decay written over.
+        let closet = place.plays[0].unwrap();
+        assert_eq!((closet.name, closet.decay_time, closet.reflections), (HAND, 0.3, preset(Some("Medium Room")).unwrap().reflections));
+        // A stock environment as it is, by any case of its name.
+        assert_eq!(place.plays[1], Some(*preset(Some("Hallway")).unwrap()));
+        assert_eq!(place.plays[2], None);
+        let set = place.plays[3].unwrap();
+        assert_eq!((set.reverb, set.decay_time), (-3000, preset(Some("Generic")).unwrap().decay_time));
+        // With `replace`, a region with no preset starts from the authored environment.
+        let (place, _) = resolve("x", &Hand { replace: true, ..h.clone() }, authored, |_| panic!("the bake is not asked"));
+        assert_eq!(place.plays[0].map(|p| p.decay_time), Some(0.3));
+        assert_eq!(place.plays[0].map(|p| p.reflections), authored.map(|p| p.reflections));
+    }
+
+    #[test]
+    fn a_file_wins_over_the_bake_and_replace_leaves_it_out() {
+        let baked = two_rooms();
+        let h = file("[[region]]\nboxes = [{ min = [700, 0, 0], max = [800, 100, 300] }]\npreset = \"Bathroom\"\n");
+        let (place, _) = resolve("x", &h, None, |p| room_at(&baked, None, p).map(|r| r.1));
+        assert_eq!(room_at(&baked, Some(&place), [750.0, 50.0, 10.0]).map(|r| r.0), Some(Pick::Hand(0)));
+        assert_eq!(room_at(&baked, Some(&place), [500.0, 300.0, 10.0]).map(|r| r.0), Some(Pick::Baked(1)));
+        assert_eq!(room_at(&baked, Some(&place), [100.0, 100.0, 10.0]).map(|r| r.0), Some(Pick::Baked(0)));
+        let (only, _) = resolve("x", &Hand { replace: true, ..h }, None, |_| None);
+        assert_eq!(room_at(&baked, Some(&only), [750.0, 50.0, 10.0]).map(|r| r.0), Some(Pick::Hand(0)));
+        assert_eq!(room_at(&baked, Some(&only), [100.0, 100.0, 10.0]), None);
+    }
+
+    #[test]
+    fn a_sound_rings_with_its_own_room_and_the_listener_s_otherwise() {
+        let baked = Arc::new(two_rooms());
+        let places = SoundPlaces { listener: Where::Room(0x10, Some(Pick::Baked(0))), inside: Some((baked.clone(), None)), squares: Vec::new() };
+        // In the listener's room, and outside every room: the listener's.
+        assert_eq!(places.at([100.0, 100.0, 50.0]), None);
+        assert_eq!(places.at([5000.0, 100.0, 50.0]), None);
+        // In the next room: that room's.
+        assert_eq!(places.at([600.0, 100.0, 50.0]).flatten().map(|p| p.decay_time), Some(2.5));
+        // Outdoors: a sound where the probes ring takes their blend; on open ground the
+        // listener's.
+        let mut g = ProbeGrid { world: 0x3C, grid: (0, 0), probes: vec![Bytes([254, 0, 0, 0]); GRID * GRID] };
+        for j in 0..GRID {
+            g.probes[j * GRID + 3] = Bytes([76, 44, 12, 254]);
+            g.probes[j * GRID + 4] = Bytes([76, 44, 12, 254]);
+        }
+        let s = (0x3C, 0, 0);
+        let out = SoundPlaces { listener: Where::Square(s), inside: None, squares: vec![(s, Arc::new(g), None)] };
+        assert!(out.at([4.0 * 256.0, 2000.0, 0.0]).flatten().is_some());
+        assert_eq!(out.at([100.0, 100.0, 0.0]), None);
+        // In a square nothing is known of: the listener's.
+        assert_eq!(out.at([-100.0, 100.0, 0.0]), None);
     }
 
     #[test]

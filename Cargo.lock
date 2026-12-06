@@ -1136,6 +1136,7 @@ dependencies = [
  "fnv-world",
  "rayon",
  "serde",
+ "toml",
 ]
 
 [[package]]

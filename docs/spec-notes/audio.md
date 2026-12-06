@@ -1355,6 +1355,50 @@ NVForever's own design [design] (docs/design/baked-room-reverb.md "Exteriors",
 - Smoke: `acoustics-outdoor-goodsprings`, `acoustics-outdoor-strip`, `baked-reverb-strip`,
   `baked-reverb-goodsprings`.
 
+### 14.13 Baked room reverb: hand-written files and each sound's room (stage 5)
+
+NVForever's own design and format [design] (docs/design/baked-room-reverb.md "The files"
+and "At runtime", `fnv_acoustics::overrides`, `nvf_play::baked_reverb`).
+
+- **The file**: `acoustics\<plugin>\<name>.toml` in the game's files: `Data`, or a mod's
+  folder over it (the launcher's mod layers, Mod Organizer 2's), the highest layer's copy
+  winning as for any file. `<plugin>` is the file that adds the place (its file name with
+  the extension: `FalloutNV.esm`). An interior's `<name>` is its EditorID, else its
+  FormID within that plugin as six hexadecimal digits; an exterior square's is its
+  worldspace's EditorID (or FormID) then `_<x>_<y>` (`WastelandNV_-17_0.toml`). Read once
+  per place, at most 256 KB; a file that cannot be read is said once in the log
+  (`baked reverb: <path>: not read (<why>)`) and the bake plays.
+- **What it says** (TOML): `replace` (default false) and `[[region]]` tables, each
+  `boxes = [{ min = [x, y, z], max = [x, y, z] }, …]` (axis-aligned, game units, the
+  cell's or the worldspace's coordinates; 1 to 64 boxes, at most 256 regions), an
+  optional `name`, and what plays in it:
+  - `preset`: one of the 30 environment names the acoustic spaces use (§14.6, any case;
+    `Livingroom`, `Stone Corridor` …), or `None` for no reverb. An unknown name leaves the
+    region out, said in the log.
+  - Any of `room`, `room_hf`, `reflections`, `reverb` (mB), `decay_time`,
+    `reflections_delay`, `reverb_delay` (s), `decay_hf_ratio`, `diffusion`, `density`
+    (%), `hf_reference` (Hz), in I3DL2's ranges [documented: Windows SDK 10.0.26100.0
+    `um/dsound.h`, `DSFX_I3DL2REVERB_*_MIN`/`_MAX`]; a value outside them, an unknown key
+    or a box whose `min` is not below its `max` refuses the file. They replace the
+    preset's values; with no preset they replace what the bake plays at the middle of
+    the region's first box (or, with nothing baked there or `replace`, the authored
+    environment); starting from no reverb, they replace Generic's.
+- **Which region**: the smallest of the file's regions (by its boxes' volume) with a box
+  holding the point, before any baked region. With `replace` an interior is not baked
+  and a square's probes are neither baked nor read; outside the file's regions the
+  authored environment plays.
+- **Each sound**: an effect, a placed loop or a line said at a place starts in the
+  environment of the place it is at when that is not the listener's: indoors, its region
+  when it has one and that is another than the listener's; outdoors, the probes' blend at
+  it when that rings, or the hand-written region it is in (another than the listener's);
+  within the 3 × 3 squares about the listener known so far. A sound on open ground, in no
+  region, or at no place plays the listener's environment, as before (the listener's
+  walls answer a sound from open ground) [design]. The summary counts the sounds that
+  played their own place's environment.
+- Smoke: `baked-reverb-hand-doc-mitchell`, `baked-reverb-hand-goodsprings` (fixture files
+  under `tools/smoke/fixtures/acoustics-hand/`, mounted with `--mod-layer`; nothing is
+  written to `Data`).
+
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 
 From the ESM gap audit (docs/handoff/esm-gap-audit-2026-10-21.md, "Sound"). Counts are

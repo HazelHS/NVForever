@@ -201,7 +201,7 @@ fn file_pending(amb: &mut Ambient, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, sound
 /// Start a SOUN going round, silent; the record's static gain with it. With `pan` it
 /// plays at a place.
 #[allow(clippy::too_many_arguments)]
-fn start_loop(commands: &mut Commands, amb: &mut Ambient, sfx: &mut Sfx, settings: &SfxSettings, vfs: &Arc<fnv_vfs::Vfs>, assets: &mut Streams, sound: u32, pan: Option<Pan>) -> Option<(Playing, f32)> {
+fn start_loop(commands: &mut Commands, amb: &mut Ambient, sfx: &mut Sfx, settings: &SfxSettings, vfs: &Arc<fnv_vfs::Vfs>, assets: &mut Streams, sound: u32, pan: Option<Pan>, at: Option<[f32; 3]>) -> Option<(Playing, f32)> {
     // A folder of loops not listed yet (sfx's folder index): tried again next frame.
     if folder_unlisted(sfx, FormId(sound)) {
         return None;
@@ -234,8 +234,11 @@ fn start_loop(commands: &mut Commands, amb: &mut Ambient, sfx: &mut Sfx, setting
     let playback = PlaybackSettings::DESPAWN.with_speed(speed);
     let entity = match &pan {
         Some(pan) => {
-            // A placed loop sounds in the room it is heard in (crate::reverb).
-            let reverb = crate::reverb::for_sound(sfx.room_reverb, settings, &s);
+            // A placed loop sounds in the room it is heard in (crate::reverb), or in its
+            // own when that is another (crate::baked_reverb).
+            let own = sfx.own_reverb(at);
+            let reverb = crate::reverb::for_sound(own.unwrap_or(sfx.room_reverb), settings, &s);
+            sfx.own_place += (own.is_some() && reverb.is_some()) as u32;
             sfx.reverbed += reverb.is_some() as u32;
             sfx.reverb_send_sum += reverb.map_or(0.0, |r| r.send);
             commands.spawn((AudioPlayer::<Panned<LayeredMusic>>(assets.1.add(Panned { inner: music, pan: pan.clone(), reverb, voice_filter: false, intercom_eq: false })), playback, AmbientSound)).id()
@@ -391,7 +394,7 @@ fn play(
                 if file_pending(amb, sfx, &data.vfs, m.sound) {
                     continue;
                 }
-                let Some((p, _)) = start_loop(&mut commands, amb, sfx, &settings, &data.vfs, &mut streams, m.sound, pan) else { continue };
+                let Some((p, _)) = start_loop(&mut commands, amb, sfx, &settings, &data.vfs, &mut streams, m.sound, pan, Some(m.at)) else { continue };
                 p.set(gain);
                 amb.loops.insert(m.key, p);
                 if m.source {
@@ -483,7 +486,7 @@ pub(crate) fn switch_bed(commands: &mut Commands, amb: &mut Ambient, sfx: &mut S
             amb.beds_leaving.push(old);
         }
         if let Some(sound) = wanted {
-            let started = start_loop(commands, amb, sfx, settings, vfs, streams, sound, None);
+            let started = start_loop(commands, amb, sfx, settings, vfs, streams, sound, None, None);
             amb.beds_started += started.is_some() as u32;
             // A sound without a file is remembered too, so it is not asked for again.
             let gain = started.as_ref().map_or(0.0, |s| s.1);
