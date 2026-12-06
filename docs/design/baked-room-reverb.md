@@ -1,9 +1,10 @@
 # Baked room reverb from the world's collision (proposal)
 
-**Status: stages 1 to 3 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`
-and `survey`; in the game, the Sound tab's Baked room reverb, `engine/nvf-play/src/baked_reverb.rs`;
-audio.md §14.9 to §14.11). Every interior with air plays its rooms (by room markers, else
-grown); exteriors keep their authored environment. It is all NVForever's own design [design]: the
+**Status: stages 1 to 4 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`,
+`survey`, `outdoor` and `outdoor-survey`; in the game, the Sound tab's Baked room reverb,
+`engine/nvf-play/src/baked_reverb.rs`; audio.md §14.9 to §14.12). Every interior with air
+plays its rooms (by room markers, else grown); outdoors, each square the player walks in
+plays its probe grid. It is all NVForever's own design [design]: the
 original game plays no reverb on PC as shipped (`bEnableEnviroEffectsOnPC=0`,
 docs/spec-notes/audio.md §14.6), so no part of this is a claim about it or a parity target.
 
@@ -83,11 +84,14 @@ Outdoors has no rooms, but streets, canyons, alleys and the space under a bridge
 1. **Probes.** For each exterior cell (4096 units), a 16 × 16 grid (256 apart). Each probe
    stands at the ground under it (a vertical ray against terrain and statics, as
    `fnvtool phys heights` finds ground) plus a head height of 120 units [design]. Probes
-   under water or inside geometry are marked empty.
+   under water or inside geometry are marked empty. Built (stage 4, audio.md §14.12):
+   the topmost land the ray meets, so roofs and bridge decks are passed through; a probe
+   no ray escapes from (a building's closed shell) is empty too.
 2. **Measure.** 32 rays: a ring of 16 level ones, 12 aimed up at 30° and 60°, and 4 nearly
    straight up, each up to 4096 units. Kept: openness (share escaping), the ring's
    nearest and mean wall distance, how many ring directions are walled (a street walls
-   two sides, a canyon more), and cover overhead.
+   two sides, a canyon more), and cover overhead. Built: only a hit within 60° of
+   head-on returns sound; grazing hits (the land's slopes) count as open.
 3. **Acoustics per probe.** Open desert stays dry. Walls add early reflections at their
    distance (a slap-back echo off a cliff or a building front), and enclosure raises the
    wet level. Decay stays short outside, longer under cover (a bridge, an overhang).

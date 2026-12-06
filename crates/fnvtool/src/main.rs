@@ -668,6 +668,40 @@ pub enum AcousticsCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// One exterior square: its probes at head height, baked in the world of its 3 x 3
+    /// squares, and what they play (fnv.acoustics.outdoor/1).
+    Outdoor {
+        #[command(flatten)]
+        w: WorldArgs,
+        #[command(flatten)]
+        a: AcousticsArgs,
+        /// Worldspace Editor ID or load-order FormID.
+        #[arg(long)]
+        world: String,
+        /// The square, "x,y".
+        #[arg(long, allow_hyphen_values = true)]
+        cell: String,
+        /// Also list every probe.
+        #[arg(long)]
+        probes: bool,
+    },
+    /// The squares of a worldspace from one corner to the other, one line each, with the
+    /// totals (fnv.acoustics.outdoor-survey/1).
+    OutdoorSurvey {
+        #[command(flatten)]
+        w: WorldArgs,
+        #[command(flatten)]
+        a: AcousticsArgs,
+        /// Worldspace Editor ID or load-order FormID.
+        #[arg(long)]
+        world: String,
+        /// One corner, "x,y".
+        #[arg(long, allow_hyphen_values = true)]
+        from: String,
+        /// The other corner, "x,y".
+        #[arg(long, allow_hyphen_values = true)]
+        to: String,
+    },
 }
 
 #[derive(Args)]

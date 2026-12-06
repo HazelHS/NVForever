@@ -39806,7 +39806,7 @@ run_seconds = 25
 expect = [
   { re = 'baked reverb: interior [0-9A-F]{8}( baked in \d+ ms: \d+ regions|: \d+ regions read from the cache)', label = "the King's house was baked, or read back from the cache" },
   { re = 'baked reverb: interior [0-9A-F]{8}: room [0-9A-F]{8} \(\d+ m³, decay \d+\.\d\d s', label = "the player stands in one of its rooms, which plays its own reverb" },
-  { re = 'baked reverb summary: on, \d+ interiors baked .*, [1-9]\d* rooms heard \(\d+ grown\), 0 cache writes failed', label = "the summary: on, a room heard, no failed cache writes" },
+  { re = 'baked reverb summary: on, \d+ interiors baked .*, [1-9]\d* rooms heard \(\d+ grown\), .*, 0 cache writes failed', label = "the summary: on, a room heard, no failed cache writes" },
 ]
 
 [[scenario]]
@@ -39819,7 +39819,7 @@ run_seconds = 25
 expect = [
   { re = 'baked reverb: interior [0-9A-F]{8}( baked in \d+ ms: [3-9] regions \(0 from room markers, [3-9] grown, \d+ openings\)|: [3-9] regions read from the cache)', label = "the house was baked into rooms of its own, or read back from the cache" },
   { re = 'baked reverb: interior [0-9A-F]{8}: grown region \d+ \(\d+ boxes\) \(\d+ m³, decay \d+\.\d\d s', label = "the player stands in a grown room, which plays its own reverb" },
-  { re = 'baked reverb summary: on, .*, [1-9]\d* rooms heard \([1-9]\d* grown\), 0 cache writes failed', label = "the summary counts a grown room heard" },
+  { re = 'baked reverb summary: on, .*, [1-9]\d* rooms heard \([1-9]\d* grown\), .*, 0 cache writes failed', label = "the summary counts a grown room heard" },
 ]
 
 [[scenario]]
@@ -39835,4 +39835,58 @@ expect = [
   { json = "split.unplaced", schema = "fnv.acoustics.probe/1", range = [0, 16], label = "next to every point is in a region" },
   { json = "openings.#", schema = "fnv.acoustics.probe/1", range = [2, 15], label = "the rooms open onto each other" },
   { json = "regions.0.t60.0", schema = "fnv.acoustics.probe/1", range = [0.5, 2.0], label = "the largest room decays like a small room" },
+]
+
+[[scenario]]
+name = "acoustics-outdoor-goodsprings"
+kind = "tool"
+source = "baked room reverb stage 4 (docs/design/baked-room-reverb.md, audio.md section 14.12): Goodsprings' square, an open desert town, has dry probes and quiet ones (59 dry, reverb median about -2800 mB); counting every hit instead of the hits that return sound, every probe was wet (2026-12-06)"
+areas = ["audio"]
+paths = ["crates/fnv-acoustics/src/outdoor.rs", "crates/fnv-acoustics/src/params.rs", "crates/fnvtool/src/acoustics_cmd.rs"]
+commands = [["acoustics", "outdoor", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--world", "WastelandNV", "--cell=-18,0"]]
+expect = [
+  { json = "probes_total", schema = "fnv.acoustics.outdoor/1", equals = 256, label = "16 x 16 probes" },
+  { json = "dry", schema = "fnv.acoustics.outdoor/1", range = [25, 200], label = "open ground in town plays dry" },
+  { json = "empty", schema = "fnv.acoustics.outdoor/1", range = [0, 50], label = "few probes inside buildings or off the land" },
+  { json = "reverb.reverb.p50", schema = "fnv.acoustics.outdoor/1", range = [-4000, -2200], label = "where it rings at all, quietly" },
+]
+
+[[scenario]]
+name = "acoustics-outdoor-strip"
+kind = "tool"
+source = "baked room reverb stage 4 (audio.md section 14.12): the Strip's square at its station is walled by casinos: every probe that stands in the open plays a reverb about the City preset's (reverb median about -1660 mB, decay about 1.2 s) (2026-12-06)"
+areas = ["audio"]
+paths = ["crates/fnv-acoustics/src/outdoor.rs", "crates/fnv-acoustics/src/params.rs", "crates/fnvtool/src/acoustics_cmd.rs"]
+commands = [["acoustics", "outdoor", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--world", "TheStripWorldNew", "--cell=0,0"]]
+expect = [
+  { json = "dry", schema = "fnv.acoustics.outdoor/1", range = [0, 10], label = "nothing on the Strip is open ground" },
+  { json = "with_reverb", schema = "fnv.acoustics.outdoor/1", range = [150, 256], label = "the street rings" },
+  { json = "reverb.reverb.p50", schema = "fnv.acoustics.outdoor/1", range = [-2200, -1000], label = "louder than Goodsprings" },
+  { json = "reverb.decay.p50", schema = "fnv.acoustics.outdoor/1", range = [1.0, 2.0], label = "decaying in about a second, as the open-air presets" },
+]
+
+[[scenario]]
+name = "baked-reverb-strip"
+source = "baked room reverb stage 4 (audio.md section 14.12): outdoors on the Strip the player's square is baked once its 3 x 3 squares' collision is loaded (or read from the cache), and the listener's spot plays its blend of the probes around it (2026-12-06)"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/baked_reverb.rs", "crates/fnv-acoustics/src/outdoor.rs", "crates/fnv-acoustics/src/params.rs"]
+args = ["--play", "--world", "TheStripWorldNew", "--pos=1176,-700,1080", "--hour", "12", "--baked-reverb", "--no-voice", "--no-messages"]
+run_seconds = 25
+expect = [
+  { re = 'baked reverb: square \(0,-1\) of [0-9A-F]{8}( baked in \d+ ms: 256 probes, \d+ empty|: probes read from the cache)', label = "the player's square was baked, or read back from the cache" },
+  { re = 'baked reverb: square \(0,-1\) of [0-9A-F]{8}: decay \d+\.\d\d s, reflections -?\d+ mB at \d+\.\d ms, reverb -?\d+ mB', label = "the street the player stands in rings" },
+  { re = 'baked reverb summary: on, .*, [1-9]\d* squares heard \([1-9]\d* with reverb\), \d+ changes between dry and reverb, 0 cache writes failed', label = "the summary counts a square heard with reverb" },
+]
+
+[[scenario]]
+name = "baked-reverb-goodsprings"
+source = "baked room reverb stage 4 (audio.md section 14.12): outdoors in Goodsprings the player's square is baked (or read from the cache) and plays its own blend: open desert dry, the town's walls a quiet echo (2026-12-06)"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/baked_reverb.rs", "crates/fnv-acoustics/src/outdoor.rs"]
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67758,2867,8900", "--hour", "12", "--baked-reverb"]
+run_seconds = 25
+expect = [
+  { re = 'baked reverb: square \(-17,0\) of [0-9A-F]{8}( baked in \d+ ms: 256 probes, \d+ empty|: probes read from the cache)', label = "the player's square was baked, or read back from the cache" },
+  { re = 'baked reverb: square \(-17,0\) of [0-9A-F]{8}: (open: dry|decay \d+\.\d\d s)', label = "the square plays what its probes say" },
+  { re = 'baked reverb summary: on, .*, [1-9]\d* squares heard', label = "the summary counts the square" },
 ]

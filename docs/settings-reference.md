@@ -980,13 +980,16 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 ### `baked-reverb`: Baked room reverb
 
-- On the page: Indoors, each room echoes by its own size and walls, measured from the place
-  itself, instead of one echo for the whole place.
-- In full: Off by default; needs Reverb. In an interior whose rooms are marked, each room's
-  echo is measured from the place's collision on your machine the first time you enter it
-  (kept in NVForever's cache, never the game's folder) and fades as you go from room to
-  room. Elsewhere the place's own echo plays. NVForever's own; the original plays no reverb
-  on PC.
+- On the page: Each room indoors, and each street, canyon or underpass outdoors, echoes by
+  its own size and walls, measured from the place itself, instead of one echo for the whole
+  place.
+- In full: Off by default; needs Reverb. Indoors, each room's echo (by the cell's room
+  markers, else found from the shape of its air) is measured from the place's collision on
+  your machine the first time you enter it, and fades as you go from room to room.
+  Outdoors, a grid of points at head height over each square you walk in is measured the
+  same way: open ground stays dry, walls and cover bring an echo. Both are kept in
+  NVForever's cache, never the game's folder. Where nothing was measured the place's own
+  echo plays. NVForever's own; the original plays no reverb on PC.
 - Command-line switches: `--baked-reverb`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 

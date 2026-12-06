@@ -11,6 +11,8 @@ use anyhow::{anyhow, bail, Context};
 use fnv_acoustics::estimate::estimate;
 use fnv_acoustics::bake::{bake_interior, Bake};
 use fnv_acoustics::grid::FloodConfig;
+use fnv_acoustics::outdoor::{self, bake_exterior, ProbeGrid};
+use fnv_acoustics::params::{Outdoor, Params};
 use fnv_acoustics::rooms;
 use fnv_esm::decode::formid_str;
 use fnv_esm::{LoadOrder, Schema};
@@ -29,7 +31,7 @@ pub fn run(cmd: AcousticsCmd) -> anyhow::Result<Value> {
             with_ctx(&w, |c| {
                 let target = c.ix.cell_by_name(&cell).ok_or_else(|| anyhow!("no cell {cell}"))?;
                 if !target.is_interior() {
-                    bail!("{cell} is an exterior cell: exteriors are stage 4 of the design (a head-height grid), not built");
+                    bail!("{cell} is an exterior cell: use `acoustics outdoor --world <worldspace> --cell x,y`");
                 }
                 let (mut v, bake) = probe(c, target, meshes.as_mut(), &a.flood())?;
                 let air = &bake.air;
@@ -48,6 +50,35 @@ pub fn run(cmd: AcousticsCmd) -> anyhow::Result<Value> {
             let mut meshes = a.meshes(&w)?;
             with_ctx(&w, |c| survey(c, meshes.as_mut(), &a.flood(), &only, limit))
         }
+        AcousticsCmd::Outdoor { w, a, world, cell, probes } => {
+            let mut meshes = a.meshes(&w)?;
+            let at = square(&cell)?;
+            with_ctx(&w, |c| {
+                let ws = worldspace(c, &world)?;
+                let (mut v, g) = outdoor(c, ws, at, meshes.as_mut())?.ok_or_else(|| anyhow!("{world} has no cell at {cell}"))?;
+                v["schema"] = json!("fnv.acoustics.outdoor/1");
+                if probes {
+                    v["probe_fields"] = json!(["i", "j", "x", "y", "openness", "wall_distance", "walls", "cover", "plays"]);
+                    v["probes"] = json!((0..outdoor::GRID * outdoor::GRID).map(|k| {
+                        let (i, j) = (k % outdoor::GRID, k / outdoor::GRID);
+                        let [x, y] = g.xy(i, j);
+                        match g.at(i, j).probe() {
+                            None => json!([i, j, x, y, null, null, null, null, "empty"]),
+                            Some(p) => json!([i, j, x, y, r3(p.openness), r1(p.wall_distance), r3(p.walls), r3(p.cover), plays(&p)]),
+                        }
+                    }).collect::<Vec<_>>());
+                }
+                Ok(v)
+            })
+        }
+        AcousticsCmd::OutdoorSurvey { w, a, world, from, to } => {
+            let mut meshes = a.meshes(&w)?;
+            let (a0, b0) = (square(&from)?, square(&to)?);
+            with_ctx(&w, |c| {
+                let ws = worldspace(c, &world)?;
+                outdoor_survey(c, ws, (a0.0.min(b0.0), a0.1.min(b0.1)), (a0.0.max(b0.0), a0.1.max(b0.1)), meshes.as_mut())
+            })
+        }
     }
 }
 
@@ -62,6 +93,109 @@ impl AcousticsArgs {
         }
         Meshes::open(&w.lo.data_dir, &w.schema, self.nif_schema.as_deref())
     }
+}
+
+/// "x,y" as a square.
+fn square(s: &str) -> anyhow::Result<(i32, i32)> {
+    let (x, y) = s.split_once(',').ok_or_else(|| anyhow!("a square is \"x,y\", not {s}"))?;
+    Ok((x.trim().parse()?, y.trim().parse()?))
+}
+
+fn worldspace<'a>(c: &Ctx<'a>, name: &str) -> anyhow::Result<&'a fnv_world::index::Worldspace> {
+    c.ix.worldspaces
+        .values()
+        .find(|w| w.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(name)) || formid_str(w.form_id).eq_ignore_ascii_case(name))
+        .ok_or_else(|| anyhow!("no worldspace {name}"))
+}
+
+/// What a probe plays, in short: "dry", or decay, reflections and reverb.
+fn plays(p: &outdoor::Probe) -> Value {
+    match Params::from_probe(p) {
+        Outdoor::Dry => json!("dry"),
+        Outdoor::Reverb(q) => json!({"decay": r3(q.decay_time), "reflections": q.reflections, "reflections_ms": r1(q.reflections_delay * 1000.0), "reverb": q.reverb}),
+    }
+}
+
+/// Build the square's 3 x 3 world and bake its probes; `None` where the worldspace has no
+/// cell.
+fn outdoor(c: &Ctx, ws: &fnv_world::index::Worldspace, at: (i32, i32), meshes: Option<&mut Meshes>) -> anyhow::Result<Option<(Value, ProbeGrid)>> {
+    let Some(cell) = ws.grid.get(&at).and_then(|id| c.ix.cells.get(id)) else { return Ok(None) };
+    let t0 = Instant::now();
+    let mut b = build(c.lo, c.schema, c.ix, cell, 1, &[], PhysParams::default(), meshes, &plugin_in_world(c.lo, c.schema));
+    let built_ms = t0.elapsed().as_millis();
+    let t1 = Instant::now();
+    let g = bake_exterior(&mut b.world, ws.form_id, at);
+    let bake_ms = t1.elapsed().as_millis();
+    let probes: Vec<outdoor::Probe> = g.probes.iter().filter_map(|b| b.probe()).collect();
+    let plays: Vec<Outdoor> = probes.iter().map(Params::from_probe).collect();
+    let wet: Vec<&Params> = plays.iter().filter_map(|o| if let Outdoor::Reverb(p) = o { Some(p) } else { None }).collect();
+    let v = json!({
+        "world": {"formid": fid(ws.form_id), "edid": ws.edid},
+        "cell": {"formid": fid(cell.form_id), "edid": cell.edid, "grid": [at.0, at.1]},
+        "acoustic_space": acoustic_space(c, cell),
+        "probes_total": g.probes.len(),
+        "empty": g.probes.len() - probes.len(),
+        "dry": plays.len() - wet.len(),
+        "with_reverb": wet.len(),
+        "measures": {
+            "openness": quantiles(probes.iter().map(|p| p.openness).collect()),
+            "walls": quantiles(probes.iter().map(|p| p.walls).collect()),
+            "wall_distance": quantiles(probes.iter().filter(|p| p.walls > 0.0).map(|p| p.wall_distance).collect()),
+            "cover": quantiles(probes.iter().map(|p| p.cover).collect()),
+        },
+        "reverb": {
+            "decay": quantiles(wet.iter().map(|p| p.decay_time).collect()),
+            "reflections": quantiles(wet.iter().map(|p| p.reflections as f32).collect()),
+            "reflections_ms": quantiles(wet.iter().map(|p| p.reflections_delay * 1000.0).collect()),
+            "reverb": quantiles(wet.iter().map(|p| p.reverb as f32).collect()),
+        },
+        "colliders": b.world.stats().colliders.values().sum::<usize>(),
+        "timing_ms": {"build": built_ms, "bake": bake_ms},
+    });
+    Ok(Some((v, g)))
+}
+
+fn outdoor_survey(c: &Ctx, ws: &fnv_world::index::Worldspace, lo: (i32, i32), hi: (i32, i32), mut meshes: Option<&mut Meshes>) -> anyhow::Result<Value> {
+    let t0 = Instant::now();
+    let mut rows = Vec::new();
+    let (mut probes, mut empty, mut dry, mut wet, mut bake_ms) = (0usize, 0usize, 0usize, 0usize, 0u128);
+    for y in lo.1..=hi.1 {
+        for x in lo.0..=hi.0 {
+            let Some((v, _)) = outdoor(c, ws, (x, y), meshes.as_deref_mut())? else { continue };
+            let n = |k: &str| v[k].as_u64().unwrap_or(0) as usize;
+            probes += n("probes_total");
+            empty += n("empty");
+            dry += n("dry");
+            wet += n("with_reverb");
+            bake_ms += v["timing_ms"]["bake"].as_u64().unwrap_or(0) as u128;
+            rows.push(json!({
+                "grid": [x, y],
+                "edid": v["cell"]["edid"],
+                "empty": v["empty"],
+                "dry": v["dry"],
+                "with_reverb": v["with_reverb"],
+                "openness_p50": v["measures"]["openness"]["p50"],
+                "decay_p50": v["reverb"]["decay"]["p50"],
+                "reverb_p50": v["reverb"]["reverb"]["p50"],
+                "ms": v["timing_ms"],
+            }));
+        }
+    }
+    let squares = rows.len();
+    Ok(json!({
+        "schema": "fnv.acoustics.outdoor-survey/1",
+        "world": {"formid": fid(ws.form_id), "edid": ws.edid},
+        "summary": {
+            "squares": squares,
+            "probes": probes,
+            "empty": empty,
+            "dry": dry,
+            "with_reverb": wet,
+            "bake_ms_mean": if squares > 0 { bake_ms / squares as u128 } else { 0 },
+            "seconds": r1(t0.elapsed().as_secs_f32()),
+        },
+        "squares": rows,
+    }))
 }
 
 /// What every cell's probe reads once.

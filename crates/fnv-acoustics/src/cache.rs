@@ -14,8 +14,13 @@
 //! (centre 3, rotation 9 row-major, half extents 3: `f32`), its parameters ([`Params`], in
 //! their order: `i32` for millibels, `f32` otherwise) and its volume (m³); then each
 //! opening: its two regions, its centre (3 `f32`) and its area (m²).
+//!
+//! An exterior square's probes (stage 4): `<worldspace FormID>_<x>_<y>.bin`, `NVFO`, the
+//! format version ([`FORMAT_OUTDOOR`]), the worldspace, the square's x and y (`i32`), the
+//! probe count, then 4 bytes a probe ([`crate::outdoor::Bytes`]) row by row.
 
 use crate::grid::FloodConfig;
+use crate::outdoor::{self, Bytes, ProbeGrid};
 use crate::params::Params;
 use crate::region::{Opening, Region};
 use crate::rooms::RoomBox;
@@ -26,6 +31,10 @@ pub const BAKER_VERSION: u32 = 2;
 /// The file format's version. 2: regions of several boxes, a kind, and openings.
 pub const FORMAT: u32 = 2;
 const MAGIC: &[u8; 4] = b"NVFA";
+/// An exterior square's file format, and the outdoor baker's version (part of the key).
+pub const FORMAT_OUTDOOR: u32 = 1;
+pub const OUTDOOR_VERSION: u32 = 1;
+const MAGIC_OUTDOOR: &[u8; 4] = b"NVFO";
 /// Words a box takes: centre 3, rotation 9, half extents 3.
 const BOX_WORDS: usize = 15;
 /// Words of a region besides its boxes: id, kind, box count, 11 parameters, the volume.
@@ -75,6 +84,21 @@ pub fn key(cfg: &FloodConfig, plugins: &[(String, u64, u64)]) -> (String, String
          baker {BAKER_VERSION}\nformat {FORMAT}\nspacing {}\nrays {}\nreach {}\nmost_points {}\nmost_escape {}\n",
         cfg.spacing, cfg.rays, cfg.reach, cfg.most_points, cfg.most_escape
     );
+    manifest.push_str(&format!(
+        "outdoor {OUTDOOR_VERSION}
+format_outdoor {FORMAT_OUTDOOR}
+grid {}
+probe_spacing {}
+head {}
+probe_rays {}
+probe_reach {}
+",
+        outdoor::GRID,
+        outdoor::PROBE_SPACING,
+        outdoor::HEAD,
+        outdoor::directions().len(),
+        outdoor::OUT_REACH
+    ));
     for (name, size, mtime) in plugins {
         manifest.push_str(&format!("plugin {name} {size} {mtime}\n"));
     }
@@ -120,6 +144,38 @@ pub fn encode(c: &BakedCell) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
+}
+
+/// An exterior square's file name.
+pub fn exterior_file_name(world: u32, grid: (i32, i32)) -> String {
+    format!("{world:08X}_{}_{}.bin", grid.0, grid.1)
+}
+
+pub fn encode_exterior(g: &ProbeGrid) -> Vec<u8> {
+    let mut out = Vec::with_capacity(24 + g.probes.len() * 4);
+    out.extend_from_slice(MAGIC_OUTDOOR);
+    for v in [FORMAT_OUTDOOR, g.world, g.grid.0 as u32, g.grid.1 as u32, g.probes.len() as u32] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    for b in &g.probes {
+        out.extend_from_slice(&b.0);
+    }
+    out
+}
+
+/// A square's probes read back; `None` for anything not written by [`encode_exterior`] of
+/// this format, or not [`outdoor::GRID`]² probes.
+pub fn decode_exterior(bytes: &[u8]) -> Option<ProbeGrid> {
+    let n = outdoor::GRID * outdoor::GRID;
+    if bytes.len() != 24 + n * 4 || &bytes[..4] != MAGIC_OUTDOOR {
+        return None;
+    }
+    let word = |k: usize| u32::from_le_bytes([bytes[4 + 4 * k], bytes[5 + 4 * k], bytes[6 + 4 * k], bytes[7 + 4 * k]]);
+    if word(0) != FORMAT_OUTDOOR || word(4) as usize != n {
+        return None;
+    }
+    let probes = bytes[24..].as_chunks::<4>().0.iter().map(|b| Bytes(*b)).collect();
+    Some(ProbeGrid { world: word(1), grid: (word(2) as i32, word(3) as i32), probes })
 }
 
 /// Reads words in turn; `None` past the end.
@@ -247,12 +303,23 @@ mod tests {
     }
 
     #[test]
+    fn a_square_reads_back_as_written() {
+        let mut g = ProbeGrid { world: 0xDA726, grid: (-12, 7), probes: vec![Bytes::EMPTY; outdoor::GRID * outdoor::GRID] };
+        g.probes[3] = Bytes([1, 2, 3, 4]);
+        let bytes = encode_exterior(&g);
+        assert_eq!(decode_exterior(&bytes), Some(g.clone()));
+        assert!(decode_exterior(&bytes[..bytes.len() - 4]).is_none());
+        assert!(decode_exterior(&encode(&BakedCell::default())).is_none());
+        assert_eq!(exterior_file_name(g.world, g.grid), "000DA726_-12_7.bin");
+    }
+
+    #[test]
     fn the_key_follows_settings_and_load_order() {
         let cfg = FloodConfig::default();
         let lo = vec![("FalloutNV.esm".to_string(), 100, 5)];
         let (a, manifest) = key(&cfg, &lo);
         assert_eq!(a.len(), 16);
-        assert!(manifest.contains("plugin FalloutNV.esm 100 5") && manifest.contains("do not share") && manifest.contains("baker 2"));
+        assert!(manifest.contains("plugin FalloutNV.esm 100 5") && manifest.contains("do not share") && manifest.contains("baker 2") && manifest.contains("grid 16"));
         assert_eq!(a, key(&cfg, &lo).0);
         assert_ne!(a, key(&FloodConfig { rays: 32, ..cfg }, &lo).0);
         assert_ne!(a, key(&cfg, &[("FalloutNV.esm".to_string(), 100, 6)]).0);

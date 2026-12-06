@@ -22,6 +22,7 @@
 //!   puts a small room of 50 m³ ringing 1.1 s at Small Room's +500 [design].
 
 use crate::estimate::Estimate;
+use crate::outdoor::Probe;
 use serde::Serialize;
 
 /// Reflections over which the high band's loss is counted for Room HF [design].
@@ -38,6 +39,38 @@ pub const REFLECTIONS: (f32, f32) = (-10000.0, 429.0);
 pub const REFLECTIONS_DELAY: (f32, f32) = (0.001, 0.300);
 pub const REVERB: (f32, f32) = (-2514.0, 1700.0);
 pub const REVERB_DELAY: (f32, f32) = (0.002, 0.100);
+
+/// Outdoors ([`Params::from_probe`]) [design: about the open-air presets, City, Plain,
+/// Forest and Mountains, whose decay is 1.49 s, reflections −2273 to −2780 mB, reverb −2514
+/// to −613 mB]. Enclosure is 1 − openness.
+/// Below this enclosure a place plays dry: open ground.
+pub const DRY_BELOW: f32 = 0.15;
+/// Over this much more enclosure the levels come up from 40 dB down, so that a place does
+/// not switch its reverb on at once.
+pub const FADE_IN: f32 = 0.15;
+/// Decay: this, plus [`OUT_DECAY_ENCLOSED`] × enclosure, plus [`OUT_DECAY_COVERED`] ×
+/// cover × enclosure, seconds.
+pub const OUT_DECAY: f32 = 0.8;
+pub const OUT_DECAY_ENCLOSED: f32 = 0.9;
+pub const OUT_DECAY_COVERED: f32 = 0.6;
+/// Reflections at walls 5 m away on every side, mB; 6 dB less for each doubling of the
+/// distance, 3 dB less for each halving of the walls' share.
+pub const OUT_REFLECTIONS: f32 = -1600.0;
+/// Reverb: this, plus [`OUT_REVERB_ENCLOSED`] × enclosure, plus [`OUT_REVERB_COVERED`] ×
+/// cover, mB.
+pub const OUT_REVERB: f32 = -2600.0;
+pub const OUT_REVERB_ENCLOSED: f32 = 2000.0;
+pub const OUT_REVERB_COVERED: f32 = 600.0;
+/// Outdoors the levels may go below the room presets' least, to fade in (I3DL2's floor).
+pub const OUT_LEVEL: (f32, f32) = (-10000.0, 1700.0);
+
+/// What a place outside plays.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum Outdoor {
+    /// Open ground: no reverb.
+    Dry,
+    Reverb(Params),
+}
 
 /// The parameters of one space, in `DSFXI3DL2Reverb`'s units: millibels, seconds and
 /// percent.
@@ -91,9 +124,75 @@ impl Params {
     }
 }
 
+impl Params {
+    /// What a place outside plays, from its probe's measures [design]:
+    /// - enclosure `e` = 1 − openness under [`DRY_BELOW`]: dry;
+    /// - **Reflections** at the walls' distance and back (`2 d / c`), from
+    ///   [`OUT_REFLECTIONS`]: `− 2000 log10(d / 5 m) + 1000 log10(walls)`; none without walls;
+    /// - **Decay** [`OUT_DECAY`] + 0.9 e + 0.6 e · cover; **Reverb** [`OUT_REVERB`] + 2000 e
+    ///   + 600 cover; **Reverb Delay** half the reflections' delay plus 11 ms;
+    /// - both levels 40 dB down at [`DRY_BELOW`], full at [`FADE_IN`] more;
+    /// - Room −1000, Room HF −1500, Decay HF Ratio 0.5, Diffusion 50 %, Density 100 %
+    ///   (between the open-air presets').
+    pub fn from_probe(p: &Probe) -> Outdoor {
+        let e = (1.0 - p.openness).clamp(0.0, 1.0);
+        if e < DRY_BELOW {
+            return Outdoor::Dry;
+        }
+        let fade = 2000.0 * ((e - DRY_BELOW) / FADE_IN).clamp(0.01, 1.0).log10();
+        let d_m = (p.wall_distance / crate::UNITS_PER_METRE).max(1.0);
+        let delay = within(2.0 * d_m / crate::SPEED_OF_SOUND, REFLECTIONS_DELAY);
+        let reflections = if p.walls > 0.0 { OUT_REFLECTIONS - 2000.0 * (d_m / 5.0).log10() + 1000.0 * p.walls.log10() + fade } else { OUT_LEVEL.0 };
+        let reverb = OUT_REVERB + OUT_REVERB_ENCLOSED * e + OUT_REVERB_COVERED * p.cover + fade;
+        Outdoor::Reverb(Params {
+            room: -1000,
+            room_hf: -1500,
+            decay_time: within(OUT_DECAY + OUT_DECAY_ENCLOSED * e + OUT_DECAY_COVERED * p.cover * e, DECAY),
+            decay_hf_ratio: 0.5,
+            reflections: within(reflections, OUT_LEVEL).round() as i32,
+            reflections_delay: delay,
+            reverb: within(reverb, OUT_LEVEL).round() as i32,
+            reverb_delay: within(0.5 * delay + 0.011, REVERB_DELAY),
+            diffusion: 50.0,
+            density: 100.0,
+            hf_reference: 5000.0,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe(openness: f32, wall_distance: f32, walls: f32, cover: f32) -> Probe {
+        Probe { openness, wall_distance, walls, cover }
+    }
+
+    fn wet(o: Outdoor) -> Params {
+        match o {
+            Outdoor::Reverb(p) => p,
+            Outdoor::Dry => panic!("dry"),
+        }
+    }
+
+    #[test]
+    fn open_ground_is_dry_and_a_street_rings() {
+        assert_eq!(Params::from_probe(&probe(0.95, 3000.0, 0.1, 0.0)), Outdoor::Dry);
+        // A street: half the rays escape, walls 10 m off on half the ring.
+        let street = wet(Params::from_probe(&probe(0.5, 700.0, 0.5, 0.0)));
+        assert!((street.reflections_delay - 20.0 / 343.0).abs() < 1e-4, "{street:?}");
+        assert_eq!(street.reflections, -1600 - 602 - 301);
+        assert_eq!(street.reverb, -1600);
+        assert!((street.decay_time - 1.25).abs() < 1e-5);
+        // Under a bridge: more enclosed, covered: longer and louder.
+        let bridge = wet(Params::from_probe(&probe(0.3, 350.0, 0.4, 1.0)));
+        assert!(bridge.decay_time > street.decay_time && bridge.reverb > street.reverb, "{bridge:?}");
+        // Just past dry, the levels are low; they come up with enclosure.
+        let edge = wet(Params::from_probe(&probe(1.0 - DRY_BELOW - 0.01, 700.0, 0.5, 0.0)));
+        assert!(edge.reverb < street.reverb - 1500 && edge.reflections < street.reflections - 1500, "{edge:?}");
+        // No walls: no reflections.
+        assert_eq!(wet(Params::from_probe(&probe(0.5, 0.0, 0.0, 1.0))).reflections, -10000);
+    }
 
     fn est(volume_m3: f32, t60: [f32; 2], absorption: [f32; 2], delay: f32) -> Estimate {
         Estimate {

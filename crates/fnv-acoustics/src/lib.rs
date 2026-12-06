@@ -6,7 +6,9 @@
 //! from each point meet ([`measure`]), and a whole space's reverb estimate from them
 //! ([`estimate`]). Stage 2: regions from the cell's room markers ([`rooms`], [`region`]),
 //! each one's reverb parameters ([`params`]), one bake for tool and engine ([`bake`]) and
-//! the cache ([`cache`]). `fnvtool acoustics probe` and `survey` print them.
+//! the cache ([`cache`]). Stage 3: regions grown where markers leave air ([`region`]).
+//! Stage 4: outdoors, a probe grid at head height over each square ([`outdoor`]).
+//! `fnvtool acoustics probe`, `survey` and `outdoor` print them.
 //!
 //! Rays meet what a sound meets ([`sound_filter`]), and each hit's Havok material gives its
 //! absorption ([`material`]).
@@ -17,6 +19,7 @@ pub mod estimate;
 pub mod grid;
 pub mod material;
 pub mod measure;
+pub mod outdoor;
 pub mod params;
 pub mod region;
 pub mod rooms;

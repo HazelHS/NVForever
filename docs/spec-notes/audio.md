@@ -1297,6 +1297,64 @@ Every interior with air now has regions, room markers or not.
 - Smoke: `baked-reverb-doc-mitchell`, `acoustics-regions-doc-mitchell`, the cave probe's
   chambers.
 
+### 14.12 Baked room reverb: outdoors (stage 4)
+
+NVForever's own design [design] (docs/design/baked-room-reverb.md "Exteriors",
+`fnv_acoustics::outdoor`, `Params::from_probe`).
+
+- **Probes**: 16 × 16 per exterior square, 256 units apart at its subsquares' middles. A
+  probe stands 120 units above the topmost *land* a ray straight down meets (the
+  heightfield, or a reference on the Terrain or Ground layer), so roofs and bridge decks
+  are passed through: the grid is 2D, a listener on a roof reads the street's probe. A
+  probe is empty with nothing under it, its head under water or in a collider, or no ray
+  escaping (inside a building's closed shell).
+- **Rays**: 32 up to 4096 units: a level ring of 16, 6 at 30° up, 6 at 60°, 4 at 80°. A
+  ray *returns* sound when it meets a surface within 60° of head-on (either face). One
+  that escapes or grazes (a gentle slope, a wall along the street) does not. Counting every
+  hit instead, Goodsprings' square (-18,0) came out walled on 0.8 of its ring and wet at
+  every probe: the level ring met the rising land [observed 2026-12-06].
+- **Kept**, a byte each: openness (share not returning), the ring's mean distance to the
+  walls that return (16-unit steps), how many of the ring return (0–16; 255 marks an empty
+  probe), cover (share of the 4 top rays returning).
+- **Parameters** [design, between the open-air presets City, Plain, Forest and Mountains]:
+  enclosure `e` = 1 − openness; under 0.15 dry. Reflections at the walls' distance and back
+  (`2d / 343 m/s`), −1600 mB at 5 m on every side, 6 dB less per doubling of the
+  distance, 3 dB less per halving of the walls' share; none without walls. Decay
+  0.8 + 0.9 e + 0.6 e · cover s; Reverb −2600 + 2000 e + 600 cover mB; Reverb Delay half
+  the reflections' plus 11 ms. Both levels start 40 dB down at the dry edge and reach
+  full 0.15 of enclosure later, so a place does not switch its reverb on at once
+  (outdoors they may go below the room presets' least, to −10000). Room −1000, Room HF
+  −1500, Decay HF Ratio 0.5, Diffusion 50 %.
+- **The listener**: the 4 probes around it, bilinear (past the outer probes, the outer
+  ones); an empty probe takes the mean of the others; wall distances weighted by each
+  probe's wall share. All 4 empty: the authored environment.
+- **In the game**: the player's square is baked once the physics world is that
+  worldspace's outdoors with all 3 × 3 squares about it loaded (the physics keeps 3 × 3
+  about the player, `phys::cells`), so it is baked in the same world as
+  `fnvtool acoustics outdoor` builds. Within a square the parameters follow the blend as
+  the listener moves; a change of square fades over 0.5 s; dry to wet is a step.
+  Interiors keep §14.10–14.11.
+- **Cache**: `<worldspace>_<x>_<y>.bin` beside the interiors' files, NVForever's own format
+  (`NVFO`, version 1), 1 KB of probes; the outdoor baker's settings are in the key.
+- **Seen** [observed 2026-12-06, FalloutNV.esm, `fnvtool acoustics outdoor` /
+  `outdoor-survey`, 24 threads]:
+  - Goodsprings (-18,0): 14 empty, 59 dry, 183 wet, openness median 0.8; the wet ones quiet
+    (reverb median −2815 mB, reflections −3561 mB at 109 ms).
+  - TheStripWorldNew (0,0), the station: 49 empty, 0 dry, 207 wet: reverb median
+    −1663 mB, decay 1.2 s (City is −2217 mB, 1.49 s).
+  - FreesideWorld (0,0): 65 empty, 0 dry, 191 wet, reverb median −1726 mB.
+  - WastelandNV (-20,-2) to (-16,2), 25 squares: 6,400 probes, 188 empty, 2,343 dry,
+    3,869 wet; in the median square a third of the probes dry; 5.6 s in all, the bake
+    5 ms a square, the rest building the 3 × 3 worlds (212 ms median).
+  - TheStripWorldNew (-3,-3) to (3,3), 49 squares: 1,113 empty, 5,818 dry, 5,613 wet
+    (the open ground past its walls dry).
+  - In the game [release build]: the Strip's square (0,-1) baked in 5 ms (121 probes
+    empty), the world's copy under 1 ms; the player hears decay 1.16 s, reflections
+    −3113 mB at 141 ms, reverb −1790 mB. Goodsprings' (-17,0): 5 ms, 17 empty; decay
+    1.05 s, reverb −2200 mB. The next runs read both from the cache.
+- Smoke: `acoustics-outdoor-goodsprings`, `acoustics-outdoor-strip`, `baked-reverb-strip`,
+  `baked-reverb-goodsprings`.
+
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 
 From the ESM gap audit (docs/handoff/esm-gap-audit-2026-10-21.md, "Sound"). Counts are
