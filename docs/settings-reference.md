@@ -608,7 +608,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: On: the final picture is sharpened where it has little contrast
   (contrast-adaptive sharpening).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1192,6 +1192,7 @@ below cover them all.
   TAA).
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
+- Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `shadow-resolution`: Shadow resolution
@@ -1224,7 +1225,7 @@ below cover them all.
 
 - On the page: On: the sun's shadows reach half as far again as the shadow distance. Costs a
   little frame rate.
-- Command-line switches: `--shadow-distance`, `--graphics`
+- Command-line switches: `--shadow-distance`, `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1318,7 +1319,7 @@ below cover them all.
   enhanced look.
 - Shown as a list since 2026-11-19; an INI written while it was an on/off switch (`1`/`0`,
   true/false, on/off, yes/no) still loads as Quality or Off.
-- Command-line switches: `--graphics`, `--ambient-occlusion`
+- Command-line switches: `--graphics`, `--ambient-occlusion`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1349,7 +1350,7 @@ below cover them all.
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the
   hazier the weather's fog. Not in the original.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1469,21 +1470,25 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
-  the shipped look. Presets are files in NVForever's Tonemapping folder. Not in the
+- On the page: Visual look preset: tonemapping, colour grading, bloom and post effects.
+  Default is the shipped look. Presets live in NVForever's Tonemapping folder. Not in the
   original.
-- In full: Default and the presets found in `<NVForever home>\Tonemapping\` at the start,
-  one TOML file each (docs/design/tonemapping-presets.md has the format). The pick takes
-  effect at once, in either lighting mode and with HDR output, and is kept by its name; a
-  name no longer on disk falls back to Default. The eye adaptation still applies on top.
-  HDR output's calibration stays the display's own.
+- In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
+  presets found in `<NVForever home>\Tonemapping\` at the start
+  (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
+  Physical lighting), colour grading, bloom/halation scaling, and post effects (sharpening,
+  warmth, vignette, film grain) live without a restart. Editing an active preset file on
+  disk reloads it live; Toggle Visual Preset (Controls > Additional Features) compares it
+  against Default. Kept by name in `NVForever.ini`; a missing name falls back to Default.
+  Eye adaptation still applies on top, and HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
+
 ### `bloom`: Bloom
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows
   into its surroundings, on top of the game's own image space.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1534,7 +1539,7 @@ below cover them all.
 
 - On the page: On: water the mirrored reflection does not reach (another height, interiors)
   reflects what is on the screen instead of only the sky.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1616,7 +1621,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - On the page: On: textures seen at a slant stay sharp further (16x instead of 8x). For
   textures loaded from now on (the cells loaded next).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1934,14 +1939,28 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 ### `PipBoyGlance`: Pip-Boy glance
 
-- On the page: On: Pip-Boy Glance key (bind in Controls) raises the arm as you move: live map, wrist inventory,
-  no pause. Left/Right tabs, Up/Down rows, Enter uses.
-- In full: On: the Pip-Boy Glance key raises the arm while you keep moving: a live map and
-  a wrist inventory, no menu and no pause. The key is unbound until you bind it (Controls ›
-  Additional Features). Left and Right change the tab, Up and Down the row (on the map,
-  the zoom), Enter uses the item and Backspace drops it (the D-pad, X and Y on a
-  controller). Off by default, as every NVF Features part; once on, its key is still unbound until you bind it.
-  Not in the original.
+- On the page: On: the Pip-Boy Glance key (bind in Controls) raises the whole Pip-Boy as you keep moving, no pause. Q/E pages, Left/Right tabs, Tab the full Pip-Boy.
+- In full: On: the Pip-Boy Glance key raises the whole Pip-Boy while you keep moving, with no
+  pause: the world, the AI and the clock run, and scripts see no menu open. Every page, tab
+  and action of the full Pip-Boy works as it does paused: STATS (Status, S.P.E.C.I.A.L.,
+  Skills, Perks, General, the hints' items), ITEMS (equip, use, drop, repair, mod, the hotkey
+  panel) and DATA (the maps with their drag, wheel zoom, markers and fast travel, Quests,
+  Notes, Radio). The key is unbound until you bind it (Controls › Additional Features).
+  While it is up the pointer is free and the view does not turn with the mouse; walking
+  goes on (W, A, S, D, Space, Shift, Ctrl as bound are the walk's, not the pages'), and the
+  game's other controls (attack, Activate, aim, Auto Move and the rest) are held until it
+  is down again. The pointer, clicks, drags and the wheel are the pages'; the arrows, Enter,
+  Backspace, F1 to F3, R and X are theirs too (Left and Right step the page's own tabs); Q and
+  E change the page, STATS, ITEMS, DATA, round: the Controls tab's Glance Previous Page and Next Page, which act only while it is up, so they may share a key with
+  a game control (Q is Auto Move and E Activate by default, idle meanwhile); two glance
+  controls cannot share one. It opens on the page last shown. Esc or the glance key puts
+  it down; Tab makes it the full Pip-Boy (the game pauses). Fast travelling puts
+  it down so the travel plays as it does outside the Pip-Boy; using an aid item, equipping,
+  taking off, notes and books keep it up. An animation a mod gives an aid item's use (Hit - B42
+  Inject) waits for the glance to be put down, then plays as from the full Pip-Boy (one for any
+  number of aid items used meanwhile); without such a mod nothing waits or plays. A conversation, a loading screen, the pause menu, a script's Pip-Boy lock
+  and the No Pip-Boy In Combat tweak put it down too. Off by default, as every NVF Features
+  part; once on, its key is still unbound until you bind it. Not in the original.
 - Registered in `engine/nvf-play/src/pipboy/glance.rs`
 
 ## NVF Features › Visual Only

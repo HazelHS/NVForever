@@ -963,7 +963,14 @@ impl SkyState {
         if self.hour == from.hour {
             (self.clock_ahead, self.fade_given) = (from.clock_ahead, from.fade_given);
         }
-        if from.script.is_none() && !from.pinned {
+        // A script's weather not held is the weather system's to change: into a worldspace
+        // of another climate it does not come (#6097: Lonesome Road's forced weather
+        // went on into the Mojave, whose volatility of 0 never rolls it away) [hypothesis].
+        let unheld_elsewhere = from.script.is_some_and(|sw| !sw.hold) && from.climate.form_id != self.climate.form_id && !from.pinned;
+        if unheld_elsewhere {
+            info!("weather: {} ({:08X}), a script's and not held, stays behind in the other climate", from.weather.edid.as_deref().unwrap_or("?"), from.weather.form_id);
+        }
+        if (from.script.is_none() && !from.pinned) || unheld_elsewhere {
             return;
         }
         self.pinned = from.pinned;
@@ -1271,11 +1278,16 @@ impl SkyState {
         self.changed = true;
     }
 
-    /// ReleaseWeatherOverride: the weather system chooses again (at its next roll).
+    /// ReleaseWeatherOverride: the weather "resumes normal dynamic operation" [documented:
+    /// GECK wiki ReleaseWeatherOverride]: the script's weather, held or not, ends, and the
+    /// climate's (or region's) pick shows again, fading in. Before, a release left the
+    /// script's weather up until the next roll, which under the Mojave's volatility of 0
+    /// may never come (#6097: Lonesome Road's finale forces NVDLC04WastelandClear, without
+    /// the flag, then releases it; the Mojave stayed dark) [hypothesis: the original
+    /// changes back at once; observer check 6097-weather-release].
     pub fn release_script_weather(&mut self) {
-        if let Some(sw) = self.script.as_mut() {
-            sw.hold = false;
-            info!("weather: a script releases its weather");
+        if let Some(sw) = self.script.take() {
+            info!("weather: a script releases its weather{}", if sw.hold { "" } else { " (not held)" });
         }
         self.follow_climate(false);
     }
@@ -2112,6 +2124,23 @@ fn sky_mesh(s: &SkyShape, colors: Vec<[f32; 4]>) -> Mesh {
     m
 }
 
+/// A sky mesh for a blended or additive part, its bounds centred on its own origin.
+/// Bevy sorts transparent meshes by the view depth of their bounding box's centre plus
+/// the depth bias [documented: vendored bevy_pbr material.rs, `aabb_center`]. The sky
+/// parts sit on the camera, but `clouds.nif`'s shapes have centres of their own, and at
+/// the sky's scale (525 times for the clouds) those lie tens of thousands of units apart
+/// in view depth: the camera's pitch, not the cloud layers' bias steps of 1, ordered the
+/// blended layers, and a slight look up or down swapped them (the cloud flicker, #5340).
+/// Bounds even about the origin put every such part at the camera's own depth, so only
+/// [`SKY_SORT_BIAS`]'s steps order them. The box encloses the shape, so culling still
+/// holds it (the vertices are not compressed, the only other use of these bounds).
+fn sorted_sky_mesh(s: &SkyShape, colors: Vec<[f32; 4]>) -> Mesh {
+    let mut m = sky_mesh(s, colors);
+    let half = s.positions.iter().fold(bevy::math::Vec3A::ZERO, |h, p| h.max(bevy::math::Vec3A::from_array(*p).abs()));
+    m.final_aabb = Some(bevy::shape::Aabb3d { min: -half, max: half });
+    m
+}
+
 /// Fallback dome: a sphere (game space, z up) with weights from height, in the sky
 /// mesh's channels (red horizon, green sky-lower, blue sky-upper): sky-lower to sky-upper
 /// over the lower half of the upper hemisphere, sky-lower to the horizon colour just below
@@ -2188,7 +2217,7 @@ pub fn setup_sky(
     for (layer, shape) in sky_shapes(&data, "meshes\\sky\\clouds.nif").iter().take(4).enumerate() {
         // Vertex alpha fades the layer out; the colour comes from the weather.
         let colors: Vec<[f32; 4]> = shape.colors.iter().map(|c| [1.0, 1.0, 1.0, c[3]]).collect();
-        let mesh = meshes.add(sky_mesh(shape, colors));
+        let mesh = meshes.add(sorted_sky_mesh(shape, colors));
         for set in 0..2 {
             commands.spawn((
                 Name::new(format!("Cloud layer {layer}.{set}")),
@@ -2225,7 +2254,7 @@ pub fn setup_sky(
             commands.spawn((
                 Name::new("Stars"),
                 Stars,
-                Mesh3d(meshes.add(sky_mesh(shape, vec![[1.0; 4]; shape.positions.len()]))),
+                Mesh3d(meshes.add(sorted_sky_mesh(shape, vec![[1.0; 4]; shape.positions.len()]))),
                 MeshMaterial3d(materials.add({
                     let mut m = sky_material(StandardMaterial {
                         base_color: Color::LinearRgba(LinearRgba::new(0.0, 0.0, 0.0, 1.0)),
@@ -2649,8 +2678,16 @@ pub fn update_clouds(
     cam: Query<&Transform, (With<FlyCam>, Without<CloudLayer>)>,
     mut clouds: Query<(&mut CloudLayer, &MeshMaterial3d<SkyMaterial>, &mut Transform, &mut Visibility), Without<FlyCam>>,
     mut logged: Local<Option<u32>>,
+    photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
+    // Photo mode holding the view (co-op): the clouds follow the camera and stand still.
+    if photo.is_some_and(|p| p.holds_view()) {
+        for (_, _, mut t, _) in &mut clouds {
+            t.translation = cam_t.translation;
+        }
+        return;
+    }
     // Elapsed seconds, or the frozen phase of NVF_PLAY_DEBUG_CLOUD_PHASE (cloud_shadows.rs).
     let secs = crate::cloud_shadows::cloud_seconds(&time);
     // Set 0 shows the current weather while no fade runs; during a fade the set whose
@@ -2730,9 +2767,23 @@ pub fn update_night_sky(
     mut moon: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut MoonDisc), (Without<FlyCam>, Without<Stars>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut last: Local<Option<(f32, f32)>>,
+    (photo, mut last_cam): (Option<Res<nvf_play::photo_mode::PhotoMode>>, Local<Option<Vec3>>),
 ) {
     let Ok(cam_t) = cam.single() else { return };
     let cam_pos = cam_t.translation;
+    let moved = cam_pos - last_cam.unwrap_or(cam_pos);
+    *last_cam = Some(cam_pos);
+    // Photo mode holding the view (co-op): the stars and the moon follow the camera where
+    // they stood; the hour's changes show when the view goes live again.
+    if photo.is_some_and(|p| p.holds_view()) {
+        for (mut t, _, _) in &mut stars {
+            t.translation = cam_pos;
+        }
+        for (mut t, _, _) in &mut moon {
+            t.translation += moved;
+        }
+        return;
+    }
     let indoors = sky.interior.is_some();
     let sun_dir = game_to_bevy().rotation * Vec3::from_array(sun_direction(&sky.climate, sky.hour, SUN_SOUTH));
     let (star_vis, moon_vis) = if indoors { (0.0, 0.0) } else { sky.night_visibility() };
@@ -2920,7 +2971,7 @@ pub fn update_sky(
     mut last_interior_fog: Local<Option<(f32, f32, f32)>>,
     screen: Option<Res<crate::imagespace::ScreenModifiers>>,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
-    volume: (Option<Res<crate::volumetric_clouds::CloudVolumeShown>>, Option<Res<crate::cloud_shadows::CloudCoverPublished>>),
+    volume: (Option<Res<crate::volumetric_clouds::CloudVolumeShown>>, Option<Res<crate::cloud_shadows::CloudCoverPublished>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     mut last_fair_sun: Local<[f32; 2]>,
 ) {
     let mut cam = cam;
@@ -2941,6 +2992,17 @@ pub fn update_sky(
         }
         sky.advance_fade(dt);
         sky.set_hour(h, false);
+    }
+    // Photo mode holding the view (co-op): the hour and the weather go on, the sky drawn
+    // stays as it was (it follows the camera), and what changed shows when the view goes
+    // live again (`changed` is left set).
+    if volume.2.as_deref().is_some_and(|p| p.holds_view()) {
+        if let Ok((_, _, mut t)) = dome.single_mut() {
+            if t.scale != Vec3::ZERO {
+                t.translation = cam_pos;
+            }
+        }
+        return;
     }
     let changed = std::mem::take(&mut sky.changed);
     if let Some(l) = sky.interior {
@@ -3197,6 +3259,42 @@ pub(crate) fn authored_session_sky() -> SkyState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #5340: the cloud layers sort in their bias order whatever way the camera
+    /// looks, though their shapes' centres differ (a cap overhead, a ring at the horizon),
+    /// as Bevy sorts them: the view depth of the bounding box's centre plus the bias.
+    #[test]
+    fn cloud_layers_sort_by_their_bias_at_any_pitch() {
+        use bevy::camera::primitives::MeshAabb;
+        let shape = |positions: Vec<[f32; 3]>| {
+            let n = positions.len();
+            SkyShape { texture: None, alpha_texture: false, positions, colors: vec![[1.0; 4]; n], uv: vec![[0.0; 2]; n], indices: vec![0, 1, 2] }
+        };
+        // Game space, z up: a cap 250 to 300 units up, a ring about the horizon.
+        let cap = shape(vec![[-200.0, -200.0, 250.0], [200.0, 200.0, 250.0], [0.0, 0.0, 300.0], [200.0, -200.0, 260.0]]);
+        let ring = shape(vec![[-440.0, 0.0, -10.0], [440.0, 0.0, 30.0], [0.0, 440.0, 0.0], [0.0, -440.0, 20.0]]);
+        let t = sky_transform(Vec3::new(1.0e5, 2.0e3, -3.0e4)).with_scale(Vec3::splat(DOME_RADIUS / NIF_SKY_RADIUS * CLOUD_INSET));
+        let key = |m: &Mesh, bias: f32, pitch: f32, yaw: f32| {
+            let centre = t.compute_affine().transform_point3(m.get_aabb().unwrap().center.into());
+            let cam = Transform::from_translation(t.translation).with_rotation(Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0));
+            (cam.compute_affine().inverse().transform_point3(centre)).z + bias
+        };
+        let (b_cap, b_ring) = (SKY_SORT_BIAS, SKY_SORT_BIAS + 2.0);
+        let mut swapped_before = false;
+        for p in -40..=40 {
+            for y in 0..8 {
+                let (pitch, yaw) = ((p as f32 * 2.0).to_radians(), (y as f32 * 45.0).to_radians());
+                let (cap_m, ring_m) = (sorted_sky_mesh(&cap, vec![[1.0; 4]; 4]), sorted_sky_mesh(&ring, vec![[1.0; 4]; 4]));
+                assert!(key(&cap_m, b_cap, pitch, yaw) < key(&ring_m, b_ring, pitch, yaw), "pitch {p}, yaw {y}");
+                let (cap_m, ring_m) = (sky_mesh(&cap, vec![[1.0; 4]; 4]), sky_mesh(&ring, vec![[1.0; 4]; 4]));
+                swapped_before |= key(&cap_m, b_cap, pitch, yaw) > key(&ring_m, b_ring, pitch, yaw);
+            }
+        }
+        assert!(swapped_before, "the shapes' own centres reorder the layers with the pitch");
+        // The bounds still hold the whole shape.
+        let aabb = sorted_sky_mesh(&ring, vec![[1.0; 4]; 4]).get_aabb().unwrap();
+        assert!(ring.positions.iter().all(|p| Vec3::from_array(*p).abs().cmple(Vec3::from(aabb.half_extents) + 1e-3).all()));
+    }
 
     /// Issue #2408: the base game's and its add-ons' weathers may name a cloud texture
     /// no archive has without a warning; a mod's weather, or one of no known file, may not.
@@ -3844,11 +3942,64 @@ mod tests {
         assert!(!to.pinned);
         to.place(Some(None), false);
         assert_eq!((to.weather.form_id, to.pick), (HELD, LISTED));
+        // The release hands the sky back to the destination's pick at once (#6097).
         to.release_script_weather();
-        assert_eq!(to.weather.form_id, HELD);
+        assert_eq!(to.weather.form_id, LISTED);
+        assert!(to.script.is_none());
         to.set_live_global(GATE, 1.0);
         assert_eq!(to.weather.form_id, GATED);
+    }
+
+    /// #6097: Lonesome Road's finale forces its weather without the override flag; one not
+    /// held stays behind at a door into another climate, while in the same climate it goes
+    /// on until the next roll.
+    #[test]
+    fn a_script_weather_not_held_stays_behind_in_another_climate() {
+        let mut from = sky_started_on_held();
+        from.place(Some(None), false);
+        from.script_weather(Weather { form_id: HELD, ..Default::default() }, [None; 6], true, false);
+        let mut to = sky_started_on_held();
+        to.climate.form_id = 100;
+        to.resume = None;
+        to.weather = to.choices[0].weather.clone();
+        to.carry_weather_from(&from);
         assert!(to.script.is_none());
+        to.place(Some(None), false);
+        assert_eq!(to.weather.form_id, LISTED);
+
+        let mut same = sky_started_on_held();
+        same.resume = None;
+        same.weather = same.choices[0].weather.clone();
+        same.carry_weather_from(&from);
+        assert_eq!(same.weather.form_id, HELD);
+        assert!(same.script.is_some_and(|sw| !sw.hold));
+    }
+
+    /// #6097: a release ends a script's weather that was never held, too (the finale's
+    /// ForceWeather has no flag, then ReleaseWeatherOverride), where no roll would come.
+    #[test]
+    fn a_release_ends_a_script_weather_not_held() {
+        let mut sky = sky_started_on_held();
+        sky.place(Some(None), false);
+        assert_eq!(sky.weather.form_id, LISTED);
+        sky.script_weather(Weather { form_id: HELD, ..Default::default() }, [None; 6], true, false);
+        assert_eq!(sky.weather.form_id, HELD);
+        sky.follow_game_clock(14.0, 25.0);
+        assert_eq!(sky.weather.form_id, HELD, "no volatility: nothing rolls it away");
+        sky.release_script_weather();
+        assert!(sky.script.is_none());
+        assert_eq!(sky.weather.form_id, LISTED);
+    }
+
+    /// #6097: a game saved with another climate's forced weather on screen (not held)
+    /// loads on the climate's own weather.
+    #[test]
+    fn a_saved_weather_not_held_and_not_in_the_lists_gives_way_on_load() {
+        let mut sky = sky_started_on_held();
+        sky.restore_saved(&serde_json::json!({"weather": "NVDLC04WastelandClear", "held": false, "rng": "123"}));
+        sky.place(Some(None), false);
+        assert_eq!(sky.weather.form_id, LISTED);
+        assert!(sky.script.is_none());
     }
 
     #[test]
@@ -3966,7 +4117,7 @@ mod tests {
         sky.place(Some(None), false);
         // A load script releases it before the engine's part of the save is put back.
         sky.release_script_weather();
-        assert_eq!(sky.weather.form_id, HELD, "until the next roll, as any release");
+        assert_eq!(sky.weather.form_id, LISTED, "the climate's pick at once (#6097)");
         let rng = sky.rng;
         let mut world = World::new();
         world.insert_resource(sky);
