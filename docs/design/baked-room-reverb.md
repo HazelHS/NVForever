@@ -1,7 +1,9 @@
 # Baked room reverb from the world's collision (proposal)
 
-**Status: stage 1 built locally** (`fnvtool acoustics probe` and `survey`, crate
-`fnv-acoustics`, audio.md §14.9); nothing plays yet. It is all NVForever's own design [design]: the
+**Status: stages 1 and 2 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`
+and `survey`; in the game, the Sound tab's Baked room reverb, `engine/nvf-play/src/baked_reverb.rs`;
+audio.md §14.9 and §14.10). Stage 2 plays interiors with room markers; every other place
+keeps its authored environment. It is all NVForever's own design [design]: the
 original game plays no reverb on PC as shipped (`bEnableEnviroEffectsOnPC=0`,
 docs/spec-notes/audio.md §14.6), so no part of this is a claim about it or a parity target.
 
@@ -95,9 +97,12 @@ Outdoors has no rooms, but streets, canyons, alleys and the space under a bridge
 
 ## The files
 
-- `<home>\cache\acoustics\<key>\<plugin>\<cell FormID>.bin`: an interior's regions
-  (boxes, parameters, openings) or an exterior cell's probe grid. The format is
-  NVForever's own, versioned.
+- `<home>\cache\acoustics\<key>\<cell FormID>.bin`: an interior's regions (boxes and
+  parameters; openings from stage 3) or an exterior cell's probe grid. The format is
+  NVForever's own, versioned (`fnv_acoustics::cache`). `<key>` hashes the baker's version,
+  its settings and the whole load order (each plugin's name, size and modification time),
+  so one folder holds one load order's bakes and a cell's FormID is unique within it; a
+  `manifest.txt` beside the files says what was hashed.
 - `Data\acoustics\<plugin>\<cell>.toml` (read only, from a mod): hand-written regions or
   probes that win over the bake for that cell, like the PBR packs under `textures\pbr\`.
 
@@ -135,6 +140,7 @@ parameter fade.
 - The absorption per Havok material, and the mapping from measures to parameters: both
   are tuned by ear, with no reference to hold them against.
 - Region splitting in irregular spaces (stairwells, caves). Stage 2 sidesteps it by using
-  room markers. How many interiors have markers is to be counted in stage 1.
+  room markers. Stage 1 counted them: 67 of FalloutNV.esm's 388 interiors have markers
+  (audio.md §14.9), so stage 3 is what most interiors wait for.
 - Whether packs may be shared between players (a player's own bake, as people share LOD
   packs) is the owner's call; the repository never hosts one.

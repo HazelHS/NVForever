@@ -1035,6 +1035,11 @@ struct Args {
     /// settings page's Sound tab switch `reverb`, kept in the INI, wins).
     #[arg(long)]
     no_reverb: bool,
+    /// With --play: indoors, each room marked in the cell echoes by its own size and walls,
+    /// baked from the collision into NVForever's cache (docs/design/baked-room-reverb.md;
+    /// the settings page's Sound tab switch `baked-reverb`, kept in the INI, wins).
+    #[arg(long)]
+    baked_reverb: bool,
     /// With --play: dialogue voice volume, 1 = as recorded.
     #[arg(long, default_value_t = 1.0)]
     voice_volume: f32,
@@ -1204,6 +1209,25 @@ fn lod_settings(args: &Args) -> lod::LodSettings {
         split: args.lod_split.max(0.0),
         trees: args.tree_distance.max(0.0),
     }
+}
+
+/// Where baked room reverb is kept: `<home>\cache\acoustics\<key>` (NVForever's home, never
+/// the game's folder), the key over the baker and the load order (`fnv_acoustics::cache`).
+fn baked_reverb_cache(args: &Args) -> Option<nvf_play::baked_reverb::BakedReverbCache> {
+    let home = fnv_install::EngineHome::user()?;
+    let plugins: Vec<(String, u64, u64)> = args
+        .plugins
+        .iter()
+        .map(|p| {
+            let meta = std::fs::metadata(fnv_install::child_ci(args.data(), p).unwrap_or_else(|| args.data().join(p))).ok();
+            let size = meta.as_ref().map_or(0, |m| m.len());
+            let mtime = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            (p.clone(), size, mtime)
+        })
+        .collect();
+    let (key, manifest) = fnv_acoustics::cache::key(&fnv_acoustics::grid::FloodConfig::default(), &plugins);
+    let dir = home.cache().join("acoustics").join(key);
+    Some(nvf_play::baked_reverb::BakedReverbCache { dir, manifest, game: fnv_install::GameInstall::open(args.data()).ok() })
 }
 
 /// The generated-terrain job: parameters, cache folder (NVForever's home, never the game's
@@ -2613,7 +2637,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.insert_resource(nvf_play::script::NoMessages);
     }
     app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, ..Default::default() });
-    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, ..Default::default() });
+    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, baked_reverb: args.baked_reverb, ..Default::default() });
+    match baked_reverb_cache(&args) {
+        Some(c) => {
+            info!("baked reverb cache: {}", c.dir.display());
+            app.insert_resource(c);
+        }
+        None => warn!("no NVForever home folder: baked room reverb is not cached"),
+    }
     app.insert_resource(nvf_play::combat::HitMarks { show: args.hit_markers });
     if args.god {
         nvf_play::combat::set_god_mode(true);

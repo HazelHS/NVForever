@@ -1202,6 +1202,42 @@ occlusion of #6029.)
   in the stages that play.
 - Smoke: `acoustics-probe-saloon`, `acoustics-probe-cave`.
 
+### 14.10 Baked room reverb: rooms that play (stage 2)
+
+NVForever's own design, not the original's [design] (docs/design/baked-room-reverb.md).
+Off by default: the Sound tab's **Baked room reverb** (`baked-reverb`, `--baked-reverb`),
+greyed without Reverb.
+
+- **Rooms**: the cell's room markers (base `0x1F`; their `XPRM` box: half extents and
+  rotation) [documented: schemas/fnv]. Each air point goes to the smallest box holding it,
+  grown by half a spacing; a room with fewer than 8 points is no region. A region's
+  surface counts its walls and its openings into other rooms (sound leaving is lost to it).
+  Points in no room, and interiors with no markers, keep the cell's authored environment.
+- **Parameters** (`fnv_acoustics::params`) [design, tuned by ear later]: room −1000 mB;
+  decay the low band's decay; HF ratio high over low; room HF from the two bands'
+  absorption; reflections by the early hits' delay (−400 mB at 5 ms, 2000 mB a decade
+  quieter), at that delay; reverb delay 1.5 × it; reverb level from the decay and the
+  volume (a longer decay, a louder tail; the same decay in more space, a quieter one). Every value is
+  held within the 30 presets' own range.
+- **Cache**: `<home>\cache\acoustics\<key>\<cell FormID>.bin`, NVForever's own format
+  (`NVFA`, version 1) with a `manifest.txt`; `<key>` hashes the baker's version, its
+  settings and every plugin's name, size and modification time in load order. Written
+  only through `fnv_install::guard_write` (never the game's folder), as a temporary file
+  renamed into place. Game-derived: never committed or shipped.
+- **In the game** (`engine/nvf-play/src/baked_reverb.rs`): on entering an interior with
+  markers, once its physics world is built, the cache is read, or the world is copied and
+  baked on a background pool of half the cores while the cell's own environment plays.
+  Each frame the listener's room (at the eye) gives the environment; crossing into another
+  room fades over 0.5 s; leaving every room fades back to the authored one. Each sound
+  takes the environment playing when it starts. Log lines `baked reverb: …` and, at exit,
+  `baked reverb summary: …`.
+- **Seen** [observed 2026-12-06, FalloutNV.esm, release build, 24 threads, 12 for the
+  bake]: FreesideKingsHouse (authored Small Room, 1.10 s): 40 room markers, 40 regions from
+  15,068 air points (1,081 seeds) baked in 181 ms; the player starts in room `0015650D`,
+  about 860 m³, decay 1.37 s, reflections −60 mB at 3.4 ms, reverb −640 mB. The second
+  run read the 40 regions from the cache. Whether it sounds right is for listening.
+- Smoke: `baked-reverb-kings-house`.
+
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 
 From the ESM gap audit (docs/handoff/esm-gap-audit-2026-10-21.md, "Sound"). Counts are

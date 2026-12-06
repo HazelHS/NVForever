@@ -620,6 +620,19 @@ pub fn register_settings(app: &mut App) {
                 slider: None,
             },
         );
+        add_setting(
+            app,
+            Setting {
+                key: "baked-reverb",
+                group: GROUP_SOUND,
+                label: "Baked room reverb",
+                note: "Indoors, each room echoes by its own size and walls, measured from the place itself, instead of one echo for the whole place.",
+                switches: "--baked-reverb",
+                get: |w| w.resource::<crate::sfx::SfxSettings>().baked_reverb,
+                set: |w, on| w.resource_mut::<crate::sfx::SfxSettings>().baked_reverb = on,
+                slider: None,
+            },
+        );
     }
     if app.world().contains_resource::<crate::voice::VoiceSettings>() {
         add_setting(

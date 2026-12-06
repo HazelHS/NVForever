@@ -14,6 +14,10 @@ fnv-esm.workspace = true
 fnv-world.workspace = true
 fnv-sim.workspace = true
 fnv-phys.workspace = true
+# Baked room reverb (baked_reverb.rs): the bake, room markers and seeds, on a thread pool of its own.
+fnv-acoustics.workspace = true
+fnv-nav.workspace = true
+rayon = "1"
 fnv-collide.workspace = true
 fnv-script.workspace = true
 fnv-game.workspace = true

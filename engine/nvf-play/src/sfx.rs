@@ -128,11 +128,14 @@ pub struct SfxSettings {
     pub volume: f32,
     /// World sounds through the acoustic space's reverb ([`crate::reverb`]).
     pub reverb: bool,
+    /// Interiors' rooms baked from their collision give the reverb, room by room
+    /// ([`crate::baked_reverb`]); off by default.
+    pub baked_reverb: bool,
 }
 
 impl Default for SfxSettings {
     fn default() -> Self {
-        SfxSettings { play: true, volume: 1.0, reverb: true }
+        SfxSettings { play: true, volume: 1.0, reverb: true, baked_reverb: false }
     }
 }
 
@@ -929,7 +932,7 @@ pub struct Sfx {
     loop_start: HashMap<FormId, f32>,
     /// The listener's reverb environment now ([`crate::reverb::RoomReverb`] keeps it),
     /// and how many sounds were played through one.
-    pub room_reverb: Option<&'static Preset>,
+    pub room_reverb: Option<Preset>,
     pub reverbed: u32,
     /// Sounds kept out of the room's reverb by their Reverb Attenuation Control (100),
     /// and the sum of the sends of those played through one (`crate::reverb::send_of`).
@@ -2516,6 +2519,7 @@ impl Plugin for SfxPlugin {
             .add_systems(Last, (release_files, report));
         add_late_start(app);
         crate::reverb::build(app);
+        crate::baked_reverb::build(app);
     }
 }
 
@@ -2705,7 +2709,7 @@ mod tests {
     #[test]
     fn a_sound_through_reverb_is_stereo_with_a_tail() {
         let room = crate::reverb::preset(Some("Small Room"));
-        let mono = PcmSound { samples: vec![0.5; 100].into(), channels: 1, rate: 22050, pan: None, reverb: room.map(RoomSend::full), loop_region: None, looped: false };
+        let mono = PcmSound { samples: vec![0.5; 100].into(), channels: 1, rate: 22050, pan: None, reverb: room.map(|p| RoomSend::full(*p)), loop_region: None, looped: false };
         let d = mono.decoder();
         assert_eq!(d.channels().get(), 2);
         let tail = crate::reverb::Reverb::tail_seconds(room.unwrap());

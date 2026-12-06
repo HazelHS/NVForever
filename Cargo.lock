@@ -1130,7 +1130,10 @@ name = "fnv-acoustics"
 version = "0.9.1"
 dependencies = [
  "fnv-collide",
+ "fnv-esm",
+ "fnv-nav",
  "fnv-phys",
+ "fnv-world",
  "rayon",
  "serde",
 ]

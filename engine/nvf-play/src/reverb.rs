@@ -277,7 +277,7 @@ pub struct Reverb {
 /// into it (module notes, "How much").
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoomSend {
-    pub preset: &'static Preset,
+    pub preset: Preset,
     /// 0 to 1, from the SOUN's Reverb Attenuation Control ([`send_of`]).
     pub send: f32,
     /// The reverb ends with the sound: no tail after it (a spoken line, [`for_voice`]).
@@ -286,13 +286,13 @@ pub struct RoomSend {
 
 impl RoomSend {
     /// The whole sound into `preset`.
-    pub fn full(preset: &'static Preset) -> RoomSend {
+    pub fn full(preset: Preset) -> RoomSend {
         RoomSend { preset, send: 1.0, cut_at_end: false }
     }
 
     /// This sound's reverb at `rate`.
     pub fn reverb(&self, rate: u32) -> Reverb {
-        let r = Reverb::new(self.preset, rate);
+        let r = Reverb::new(&self.preset, rate);
         let tail = if self.cut_at_end { 0 } else { r.tail };
         Reverb { send: self.send.clamp(0.0, 1.0), tail, ..r }
     }
@@ -411,7 +411,7 @@ impl Reverb {
 /// The reverb a sound effect is played through now: the listener's environment, with the
 /// share of the sound its Reverb Attenuation Control sends; none when reverb is off, the
 /// record keeps out of it or sends nothing (module notes).
-pub fn for_sound(room: Option<&'static Preset>, settings: &SfxSettings, s: &Sound) -> Option<RoomSend> {
+pub fn for_sound(room: Option<Preset>, settings: &SfxSettings, s: &Sound) -> Option<RoomSend> {
     if !settings.reverb || s.has("Environment Ignored") || s.has("Menu Sound") || crate::sfx::is_interface(s.edid.as_deref()) {
         return None;
     }
@@ -423,7 +423,7 @@ pub fn for_sound(room: Option<&'static Preset>, settings: &SfxSettings, s: &Soun
 /// environment at [`VOICE_SEND`], cut at the line's end; none for a line not said at a
 /// place (`placed` false: the conversation with the player, a 2D line) or when either
 /// switch is off.
-pub fn for_voice(room: Option<&'static Preset>, reverb_on: bool, voice_reverb_on: bool, placed: bool) -> Option<RoomSend> {
+pub fn for_voice(room: Option<Preset>, reverb_on: bool, voice_reverb_on: bool, placed: bool) -> Option<RoomSend> {
     room.filter(|_| reverb_on && voice_reverb_on && placed).map(|preset| RoomSend { preset, send: VOICE_SEND, cut_at_end: true })
 }
 
@@ -442,7 +442,7 @@ pub struct RoomReverb {
     pub heard: std::collections::BTreeSet<&'static str>,
 }
 
-fn follow(mut room: ResMut<RoomReverb>, d: Res<PlayWorld>, loc: Res<Location>, places: Option<Res<AudioPlaces>>, player: Option<Res<Player>>, sfx: Option<ResMut<Sfx>>) {
+pub(crate) fn follow(mut room: ResMut<RoomReverb>, d: Res<PlayWorld>, loc: Res<Location>, places: Option<Res<AudioPlaces>>, player: Option<Res<Player>>, sfx: Option<ResMut<Sfx>>) {
     let (Some(places), Some(player), Some(mut sfx)) = (places, player, sfx) else { return };
     let cell = cell_at(&d, &loc, player.eye());
     if cell == room.cell {
@@ -460,7 +460,7 @@ fn follow(mut room: ResMut<RoomReverb>, d: Res<PlayWorld>, loc: Res<Location>, p
     room.space = space;
     room.outside = outside;
     room.preset = preset;
-    sfx.room_reverb = preset;
+    sfx.room_reverb = preset.copied();
     room.changes += 1;
     if let Some(p) = preset {
         room.heard.insert(p.name);
@@ -571,7 +571,7 @@ mod tests {
         let p = preset(Some("Stone Corridor")).unwrap();
         let early = (p.reflections_delay * 22050.0).round() as usize;
         let reflected = |send: f32| {
-            let mut r = RoomSend { preset: p, send, cut_at_end: false }.reverb(22050);
+            let mut r = RoomSend { preset: *p, send, cut_at_end: false }.reverb(22050);
             let first = r.process(1.0, 1.0);
             let mut out = vec![first];
             while let Some(f) = r.tail() {
@@ -580,7 +580,7 @@ mod tests {
             out[early].0
         };
         // The dry sound is whole; what is reflected scales with the send.
-        let mut r = RoomSend { preset: p, send: 0.2, cut_at_end: false }.reverb(22050);
+        let mut r = RoomSend { preset: *p, send: 0.2, cut_at_end: false }.reverb(22050);
         assert_eq!(r.process(1.0, 1.0), (1.0, 1.0));
         assert!((reflected(0.2) - 0.2 * reflected(1.0)).abs() < 1e-5);
         assert_eq!(reflected(0.0), 0.0);
@@ -588,7 +588,7 @@ mod tests {
 
     #[test]
     fn voices_reverb_placed_and_cut_at_their_end() {
-        let p = preset(Some("Stone Corridor"));
+        let p = preset(Some("Stone Corridor")).copied();
         // Only a line said at a place, with both switches on, in an environment.
         let send = for_voice(p, true, true, true).unwrap();
         assert!(send.cut_at_end && (send.send - 0.85).abs() < 1e-6);

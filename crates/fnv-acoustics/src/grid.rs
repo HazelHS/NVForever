@@ -69,6 +69,8 @@ pub struct Coverage {
 pub struct Air {
     pub spacing: f32,
     pub points: BTreeMap<Place, Measure>,
+    /// The open steps between reached neighbours, as (lower, higher) place.
+    pub links: BTreeSet<[Place; 2]>,
     pub coverage: Coverage,
 }
 
@@ -77,7 +79,7 @@ impl Air {
     /// wall, a floor or a closed way between two points [design: a box room's walls,
     /// counted in squares of the spacing].
     pub fn boundary_faces(&self) -> usize {
-        6 * self.points.len() - 2 * self.coverage.links
+        6 * self.points.len() - 2 * self.links.len()
     }
 
     /// Where a place is, game units.
@@ -189,7 +191,7 @@ pub fn flood(q: &Queries, filter: &Filter, seeds: &[[f32; 3]], bounds: ([f32; 3]
     cov.reached = reached.len();
     cov.links = links.len();
     let points = reached.into_iter().map(|p| (p, measured[&p])).collect();
-    Air { spacing: s, points, coverage: cov }
+    Air { spacing: s, points, links, coverage: cov }
 }
 
 #[cfg(test)]

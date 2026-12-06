@@ -6,7 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+fnv-esm = { path = "../fnv-esm" }
+fnv-nav = { path = "../fnv-nav" }
 fnv-phys = { path = "../fnv-phys" }
+fnv-world = { path = "../fnv-world" }
 rayon = "1"
 serde.workspace = true
 

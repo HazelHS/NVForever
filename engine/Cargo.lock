@@ -3200,6 +3200,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
+name = "fnv-acoustics"
+version = "0.9.1"
+dependencies = [
+ "fnv-esm",
+ "fnv-nav",
+ "fnv-phys",
+ "fnv-world",
+ "rayon",
+ "serde",
+]
+
+[[package]]
 name = "fnv-actor"
 version = "0.9.1"
 dependencies = [
@@ -5244,6 +5256,7 @@ dependencies = [
  "bevy",
  "bevy_winit",
  "directories",
+ "fnv-acoustics",
  "fnv-actor",
  "fnv-collide",
  "fnv-combat",
@@ -5252,6 +5265,7 @@ dependencies = [
  "fnv-font",
  "fnv-game",
  "fnv-install",
+ "fnv-nav",
  "fnv-nif",
  "fnv-phys",
  "fnv-save",
@@ -5270,6 +5284,7 @@ dependencies = [
  "proptest",
  "rand_chacha",
  "rand_core 0.9.5",
+ "rayon",
  "rfd",
  "rodio",
  "serde",
@@ -5353,6 +5368,7 @@ dependencies = [
  "bevy",
  "clap",
  "flate2",
+ "fnv-acoustics",
  "fnv-actor",
  "fnv-ai",
  "fnv-collide",

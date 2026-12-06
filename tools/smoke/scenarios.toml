@@ -39794,3 +39794,16 @@ expect = [
   { json = "estimate.materials.0.0", schema = "fnv.acoustics.probe/1", equals = "STONE", label = "its rays meet stone most" },
   { json = "estimate.t60.0", schema = "fnv.acoustics.probe/1", range = [2.5, 12], label = "the cave rings for seconds" },
 ]
+
+[[scenario]]
+name = "baked-reverb-kings-house"
+source = "baked room reverb stage 2 (docs/design/baked-room-reverb.md, audio.md section 14.10): an interior with room markers is baked on entry (or read from the cache) and the listener's room gives the reverb; the King's house has about 40 rooms (2026-12-06)"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/baked_reverb.rs", "engine/nvf-play/src/reverb.rs", "crates/fnv-acoustics/"]
+args = ["--cell", "FreesideKingsHouse", "--play", "--baked-reverb", "--no-voice", "--no-messages"]
+run_seconds = 25
+expect = [
+  { re = 'baked reverb: interior [0-9A-F]{8}( baked in \d+ ms: \d+ regions|: \d+ regions read from the cache)', label = "the King's house was baked, or read back from the cache" },
+  { re = 'baked reverb: interior [0-9A-F]{8}: room [0-9A-F]{8} \(\d+ m³, decay \d+\.\d\d s', label = "the player stands in one of its rooms, which plays its own reverb" },
+  { re = 'baked reverb summary: on, \d+ interiors baked .*, [1-9]\d* rooms heard, 0 cache writes failed', label = "the summary: on, a room heard, no failed cache writes" },
+]

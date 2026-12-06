@@ -978,6 +978,18 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   line, as Reverb does for world sounds. Conversations stay dry.
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
+### `baked-reverb`: Baked room reverb
+
+- On the page: Indoors, each room echoes by its own size and walls, measured from the place
+  itself, instead of one echo for the whole place.
+- In full: Off by default; needs Reverb. In an interior whose rooms are marked, each room's
+  echo is measured from the place's collision on your machine the first time you enter it
+  (kept in NVForever's cache, never the game's folder) and fades as you go from room to
+  room. Elsewhere the place's own echo plays. NVForever's own; the original plays no reverb
+  on PC.
+- Command-line switches: `--baked-reverb`
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
 ## Controls › Input
 
 The Controls tab's own rows (Input Device, Automatic Input Switching and Rumble here; Invert

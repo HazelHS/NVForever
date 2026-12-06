@@ -153,6 +153,7 @@ pub mod quest_messages;
 pub mod radiation;
 pub mod radio;
 pub mod reverb;
+pub mod baked_reverb;
 pub mod repair;
 pub mod maintenance_touch;
 pub mod repeat;

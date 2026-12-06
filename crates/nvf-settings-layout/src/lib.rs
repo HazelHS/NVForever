@@ -201,7 +201,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     ),
     section("Audio", Some("Volume"), &["volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio"]),
-    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb"]),
+    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb", "baked-reverb"]),
     // Hold time, Double-tap window and Combo window: the controller's binding kinds
     // (controller.md §2a).
     section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble", "controls:hold-time", "controls:double-tap", "controls:combo-window"]),
@@ -1085,6 +1085,7 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("name-tag-far", "name-tags", "Needs Player name tags."),
     ("split-layout", "coop", "Needs Co-op."),
     ("volume-music", "music", "Needs Play Music."),
+    ("baked-reverb", "reverb", "Needs Reverb."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
     ("quick-loot-scale", "quick-loot", "Needs Quick Loot."),
