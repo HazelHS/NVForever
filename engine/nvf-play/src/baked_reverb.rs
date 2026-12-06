@@ -1,20 +1,22 @@
 //! Baked room reverb: in an interior, the room the listener is in gives the reverb, its
-//! parameters baked from the world's collision (docs/design/baked-room-reverb.md, stage 2;
-//! docs/spec-notes/audio.md §14.9). NVForever's own design [design]: the original plays no
-//! reverb on PC as shipped (audio.md §14.6).
+//! parameters baked from the world's collision (docs/design/baked-room-reverb.md, stages 2
+//! and 3; docs/spec-notes/audio.md §14.10-14.11). NVForever's own design [design]: the
+//! original plays no reverb on PC as shipped (audio.md §14.6).
 //!
-//! - **Which rooms**: the cell's room markers (`fnv_acoustics::rooms`), each a region when
-//!   enough of the cell's air is in it (`fnv_acoustics::region`). A cell without room
-//!   markers, and the air outside every region, keep the cell's authored environment
-//!   ([`crate::reverb::RoomReverb`]): stage 2 makes no regions of its own.
-//! - **The bake**: when the player is in an interior whose collision is loaded and the
-//!   cell has room markers, its bake is read from the cache ([`BakedReverbCache`],
+//! - **Which rooms** (`fnv_acoustics::region`): the cell's room markers
+//!   (`fnv_acoustics::rooms`), each a region when enough of the cell's air is in it; then
+//!   regions grown over the rest of the air, parted where it narrows (doorways). Air in no
+//!   region, and a cell with no air, keep the cell's authored environment
+//!   ([`crate::reverb::RoomReverb`]).
+//! - **The bake**: when the player is in an interior whose collision is loaded, its bake
+//!   is read from the cache ([`BakedReverbCache`],
 //!   `<home>\cache\acoustics\<key>\<cell>.bin`); without one, the cell is baked on a
 //!   thread of its own from a copy of the physics world (`PhysWorld::snapshot`), on a pool
 //!   of half the processor's threads, and written to the cache. The cell's own
 //!   environment plays until it is done.
-//! - **The listener's room**: the smallest region whose box, grown by [`GROW`], holds the
-//!   listener's ear. Moving into another room fades the parameters over [`FADE`]
+//! - **The listener's room** (`fnv_acoustics::region::region_at`): the smallest room
+//!   marker's box holding the listener's ear (grown by [`GROW`]); else a grown region's
+//!   box holding it, else one within [`GROW`]. Moving into another room fades the parameters over [`FADE`]
 //!   seconds; each sound takes the environment of the moment it starts, as before. A fade
 //!   to or from no reverb is a step.
 //! - **Switch**: the Sound tab's Baked room reverb row (`baked-reverb`, off by default;
@@ -107,16 +109,18 @@ pub struct BakedReverb {
     from: Option<Preset>,
     to: Option<Preset>,
     fade: f32,
-    /// The region the listener is in (its marker), and whether this module sets the
-    /// environment now.
-    room: Option<u32>,
+    /// The region the listener is in (its place in the cell's bake), and whether this
+    /// module sets the environment now.
+    room: Option<usize>,
     active: bool,
     pub baked: u32,
     pub bake_ms: u128,
     pub from_cache: u32,
-    pub no_markers: u32,
+    /// Interiors whose bake has no region (no air: no navmesh and no door).
+    pub no_regions: u32,
     pub changes: u32,
-    pub rooms_heard: BTreeSet<u32>,
+    /// Regions the listener was in: (cell, region id, from a marker).
+    pub rooms_heard: BTreeSet<(u32, u32, bool)>,
     pub write_errors: u32,
 }
 
@@ -179,7 +183,7 @@ impl BakedReverb {
         for (c, d) in done {
             let Some(d) = d else {
                 warn!("baked reverb: the bake of interior {c:08X} stopped without a result; the cell's environment plays");
-                self.slots.insert(c, Slot::Ready(Arc::new(BakedCell { cell: c, regions: Vec::new() })));
+                self.slots.insert(c, Slot::Ready(Arc::new(BakedCell { cell: c, ..BakedCell::default() })));
                 continue;
             };
             self.baked += 1;
@@ -192,7 +196,17 @@ impl BakedReverb {
                     format!("not cached: {e}")
                 }
             };
-            info!("baked reverb: interior {c:08X} baked in {} ms: {} regions from {} air points ({} seeds); {wrote}", d.ms, d.cell.regions.len(), d.points, d.seeds);
+            let markers = d.cell.regions.iter().filter(|r| r.marker).count();
+            self.no_regions += d.cell.regions.is_empty() as u32;
+            info!(
+                "baked reverb: interior {c:08X} baked in {} ms: {} regions ({markers} from room markers, {} grown, {} openings) from {} air points ({} seeds); {wrote}",
+                d.ms,
+                d.cell.regions.len(),
+                d.cell.regions.len() - markers,
+                d.cell.openings.len(),
+                d.points,
+                d.seeds
+            );
             self.slots.insert(c, Slot::Ready(Arc::new(d.cell)));
         }
     }
@@ -204,8 +218,8 @@ impl BakedReverb {
         }
     }
 
-    /// Start what `cell` needs: nothing while its collision is not loaded; a cell without
-    /// room markers is done at once; else the cache, else a bake on a thread.
+    /// Start what `cell` needs: nothing while its collision is not loaded; else the cache,
+    /// else a bake on a thread.
     fn want(&mut self, cell: u32, d: &PlayWorld, phys: &PhysState, cache: Option<&BakedReverbCache>) {
         if self.slots.contains_key(&cell) || !phys.cells.contains_key(&PhysCell::Interior(cell)) {
             return;
@@ -213,14 +227,9 @@ impl BakedReverb {
         let (lo, schema) = (d.lo, d.schema);
         let Some(c) = d.index.cells.get(&cell) else { return };
         let markers = rooms::room_markers(lo, schema, c);
-        if markers.is_empty() {
-            self.no_markers += 1;
-            info!("baked reverb: interior {cell:08X} has no room markers: the cell's environment plays");
-            self.slots.insert(cell, Slot::Ready(Arc::new(BakedCell { cell, regions: Vec::new() })));
-            return;
-        }
         if let Some(baked) = cache.and_then(|k| k.read(cell)) {
             self.from_cache += 1;
+            self.no_regions += baked.regions.is_empty() as u32;
             info!("baked reverb: interior {cell:08X}: {} regions read from the cache", baked.regions.len());
             self.slots.insert(cell, Slot::Ready(Arc::new(baked)));
             return;
@@ -256,7 +265,7 @@ impl BakedReverb {
             }
             Err(e) => {
                 warn!("baked reverb: no thread for the bake of interior {cell:08X}: {e}");
-                self.slots.insert(cell, Slot::Ready(Arc::new(BakedCell { cell, regions: Vec::new() })));
+                self.slots.insert(cell, Slot::Ready(Arc::new(BakedCell { cell, ..BakedCell::default() })));
             }
         }
     }
@@ -308,19 +317,25 @@ fn follow(
         return;
     };
     let eye = player.eye();
-    let found = region_at(&baked.regions, |r| &r.room, eye, GROW);
-    let id = found.map(|r| r.room.id);
+    let id = region_at(&baked.regions, |r| (r.marker, r.boxes.as_slice()), eye, GROW);
     if !b.active || id != b.room {
+        let found = id.map(|i| &baked.regions[i]);
         let target = found.map(|r| preset_of(&r.params)).or(room.preset.copied());
         match found {
-            Some(r) => info!(
-                "baked reverb: interior {:08X}: room {:08X} ({:.0} m³, decay {:.2} s, reflections {} mB at {:.1} ms, reverb {} mB)",
-                baked.cell, r.room.id, r.volume_m3, r.params.decay_time, r.params.reflections, r.params.reflections_delay * 1000.0, r.params.reverb
-            ),
+            Some(r) => {
+                let name = if r.marker { format!("room {:08X}", r.id) } else { format!("grown region {} ({} boxes)", r.id, r.boxes.len()) };
+                info!(
+                    "baked reverb: interior {:08X}: {name} ({:.0} m³, decay {:.2} s, reflections {} mB at {:.1} ms, reverb {} mB)",
+                    baked.cell,
+                    r.volume_m3,
+                    r.params.decay_time,
+                    r.params.reflections,
+                    r.params.reflections_delay * 1000.0,
+                    r.params.reverb
+                );
+                b.rooms_heard.insert((baked.cell, r.id, r.marker));
+            }
             None => info!("baked reverb: interior {:08X}: outside its rooms: {}", baked.cell, room.preset.map_or("no reverb", |p| p.name)),
-        }
-        if let Some(i) = id {
-            b.rooms_heard.insert(i);
         }
         if b.active {
             b.start_fade(target);
@@ -338,18 +353,19 @@ fn follow(
 }
 
 fn report(mut exit: MessageReader<AppExit>, b: Res<BakedReverb>, settings: Res<SfxSettings>) {
-    if exit.read().last().is_none() || (b.baked == 0 && b.from_cache == 0 && b.no_markers == 0) {
+    if exit.read().last().is_none() || (b.baked == 0 && b.from_cache == 0) {
         return;
     }
     let mean = if b.baked > 0 { b.bake_ms / b.baked as u128 } else { 0 };
     info!(
-        "baked reverb summary: {}, {} interiors baked (mean {mean} ms), {} read from the cache, {} without room markers, {} changes of room, {} rooms heard, {} cache writes failed",
+        "baked reverb summary: {}, {} interiors baked (mean {mean} ms), {} read from the cache, {} without regions, {} changes of room, {} rooms heard ({} grown), {} cache writes failed",
         if settings.baked_reverb { "on" } else { "off" },
         b.baked,
         b.from_cache,
-        b.no_markers,
+        b.no_regions,
         b.changes,
         b.rooms_heard.len(),
+        b.rooms_heard.iter().filter(|r| !r.2).count(),
         b.write_errors
     );
 }

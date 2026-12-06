@@ -1,9 +1,9 @@
 # Baked room reverb from the world's collision (proposal)
 
-**Status: stages 1 and 2 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`
+**Status: stages 1 to 3 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`
 and `survey`; in the game, the Sound tab's Baked room reverb, `engine/nvf-play/src/baked_reverb.rs`;
-audio.md §14.9 and §14.10). Stage 2 plays interiors with room markers; every other place
-keeps its authored environment. It is all NVForever's own design [design]: the
+audio.md §14.9 to §14.11). Every interior with air plays its rooms (by room markers, else
+grown); exteriors keep their authored environment. It is all NVForever's own design [design]: the
 original game plays no reverb on PC as shipped (`bEnableEnviroEffectsOnPC=0`,
 docs/spec-notes/audio.md §14.6), so no part of this is a claim about it or a parity target.
 
@@ -58,10 +58,12 @@ to be made: **baked from the world's collision**, on the player's machine.
    high bands [design]), and the nearest hits' distances (first reflections).
 3. **Regions.** Where the cell has room markers and portals (`engine/nvforever/src/rooms.rs`
    reads them for culling), each room box seeds a region. Elsewhere, grow regions over
-   the grid's neighbours while the measures stay alike, and cut where the air narrows
-   (doorways: a few points across) or the mean hit distance jumps. Merge regions under a
-   minimum size into a neighbour. Each region is stored as a few axis-aligned boxes in
-   cell space, made from its points.
+   the grid's neighbours, and cut where the air narrows (doorways: a few points across).
+   Merge regions under a minimum size into a neighbour. Each region is stored as
+   axis-aligned boxes in cell space, made from its points. Built (stage 3, audio.md
+   §14.11): a watershed over each point's horizontal clearance, long basins cut in
+   lengths, neighbours opening wide onto each other joined again. Not built: cutting
+   where the mean hit distance jumps (the lengths and joins did what it was for).
 4. **Acoustics per region.** Volume `V` = its points × 64³; surface `S` and mean absorption
    `ā` from the rays' hits; mean free path `4V / S` [documented: the standard room
    acoustics relation]. Decay time by Sabine, `T60 = 0.161 V / (S ā)` in metres and
@@ -139,8 +141,9 @@ parameter fade.
 
 - The absorption per Havok material, and the mapping from measures to parameters: both
   are tuned by ear, with no reference to hold them against.
-- Region splitting in irregular spaces (stairwells, caves). Stage 2 sidesteps it by using
-  room markers. Stage 1 counted them: 67 of FalloutNV.esm's 388 interiors have markers
-  (audio.md §14.9), so stage 3 is what most interiors wait for.
+- Region splitting in irregular spaces (stairwells, caves): stage 3's rules (audio.md
+  §14.11) are by design and checked on a handful of cells; whether the rooms they make
+  sound right is for listening. A cave's length is set by STONE's absorption more than by
+  its split.
 - Whether packs may be shared between players (a player's own bake, as people share LOD
   packs) is the owner's call; the repository never hosts one.

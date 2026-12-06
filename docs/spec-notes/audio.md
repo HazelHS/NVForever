@@ -1238,6 +1238,65 @@ greyed without Reverb.
   run read the 40 regions from the cache. Whether it sounds right is for listening.
 - Smoke: `baked-reverb-kings-house`.
 
+### 14.11 Baked room reverb: grown rooms and openings (stage 3)
+
+NVForever's own design [design] (docs/design/baked-room-reverb.md, `fnv_acoustics::region`).
+Every interior with air now has regions, room markers or not.
+
+- **What is grown**: all the air no room marker's region holds (a whole cell without
+  markers; what markers leave out).
+- **Clearance**: a point's horizontal steps from a wall (1 beside one), by a flood over
+  the open steps on its own level. Horizontal, so that a low ceiling does not make a room
+  look narrow.
+- **Basins** (a watershed): points from the most open down; a point joins the basins next
+  to it, and two basins meeting at clearance `s`, the smaller one's middle at `p`, stay
+  apart when `s` is 1 (a doorway, one or two points across) or when `p ≥ s + 2` and
+  `2s ≤ p` (a passage half as wide as the smaller room). Else they are one.
+- **Lengths**: a basin is cut in chunks no point of which is farther, in steps of air,
+  from its chunk's centre than its reach: 16 steps (about 15 m) or 1.5 × the square root
+  of its footprint (its columns of points), whichever is more. The first centre is its most
+  open point, the next ones the farthest points. A point goes to the centre nearest in a
+  straight line among those within 3 steps of air of its nearest (a straight tunnel's
+  lengths then meet in a plane). A long tunnel is cut; a room or hall about as wide as it
+  is long is not, whatever stands in it. Reach by peak clearance was tried first: tables
+  and counters keep a room's clearance low, and the Prospector Saloon came out in 9 pieces
+  [observed 2026-12-06].
+- **Joins**: neighbours whose open steps between them are at least 0.5 × the smaller
+  one's points to the power 2/3 (its cross-section, were it a cube) join, the widest for
+  their size first; two lengths of one basin need 1.0. A tunnel's lengths meet at about
+  0.2–0.3; a hall's chunks, or a room and its wide arch, far above. Without the second
+  rule Lucky38ControlRoom kept two chunks of one space across a 5,159 m² opening
+  [observed 2026-12-06].
+- **Small pieces**: under 64 points (about 50 m³), into the neighbour sharing the most
+  open steps; with none, a region from 8 points, else no region.
+- **Shape**: a grown region is kept as boxes of whole points (runs along x widened along
+  y, then z), each covering its points' cubes exactly. The listener: the smallest room
+  marker's box holding it (grown by 32), else a grown region's box holding it, else one
+  within 32.
+- **Openings**: the open steps between two regions (markers' or grown), as the mean of
+  their middles and their count × 64² (m²). Kept in the cache for later stages; nothing
+  plays them yet.
+- **Cache**: format 2, baker 2 (a stage 2 cache is baked again).
+- **Seen** [observed 2026-12-06, FalloutNV.esm]: GSDocMitchellHouse (no markers): 6
+  rooms, 88–428 m³, decay 0.73–1.06 s, 6 openings of 5–38 m². GSProspectorSaloonInterior:
+  one main space of 803 m³ (1.22 s against its Small Room's 1.10) and 4 pockets of 9–83
+  points the flood reached apart from it [hypothesis: joined to it only by gaps narrower
+  than a step of 64]. SLGoodspringsCaveINT: two
+  lengths of one basin, 3,448 and 1,933 m³ (7.7 and 7.0 s: STONE's absorption, not the split, sets
+  the cave's length; §14.9), joined by a 75 m² opening. FreesideKingsHouse: its 40
+  markers' regions and 7 grown ones from 343 points the markers leave out.
+  Lucky38ControlRoom: one space of 85,000 m³ (8.2 s against its Auditorium's 4.32).
+- **Survey** [observed 2026-12-06, all 388 interiors, 24 threads, 41 s]: 365 cells with
+  regions (67 before), 2,215 regions (639 from markers, 1,576 grown), 2,411 openings;
+  962 of 3.3 M points in no region; a grown region's decay p10/p50/p90 0.2/1.5/4.2 s
+  (markers' 0.5/1.4/3.3); the median cell 17 ms, the largest 1.6 s.
+- **In the game** [observed 2026-12-06, release build]: GSDocMitchellHouse baked in
+  55 ms into 6 grown rooms and 6 openings; the player starts in grown region 5 (17 boxes,
+  121 m³, decay 0.73 s); the next run read it from the cache. FreesideKingsHouse: 47
+  regions (40 from markers, 7 grown, 159 openings) in 193 ms.
+- Smoke: `baked-reverb-doc-mitchell`, `acoustics-regions-doc-mitchell`, the cave probe's
+  chambers.
+
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 
 From the ESM gap audit (docs/handoff/esm-gap-audit-2026-10-21.md, "Sound"). Counts are

@@ -118,7 +118,24 @@ fn quantiles(mut v: Vec<f32>) -> Value {
     json!({"p10": at(0.1), "p50": at(0.5), "p90": at(0.9)})
 }
 
-/// Build the cell's world, flood its air and split it by its room markers.
+/// The lowest and highest corner over a region's boxes (each box's corners, turned).
+fn region_bounds(r: &fnv_acoustics::region::Region) -> [[f32; 3]; 2] {
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    for b in &r.boxes {
+        for corner in 0..8 {
+            let l: [f32; 3] = std::array::from_fn(|k| if corner >> k & 1 == 0 { -b.half[k] } else { b.half[k] });
+            for k in 0..3 {
+                let v = b.center[k] + (0..3).map(|i| b.rot[k * 3 + i] * l[i]).sum::<f32>();
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+    }
+    [lo, hi]
+}
+
+/// Build the cell's world, flood its air and split it into regions.
 fn probe(c: &Ctx, cell: &Cell, meshes: Option<&mut Meshes>, cfg: &FloodConfig) -> anyhow::Result<(Value, Bake)> {
     let t0 = Instant::now();
     let mut b = build(c.lo, c.schema, c.ix, cell, 0, &[], PhysParams::default(), meshes, &plugin_in_world(c.lo, c.schema));
@@ -149,14 +166,18 @@ fn probe(c: &Ctx, cell: &Cell, meshes: Option<&mut Meshes>, cfg: &FloodConfig) -
         },
         "split": bake.split,
         "regions": bake.regions.iter().map(|r| json!({
-            "room": fid(r.room.id),
-            "center": r.room.center.map(r1),
-            "half": r.room.half.map(r1),
+            "id": if r.marker { fid(r.id) } else { json!(r.id) },
+            "marker": r.marker,
+            "boxes": r.boxes.len(),
+            "bounds": region_bounds(r).map(|b| b.map(r1)),
             "points": r.estimate.points,
             "volume_m3": r1(r.estimate.volume_m3),
             "t60": r.estimate.t60.map(r3),
             "escape": r3(r.estimate.escape),
             "params": r.params,
+        })).collect::<Vec<_>>(),
+        "openings": bake.openings.iter().map(|o| json!({
+            "a": o.a, "b": o.b, "center": o.center.map(r1), "area_m2": r1(o.area_m2),
         })).collect::<Vec<_>>(),
         "colliders": b.world.stats().colliders.values().sum::<usize>(),
         "timing_ms": {"build": built_ms, "flood": flood_ms},
@@ -177,14 +198,19 @@ fn survey(c: &Ctx, mut meshes: Option<&mut Meshes>, cfg: &FloodConfig, only: &[S
     }
     let mut rows = Vec::new();
     let (mut points, mut rays, mut no_air, mut full, mut with_markers) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let (mut regions, mut with_regions, mut region_t60) = (0usize, 0usize, Vec::new());
+    let (mut regions, mut with_regions, mut openings) = (0usize, 0usize, 0usize);
+    let (mut marker_t60, mut grown_t60, mut grown_points, mut unplaced) = (Vec::new(), Vec::new(), 0usize, 0usize);
     let mut by_env: std::collections::BTreeMap<String, Vec<f32>> = Default::default();
     for cell in cells {
         let (v, bake) = probe(c, cell, meshes.as_deref_mut(), cfg)?;
         let air = &bake.air;
         regions += bake.regions.len();
         with_regions += !bake.regions.is_empty() as usize;
-        region_t60.extend(bake.regions.iter().map(|r| r.params.decay_time));
+        openings += bake.openings.len();
+        marker_t60.extend(bake.regions.iter().filter(|r| r.marker).map(|r| r.params.decay_time));
+        grown_t60.extend(bake.regions.iter().filter(|r| !r.marker).map(|r| r.params.decay_time));
+        grown_points += bake.split.grown;
+        unplaced += bake.split.unplaced;
         points += air.coverage.reached;
         rays += air.coverage.measured * cfg.rays;
         no_air += air.points.is_empty() as usize;
@@ -201,6 +227,8 @@ fn survey(c: &Ctx, mut meshes: Option<&mut Meshes>, cfg: &FloodConfig, only: &[S
             "environment": env,
             "room_markers": v["room_markers"],
             "regions": bake.regions.len(),
+            "grown_regions": bake.split.grown_regions,
+            "openings": bake.openings.len(),
             "seeds": v["seeds"],
             "reached": air.coverage.reached,
             "inside": air.coverage.inside,
@@ -229,7 +257,13 @@ fn survey(c: &Ctx, mut meshes: Option<&mut Meshes>, cfg: &FloodConfig, only: &[S
             "with_room_markers": with_markers,
             "with_regions": with_regions,
             "regions": regions,
-            "region_decay": quantiles(region_t60),
+            "marker_regions": marker_t60.len(),
+            "grown_regions": grown_t60.len(),
+            "openings": openings,
+            "points_in_grown_regions": grown_points,
+            "points_in_no_region": unplaced,
+            "marker_region_decay": quantiles(marker_t60),
+            "grown_region_decay": quantiles(grown_t60),
             "points": points,
             "rays": rays,
             "seconds": r1(t0.elapsed().as_secs_f32()),

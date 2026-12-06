@@ -39793,6 +39793,7 @@ expect = [
   { json = "coverage.reached", schema = "fnv.acoustics.probe/1", range = [5000, 10000], label = "the cave's air: about 7,200 points" },
   { json = "estimate.materials.0.0", schema = "fnv.acoustics.probe/1", equals = "STONE", label = "its rays meet stone most" },
   { json = "estimate.t60.0", schema = "fnv.acoustics.probe/1", range = [2.5, 12], label = "the cave rings for seconds" },
+  { json = "split.grown_regions", schema = "fnv.acoustics.probe/1", range = [2, 10], label = "the cave grows into chambers, not one space (stage 3)" },
 ]
 
 [[scenario]]
@@ -39805,5 +39806,33 @@ run_seconds = 25
 expect = [
   { re = 'baked reverb: interior [0-9A-F]{8}( baked in \d+ ms: \d+ regions|: \d+ regions read from the cache)', label = "the King's house was baked, or read back from the cache" },
   { re = 'baked reverb: interior [0-9A-F]{8}: room [0-9A-F]{8} \(\d+ m³, decay \d+\.\d\d s', label = "the player stands in one of its rooms, which plays its own reverb" },
-  { re = 'baked reverb summary: on, \d+ interiors baked .*, [1-9]\d* rooms heard, 0 cache writes failed', label = "the summary: on, a room heard, no failed cache writes" },
+  { re = 'baked reverb summary: on, \d+ interiors baked .*, [1-9]\d* rooms heard \(\d+ grown\), 0 cache writes failed', label = "the summary: on, a room heard, no failed cache writes" },
+]
+
+[[scenario]]
+name = "baked-reverb-doc-mitchell"
+source = "baked room reverb stage 3 (docs/design/baked-room-reverb.md, audio.md section 14.11): Doc Mitchell's house has no room markers; its air is grown into about six rooms parted at their doorways, and the player's room plays its own reverb (2026-12-06)"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/baked_reverb.rs", "crates/fnv-acoustics/src/region.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--baked-reverb", "--no-voice", "--no-messages"]
+run_seconds = 25
+expect = [
+  { re = 'baked reverb: interior [0-9A-F]{8}( baked in \d+ ms: [3-9] regions \(0 from room markers, [3-9] grown, \d+ openings\)|: [3-9] regions read from the cache)', label = "the house was baked into rooms of its own, or read back from the cache" },
+  { re = 'baked reverb: interior [0-9A-F]{8}: grown region \d+ \(\d+ boxes\) \(\d+ m³, decay \d+\.\d\d s', label = "the player stands in a grown room, which plays its own reverb" },
+  { re = 'baked reverb summary: on, .*, [1-9]\d* rooms heard \([1-9]\d* grown\), 0 cache writes failed', label = "the summary counts a grown room heard" },
+]
+
+[[scenario]]
+name = "acoustics-regions-doc-mitchell"
+kind = "tool"
+source = "baked room reverb stage 3 (audio.md section 14.11): Doc Mitchell's house, no room markers, grows into about six rooms (the largest about 430 m3, decay about 1.06 s) with an opening between each pair that touch; every point in a region (2026-12-06)"
+areas = ["audio"]
+paths = ["crates/fnv-acoustics/", "crates/fnvtool/src/acoustics_cmd.rs"]
+commands = [["acoustics", "probe", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--cell", "GSDocMitchellHouse"]]
+expect = [
+  { json = "room_markers", schema = "fnv.acoustics.probe/1", equals = 0, label = "the house has no room markers" },
+  { json = "split.grown_regions", schema = "fnv.acoustics.probe/1", range = [3, 10], label = "its air grows into a few rooms, not one and not dozens" },
+  { json = "split.unplaced", schema = "fnv.acoustics.probe/1", range = [0, 16], label = "next to every point is in a region" },
+  { json = "openings.#", schema = "fnv.acoustics.probe/1", range = [2, 15], label = "the rooms open onto each other" },
+  { json = "regions.0.t60.0", schema = "fnv.acoustics.probe/1", range = [0.5, 2.0], label = "the largest room decays like a small room" },
 ]

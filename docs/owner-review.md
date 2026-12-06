@@ -945,13 +945,13 @@ the bullet and note the ruling in the spec it links to.
   [dead-on-spawn §3](spec-notes/dead-on-spawn.md))
 - **Baked room reverb: off by default, on the Sound tab (not built into a pull request
   yet; local branch `baked-room-reverb`).** [design, docs/design/baked-room-reverb.md] In
-  an interior with room markers, each room echoes by its own size and walls, measured
-  from the place's collision, instead of the cell's one authored preset; elsewhere the
-  authored preset plays as now. The original plays no reverb on PC at all, so nothing
+  an interior, each room (by the cell's room markers, else found from the shape of its
+  air) echoes by its own size and walls, measured from the place's collision, instead of
+  the cell's one authored preset; outdoors the authored preset plays as now. The original plays no reverb on PC at all, so nothing
   here is parity. Chosen: off by default, a Sound tab row (Baked room reverb, greyed
   without Reverb). Ruling otherwise: on by default, or on the NVF Features tab. Also yours:
   whether players may share their bakes (game-derived; the repository never hosts one)
-  ([audio §14.10](spec-notes/audio.md)).
+  ([audio §14.10-14.11](spec-notes/audio.md)).
 
 ## Not a gameplay decision: what the extender work needs from you (2026-10-25)
 
