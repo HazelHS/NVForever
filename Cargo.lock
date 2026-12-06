@@ -1126,6 +1126,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
+name = "fnv-acoustics"
+version = "0.9.1"
+dependencies = [
+ "fnv-collide",
+ "fnv-phys",
+ "rayon",
+ "serde",
+]
+
+[[package]]
 name = "fnv-actor"
 version = "0.9.1"
 dependencies = [
@@ -1433,6 +1443,7 @@ version = "0.9.1"
 dependencies = [
  "anyhow",
  "clap",
+ "fnv-acoustics",
  "fnv-actor",
  "fnv-ai",
  "fnv-bsa",

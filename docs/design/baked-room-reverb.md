@@ -1,6 +1,7 @@
 # Baked room reverb from the world's collision (proposal)
 
-**Status: a proposal; nothing is built.** It is all NVForever's own design [design]: the
+**Status: stage 1 built locally** (`fnvtool acoustics probe` and `survey`, crate
+`fnv-acoustics`, audio.md §14.9); nothing plays yet. It is all NVForever's own design [design]: the
 original game plays no reverb on PC as shipped (`bEnableEnviroEffectsOnPC=0`,
 docs/spec-notes/audio.md §14.6), so no part of this is a claim about it or a parity target.
 
@@ -42,9 +43,13 @@ to be made: **baked from the world's collision**, on the player's machine.
 ## Interiors: rooms from flooded air
 
 1. **Air grid.** Points every 64 units through the cell's bounds. Keep those reachable
-   from where a player can stand (flooded from the cell's doors and the navmesh), as the
-   bounce-light solver floods its grid (`engine/nvf-rtgi` `reach.rs`, `grid.rs`: reuse,
-   not a copy). A point inside a collider (its first ray starts in one) is dropped.
+   from where a player can stand (flooded from the cell's doors and the navmesh), by the
+   bounce-light solver's rule (`engine/nvf-rtgi` `grid.rs`; the code is not shared: that
+   one floods the drawn triangles in the engine, this one the physics world, and the
+   baker's core must sit under `crates/` for `fnvtool`). A point inside a collider (a ray
+   starts in one) is dropped, and so is a point in the void about the cell (more than
+   0.4 of its rays escape). Not the solver's back-face rule: the collision meshes'
+   triangles do not all face the rooms (built: audio.md §14.9).
 2. **Measure.** At each point, 64 rays over a Fibonacci sphere, each up to 4096 units:
    the mean and spread of hit distances, the share that escape (hit nothing), the mean
    absorption of the materials hit (a table from Havok material to absorption, low and

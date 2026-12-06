@@ -1480,6 +1480,24 @@ impl PhysWorld {
         out
     }
 
+    /// The box about every collider the filter accepts, game units (lowest corner,
+    /// highest); `None` when it accepts none.
+    pub fn bounds(&self, filter: &Filter) -> Option<([f32; 3], [f32; 3])> {
+        let mut out: Option<([f32; 3], [f32; 3])> = None;
+        for (_, c) in self.w.colliders.iter() {
+            if c.is_sensor() || !filter.accepts(c, &self.w.bodies) {
+                continue;
+            }
+            let a = c.compute_aabb();
+            let (lo, hi) = (arr3(a.mins / self.k), arr3(a.maxs / self.k));
+            out = Some(match out {
+                None => (lo, hi),
+                Some((l, h)) => (std::array::from_fn(|i| l[i].min(lo[i])), std::array::from_fn(|i| h[i].max(hi[i]))),
+            });
+        }
+        out
+    }
+
     pub fn stats(&self) -> Stats {
         let mut s = Stats { terrain_cells: self.terrain.len(), refs: self.refs.len(), steps: self.steps, ..Default::default() };
         for (_, b) in self.w.bodies.iter() {
@@ -1963,3 +1981,45 @@ mod query_refresh_tests;
 #[cfg(test)]
 #[path = "world_query_motion_tests.rs"]
 mod query_motion_tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+    use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+
+    fn object(shape: Shape, layer: u8) -> CollisionObject {
+        CollisionObject {
+            node: None,
+            node_block: 0,
+            node_transform: Iso::IDENTITY,
+            body_transform: Iso::IDENTITY,
+            motion: Motion::Static,
+            layer,
+            mass: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            shape: shape.into(),
+            shell: 0.0,
+            material: None,
+            wind: false,
+        }
+    }
+
+    fn pose(form_id: u32, position: [f32; 3]) -> RefPose {
+        RefPose { form_id, position, rotation: [1., 0., 0., 0., 1., 0., 0., 0., 1.], scale: 1.0 }
+    }
+
+    #[test]
+    fn bounds_hold_the_colliders_the_filter_takes() {
+        let mut w = PhysWorld::new(PhysParams::default());
+        assert_eq!(w.bounds(&Filter::default()), None);
+        w.add_ref(&pose(1, [0.0; 3]), &[object(Shape::Box { half_extents: [100.0; 3] }, crate::layers::STATIC)]);
+        w.add_ref(&pose(2, [1000.0, 0.0, 0.0]), &[object(Shape::Box { half_extents: [50.0; 3] }, crate::layers::CLUTTER)]);
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.01);
+        let (lo, hi) = w.bounds(&Filter::default()).unwrap();
+        assert!(near(lo, [-100.0; 3]) && near(hi, [1050.0, 100.0, 100.0]), "{lo:?} {hi:?}");
+        let f = Filter { exclude_layers: crate::layers::LayerSet::from_layers(&[crate::layers::CLUTTER]), ..Filter::default() };
+        let (lo, hi) = w.bounds(&f).unwrap();
+        assert!(near(lo, [-100.0; 3]) && near(hi, [100.0; 3]), "{lo:?} {hi:?}");
+    }
+}

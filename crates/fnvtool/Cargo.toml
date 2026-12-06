@@ -23,6 +23,7 @@ fnv-spt = { path = "../fnv-spt" }
 fnv-vfs = { path = "../fnv-vfs" }
 fnv-world = { path = "../fnv-world" }
 fnv-phys = { path = "../fnv-phys" }
+fnv-acoustics = { path = "../fnv-acoustics" }
 fnv-collide = { path = "../fnv-collide" }
 fnv-sim = { path = "../fnv-sim" }
 fnv-script = { path = "../fnv-script" }

@@ -37,6 +37,7 @@ mod dialogue_cmd;
 mod spt_cmd;
 mod esm_cmd;
 mod esm_fields;
+mod acoustics_cmd;
 mod ext_cmd;
 mod install_cmd;
 mod nav_cmd;
@@ -117,6 +118,10 @@ enum Cmd {
     /// Physics world built from the game data: terrain, collision, probe characters.
     #[command(subcommand)]
     Phys(PhysCmd),
+    /// Room acoustics from the physics world: an interior's reachable air and what rays
+    /// from it meet (docs/design/baked-room-reverb.md, stage 1).
+    #[command(subcommand)]
+    Acoustics(AcousticsCmd),
     /// Layer 4 collision geometry: Havok collision blocks of meshes.
     #[command(subcommand)]
     Collide(CollideCmd),
@@ -631,6 +636,63 @@ pub enum PhysCmd {
         #[arg(long, default_value_t = 64)]
         samples: usize,
     },
+}
+
+#[derive(Subcommand)]
+pub enum AcousticsCmd {
+    /// One interior cell: its air grid, the measures of its points and the reverb of the
+    /// whole as one space (fnv.acoustics.probe/1).
+    Probe {
+        #[command(flatten)]
+        w: WorldArgs,
+        #[command(flatten)]
+        a: AcousticsArgs,
+        /// Interior cell Editor ID or load-order FormID.
+        #[arg(long)]
+        cell: String,
+        /// Also list every point with its measures.
+        #[arg(long)]
+        points: bool,
+    },
+    /// Every interior cell, one line each, with the totals and the time taken
+    /// (fnv.acoustics.survey/1).
+    Survey {
+        #[command(flatten)]
+        w: WorldArgs,
+        #[command(flatten)]
+        a: AcousticsArgs,
+        /// Only these cells (Editor ID or FormID; repeatable).
+        #[arg(long)]
+        only: Vec<String>,
+        /// At most this many cells, by Editor ID.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+}
+
+#[derive(Args)]
+pub struct AcousticsArgs {
+    /// Between the air grid's points, game units.
+    #[arg(long, default_value_t = fnv_acoustics::SPACING)]
+    pub spacing: f32,
+    /// Rays per point.
+    #[arg(long, default_value_t = fnv_acoustics::RAYS)]
+    pub rays: usize,
+    /// How far a ray looks, game units.
+    #[arg(long, default_value_t = fnv_acoustics::REACH)]
+    pub reach: f32,
+    /// Points reached at most per cell.
+    #[arg(long, default_value_t = 250_000)]
+    pub most_points: usize,
+    /// The largest share of a point's rays that may escape for it to be air.
+    #[arg(long, default_value_t = 0.4)]
+    pub most_escape: f32,
+    /// NIF schema directory for mesh collision (default: `nif` next to --schema).
+    #[arg(long)]
+    pub nif_schema: Option<PathBuf>,
+    /// Leave mesh collision out (collision primitives only).
+    #[arg(long)]
+    pub no_meshes: bool,
 }
 
 #[derive(Subcommand)]
@@ -1252,6 +1314,7 @@ fn main() -> ExitCode {
         Cmd::Spt(c) => spt_cmd::run(c),
         Cmd::World(c) => world_cmd::run(c),
         Cmd::Phys(c) => phys_cmd::run(c),
+        Cmd::Acoustics(c) => acoustics_cmd::run(c),
         Cmd::Collide(c) => collide_cmd::run(c),
         Cmd::Sim(c) => sim_cmd::run(c),
         Cmd::Script(c) => script_cmd::run(c),

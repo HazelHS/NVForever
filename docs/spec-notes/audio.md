@@ -1143,6 +1143,65 @@ Foot` (12 in 25 s), their conscious sound now and then, 4 hits and a death of
 00109A39 with its Hit and Death sounds, the player's jump and landing on dirt, 10
 casing knocks of 5 10mm casings. Smoke test in CLAUDE.md.
 
+### 14.9 Baked room reverb: measuring the air (stage 1)
+
+NVForever's own design, not the original's (docs/design/baked-room-reverb.md; the
+original plays no reverb on PC, §14.6) [design]. Stage 1 measures and plays nothing:
+crate `fnv-acoustics`, `fnvtool acoustics probe` and `survey`. (§14.8 is the sound
+occlusion of #6029.)
+
+- **The world**: an interior's physics world, built as `fnvtool phys cell` builds it.
+  Rays meet what #6029's occlusion rays meet (`fnv_acoustics::sound_filter`: no actors,
+  loose objects, clutter, debris, trees, water, triggers or invisible walls).
+- **Seeds**: the centre of every triangle of the cell's navmeshes and every door in the
+  world, 64 units up.
+- **The air grid**: points 64 apart at the multiples of the spacing. From each seed, the
+  corners of its grid cube that it sees; from there every neighbour along an axis with a
+  clear step, within the box about the colliders (one spacing more each side). A point is
+  not air when a ray starts in a collider, or when more than 0.4 of its rays escape (the
+  void about the cell).
+  - Not the bounce-light grid's back-face rule: points in a room's air meet many
+    triangles from behind [observed 2026-12-06: GSProspectorSaloonInterior, 597 of 747
+    measured points met more than a quarter of backs, most 30–50 %], so the collision
+    meshes' winding does not tell inside from outside.
+  - Without the escape rule the flood left the saloon through gaps in its collision and
+    filled the whole box (every level full, the median point's escape 0.8) [observed
+    2026-12-06].
+- **The measures** of a point: 64 rays over a Fibonacci sphere, up to 4096 units: hits,
+  escape share, mean and spread of hit distance, nearest, the mean of the 6 nearest
+  (`early`), and the mean absorption of the materials met, low and high band
+  (`fnv_acoustics::material`, by Havok material [design: starting values, to be tuned]).
+- **The estimate** of the whole air as one space: V = points × 64³, S = the points' cube
+  sides with no open step × 64², 70 units a metre; escaped rays count as wholly taken in;
+  Sabine's decay, Eyring's over a mean absorption of 0.2, the air's `4mV` in the high band.
+- **Output**: `fnv.acoustics.probe/1` (`cell`, `acoustic_space` with its environment,
+  `room_markers`, `seeds`, `bounds`, `config`, `coverage` {seeds, seeds_unplaced,
+  measured, inside, void, reached, links, full}, `boundary_faces`, `estimate` {points,
+  volume_m3, surface_m2, mean_free_path_m, escape, absorption, sabine_t60, eyring_t60,
+  t60, hf_ratio, early_m, reflections_delay_s, materials}, `measures` quantiles,
+  `timing_ms`; with `--points` every point as `point_fields`). `fnv.acoustics.survey/1`:
+  one row per interior, `summary` {cells, no_air, full, with_room_markers, points, rays,
+  seconds} and `by_environment` (cells and the low-band decay's quantiles per authored
+  environment).
+- **Seen** [observed 2026-12-06, FalloutNV.esm]: GSProspectorSaloonInterior (Small Room,
+  1.10 s): 1,248 points, about 950 m³, decay 1.18 s low. SLGoodspringsCaveINT (Cave,
+  2.91 s): 7,183 points, about 5,500 m³, decay 6.9 s low and 3.4 s high, all but 1 % of
+  its hits on STONE: the whole cave as one space, and STONE's 0.02 the smooth end.
+- **Survey** [observed 2026-12-06, FalloutNV.esm alone, `fnvtool acoustics survey`, 24
+  threads]: all 388 interiors in 34 s (the design's hypothesis was minutes): 3.3 M points,
+  296 M rays; the largest, Lucky38ControlRoom (112,058 points), 1.2 s; the median cell
+  15 ms. 22 cells have no air: none has a navmesh or a door (test and unused cells, the
+  HooverDamInt* shells). 67 cells have room markers (stage 2's regions). The estimated
+  low-band decay against each authored environment's preset (median, with p10–p90):
+  Small Room (183 cells) 1.4 s against 1.10 (0.7–3.7); Large Room (51) 1.3 against 1.50
+  (0.8–2.8); Stone Corridor (52) 2.3 against 2.70 (1.2–5.6); Cave (29) 4.5 against 2.91
+  (1.8–7.5); Auditorium (25) 3.1 against 4.32 (1.1–13.6); Medium Hall (11) 0.9 against
+  1.80. The order follows the authors' choices; the spread is wide, a whole cell is not
+  one room (stage 2–3 regions), and STONE's absorption sets caves too long while a higher
+  one would set stone corridors too short: no one value fits, the table is tuned by ear
+  in the stages that play.
+- Smoke: `acoustics-probe-saloon`, `acoustics-probe-cave`.
+
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 
 From the ESM gap audit (docs/handoff/esm-gap-audit-2026-10-21.md, "Sound"). Counts are

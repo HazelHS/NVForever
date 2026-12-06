@@ -39767,3 +39767,30 @@ expect = [
   { re = 'player First rig: \S+_1stperson\\1hpreloadq\.kf moves the weapon.s .* and drives the material of \[.*"##Lights:0"', label = "the first-person reload drives the light's material" },
   "Screenshot saved to thatgun_reload_04.png",
 ]
+
+[[scenario]]
+name = "acoustics-probe-saloon"
+kind = "tool"
+source = "baked room reverb stage 1 (docs/design/baked-room-reverb.md, audio.md section 14.9): the Prospector Saloon's air is about 1,250 points with no escaping rays and a decay near its Small Room (1.18 s against 1.10); the flood once leaked through the saloon's collision and filled the whole box (2026-12-06)"
+areas = ["audio"]
+paths = ["crates/fnv-acoustics/", "crates/fnvtool/src/acoustics_cmd.rs"]
+commands = [["acoustics", "probe", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--cell", "GSProspectorSaloonInterior"]]
+expect = [
+  { json = "coverage.full", schema = "fnv.acoustics.probe/1", equals = false, label = "the flood did not run into the point limit" },
+  { json = "coverage.reached", schema = "fnv.acoustics.probe/1", range = [900, 1800], label = "the saloon's air: about 1,250 points, not the whole box" },
+  { json = "estimate.escape", schema = "fnv.acoustics.probe/1", range = [0, 0.05], label = "the saloon's points see walls, not the void" },
+  { json = "estimate.t60.0", schema = "fnv.acoustics.probe/1", range = [0.5, 2.5], label = "the saloon decays like a small room" },
+]
+
+[[scenario]]
+name = "acoustics-probe-cave"
+kind = "tool"
+source = "baked room reverb stage 1 (audio.md section 14.9): the Goodsprings cave (authored Cave) is about 7,200 points of stone and rings for seconds (6.9 s low band, 2026-12-06)"
+areas = ["audio"]
+paths = ["crates/fnv-acoustics/", "crates/fnvtool/src/acoustics_cmd.rs"]
+commands = [["acoustics", "probe", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--cell", "SLGoodspringsCaveINT"]]
+expect = [
+  { json = "coverage.reached", schema = "fnv.acoustics.probe/1", range = [5000, 10000], label = "the cave's air: about 7,200 points" },
+  { json = "estimate.materials.0.0", schema = "fnv.acoustics.probe/1", equals = "STONE", label = "its rays meet stone most" },
+  { json = "estimate.t60.0", schema = "fnv.acoustics.probe/1", range = [2.5, 12], label = "the cave rings for seconds" },
+]
