@@ -169,3 +169,83 @@ fn auto_compile_resolves_remote_variables_on_template_scripted_actor_refs() {
     let compiled = data.unit(data.scripts[&FormId(VIEWER)]);
     assert_eq!(compiled.unit.refs, [RefSlot::Form(QUEST), RefSlot::Form(TPL_REF)]);
 }
+
+#[test]
+fn failed_source_compile_falls_back_to_decode_ext_for_nvse_opcodes() {
+    // Regression for RTS `Brahmin Bess.esm` `SCPT 0x01007592`: SCTX fails to compile
+    // (`unresolved_name`), while SCDA holds NVSE `IsKeyPressed` (0x1453), `Label` (0x149E),
+    // and `GoTo` (0x149F). Retaining vanilla `decode()` left 0x1453/0x149E as unknown
+    // opcodes skipped at run time; falling back to `decode_ext()` resolves all three.
+    const SCRIPT_ID: u32 = 0x0100_0B00;
+    const IS_KEY_PRESSED: u16 = 0x1453;
+    const LABEL: u16 = 0x149E;
+    const GOTO: u16 = 0x149F;
+
+    let is_key_45_blob = [1u16.to_le_bytes().to_vec(), vec![b'n'], 45i32.to_le_bytes().to_vec()].concat();
+    let cond = [
+        vec![b' ', b'X'],
+        IS_KEY_PRESSED.to_le_bytes().to_vec(),
+        (is_key_45_blob.len() as u16).to_le_bytes().to_vec(),
+        is_key_45_blob,
+    ]
+    .concat();
+    let if_stmt = [
+        0x0016u16.to_le_bytes().to_vec(),
+        (4 + cond.len() as u16).to_le_bytes().to_vec(),
+        1u16.to_le_bytes().to_vec(),
+        (cond.len() as u16).to_le_bytes().to_vec(),
+        cond,
+    ]
+    .concat();
+    let ret_stmt = [0x001Eu16.to_le_bytes().to_vec(), 0u16.to_le_bytes().to_vec()].concat();
+    let endif_stmt = [0x0019u16.to_le_bytes().to_vec(), 0u16.to_le_bytes().to_vec()].concat();
+    let label_20 = [
+        LABEL.to_le_bytes().to_vec(),
+        7u16.to_le_bytes().to_vec(),
+        1u16.to_le_bytes().to_vec(),
+        vec![b'n'],
+        20i32.to_le_bytes().to_vec(),
+    ]
+    .concat();
+    let goto_20 = [
+        GOTO.to_le_bytes().to_vec(),
+        7u16.to_le_bytes().to_vec(),
+        1u16.to_le_bytes().to_vec(),
+        vec![b'n'],
+        20i32.to_le_bytes().to_vec(),
+    ]
+    .concat();
+    let scda = script(&[(0, None, [if_stmt, ret_stmt, endif_stmt, label_20, goto_20].concat())]);
+
+    let base = header(&[]);
+    let mut fields = vec![sub(b"EDID", z("FallbackExtScript"))];
+    fields.extend(unit(0, &scda, &[], &[]));
+    // Deliberately broken SCTX (unresolved_name) so source_compile fails and falls back.
+    fields.push(sub(
+        b"SCTX",
+        b"scn FallbackExtScript\nbegin GameMode\nStartConversation player, nonexistent_name\nend\n".to_vec(),
+    ));
+    let mod_plugin = [header(&["Base.esm"]), top(b"SCPT", &record(b"SCPT", 0, SCRIPT_ID, &fields))].concat();
+    let plugins = vec![
+        Plugin::parse(&base, "Base.esm".into()).unwrap(),
+        Plugin::parse(&mod_plugin, "Mod.esp".into()).unwrap(),
+    ];
+
+    let data = build(&plugins);
+    assert_eq!(data.issues.count("script_source_does_not_compile"), 1);
+    let compiled = data.unit(data.scripts[&FormId(SCRIPT_ID)]);
+    assert_eq!(compiled.raw, 0, "decode_ext fallback must leave zero raw pieces");
+    assert_eq!(compiled.unit.bytes, scda, "original SCDA bytes preserved");
+    let body = &compiled.program.blocks[0].body;
+    assert!(
+        matches!(&body[0], Stmt::If { arms, .. } if matches!(
+            arms[0].cond.0.as_slice(),
+            [fnv_script::ir::Token::X { e: fnv_script::ir::XExpr::Call { call } }]
+                if matches!(&call.func, fnv_script::ir::FuncId::Name(n) if n.eq_ignore_ascii_case("IsKeyPressed"))
+        )),
+        "0x1453 inside If condition must decode to IsKeyPressed: {:?}",
+        body[0]
+    );
+    assert_eq!(body[1], Stmt::Label { n: 20 });
+    assert_eq!(body[2], Stmt::GoTo { n: 20 });
+}
