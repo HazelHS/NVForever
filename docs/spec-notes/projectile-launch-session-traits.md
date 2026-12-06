@@ -13,21 +13,29 @@ that flight while an explosive may fire a replacement from the corrected pose.
 It changes source before subsequent grenade/mine/knife outcomes. Original source
 and assets remain private and are not copied into the tests.
 
-### Quickthrow's interior launch origin (#5655)
+### Scripted interior grenade launches beyond room cover (#5655)
 
-NVForever diagnosis on the 255-plugin TTW profile: Quickthrow called FireWeapon
-on its placed `xlrQTThrower` reference. A collision query in the same interior
-found a static wall between the player and the resulting launch point. A downward
-ray found the floor on the player's side and found no floor under the launch
-point. The original flight in NVForever started past the wall, so its first sweep
-never crossed that wall and the fuse expired outside the room.
+[observed in NVForever] On the 255-plugin TTW profile, a quick-throw mod called
+`FireWeapon` on a placed non-player proxy reference positioned ahead of the
+player. A collision query in the same interior found a static wall between the
+player and the resulting launch point; a downward ray found the floor on the
+player's side and no floor under the launch point. Because the flight started
+past the wall, its first sweep never crossed that wall and the fuse expired
+outside the room.
 
-[design] For an interior scripted grenade shot from the known Quickthrow proxy,
-test the lateral offset from the player's position at launch height with the
-existing world-cover query. If the offset crosses solid cover, launch half a
-game unit before the first obstruction along that segment, clamped to the start.
-This is the same clearance magnitude used by the lobber's contact nudge. The
-normal flight then handles wall and floor contacts and the existing fuse.
+[hypothesis] Whether the original engine keeps such a wall-straddling proxy
+throw inside the room via proxy placement clamping or a launch-origin sweep
+against room geometry remains open.
+
+[design] For any interior scripted grenade `FireWeapon` from a non-player
+reference within 256 game units laterally of the player, test the lateral
+segment from the player's position at launch height to the launch origin with
+the existing world-cover query. If the segment crosses solid cover, launch half
+a game unit before the first obstruction along that segment, clamped to the
+start (the same clearance magnitude used by the lobber's contact nudge). The
+proximity bound leaves unrelated distant NPC grenade throws in large interiors
+unchanged, while normal flight handles wall and floor contacts and the existing
+fuse.
 
 [design] A successful canonical SetPos on an active engine shot queues its complete
 position for the actual flight consumer. Consume the latest queued position once
@@ -267,8 +275,13 @@ separate).
   `ShotChain`, and `ProjectileFx` copies (feeding `Projectile::spawn`, `fire_projectile`,
   `MineRules::trigger_radius`, `MineRules::fuse`, `mine::is_mine`, and
   `ProjectileStats::explodes`) without mutating loaded `CombatForms`/`CombatFx` caches or
-  touching `DATA/flags`. Engine call-site wiring into `nvf-play` remains a separate
-  engine step.
+  touching `DATA/flags`. [design, #5656] The `nvf-play` launch resolver now carries the
+  validated trait 3 (`DATA/range`) override onto the per-shot projectile copy before
+  aim reach selection and physical spawn. A missing override uses the authored range.
+  Temporary clones use their own edits or snapshots and the authored range for untouched
+  fields. The existing projectile rules enforce positive ranges and preserve their
+  handling of non-positive ranges. Wiring the remaining fields from this adapter into
+  `nvf-play` remains a separate engine step.
 
 ### `GetProjectileRefImpactMaterial` on non-projectile vs live projectile refs [observed]
 

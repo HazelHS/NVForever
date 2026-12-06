@@ -6,6 +6,9 @@ use fnv_game::game::RunCtx;
 use fnv_script::vm::XVal;
 use fnv_sim::{World, SimConfig};
 
+#[path = "projectile_launch_range_tests.rs"]
+mod range_tests;
+
 const GUN: FormId = FormId(0x900);
 const NEIGHBOR_GUN: FormId = FormId(0x901);
 const AMMO: FormId = FormId(0x902);
@@ -42,16 +45,16 @@ fn projectile(id: FormId, name: &str, speed: f32, force: f32) -> Vec<u8> {
     data[52..56].copy_from_slice(&force.to_le_bytes());
     record(b"PROJ", 0, id.0, &[sub(b"EDID", z(name)), sub(b"DATA", data)])
 }
-fn plugin(with_throw_proxy: bool) -> fnv_esm::Plugin {
+fn plugin(throw_proxy_y: Option<f32>) -> fnv_esm::Plugin {
     let header = record(b"TES4", 1, 0, &[sub(b"HEDR", [1.34f32.to_le_bytes(), 0u32.to_le_bytes(), 0x1000u32.to_le_bytes()].concat())]);
     let player = record(b"NPC_", 0, FormId::PLAYER_BASE.0, &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
     let weapons = [weapon(GUN, "OwnedGun", Some(AMMO), NEIGHBOR), weapon(NEIGHBOR_GUN, "NeighborGun", None, NEIGHBOR)].concat();
     let ammo = record(b"AMMO", 0, AMMO.0, &[sub(b"EDID", z("OwnedAmmo")), sub(b"DAT2", [1u32.to_le_bytes().to_vec(), PROJ.0.to_le_bytes().to_vec(), 0f32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 1f32.to_le_bytes().to_vec()].concat())]);
     let mut cell = record(b"CELL", 0, CELL.0, &[sub(b"EDID", z("OwnedCell")), sub(b"DATA", vec![1])]);
-    if with_throw_proxy {
-        let pose = [0.0_f32, 70.0, 0.0, 0.0, 0.0, 0.0].into_iter().flat_map(f32::to_le_bytes).collect();
+    if let Some(y) = throw_proxy_y {
+        let pose = [0.0_f32, y, 0.0, 0.0, 0.0, 0.0].into_iter().flat_map(f32::to_le_bytes).collect();
         let proxy = record(b"ACHR", 0, THROW_PROXY.0, &[
-            sub(b"EDID", z("xlrQTThrower")),
+            sub(b"EDID", z("ScriptedThrowProxy")),
             sub(b"NAME", FormId::PLAYER_BASE.0.to_le_bytes().to_vec()),
             sub(b"DATA", pose),
         ]);
@@ -66,11 +69,11 @@ fn plugin(with_throw_proxy: bool) -> fnv_esm::Plugin {
     fnv_esm::Plugin::parse(&[header, group(b"NPC_", &player), group(b"WEAP", &weapons), group(b"AMMO", &ammo), group(b"PROJ", &projectiles), group(b"CELL", &cell)].concat(), "OwnedLaunch.esm".into()).unwrap()
 }
 fn app() -> App {
-    app_with_throw_proxy(false)
+    app_with_throw_proxy(None)
 }
 
-fn app_with_throw_proxy(with_throw_proxy: bool) -> App {
-    let plugins = Box::leak(vec![plugin(with_throw_proxy)].into_boxed_slice());
+fn app_with_throw_proxy(throw_proxy_y: Option<f32>) -> App {
+    let plugins = Box::leak(vec![plugin(throw_proxy_y)].into_boxed_slice());
     let state = ScriptState::over_plugins(plugins);
     let game = &state.rt.as_ref().unwrap().game;
     let (forms, refs) = (game.world.forms, game.world.placed);
@@ -135,13 +138,31 @@ fn typed_unchanged(app: &App) {
     assert_eq!((c.forms.projectiles[&NEIGHBOR].speed, c.forms.projectiles[&NEIGHBOR].impact_force), (1500.0, 20.0));
 }
 
-#[test]
-fn quickthrow_proxy_beyond_an_interior_wall_bounces_and_detonates_inside() {
+fn add_test_room_collision(app: &mut App) {
     use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+    let mut phys = app.world_mut().resource_mut::<PhysState>();
+    for (id, position, half_extents) in [
+        (0x909, [0.0, 40.0, 80.0], [100.0, 2.0, 80.0]),
+        (0x90a, [0.0, -231.0, -2.0], [100.0, 269.0, 2.0]),
+    ] {
+        let body = CollisionObject {
+            node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY,
+            motion: Motion::Static, layer: layers::STATIC, mass: 0.0, friction: 0.5, restitution: 0.0,
+            shape: Shape::Box { half_extents }.into(), shell: 0.0, material: None, wind: false,
+        };
+        phys.world.add_ref(&fnv_phys::RefPose {
+            form_id: id, position, scale: 1.0,
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        }, &[body]);
+    }
+}
+
+#[test]
+fn scripted_non_player_grenade_beyond_an_interior_wall_bounces_and_detonates_inside() {
     use fnv_combat::data::{ExplosionStats, ProjectileStats};
 
     for proxy in [true, false] {
-        let mut a = app_with_throw_proxy(proxy);
+        let mut a = app_with_throw_proxy(proxy.then_some(70.0));
         a.insert_resource(crate::Location { world: 0, interior: Some(CELL.0) })
             .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None });
         let explosion = FormId(0x908);
@@ -155,31 +176,15 @@ fn quickthrow_proxy_beyond_an_interior_wall_bounces_and_detonates_inside() {
             });
             c.forms.explosions.insert(explosion, ExplosionStats { radius: 1.0, ..Default::default() });
         }
-        {
-            let mut phys = a.world_mut().resource_mut::<PhysState>();
-            for (id, position, half_extents) in [
-                (0x909, [0.0, 40.0, 80.0], [100.0, 2.0, 80.0]),
-                (0x90a, [0.0, -231.0, -2.0], [100.0, 269.0, 2.0]),
-            ] {
-                let body = CollisionObject {
-                    node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY,
-                    motion: Motion::Static, layer: layers::STATIC, mass: 0.0, friction: 0.5, restitution: 0.0,
-                    shape: Shape::Box { half_extents }.into(), shell: 0.0, material: None, wind: false,
-                };
-                phys.world.add_ref(&fnv_phys::RefPose {
-                    form_id: id, position, scale: 1.0,
-                    rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-                }, &[body]);
-            }
-        }
+        add_test_room_collision(&mut a);
         if proxy {
-            query(&mut a, "xlrQTThrower.FireWeapon NeighborGun");
+            query(&mut a, "ScriptedThrowProxy.FireWeapon NeighborGun");
             tick(&mut a);
             assert_eq!(a.world().resource::<Combat>().script_shots[0].origin, [0.0, 70.0, 64.0]);
         } else {
-            // An ordinary actor throw goes through the same projectile consumer.
+            // An ordinary player throw goes through the same projectile consumer unchanged.
             a.world_mut().write_message(ActorFire {
-                shooter: FormId::PLAYER_REF, weapon: NEIGHBOR_GUN, origin: [0.0, 0.0, 64.0],
+                shooter: FormId::PLAYER_REF, weapon: NEIGHBOR_GUN, origin: [0.0, 70.0, 64.0],
                 aim: [0.0, -1.0, 0.0], cone: 0.0, muzzle: None, harmless: false, sure: None,
             });
         }
@@ -188,22 +193,49 @@ fn quickthrow_proxy_beyond_an_interior_wall_bounces_and_detonates_inside() {
         assert_eq!(f.origin[2], 64.0);
         if proxy {
             assert!((37.0..38.0).contains(&f.origin[1]), "{:?}", f.origin);
-        } else {
-            assert_eq!(f.origin, [0.0, 0.0, 64.0]);
-        }
-        let mut on_floor = false;
-        let mut blast = None;
-        for _ in 0..65 {
-            tick(&mut a);
-            on_floor |= a.world().resource::<Combat>().flying.iter().any(|f| f.p.rolling);
-            blast = a.world_mut().resource_mut::<Messages<ExplosionFx>>().drain().find(|e| e.explosion == explosion);
-            if blast.is_some() {
-                break;
+            let mut on_floor = false;
+            let mut blast = None;
+            for _ in 0..65 {
+                tick(&mut a);
+                on_floor |= a.world().resource::<Combat>().flying.iter().any(|f| f.p.rolling);
+                blast = a.world_mut().resource_mut::<Messages<ExplosionFx>>().drain().find(|e| e.explosion == explosion);
+                if blast.is_some() {
+                    break;
+                }
             }
+            assert!(on_floor, "the lobber must contact the floor");
+            let point = blast.expect("the fuse must detonate").point;
+            assert!(point[1] < 38.0 && (0.0..5.0).contains(&point[2]), "{point:?}");
+        } else {
+            assert_eq!(f.origin, [0.0, 70.0, 64.0]);
         }
-        assert!(on_floor, "the lobber must contact the floor");
-        let point = blast.expect("the fuse must detonate").point;
-        assert!(point[1] < 38.0 && (0.0..5.0).contains(&point[2]), "{point:?}");
+    }
+}
+
+#[test]
+fn exterior_non_grenade_and_distant_scripted_launches_keep_their_origin() {
+    use fnv_combat::data::ProjectileStats;
+
+    for (interior, proxy_y, cmd) in [
+        (None, 70.0, "ScriptedThrowProxy.FireWeapon NeighborGun"),
+        (Some(CELL.0), 70.0, "ScriptedThrowProxy.FireWeapon OwnedGun"),
+        (Some(CELL.0), 400.0, "ScriptedThrowProxy.FireWeapon NeighborGun"),
+    ] {
+        let mut a = app_with_throw_proxy(Some(proxy_y));
+        a.insert_resource(crate::Location { world: 0, interior })
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None });
+        {
+            let mut c = a.world_mut().resource_mut::<Combat>();
+            c.forms.weapons.get_mut(&NEIGHBOR_GUN).unwrap().anim_type = Some("Grenade Throw (1 Hand)".into());
+            c.forms.projectiles.insert(NEIGHBOR, ProjectileStats {
+                kind: Some("Lobber".into()), speed: 192.0, ..Default::default()
+            });
+        }
+        add_test_room_collision(&mut a);
+        query(&mut a, cmd);
+        tick(&mut a);
+        tick(&mut a);
+        assert_eq!(a.world().resource::<Combat>().flying[0].origin, [0.0, proxy_y, 64.0], "case ({interior:?}, {proxy_y}, {cmd})");
     }
 }
 
