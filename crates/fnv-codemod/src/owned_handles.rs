@@ -397,6 +397,22 @@ impl OwnedHandleRegistry {
         Ok(self.remove_in_order(owner, closure))
     }
 
+    /// Release a handle owned by `owner` without requiring the caller to know
+    /// its [`HandleKind`]. Used when an engine adapter reports that a transient
+    /// resource (e.g. a finished one-shot sound or expired decal) has completed.
+    /// Unknown, stale, or already-released tokens are ignored cleanly.
+    pub fn release_any(&mut self, owner: &OwnerScope, token: HandleToken) -> Vec<Released> {
+        let Some(kind) = self
+            .by_token
+            .get(&token)
+            .filter(|entry| entry.owner == *owner)
+            .map(|entry| entry.resource.kind)
+        else {
+            return Vec::new();
+        };
+        self.release(owner, token, kind).unwrap_or_default()
+    }
+
     /// Remove every handle `owner` holds in deterministic teardown order.
     pub fn retire_owner(&mut self, owner: &OwnerScope) -> Vec<Released> {
         let tokens = self.by_owner.get(owner).cloned().unwrap_or_default();
@@ -453,6 +469,20 @@ impl OwnedHandleRegistry {
             .or_default()
             .insert(token);
         self.by_token.insert(token, entry);
+    }
+
+    /// Remove an uncommitted handle minted in the current transaction.
+    /// The monotonic token counter is never decremented so tokens are never reused.
+    pub(crate) fn remove_uncommitted(&mut self, owner: &OwnerScope, token: HandleToken) {
+        if self.by_token.get(&token).is_some_and(|e| e.owner == *owner) {
+            self.by_token.remove(&token);
+            if let Some(set) = self.by_owner.get_mut(owner) {
+                set.remove(&token);
+                if set.is_empty() {
+                    self.by_owner.remove(owner);
+                }
+            }
+        }
     }
 }
 

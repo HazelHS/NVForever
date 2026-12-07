@@ -209,6 +209,22 @@ impl Package {
         crate::ui_files::read(&self.anchor()?)
     }
 
+    /// Read a package-confined asset under `assets/...` bounded to `max_bytes`.
+    pub fn read_asset(&self, relative: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        ensure!(
+            relative.starts_with("assets/") && !relative.contains([':', '\\']),
+            "asset path {relative:?} must be a relative path under assets/"
+        );
+        let anchor = self.anchor()?;
+        let (file, meta) = anchor.open_relative_file(Path::new(relative))?;
+        Ok(crate::read_bounded_handle(file, meta, max_bytes)?)
+    }
+
+    /// Canonical root directory of this package (for confined sub-asset resolution).
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn bytes(&self) -> Result<Vec<u8>> {
         ensure!(
             self.manifest.runtime == crate::Runtime::Wasm,

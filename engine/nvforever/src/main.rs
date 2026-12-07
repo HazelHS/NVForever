@@ -49,7 +49,9 @@ mod stall_watch;
 mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
+mod codemod_vfx;
 mod codemod_visual;
+mod codemod_weather;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -2550,8 +2552,26 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         msaa,
     })
     .insert_resource(args.clone())
+    .init_resource::<codemod_weather::CodemodWeather>()
+    .init_resource::<codemod_vfx::CodemodVfxState>()
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
+    .add_systems(
+        Update,
+        codemod_weather::sync_and_fold
+            .after(sky::weather_region)
+            .before(sky::update_sky),
+    )
+    .add_systems(
+        Update,
+        codemod_vfx::drive_vfx
+            .after(nvf_play::PlaySet::Scripts)
+            .before(imagespace::update_grade),
+    )
+    .add_systems(
+        PostUpdate,
+        codemod_vfx::update_ropes_post_propagate.after(bevy::transform::TransformSystems::Propagate),
+    )
     .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     // 4 x 4 near's redraws by distance (#2676): after streaming spawned this frame's cells.
@@ -2879,7 +2899,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
     room_beam_census::install(&mut app);
     if play.is_some() {
-        app.add_systems(Update, (script_weather, worldspace::script_sky, sky::fade_cadence, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(sky::update_sky));
+        app.add_systems(Update, (script_weather, worldspace::script_sky, sky::fade_cadence, sky_follows_game, sky::sync_weather_fog, sky::sync_weather_visuals).chain().before(codemod_weather::sync_and_fold).before(sky::update_sky));
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         if let Some(target) = &args.preview_weather {
             weather_preview::install(&mut app, target);
@@ -3301,6 +3321,13 @@ fn install_code_mods(
     if let Some(mut launch) = nvf_play::codemods::Launch::discover(
         home().as_ref(), vfs, &args.plugins, args.codemod.as_deref(),
     ) {
+        let bridge = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2a::Phase2aBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2a_bridge(bridge.clone());
+        app.insert_resource(bridge);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

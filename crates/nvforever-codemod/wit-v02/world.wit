@@ -39,17 +39,206 @@ interface mod-scope {
     release-handle: func(handle: owned-handle) -> result<_, error>;
 }
 
+// Gated by `weather.write` (api = "0.2").
+interface weather-sky {
+    use nvforever:api/types@0.1.0.{form-id, vec3, error};
+    use modifier-types.{layer-spec};
+
+    record rgb { r: f32, g: f32, b: f32 }
+
+    enum precipitation-kind { none, rain, snow, ash, sandstorm, rad-storm }
+
+    record precipitation-spec {
+        kind: precipitation-kind,
+        density: f32,
+        speed: f32,
+        tint: rgb,
+    }
+
+    record weather-layer-patch {
+        sky-zenith: option<rgb>,
+        sky-horizon: option<rgb>,
+        sky-lower: option<rgb>,
+        sun-color: option<rgb>,
+        sun-direction: option<vec3>,
+        ambient-color: option<rgb>,
+        ambient-intensity: option<f32>,
+        directional-color: option<rgb>,
+        directional-intensity: option<f32>,
+        rtgi-tint: option<rgb>,
+        rtgi-bounce-multiplier: option<f32>,
+        fog-start: option<f32>,
+        fog-end: option<f32>,
+        fog-density: option<f32>,
+        fog-color: option<rgb>,
+        cloud-speed: option<f32>,
+        cloud-coverage: option<f32>,
+        cloud-opacity: option<f32>,
+        cloud-tint: option<rgb>,
+        wind-vector: option<vec3>,
+        wind-turbulence: option<f32>,
+        precipitation: option<precipitation-spec>,
+    }
+
+    record weather-state {
+        current-weather-id: option<form-id>,
+        outgoing-weather-id: option<form-id>,
+        transition: f32,
+        effective-wind: vec3,
+        effective-fog-start: f32,
+        effective-fog-end: f32,
+        effective-fog-density: f32,
+        effective-cloud-coverage: f32,
+        effective-precipitation: precipitation-kind,
+        is-interior: bool,
+        is-underwater: bool,
+    }
+
+    set-weather-layer: func(spec: layer-spec, patch: weather-layer-patch) -> result<_, error>;
+    clear-weather-layer: func(name: string) -> result<bool, error>;
+    get-weather-state: func() -> result<weather-state, error>;
+    trigger-lightning: func(pos: vec3, intensity: f32, color: rgb) -> result<_, error>;
+}
+
+// Gated by `vfx.draw` (api = "0.2").
+interface vfx-render {
+    use nvforever:api/types@0.1.0.{ref-id, vec3, transform, error};
+    use modifier-types.{layer-spec, owned-handle};
+    use weather-sky.{rgb};
+
+    variant beam-anchor {
+        %world(vec3),
+        bone(tuple<ref-id, string>),
+    }
+
+    record beam-spec {
+        start: beam-anchor,
+        end: beam-anchor,
+        width: f32,
+        color: rgb,
+        alpha: f32,
+        sag: f32,
+        segments: u16,
+        emissive: bool,
+    }
+
+    enum light-kind { point, spot }
+
+    record light-spec {
+        kind: light-kind,
+        position: vec3,
+        direction: option<vec3>,
+        color: rgb,
+        intensity: f32,
+        radius: f32,
+        inner-angle: f32,
+        outer-angle: f32,
+        casts-shadows: bool,
+        flicker-amplitude: f32,
+        flicker-hz: f32,
+    }
+
+    record particle-emitter-spec {
+        position: vec3,
+        velocity: vec3,
+        spread-angle: f32,
+        rate: f32,
+        lifetime: f32,
+        size-start: f32,
+        size-end: f32,
+        color-start: rgb,
+        color-end: rgb,
+        alpha: f32,
+        gravity: f32,
+        texture: option<string>,
+        burst-count: u32,
+    }
+
+    record decal-spec {
+        position: vec3,
+        normal: vec3,
+        size: f32,
+        rotation: f32,
+        color: rgb,
+        alpha: f32,
+        texture: string,
+        lifetime-secs: f32,
+    }
+
+    record post-process-patch {
+        vignette-intensity: option<f32>,
+        chromatic-aberration: option<f32>,
+        radial-blur-intensity: option<f32>,
+        grade-tint: option<rgb>,
+        saturation: option<f32>,
+        contrast: option<f32>,
+        night-vision-intensity: option<f32>,
+    }
+
+    record mesh-instance-spec {
+        asset: string,
+        transform: transform,
+        tint: option<rgb>,
+        visible: bool,
+    }
+
+    draw-beam: func(spec: beam-spec) -> result<_, error>;
+    set-rope: func(handle: option<owned-handle>, spec: beam-spec) -> result<owned-handle, error>;
+    spawn-dynamic-light: func(spec: light-spec) -> result<owned-handle, error>;
+    update-light: func(handle: owned-handle, spec: light-spec) -> result<_, error>;
+    spawn-particle-emitter: func(spec: particle-emitter-spec) -> result<owned-handle, error>;
+    burst-particles: func(spec: particle-emitter-spec) -> result<_, error>;
+    spawn-decal: func(spec: decal-spec) -> result<owned-handle, error>;
+    set-post-process-layer: func(spec: layer-spec, patch: post-process-patch) -> result<_, error>;
+    clear-post-process-layer: func(name: string) -> result<bool, error>;
+    spawn-mesh-instance: func(spec: mesh-instance-spec) -> result<owned-handle, error>;
+    update-mesh-instance: func(handle: owned-handle, transform: transform, visible: bool) -> result<_, error>;
+}
+
+// Gated by `audio.play` (api = "0.2").
+interface audio-3d {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, vec3, error};
+    use modifier-types.{owned-handle};
+
+    variant sound-source {
+        asset(string),
+        form(form-id),
+    }
+
+    record music-layer-spec {
+        name: string,
+        source: sound-source,
+        priority: s32,
+        fade-secs: f32,
+        loop-audio: bool,
+        volume: f32,
+    }
+
+    play-sound-2d: func(source: sound-source, volume: f32, pitch: f32) -> result<owned-handle, error>;
+    play-sound-3d: func(source: sound-source, pos: vec3, volume: f32, pitch: f32, min-dist: f32, max-dist: f32) -> result<owned-handle, error>;
+    attach-sound-to-ref: func(source: sound-source, target: ref-id, volume: f32, pitch: f32, min-dist: f32, max-dist: f32, loop-audio: bool) -> result<owned-handle, error>;
+    set-music-layer: func(spec: music-layer-spec) -> result<_, error>;
+    clear-music-layer: func(name: string) -> result<bool, error>;
+    stop-sound: func(handle: owned-handle) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v02 {
     include nvforever:api/code-mod-host@0.1.0;
     import modifier-types;
     import mod-scope;
+    import weather-sky;
+    import vfx-render;
+    import audio-3d;
 }
 
 world code-mod-v02 {
     include nvforever:api/code-mod-gameplay-visual@0.1.0;
     import modifier-types;
     import mod-scope;
+    import weather-sky;
+    import vfx-render;
+    import audio-3d;
     use nvforever:api/types@0.1.0.{value};
     use nvforever:api/script@0.1.0.{call-ctx};
     export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;

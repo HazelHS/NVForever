@@ -120,6 +120,7 @@ declare config: {
 
 declare script: {
     register_function: (name: string, params: { ScriptParam }, returns: ParamKind) -> number,
+    call: (name: string, on_ref: FormId?, args: { ScriptValue }?) -> ScriptValue,
 }
 
 declare events: {
@@ -185,6 +186,152 @@ declare forms: {
     value: (id: FormId) -> { form: FormId },
 }
 
+export type BlendMode = "add" | "multiply" | "override"
+
+export type LayerSpec = {
+    name: string,
+    priority: number?,
+    weight: number?,
+    mode: BlendMode?,
+}
+
+export type Rgb = { r: number, g: number, b: number }
+export type Vec3 = { x: number, y: number, z: number }
+export type Quat = { x: number, y: number, z: number, w: number }
+export type Transform = { translation: Vec3, rotation: Quat?, scale: number? }
+
+export type PrecipitationKind = "none" | "rain" | "snow" | "ash" | "sandstorm" | "rad-storm"
+
+export type PrecipitationSpec = {
+    kind: PrecipitationKind,
+    density: number?,
+    speed: number?,
+    tint: Rgb?,
+}
+
+export type WeatherLayerPatch = {
+    sky_zenith: Rgb?,
+    sky_horizon: Rgb?,
+    sky_lower: Rgb?,
+    sun_color: Rgb?,
+    sun_direction: Vec3?,
+    ambient_color: Rgb?,
+    ambient_intensity: number?,
+    directional_color: Rgb?,
+    directional_intensity: number?,
+    rtgi_tint: Rgb?,
+    rtgi_bounce_multiplier: number?,
+    fog_start: number?,
+    fog_end: number?,
+    fog_density: number?,
+    fog_color: Rgb?,
+    cloud_speed: number?,
+    cloud_coverage: number?,
+    cloud_opacity: number?,
+    cloud_tint: Rgb?,
+    wind_vector: Vec3?,
+    wind_turbulence: number?,
+    precipitation: PrecipitationSpec?,
+}
+
+export type WeatherState = {
+    current_weather_id: FormId?,
+    outgoing_weather_id: FormId?,
+    transition: number,
+    effective_wind: Vec3,
+    effective_fog_start: number,
+    effective_fog_end: number,
+    effective_fog_density: number,
+    effective_cloud_coverage: number,
+    effective_precipitation: PrecipitationKind,
+    is_interior: boolean,
+    is_underwater: boolean,
+}
+
+export type BeamAnchor = Vec3 | { world: Vec3 } | { actor: FormId, bone: string }
+
+export type BeamSpec = {
+    start: BeamAnchor,
+    ["end"]: BeamAnchor,
+    width: number,
+    color: Rgb?,
+    alpha: number?,
+    sag: number?,
+    segments: number?,
+    emissive: boolean?,
+}
+
+export type LightKind = "point" | "spot"
+
+export type LightSpec = {
+    kind: LightKind?,
+    position: Vec3,
+    direction: Vec3?,
+    color: Rgb?,
+    intensity: number,
+    radius: number,
+    inner_angle: number?,
+    outer_angle: number?,
+    casts_shadows: boolean?,
+    flicker_amplitude: number?,
+    flicker_hz: number?,
+}
+
+export type ParticleEmitterSpec = {
+    position: Vec3,
+    velocity: Vec3?,
+    spread_angle: number?,
+    rate: number?,
+    lifetime: number,
+    size_start: number?,
+    size_end: number?,
+    color_start: Rgb?,
+    color_end: Rgb?,
+    alpha: number?,
+    gravity: number?,
+    texture: string?,
+    burst_count: number?,
+}
+
+export type DecalSpec = {
+    position: Vec3,
+    normal: Vec3,
+    size: number,
+    rotation: number?,
+    color: Rgb?,
+    alpha: number?,
+    texture: string,
+    lifetime_secs: number?,
+}
+
+export type PostProcessPatch = {
+    vignette_intensity: number?,
+    chromatic_aberration: number?,
+    radial_blur_intensity: number?,
+    grade_tint: Rgb?,
+    saturation: number?,
+    contrast: number?,
+    night_vision_intensity: number?,
+}
+
+export type MeshInstanceSpec = {
+    asset: string,
+    transform: Transform,
+    tint: Rgb?,
+    visible: boolean?,
+}
+
+export type SoundSource = string | FormId | { asset: string } | { form: FormId }
+
+export type MusicLayerSpec = {
+    name: string,
+    source: SoundSource,
+    priority: number?,
+    fade_secs: number?,
+    loop_audio: boolean?,
+    volume: number?,
+}
+
 -- API 0.2 only (nil when manifest declares api = "0.1")
 declare mod_scope: {
     clear_layer: (name: string) -> (boolean?, HostError?),
@@ -192,4 +339,34 @@ declare mod_scope: {
     handle: (token: number, kind: HandleKind) -> OwnedHandle,
     token: (handle: OwnedHandle) -> number,
     kind: (handle: OwnedHandle) -> HandleKind,
+}
+
+declare weather: {
+    set_layer: (spec: LayerSpec, patch: WeatherLayerPatch) -> (boolean?, HostError?),
+    clear_layer: (name: string) -> (boolean?, HostError?),
+    get_state: () -> (WeatherState?, HostError?),
+    trigger_lightning: (pos: Vec3, intensity: number, color: Rgb) -> (boolean?, HostError?),
+}
+
+declare vfx: {
+    draw_beam: (spec: BeamSpec) -> (boolean?, HostError?),
+    set_rope: (handle: OwnedHandle?, spec: BeamSpec) -> (OwnedHandle?, HostError?),
+    spawn_dynamic_light: (spec: LightSpec) -> (OwnedHandle?, HostError?),
+    update_light: (handle: OwnedHandle, spec: LightSpec) -> (boolean?, HostError?),
+    spawn_particle_emitter: (spec: ParticleEmitterSpec) -> (OwnedHandle?, HostError?),
+    burst_particles: (spec: ParticleEmitterSpec) -> (boolean?, HostError?),
+    spawn_decal: (spec: DecalSpec) -> (OwnedHandle?, HostError?),
+    set_post_process_layer: (spec: LayerSpec, patch: PostProcessPatch) -> (boolean?, HostError?),
+    clear_post_process_layer: (name: string) -> (boolean?, HostError?),
+    spawn_mesh_instance: (spec: MeshInstanceSpec) -> (OwnedHandle?, HostError?),
+    update_mesh_instance: (handle: OwnedHandle, transform: Transform, visible: boolean) -> (boolean?, HostError?),
+}
+
+declare audio: {
+    play_sound_2d: (source: SoundSource, volume: number?, pitch: number?) -> (OwnedHandle?, HostError?),
+    play_sound_3d: (source: SoundSource, pos: Vec3, volume: number, pitch: number, min_dist: number, max_dist: number) -> (OwnedHandle?, HostError?),
+    attach_sound_to_ref: (source: SoundSource, target: FormId, volume: number, pitch: number, min_dist: number, max_dist: number, loop_audio: boolean) -> (OwnedHandle?, HostError?),
+    set_music_layer: (spec: MusicLayerSpec) -> (boolean?, HostError?),
+    clear_music_layer: (name: string) -> (boolean?, HostError?),
+    stop_sound: (handle: OwnedHandle) -> (boolean?, HostError?),
 }

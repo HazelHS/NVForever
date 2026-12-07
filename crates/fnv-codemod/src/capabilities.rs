@@ -41,12 +41,16 @@ const fn v01(
     }
 }
 
-const fn v02(token: &'static str, label: &'static str) -> CapabilityDescriptor {
+const fn v02(
+    token: &'static str,
+    label: &'static str,
+    interfaces: &'static [&'static str],
+) -> CapabilityDescriptor {
     CapabilityDescriptor {
         token,
         since: ApiVersion::V02,
         label,
-        interfaces: &[],
+        interfaces,
     }
 }
 
@@ -71,16 +75,16 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v01("visual.bones", "Pose skeleton bones", &["visual-bones"]),
     v01("visual.nif-data", "Read model metadata", &["nif-data"]),
     v01("visual.world", "Query the visible world", &["world-query"]),
-    v02("weather.write", "Change weather and sky"),
-    v02("vfx.draw", "Draw lights and effects"),
-    v02("audio.play", "Play sounds and music"),
-    v02("physics.write", "Change movement and physics"),
-    v02("input.bind", "Add controls and camera changes"),
-    v02("anim.play", "Play animations"),
-    v02("content.define", "Add items, actors and world objects"),
-    v02("ai.control", "Direct actors and companions"),
-    v02("dialogue.write", "Add dialogue"),
-    v02("vehicles.control", "Spawn and drive vehicles"),
+    v02("weather.write", "Change weather and sky", &["weather-sky"]),
+    v02("vfx.draw", "Draw lights and effects", &["vfx-render"]),
+    v02("audio.play", "Play sounds and music", &["audio-3d"]),
+    v02("physics.write", "Change movement and physics", &[]),
+    v02("input.bind", "Add controls and camera changes", &[]),
+    v02("anim.play", "Play animations", &[]),
+    v02("content.define", "Add items, actors and world objects", &[]),
+    v02("ai.control", "Direct actors and companions", &[]),
+    v02("dialogue.write", "Add dialogue", &[]),
+    v02("vehicles.control", "Spawn and drive vehicles", &[]),
 ];
 
 /// Look up a token regardless of API version.
@@ -135,6 +139,9 @@ const V01_GATED: &[&str] = &[
 /// holds only types and `mod-scope` affects only caller-owned resources.
 const V02_UNGATED: &[&str] = &["modifier-types", "mod-scope"];
 
+/// Gated interfaces in `nvforever:api@0.2.0`.
+const V02_GATED: &[&str] = &["weather-sky", "vfx-render", "audio-3d"];
+
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportRule {
@@ -163,6 +170,7 @@ pub(crate) fn import_rule(
             api.as_str()
         ),
         (0, 2) if V02_UNGATED.contains(&interface) => Ok(ImportRule::Ungated),
+        (0, 2) if V02_GATED.contains(&interface) => Ok(ImportRule::Gated),
         (0, 2) => bail!(
             "interface {interface} is unavailable in code-mod API {}",
             api.as_str()
@@ -201,6 +209,9 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "visual-bones" | "visual-tick" => Some("visual.bones"),
         "nif-data" => Some("visual.nif-data"),
         "world-query" => Some("visual.world"),
+        "weather-sky" => Some("weather.write"),
+        "vfx-render" => Some("vfx.draw"),
+        "audio-3d" => Some("audio.play"),
         _ => None,
     }
 }
@@ -277,6 +288,16 @@ mod tests {
                 ImportRule::Ungated
             );
             assert!(import_rule(ApiVersion::V01, (0, 2), interface).is_err());
+        }
+        for interface in V02_GATED {
+            assert_eq!(
+                import_rule(ApiVersion::V02, (0, 2), interface).unwrap(),
+                ImportRule::Gated
+            );
+            assert!(import_rule(ApiVersion::V01, (0, 2), interface).is_err());
+            let token = import_permission(interface, None).unwrap();
+            assert_eq!(capability(token).unwrap().since, ApiVersion::V02);
+            assert!(capability(token).unwrap().interfaces.contains(interface));
         }
         assert!(import_rule(ApiVersion::V02, (0, 2), "forms").is_err());
         assert!(import_rule(ApiVersion::V02, (0, 3), "mod-scope").is_err());

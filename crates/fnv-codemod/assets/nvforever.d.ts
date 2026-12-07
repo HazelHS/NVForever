@@ -99,6 +99,178 @@ declare namespace NVForever {
     readonly __brand: "nvforever.OwnedHandle";
   }
 
+  export type BlendMode = "add" | "multiply" | "override";
+
+  export interface LayerSpec {
+    name: string;
+    priority?: number;
+    weight?: number;
+    mode?: BlendMode;
+  }
+
+  export interface Rgb {
+    r: number;
+    g: number;
+    b: number;
+  }
+
+  export interface Vec3 {
+    x: number;
+    y: number;
+    z: number;
+  }
+
+  export interface Quat {
+    x: number;
+    y: number;
+    z: number;
+    w: number;
+  }
+
+  export interface Transform {
+    translation: Vec3;
+    rotation?: Quat;
+    scale?: number;
+  }
+
+  export type PrecipitationKind =
+    | "none"
+    | "rain"
+    | "snow"
+    | "ash"
+    | "sandstorm"
+    | "rad-storm";
+
+  export interface PrecipitationSpec {
+    kind: PrecipitationKind;
+    density?: number;
+    speed?: number;
+    tint?: Rgb;
+  }
+
+  export interface WeatherLayerPatch {
+    skyZenith?: Rgb;
+    skyHorizon?: Rgb;
+    skyLower?: Rgb;
+    sunColor?: Rgb;
+    sunDirection?: Vec3;
+    ambientColor?: Rgb;
+    ambientIntensity?: number;
+    directionalColor?: Rgb;
+    directionalIntensity?: number;
+    rtgiTint?: Rgb;
+    rtgiBounceMultiplier?: number;
+    fogStart?: number;
+    fogEnd?: number;
+    fogDensity?: number;
+    fogColor?: Rgb;
+    cloudSpeed?: number;
+    cloudCoverage?: number;
+    cloudOpacity?: number;
+    cloudTint?: Rgb;
+    windVector?: Vec3;
+    windTurbulence?: number;
+    precipitation?: PrecipitationSpec;
+  }
+
+  export interface WeatherState {
+    readonly currentWeatherId?: FormId;
+    readonly outgoingWeatherId?: FormId;
+    readonly transition: number;
+    readonly effectiveWind: Vec3;
+    readonly effectiveFogStart: number;
+    readonly effectiveFogEnd: number;
+    readonly effectiveFogDensity: number;
+    readonly effectiveCloudCoverage: number;
+    readonly effectivePrecipitation: PrecipitationKind;
+    readonly isInterior: boolean;
+    readonly isUnderwater: boolean;
+  }
+
+  export type BeamAnchor = Vec3 | { world: Vec3 } | { actor: FormId; bone: string };
+
+  export interface BeamSpec {
+    start: BeamAnchor;
+    end: BeamAnchor;
+    width: number;
+    color?: Rgb;
+    alpha?: number;
+    sag?: number;
+    segments?: number;
+    emissive?: boolean;
+  }
+
+  export type LightKind = "point" | "spot";
+
+  export interface LightSpec {
+    kind?: LightKind;
+    position: Vec3;
+    direction?: Vec3;
+    color?: Rgb;
+    intensity: number;
+    radius: number;
+    innerAngle?: number;
+    outerAngle?: number;
+    castsShadows?: boolean;
+    flickerAmplitude?: number;
+    flickerHz?: number;
+  }
+
+  export interface ParticleEmitterSpec {
+    position: Vec3;
+    velocity?: Vec3;
+    spreadAngle?: number;
+    rate?: number;
+    lifetime: number;
+    sizeStart?: number;
+    sizeEnd?: number;
+    colorStart?: Rgb;
+    colorEnd?: Rgb;
+    alpha?: number;
+    gravity?: number;
+    texture?: string;
+    burstCount?: number;
+  }
+
+  export interface DecalSpec {
+    position: Vec3;
+    normal: Vec3;
+    size: number;
+    rotation?: number;
+    color?: Rgb;
+    alpha?: number;
+    texture: string;
+    lifetimeSecs?: number;
+  }
+
+  export interface PostProcessPatch {
+    vignetteIntensity?: number;
+    chromaticAberration?: number;
+    radialBlurIntensity?: number;
+    gradeTint?: Rgb;
+    saturation?: number;
+    contrast?: number;
+    nightVisionIntensity?: number;
+  }
+
+  export interface MeshInstanceSpec {
+    asset: string;
+    transform: Transform;
+    tint?: Rgb;
+    visible?: boolean;
+  }
+
+  export type SoundSource = string | FormId | { asset: string } | { form: FormId };
+
+  export interface MusicLayerSpec {
+    name: string;
+    source: SoundSource;
+    priority?: number;
+    fadeSecs?: number;
+    loopAudio?: boolean;
+    volume?: number;
+  }
+
   export interface ModScope {
     /** Clear caller-owned layers with the given name. Throws HostError on host failure. */
     clearLayer(name: string): boolean;
@@ -110,6 +282,51 @@ declare namespace NVForever {
     token(handle: OwnedHandle): number;
     /** Read the handle kind name of an OwnedHandle. */
     kind(handle: OwnedHandle): HandleKind;
+  }
+
+  export interface WeatherApi {
+    setLayer(spec: LayerSpec, patch: WeatherLayerPatch): void;
+    clearLayer(name: string): boolean;
+    getState(): WeatherState;
+    triggerLightning(pos: Vec3, intensity: number, color: Rgb): void;
+  }
+
+  export interface VfxApi {
+    drawBeam(spec: BeamSpec): void;
+    setRope(handle: OwnedHandle | null | undefined, spec: BeamSpec): OwnedHandle;
+    spawnDynamicLight(spec: LightSpec): OwnedHandle;
+    updateLight(handle: OwnedHandle, spec: LightSpec): void;
+    spawnParticleEmitter(spec: ParticleEmitterSpec): OwnedHandle;
+    burstParticles(spec: ParticleEmitterSpec): void;
+    spawnDecal(spec: DecalSpec): OwnedHandle;
+    setPostProcessLayer(spec: LayerSpec, patch: PostProcessPatch): void;
+    clearPostProcessLayer(name: string): boolean;
+    spawnMeshInstance(spec: MeshInstanceSpec): OwnedHandle;
+    updateMeshInstance(handle: OwnedHandle, transform: Transform, visible: boolean): void;
+  }
+
+  export interface AudioApi {
+    playSound2d(source: SoundSource, volume?: number, pitch?: number): OwnedHandle;
+    playSound3d(
+      source: SoundSource,
+      pos: Vec3,
+      volume: number,
+      pitch: number,
+      minDist: number,
+      maxDist: number,
+    ): OwnedHandle;
+    attachSoundToRef(
+      source: SoundSource,
+      target: FormId,
+      volume: number,
+      pitch: number,
+      minDist: number,
+      maxDist: number,
+      loopAudio: boolean,
+    ): OwnedHandle;
+    setMusicLayer(spec: MusicLayerSpec): void;
+    clearMusicLayer(name: string): boolean;
+    stopSound(handle: OwnedHandle): void;
   }
 
   export interface Api {
@@ -137,6 +354,7 @@ declare namespace NVForever {
     };
     readonly script: {
       registerFunction(name: string, params: readonly ScriptParam[], returns: ParamKind): number;
+      call(name: string, onRef?: FormId | null, args?: readonly ScriptValue[] | null): ScriptValue;
     };
     readonly events: {
       subscribe(kind: EventKind, subject?: FormId, form?: FormId): void;
@@ -195,6 +413,9 @@ declare namespace NVForever {
     };
     /** Present only when `codemod.toml` declares `api = "0.2"`. Undefined under `api = "0.1"`. */
     readonly modScope?: ModScope;
+    readonly weather?: WeatherApi;
+    readonly vfx?: VfxApi;
+    readonly audio?: AudioApi;
   }
 }
 
@@ -213,3 +434,4 @@ declare function onHook(
   data: Record<string, unknown> & { readonly base: number },
 ): number | null | undefined;
 declare function onConfigChanged(key: string): void;
+declare function onShutdown(): void;

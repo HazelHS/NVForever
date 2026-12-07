@@ -180,6 +180,28 @@ pub fn install(lua: &Lua) -> Result<()> {
             ))
         })?,
     )?;
+    if nvforever_codemod::codemod::api_version() == "0.2" {
+        script_tbl.set(
+            "call",
+            lua.create_function(
+                |lua, (name, on_ref, args_tbl): (LuaString, Option<u32>, Option<Table>)| {
+                    let mut args = Vec::new();
+                    if let Some(tbl) = args_tbl {
+                        let len = tbl.raw_len();
+                        if len > 16 {
+                            return Err(Error::runtime("too many script.call arguments"));
+                        }
+                        for i in 1..=len {
+                            let v: Value = tbl.get(i)?;
+                            args.push(payload::script_value(lua, v)?);
+                        }
+                    }
+                    let out = host(script::call(&text(&name)?, on_ref, &args))?;
+                    payload::lua_value(lua, out)
+                },
+            )?,
+        )?;
+    }
     env.set("script", script_tbl)?;
 
     let events_tbl = lua.create_table()?;

@@ -15,6 +15,7 @@ use crate::modifiers::{
 use crate::owned_handles::{
     HandleError, HandleKind, HandleToken, OwnedEntry, OwnedHandleRegistry, OwnedResource,
 };
+use crate::phase2a::{Phase2aAction, Phase2aCommand, Phase2aHost, WeatherStateSnapshot};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -107,8 +108,10 @@ impl ScopeAdapter for RecordingScopeAdapter {
 }
 
 enum Undo {
-    Layer(ScopeTarget, LayerName, LayerEntry<f64>),
-    Handle(HandleToken, OwnedEntry),
+    LayerRestore(ScopeTarget, LayerName, LayerEntry<f64>),
+    LayerRemove(ScopeTarget, LayerName),
+    HandleRestore(HandleToken, OwnedEntry),
+    HandleRemove(HandleToken),
 }
 
 /// Changes staged by one guest call. Commit publishes the events; rollback
@@ -116,7 +119,7 @@ enum Undo {
 #[derive(Default)]
 struct Transaction {
     undo: Vec<Undo>,
-    events: Vec<ScopeEvent>,
+    actions: Vec<Phase2aAction>,
 }
 
 /// Registries and adapter shared by every store of one host.
@@ -124,6 +127,7 @@ pub struct ScopeState {
     layers: LayeredModifierRegistry<ScopeTarget, f64>,
     handles: OwnedHandleRegistry,
     adapter: Box<dyn ScopeAdapter>,
+    phase2a: Option<Arc<dyn Phase2aHost>>,
     open: BTreeMap<OwnerScope, Transaction>,
     retired: BTreeSet<OwnerScope>,
 }
@@ -140,6 +144,7 @@ impl ScopeState {
             layers: LayeredModifierRegistry::default(),
             handles: OwnedHandleRegistry::default(),
             adapter,
+            phase2a: None,
             open: BTreeMap::new(),
             retired: BTreeSet::new(),
         }
@@ -147,6 +152,16 @@ impl ScopeState {
 
     pub(super) fn set_adapter(&mut self, adapter: Box<dyn ScopeAdapter>) {
         self.adapter = adapter;
+    }
+
+    pub(super) fn set_phase2a(&mut self, host: Arc<dyn Phase2aHost>) {
+        self.phase2a = Some(host);
+    }
+
+    pub(super) fn weather_state(&self) -> WeatherStateSnapshot {
+        self.phase2a
+            .as_deref()
+            .map_or_else(WeatherStateSnapshot::default, Phase2aHost::weather_state)
     }
 
     pub fn layers(&self) -> &LayeredModifierRegistry<ScopeTarget, f64> {
@@ -167,13 +182,32 @@ impl ScopeState {
         self.open.entry(owner.clone()).or_default();
     }
 
-    /// Publish `owner`'s staged changes to the adapter.
+    /// Publish `owner`'s staged changes to the adapters in exact chronological order.
     pub(super) fn commit(&mut self, owner: &OwnerScope) {
         if let Some(transaction) = self.open.remove(owner) {
-            for event in &transaction.events {
-                self.adapter.apply(event);
+            for action in transaction.actions {
+                if let Phase2aAction::Scope(ref event) = action {
+                    self.adapter.apply(event);
+                }
+                if let Some(phase2a) = &self.phase2a {
+                    phase2a.apply_action(action);
+                }
             }
         }
+    }
+
+    /// Reclaim transient handles that the engine adapter reported as finished
+    /// (e.g. completed one-shot sounds or expired timed decals).
+    pub(super) fn drain_finished_phase2a_handles(&mut self) -> usize {
+        let finished = match &self.phase2a {
+            Some(phase2a) => phase2a.drain_finished_handles(),
+            None => return 0,
+        };
+        let mut released_count = 0;
+        for (owner, token) in finished {
+            released_count += self.handles.release_any(&owner, token).len();
+        }
+        released_count
     }
 
     /// Undo `owner`'s staged changes; the adapter never sees them.
@@ -183,10 +217,14 @@ impl ScopeState {
         };
         for undo in transaction.undo.into_iter().rev() {
             match undo {
-                Undo::Layer(target, name, entry) => {
+                Undo::LayerRestore(target, name, entry) => {
                     self.layers.insert_unchecked(owner, target, name, entry);
                 }
-                Undo::Handle(token, entry) => self.handles.restore(token, entry),
+                Undo::LayerRemove(target, name) => {
+                    self.layers.remove_one(owner, &target, &name);
+                }
+                Undo::HandleRestore(token, entry) => self.handles.restore(token, entry),
+                Undo::HandleRemove(token) => self.handles.remove_uncommitted(owner, token),
             }
         }
     }
@@ -195,10 +233,47 @@ impl ScopeState {
         match self.open.get_mut(owner) {
             Some(transaction) => {
                 transaction.undo.extend(undo);
-                transaction.events.push(event);
+                transaction.actions.push(Phase2aAction::Scope(event));
             }
-            None => self.adapter.apply(&event),
+            None => {
+                self.adapter.apply(&event);
+                if let Some(phase2a) = &self.phase2a {
+                    phase2a.apply_action(Phase2aAction::Scope(event));
+                }
+            }
         }
+    }
+
+    pub(super) fn record_command(&mut self, owner: &OwnerScope, command: Phase2aCommand) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => transaction.actions.push(Phase2aAction::Command(command)),
+            None => {
+                if let Some(phase2a) = &self.phase2a {
+                    phase2a.apply_action(Phase2aAction::Command(command));
+                }
+            }
+        }
+    }
+
+    /// Remove `owner`'s layer named `name` on one specific target (for subsystem
+    /// `clear-*-layer` calls without disturbing same-named layers in other subsystems).
+    pub(super) fn clear_layer_target(
+        &mut self,
+        owner: &OwnerScope,
+        target: &str,
+        name: &LayerName,
+    ) -> bool {
+        let key = target.to_owned();
+        let removed = self.layers.remove_one_entry(owner, &key, name);
+        let Some(entry) = removed else {
+            return false;
+        };
+        if let Some(transaction) = self.open.get_mut(owner) {
+            transaction
+                .undo
+                .push(Undo::LayerRestore(key, name.clone(), entry));
+        }
+        true
     }
 
     /// Remove `owner`'s layers named `name` across targets.
@@ -210,7 +285,7 @@ impl ScopeState {
         let targets = removed.iter().map(|(target, _)| target.clone()).collect();
         let undo = removed
             .into_iter()
-            .map(|(target, entry)| Undo::Layer(target, name.clone(), entry))
+            .map(|(target, entry)| Undo::LayerRestore(target, name.clone(), entry))
             .collect();
         self.record(
             owner,
@@ -238,7 +313,7 @@ impl ScopeState {
             .collect();
         let undo = released
             .into_iter()
-            .map(|(token, entry)| Undo::Handle(token, entry))
+            .map(|(token, entry)| Undo::HandleRestore(token, entry))
             .collect();
         self.record(
             owner,
@@ -271,12 +346,16 @@ impl ScopeState {
             .into_iter()
             .map(|(token, entry)| (token, entry.resource))
             .collect();
-        self.adapter.apply(&ScopeEvent::OwnerRetired {
+        let event = ScopeEvent::OwnerRetired {
             owner: owner.clone(),
             reason,
             targets,
             released,
-        });
+        };
+        self.adapter.apply(&event);
+        if let Some(phase2a) = &self.phase2a {
+            phase2a.apply_action(Phase2aAction::Scope(event));
+        }
         true
     }
 
@@ -290,7 +369,16 @@ impl ScopeState {
         if self.is_retired(owner) {
             return Err(ScopeError::Retired);
         }
-        Ok(self.layers.upsert_batch(owner, load_ordinal, rows)?)
+        let previous = self.layers.upsert_batch_recording(owner, load_ordinal, rows)?;
+        if let Some(transaction) = self.open.get_mut(owner) {
+            for (target, name, prev) in previous {
+                match prev {
+                    Some(entry) => transaction.undo.push(Undo::LayerRestore(target, name, entry)),
+                    None => transaction.undo.push(Undo::LayerRemove(target, name)),
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Producer: register a resource for a live owner.
@@ -303,7 +391,11 @@ impl ScopeState {
         if self.is_retired(owner) {
             return Err(ScopeError::Retired);
         }
-        Ok(self.handles.insert(owner, resource, depends_on)?)
+        let token = self.handles.insert(owner, resource, depends_on)?;
+        if let Some(transaction) = self.open.get_mut(owner) {
+            transaction.undo.push(Undo::HandleRemove(token));
+        }
+        Ok(token)
     }
 }
 
@@ -671,5 +763,48 @@ mod tests {
             reasons,
             [(1, RetireReason::Restore), (2, RetireReason::Dropped)]
         );
+    }
+
+    #[test]
+    fn rollback_undoes_in_transaction_upserts_overwrites_and_handle_mints() {
+        let recorder = RecordingScopeAdapter::default();
+        let mut state = ScopeState::new(Box::new(recorder.clone()));
+        let m = owner(1);
+        state
+            .upsert_layers(&m, 0, vec![layer("fog", "base")])
+            .unwrap();
+        let kept = state
+            .insert_handle(&m, OwnedResource::new(HandleKind::Light, 1), BTreeSet::new())
+            .unwrap();
+
+        state.begin(&m);
+        let mut overwrite = layer("fog", "base");
+        overwrite.layer.value = 99.0;
+        state
+            .upsert_layers(&m, 0, vec![overwrite, layer("wind", "gust")])
+            .unwrap();
+        let transient = state
+            .insert_handle(&m, OwnedResource::new(HandleKind::Beam, 2), BTreeSet::new())
+            .unwrap();
+        assert_eq!(state.layers().fold(&"fog".into(), 0.0).unwrap(), 99.0);
+        assert_eq!(state.layers().owner_len(&m), 2);
+        assert!(state.handles().get(&m, transient, HandleKind::Beam).is_ok());
+
+        state.rollback(&m);
+        assert_eq!(state.layers().fold(&"fog".into(), 0.0).unwrap(), 1.0);
+        assert_eq!(state.layers().owner_len(&m), 1);
+        assert!(!state.layers().has_layers(&"wind".into()));
+        assert_eq!(
+            state.handles().get(&m, transient, HandleKind::Beam),
+            Err(HandleError::NotFound)
+        );
+        assert!(state.handles().get(&m, kept, HandleKind::Light).is_ok());
+        assert!(recorder.events().is_empty());
+
+        // Token monotonicity holds even after a rolled-back mint.
+        let next = state
+            .insert_handle(&m, OwnedResource::new(HandleKind::Beam, 3), BTreeSet::new())
+            .unwrap();
+        assert!(next.get() > transient.get());
     }
 }

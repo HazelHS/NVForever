@@ -171,6 +171,30 @@ pub fn install<'js>(ctx: &Ctx<'js>) -> Result<Object<'js>> {
             },
         )?,
     )?;
+    fn script_call<'js>(
+        ctx: Ctx<'js>,
+        name: String,
+        on_ref: Opt<Option<u32>>,
+        args_arr: Opt<Option<Array<'js>>>,
+    ) -> Result<Value<'js>> {
+        let mut args = Vec::new();
+        if let Some(arr) = args_arr.0.flatten() {
+            if arr.len() > 16 {
+                return Err(Exception::throw_message(
+                    &ctx,
+                    "too many script.call arguments",
+                ));
+            }
+            for item in arr.iter::<Value<'js>>() {
+                args.push(payload::script_value(&ctx, item?)?);
+            }
+        }
+        let out = host(&ctx, script::call(&name, on_ref.0.flatten(), &args))?;
+        payload::js_value(&ctx, out)
+    }
+    if nvforever_codemod::codemod::api_version() == "0.2" {
+        script_obj.set("call", Function::new(ctx.clone(), script_call)?)?;
+    }
     nv.set("script", script_obj)?;
 
     let events_obj = Object::new(ctx.clone())?;

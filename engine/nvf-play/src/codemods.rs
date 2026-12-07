@@ -66,6 +66,7 @@ pub struct Launch {
     plugins: Vec<String>,
     schemas: BTreeMap<String, fnv_codemod::ConfigSchema>,
     visual: Option<Arc<dyn host_api::VisualHost>>,
+    phase2a: Option<crate::codemod_p2a::Phase2aBridge>,
 }
 
 impl Launch {
@@ -161,6 +162,7 @@ impl Launch {
             plugins: plugins.to_vec(),
             schemas,
             visual: None,
+            phase2a: None,
         };
         launch.resolve();
         Some(launch)
@@ -183,6 +185,15 @@ impl Launch {
     /// The engine supplies the render adapter before the play session starts.
     pub fn set_visual_host(&mut self, visual: Arc<dyn host_api::VisualHost>) {
         self.visual = Some(visual);
+    }
+
+    /// Attach the shared Phase 2A (`weather-sky`, `vfx-render`, `audio-3d`) bridge
+    /// before the play session starts, registering every discovered package root.
+    pub fn set_phase2a_bridge(&mut self, bridge: crate::codemod_p2a::Phase2aBridge) {
+        for (id, package) in &self.discovery.packages {
+            bridge.register_package_root(id.clone(), package.folder().to_path_buf());
+        }
+        self.phase2a = Some(bridge);
     }
 
     fn resolve(&mut self) {
@@ -371,6 +382,16 @@ pub(crate) struct Session {
     engine_frame: Option<u32>,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(host) = self.host.take() {
+            if let Ok(mut guard) = host.lock() {
+                guard.shutdown();
+            }
+        }
+    }
+}
+
 impl Session {
     pub(crate) fn start(
         launch: Option<&Launch>,
@@ -417,6 +438,10 @@ impl Session {
                     Ok(mut host) => {
                         if let Some(adapter) = &launch.visual {
                             host.set_visual_host(Arc::clone(adapter))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase2a {
+                            host.set_phase2a_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

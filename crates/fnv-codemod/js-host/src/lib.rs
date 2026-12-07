@@ -54,6 +54,9 @@ mod bindings {
             "nvforever:api/world-query@0.1.0": nvforever_codemod::world_query,
             "nvforever:api/modifier-types@0.2.0": nvforever_codemod::v02::modifier_types,
             "nvforever:api/mod-scope@0.2.0": nvforever_codemod::v02::mod_scope,
+            "nvforever:api/weather-sky@0.2.0": nvforever_codemod::v02::weather_sky,
+            "nvforever:api/vfx-render@0.2.0": nvforever_codemod::v02::vfx_render,
+            "nvforever:api/audio-3d@0.2.0": nvforever_codemod::v02::audio_3d,
         },
     });
 }
@@ -66,6 +69,7 @@ const LIFECYCLE_EXPORTS: &[&str] = &[
     "onCall",
     "onHook",
     "onConfigChanged",
+    "onShutdown",
 ];
 
 /// Bounded QuickJS heap (Wasmtime StoreLimits enforces each mod's manifest memory-mb).
@@ -228,7 +232,11 @@ impl ScriptHost {
                             .map_err(|e| format!("{name}: {}", format_caught(e)))?;
                         if let Ok(ns) = evaluated.namespace() {
                             let globals = ctx.globals();
+                            let is_v02 = nvforever_codemod::codemod::api_version() == "0.2";
                             for &cb in LIFECYCLE_EXPORTS {
+                                if cb == "onShutdown" && !is_v02 {
+                                    continue;
+                                }
                                 if let Ok(val) = ns.get::<_, JsValue>(cb) {
                                     if val.is_function() {
                                         let _ = globals.set(cb, val);
@@ -359,6 +367,11 @@ impl Guest for GuestHost {
     fn on_visual_tick(_: f32) {}
 
     fn on_shutdown() {
+        if nvforever_codemod::codemod::api_version() == "0.2" {
+            log_error(with_host(|host| {
+                host.callback("onShutdown", |_| Ok(Vec::new()), |_, _| Ok(()))
+            }));
+        }
         HOST.set(None);
     }
 }

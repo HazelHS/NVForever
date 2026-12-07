@@ -745,6 +745,8 @@ pub struct SkyState {
     /// The direct and ambient light in display values, as [`update_sky`] last wrote the lights
     /// (both lighting modes; [`DisplayLights`]).
     pub display_lights: DisplayLights,
+    /// Active Code Mods 0.2 `weather-sky` folded override (`None` = empty-layer fast path).
+    pub codemod_override: Option<Box<crate::codemod_weather::CodemodSkyOverride>>,
 }
 
 /// An overriding weather region of the worldspace and its weathers.
@@ -969,6 +971,7 @@ impl SkyState {
             moonlight: None,
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
+            codemod_override: None,
         })
     }
 
@@ -1388,6 +1391,9 @@ impl SkyState {
     /// Direction towards the sun light, in Bevy's axes (also below the horizon), from
     /// [`Self::sun_light_hour`]: what `update_sky` hands [`aim_sun`].
     pub(crate) fn sun_light_dir(&self) -> Vec3 {
+        if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
+            return game_to_bevy().rotation * Vec3::from_array(dir);
+        }
         game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.sun_light_hour(), SUN_SOUTH))
     }
 
@@ -1424,6 +1430,21 @@ impl SkyState {
     /// A weather colour at the current hour, blended across a weather fade, with any
     /// live session `SetWeatherRGBColor` overrides applied.
     pub fn color(&self, ty: ColorType) -> [f32; 3] {
+        if let Some(ov) = self.codemod_override.as_deref() {
+            let overridden = match ty {
+                ColorType::SkyUpper => ov.sky_zenith,
+                ColorType::Horizon => ov.sky_horizon,
+                ColorType::SkyLower => ov.sky_lower,
+                ColorType::Sun => ov.sun_color,
+                ColorType::Ambient => ov.ambient_color,
+                ColorType::Sunlight => ov.directional_color,
+                ColorType::Fog => ov.fog_color,
+                _ => None,
+            };
+            if let Some(rgb) = overridden {
+                return rgb;
+            }
+        }
         let of = |w: &Weather| w.color_with(&self.climate, ty, self.hour, self.weather_visual_overrides.colors.get(&w.form_id));
         let cur = of(&self.weather);
         match &self.prev {
@@ -1453,6 +1474,9 @@ impl SkyState {
     /// Cloud layer `layer`'s colour for `w` at the current hour, with any live session
     /// `SetWeatherRGBColor` type-2 (`PNAM`) overrides applied.
     pub fn cloud_color_for(&self, w: &Weather, layer: usize) -> [f32; 3] {
+        if let Some(tint) = self.codemod_override.as_deref().and_then(|o| o.cloud_tint) {
+            return tint;
+        }
         w.cloud_color_with(&self.climate, layer, self.hour, self.weather_visual_overrides.cloud_colors.get(&w.form_id))
     }
 
@@ -1517,17 +1541,29 @@ impl SkyState {
     pub fn fog(&self) -> Option<(f32, f32, f32)> {
         let fog_of = |w: &Weather| w.fog_at_with(&self.climate, self.hour, self.weather_fog_overrides.get(&w.form_id).copied());
         let cur = fog_of(&self.weather);
-        let prev = match &self.prev {
-            Some(p) => fog_of(p),
-            None => return cur.map(|(n, f)| (n, f, 1.0)),
+        let base = match &self.prev {
+            Some(p) => {
+                let prev = fog_of(p);
+                let t = self.fade;
+                match (prev, cur) {
+                    (Some((pn, pf)), Some((n, f))) => Some((pn + (n - pn) * t, pf + (f - pf) * t, 1.0)),
+                    (Some((n, f)), None) => Some((n, f, 1.0 - t)),
+                    (None, Some((n, f))) => Some((n, f, t)),
+                    (None, None) => None,
+                }
+            }
+            None => cur.map(|(n, f)| (n, f, 1.0)),
         };
-        let t = self.fade;
-        match (prev, cur) {
-            (Some((pn, pf)), Some((n, f))) => Some((pn + (n - pn) * t, pf + (f - pf) * t, 1.0)),
-            (Some((n, f)), None) => Some((n, f, 1.0 - t)),
-            (None, Some((n, f))) => Some((n, f, t)),
-            (None, None) => None,
+        if let Some(ov) = self.codemod_override.as_deref() {
+            if ov.fog_start.is_some() || ov.fog_end.is_some() || ov.fog_density.is_some() {
+                let (bn, bf, bs) = base.unwrap_or((500.0, 10_000.0, 1.0));
+                let near = ov.fog_start.unwrap_or(bn);
+                let far = ov.fog_end.unwrap_or(bf).max(near + 1.0);
+                let strength = ov.fog_density.map_or(bs, |d| d.clamp(0.0, 1.0));
+                return Some((near, far, strength));
+            }
         }
+        base
     }
 
     /// Fog power now (the weather's FNAM day/night power, blended across a weather fade;
@@ -1770,11 +1806,17 @@ impl SkyState {
 
     /// Direction towards the sun, in Bevy's axes (also below the horizon).
     pub fn sun_dir(&self) -> Vec3 {
+        if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
+            return game_to_bevy().rotation * Vec3::from_array(dir);
+        }
         game_to_bevy().rotation * Vec3::from_array(sun_direction(&self.climate, self.hour, SUN_SOUTH))
     }
 
     /// Direction towards the sun, in game axes (also below the horizon).
     pub fn sun_dir_game(&self) -> [f32; 3] {
+        if let Some(dir) = self.codemod_override.as_deref().and_then(|o| o.sun_direction_game) {
+            return dir;
+        }
         sun_direction(&self.climate, self.hour, SUN_SOUTH)
     }
 
@@ -1841,6 +1883,11 @@ impl SkyState {
     /// `Weather::cloud_offset` when `CloudUpgrade.ini` is absent, otherwise modulated
     /// by `CloudUpgradeConfig`.
     pub fn cloud_offset(&self, weather: &Weather, layer: usize, secs: f64) -> f32 {
+        if let Some(ov) = self.codemod_override.as_deref() {
+            if ov.cloud_speed.is_some() {
+                return ov.cloud_phase;
+            }
+        }
         match self.cloud_upgrade {
             Some(cfg) => cfg.cloud_offset(weather, layer, secs),
             None => weather.cloud_offset(layer, secs),
@@ -2741,7 +2788,14 @@ pub fn update_clouds(
         };
         let new_texture = cl.shows != Some(w.form_id);
         let c = sky.cloud_color_for(w, cl.layer);
-        let color = LinearRgba::new(c[0], c[1], c[2], alpha);
+        let eff_alpha = if let Some(ov) = sky.codemod_override.as_deref() {
+            let op = ov.cloud_opacity.unwrap_or(1.0);
+            let cov = ov.cloud_coverage.unwrap_or(1.0);
+            (alpha * op * cov).clamp(0.0, 1.0)
+        } else {
+            alpha
+        };
+        let color = LinearRgba::new(c[0], c[1], c[2], eff_alpha);
         // Each set scrolls at its own weather's ONAM speeds (modulated when
         // `CloudUpgrade.ini` is present), so a fade blends the two weathers' layers each
         // moving at its own rate (fnv_world::sky::Weather::cloud_scroll).
@@ -3167,7 +3221,12 @@ pub fn update_sky(
     let light_dir = sky.sun_light_dir();
     let moon_mult = sky.moon_brightness_multiplier();
     if let Ok((mut light, mut t)) = sun.single_mut() {
-        let base_full = PI * unit * sky.sun_scale() * sun_mod;
+        let dir_mult = sky
+            .codemod_override
+            .as_deref()
+            .and_then(|o| o.directional_intensity)
+            .unwrap_or(1.0);
+        let base_full = PI * unit * sky.sun_scale() * sun_mod * dir_mult;
         let full = if preset_light.sun == 1.0 { base_full } else { base_full * preset_light.sun };
         aim_sun(&mut light, &mut t, light_dir, to_bevy.rotation * Vec3::Y, full, moon_mult);
         // The display lighting's illuminance, whatever the mode (DisplayLights).
@@ -3266,8 +3325,13 @@ pub fn update_sky(
         sky.display_lights.sun_color = display_color;
     }
     let amb = sky.color(ColorType::Ambient);
+    let amb_mult = sky
+        .codemod_override
+        .as_deref()
+        .and_then(|o| o.ambient_intensity)
+        .unwrap_or(1.0);
     ambient.color = crate::lights::display_ambient([amb[0] + flash.x, amb[1] + flash.y, amb[2] + flash.z].map(crate::lights::linear_to_display));
-    ambient.brightness = if preset_light.ambient == 1.0 { unit * AMBIENT_SHARE } else { unit * AMBIENT_SHARE * preset_light.ambient };
+    ambient.brightness = if preset_light.ambient == 1.0 { unit * AMBIENT_SHARE * amb_mult } else { unit * AMBIENT_SHARE * preset_light.ambient * amb_mult };
     (sky.display_lights.ambient_color, sky.display_lights.ambient_brightness) = (ambient.color, ambient.brightness);
 
     // No fog: the fog colour's alpha scales the whole effect, so zero turns it off.
@@ -3559,6 +3623,7 @@ mod tests {
             moonlight: None,
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
+            codemod_override: None,
         };
         sky.place(Some(None), false);
         assert_eq!((sky.rolls, sky.pick), (0, SAVED), "the first look keeps the saved weather");
@@ -3636,6 +3701,7 @@ mod tests {
             moonlight: None,
             cloud_upgrade: None,
             display_lights: DisplayLights::default(),
+            codemod_override: None,
         }
     }
 

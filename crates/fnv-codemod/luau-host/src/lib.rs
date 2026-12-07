@@ -50,6 +50,9 @@ mod bindings {
             "nvforever:api/world-query@0.1.0": nvforever_codemod::world_query,
             "nvforever:api/modifier-types@0.2.0": nvforever_codemod::v02::modifier_types,
             "nvforever:api/mod-scope@0.2.0": nvforever_codemod::v02::mod_scope,
+            "nvforever:api/weather-sky@0.2.0": nvforever_codemod::v02::weather_sky,
+            "nvforever:api/vfx-render@0.2.0": nvforever_codemod::v02::vfx_render,
+            "nvforever:api/audio-3d@0.2.0": nvforever_codemod::v02::audio_3d,
         },
     });
 }
@@ -210,6 +213,11 @@ impl Guest for GuestHost {
     fn on_visual_tick(_: f32) {}
 
     fn on_shutdown() {
+        if nvforever_codemod::codemod::api_version() == "0.2" {
+            log_error(with_host(|host| {
+                host.callback("on_shutdown", |_| Ok(MultiValue::new()), |_, _| Ok(()))
+            }));
+        }
         HOST.set(None);
     }
 }

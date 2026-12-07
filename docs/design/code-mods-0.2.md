@@ -205,3 +205,65 @@ save body:
 - **Zero-overhead omission.** Saves with no runtime-defined forms omit `runtime_forms_v1`
   entirely. Transient layers, host `HandleToken`s, and live Bevy/engine handles are never
   serialized.
+
+---
+
+## 7. Phase 2A Contracts: `weather-sky`, `vfx-render`, and `audio-3d` [design]
+
+Phase 2A adds three capability-gated interfaces to `nvforever:api@0.2.0` (`weather-sky`,
+`vfx-render`, `audio-3d`), exposed identically across the Rust SDK (`nvforever_codemod::v02`),
+Luau (`weather`, `vfx`, `audio`), and QuickJS (`nvforever.weather`, `nvforever.vfx`,
+`nvforever.audio`) strictly when `api = "0.2"`:
+
+- **`weather-sky` (`weather.write`):**
+  - `set-weather-layer(spec, patch)`, `clear-weather-layer(name)`, `get-weather-state()`,
+    `trigger-lightning(pos, intensity, color)`.
+  - Layers fold deterministically onto `SkyState` after `weather_region` +
+    `script_weather -> sky_follows_game -> sync_weather_visuals` and before `update_sky`,
+    `update_clouds`, `FogWriters`, and `reflection_sky` (`rtgi_tint` and
+    `rtgi_bounce_multiplier` are folded onto `SkyState::codemod_override` for RTGI
+    consumers).
+  - Empty-layer fast path leaves vanilla sky, fog, clouds, wind, precipitation, and weather
+    RNG untouched. Interior and underwater fog ownership are preserved.
+  - `trigger-lightning` injects a bounded flash + optional dynamic light without perturbing
+    vanilla weather RNG.
+- **`vfx-render` (`vfx.draw`):**
+  - Per-frame auto-expiring `draw-beam` (capped at `256` beams per mod per frame) and
+    retained handles via `set-rope`, `spawn-dynamic-light` / `update-light`,
+    `spawn-particle-emitter` / `burst-particles`, `spawn-decal` (with per-mod cached
+    normalized PNG/DDS textures up to `2048×2048`), `spawn-mesh-instance` /
+    `update-mesh-instance`, plus layered `set-post-process-layer` /
+    `clear-post-process-layer`.
+  - Strict host validation enforces finite floats, RGB bounds `[0, 100]`, alpha `[0, 1]`,
+    `segments` `1..=64`, `burst-count` `1..=256`, explicit upper bounds (`precipitation`
+    density/speed `<= 10.0`, `wind-vector` magnitude `<= 5000.0`, `wind-turbulence <= 10.0`,
+    particle velocity `<= 1e5` / gravity `[-1e4, 1e4]` / rate `<= 1000.0` / lifetime `<= 600.0` /
+    sizes `<= 1e5`, light radius `<= 1e5` / intensity `<= 1e6` / angles `<= pi/2` /
+    flicker Hz `<= 120.0` / amplitude `<= 10.0`, beam width & `|sag|` `<= 1e5`, mesh scale
+    `(0, 100]`, decal size `<= 1e5` / lifetime `<= 600.0`, audio distances `<= 1e5` / fade
+    `<= 600.0`), and package-confined asset paths (`assets/...` with `.dds`/`.png` textures).
+  - Phase 2A `spawn-mesh-instance` supports `procedural:box|sphere|cylinder|plane`;
+    package-local `.nif` meshes are cleanly rejected with an explicit message and ship in
+    Phase 2A.1 alongside `.glb`/`.gltf` custom asset loading.
+  - Post-process layers fold in `post.rs` / `imagespace.rs` with an empty-layer fast path.
+- **`audio-3d` (`audio.play`):**
+  - `play-sound-2d`, `play-sound-3d`, `attach-sound-to-ref`, `stop-sound`,
+    `set-music-layer`, `clear-music-layer`.
+  - Sources accept either vanilla `SOUN` FormIDs or package-confined `.ogg` (Ogg Vorbis) /
+    `.wav` files under `assets/...` opened via `Package::read_asset` (`AnchoredDir`).
+  - Finished one-shot sound handles (and expired timed decals) report back from the engine
+    bridge each frame so `OwnedHandleRegistry` automatically releases them without
+    exhausting the `1024`-handle per-mod quota.
+  - Music layers arbitrate at `music.rs` cue selection, auto-fading back to live vanilla
+    music when cleared and honoring radio ducking.
+- **Atomicity and Lifecycle:**
+  - All Phase 2A commands and scope clear/release events stage in one chronologically
+    ordered stream inside the calling store's transaction, so `mod-scope.clear-layer`
+    followed by `set-*-layer` in the same callback applies in exact call order; traps roll
+    back both `ScopeState` and all staged actions.
+  - `on-shutdown` guards reject new layer upserts and handle allocations with
+    `ErrorCode::WrongStage`. `api = "0.1"` Luau/QuickJS guests never expose `script.call`
+    or invoke `on-shutdown`.
+  - Disabling, reloading (`codemod reload <id>`), trapping, or exiting a session drains
+    every active Phase 2A layer, light, beam/rope, particle emitter, decal, cached texture
+    or decoded PCM asset, mesh instance, sound, and music layer cleanly.

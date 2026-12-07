@@ -253,6 +253,7 @@ struct Data {
     storage: BTreeMap<String, Vec<u8>>,
     extensions: extensions::State,
     in_hook: bool,
+    in_shutdown: bool,
     api: ApiVersion,
     scope: ownership::TierScope,
 }
@@ -568,6 +569,17 @@ impl Host {
             "attach the scope adapter before loading code mods"
         );
         ownership::lock(&self.scope).set_adapter(adapter);
+        Ok(())
+    }
+
+    /// Install the API 0.2 Phase 2A (`weather-sky`, `vfx-render`, `audio-3d`)
+    /// engine bridge before loading any guest instances.
+    pub fn set_phase2a_host(&mut self, adapter: Arc<dyn crate::phase2a::Phase2aHost>) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "attach the Phase 2A host before loading code mods"
+        );
+        ownership::lock(&self.scope).set_phase2a(adapter);
         Ok(())
     }
 
@@ -1089,6 +1101,7 @@ impl Host {
                 storage,
                 extensions,
                 in_hook: false,
+                in_shutdown: false,
                 limits,
             },
         );
@@ -1250,7 +1263,14 @@ impl Host {
             .map(|module| (module.id.as_str(), module.last_frame_time))
     }
 
+    /// Drain finished transient Phase 2A handles (one-shot sounds, expired decals)
+    /// reported by the engine adapter so per-mod handle quotas stay recycled.
+    pub fn drain_finished_phase2a_handles(&self) -> usize {
+        ownership::lock(&self.scope).drain_finished_phase2a_handles()
+    }
+
     pub fn begin_frame(&mut self, time: GameTime) {
+        self.drain_finished_phase2a_handles();
         if time.frame != self.time.frame {
             for module in &mut self.mods {
                 module.frame_fuel = FRAME_FUEL;
@@ -1265,6 +1285,7 @@ impl Host {
     /// The engine samples host time once per render frame. The game's inline
     /// stages still update simulation time and reset their own fuel budget.
     pub fn begin_engine_frame(&mut self, time: GameTime, frame: u32) {
+        self.drain_finished_phase2a_handles();
         if self.engine_frame != Some(frame) {
             for module in &mut self.mods {
                 module.last_frame_time = std::mem::take(&mut module.frame_time);
@@ -1499,9 +1520,11 @@ impl Host {
             ensure!(budget != 0, "gameplay frame fuel exhausted");
             let bridge = tier.store.data().bridge.clone();
             tier.store.data_mut().in_hook = matches!(call, GuestCall::Hook(..));
+            tier.store.data_mut().in_shutdown = matches!(call, GuestCall::Shutdown);
             tier.store.data().scope.begin();
             let result = bridge.drive(running.frame.host, game.as_deref_mut(), call.run(tier));
             tier.store.data_mut().in_hook = false;
+            tier.store.data_mut().in_shutdown = false;
             let result = result?;
             tier.store.data().scope.commit();
             Ok(result)
@@ -1644,6 +1667,9 @@ impl RunningMod {
 
 #[cfg(test)]
 mod v02_tests;
+
+#[cfg(test)]
+mod phase2a_tests;
 
 #[cfg(test)]
 mod tests;
