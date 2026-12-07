@@ -3043,9 +3043,10 @@ impl<'a> World<'a> {
     /// Whether an item base permits an ordinary pickup. Scripted activation also
     /// takes non-playable weapons and ammo and books marked Can't be Taken.
     pub fn can_take_item_by_hand(&self, item: FormId) -> bool {
-        self.forms.item(item).is_some_and(|it| {
+        let resolved = self.activation_base_id(item);
+        self.resolve_item(resolved).is_some_and(|it| {
             !(it.cant_be_taken
-                || (matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) && self.effective_non_playable(item)))
+                || (matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) && self.effective_non_playable(resolved)))
         })
     }
 
