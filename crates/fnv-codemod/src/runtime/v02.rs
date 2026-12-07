@@ -214,13 +214,24 @@ fn from_wit_beam_spec(spec: vfx_render::BeamSpec) -> phase2a::BeamSpec {
     }
 }
 
+fn from_wit_vfx_anchor(anchor: vfx_render::VfxAnchor) -> phase2a::VfxAnchor {
+    match anchor {
+        vfx_render::VfxAnchor::World(p) => phase2a::VfxAnchor::World(from_wit_vec3(p)),
+        vfx_render::VfxAnchor::Bone((actor, bone, local_offset)) => phase2a::VfxAnchor::Bone {
+            actor,
+            bone,
+            local_offset: from_wit_vec3(local_offset),
+        },
+    }
+}
+
 fn from_wit_light_spec(spec: vfx_render::LightSpec) -> phase2a::LightSpec {
     phase2a::LightSpec {
         kind: match spec.kind {
             vfx_render::LightKind::Point => phase2a::LightKind::Point,
             vfx_render::LightKind::Spot => phase2a::LightKind::Spot,
         },
-        position: from_wit_vec3(spec.position),
+        anchor: from_wit_vfx_anchor(spec.anchor),
         direction: spec.direction.map(from_wit_vec3),
         color: from_wit_rgb(spec.color),
         intensity: spec.intensity,
@@ -235,7 +246,7 @@ fn from_wit_light_spec(spec: vfx_render::LightSpec) -> phase2a::LightSpec {
 
 fn from_wit_particle_spec(spec: vfx_render::ParticleEmitterSpec) -> phase2a::ParticleEmitterSpec {
     phase2a::ParticleEmitterSpec {
-        position: from_wit_vec3(spec.position),
+        anchor: from_wit_vfx_anchor(spec.anchor),
         velocity: from_wit_vec3(spec.velocity),
         spread_angle: spec.spread_angle,
         rate: spec.rate,
@@ -248,6 +259,8 @@ fn from_wit_particle_spec(spec: vfx_render::ParticleEmitterSpec) -> phase2a::Par
         gravity: spec.gravity,
         texture: spec.texture,
         burst_count: spec.burst_count,
+        additive: spec.additive,
+        emit_radius: spec.emit_radius,
     }
 }
 
@@ -669,6 +682,27 @@ impl vfx_render::Host for Data {
         Ok(out_handle)
     }
 
+    fn update_particle_emitter(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        spec: vfx_render::ParticleEmitterSpec,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vfx-render", "vfx.draw", true)?;
+        let spec = from_wit_particle_spec(spec);
+        phase2a::validate_particle_spec(&spec, false).map_err(invalid_arg)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::ParticleEmitter)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_command(
+            &owner,
+            Phase2aCommand::UpdateParticleEmitter {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(())
+    }
+
     fn burst_particles(
         &mut self,
         spec: vfx_render::ParticleEmitterSpec,
@@ -889,6 +923,34 @@ impl audio_3d::Host for Data {
             },
         );
         Ok(out_handle)
+    }
+
+    fn update_sound(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        volume: f32,
+        pitch: f32,
+        pos: Option<types::Vec3>,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("audio-3d", "audio.play", true)?;
+        phase2a::validate_volume_pitch(volume, pitch).map_err(invalid_arg)?;
+        let pos = pos.map(from_wit_vec3);
+        if let Some(p) = pos {
+            phase2a::validate_vec3(p, "pos").map_err(invalid_arg)?;
+        }
+        let token = self.check_handle(handle, owned_handles::HandleKind::Sound)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_command(
+            &owner,
+            Phase2aCommand::UpdateSound {
+                owner: owner.clone(),
+                token,
+                volume,
+                pitch,
+                pos,
+            },
+        );
+        Ok(())
     }
 
     fn set_music_layer(&mut self, spec: audio_3d::MusicLayerSpec) -> Result<(), types::Error> {

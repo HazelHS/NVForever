@@ -31,6 +31,13 @@ function sampleLight(intensity) {
     };
 }
 
+function sampleBoneLight(intensity) {
+    const l = sampleLight(intensity);
+    delete l.position;
+    l.anchor = { actor: 0x14, bone: "Weapon", localOffset: { x: 0, y: 0, z: 8 } };
+    return l;
+}
+
 function sampleBeam(segments) {
     return {
         start: { x: 0, y: 0, z: 10 },
@@ -59,6 +66,16 @@ function sampleParticles(burstCount) {
         gravity: -20.0,
         burstCount,
     };
+}
+
+function sampleBoneAdditiveParticles() {
+    const p = sampleParticles(0);
+    delete p.position;
+    p.anchor = { actor: 0x14, bone: "Weapon", localOffset: { x: 0, y: 0, z: 4 } };
+    p.rate = 24.0;
+    p.additive = true;
+    p.emitRadius = 12.0;
+    return p;
 }
 
 function onInit() {
@@ -101,8 +118,9 @@ function onCall(id, args, _ctx) {
             throw new Error("rope token changed");
         }
         lightH = nvforever.vfx.spawnDynamicLight(sampleLight(2500.0));
-        nvforever.vfx.updateLight(lightH, sampleLight(3200.0));
-        nvforever.vfx.spawnParticleEmitter(sampleParticles(0));
+        nvforever.vfx.updateLight(lightH, sampleBoneLight(3200.0));
+        const emitter = nvforever.vfx.spawnParticleEmitter(sampleParticles(0));
+        nvforever.vfx.updateParticleEmitter(emitter, sampleBoneAdditiveParticles());
         nvforever.vfx.burstParticles(sampleParticles(16));
         nvforever.vfx.spawnDecal({
             position: { x: 0, y: 0, z: 0 },
@@ -120,7 +138,7 @@ function onCall(id, args, _ctx) {
             saturation: 0.85,
         });
         const mesh = nvforever.vfx.spawnMeshInstance({
-            asset: "procedural:sphere",
+            asset: "assets/meshes/beacon.glb",
             transform: { translation: { x: 5, y: 6, z: 7 }, scale: 1.0 },
             tint: { r: 0.6, g: 0.9, b: 0.6 },
             visible: true,
@@ -132,6 +150,7 @@ function onCall(id, args, _ctx) {
         );
 
         soundH = nvforever.audio.playSound2d("assets/audio/rad_thunder.wav", 0.9, 1.0);
+        nvforever.audio.updateSound(soundH, 0.75, 1.35, { x: 12, y: 24, z: 36 });
         nvforever.audio.playSound3d(0x1234, { x: 10, y: 20, z: 30 }, 0.8, 1.0, 64.0, 1024.0);
         nvforever.audio.attachSoundToRef(
             "assets/audio/dust_wind.wav",
@@ -165,7 +184,17 @@ function onCall(id, args, _ctx) {
         );
         const eSeg = errCode(() => nvforever.vfx.drawBeam(sampleBeam(0)));
         const eKind = errCode(() => nvforever.audio.stopSound(lightH));
-        return `${ePath}|${eNan}|${eSeg}|${eKind}`;
+        const eGlb = errCode(() =>
+            nvforever.vfx.spawnMeshInstance({
+                asset: "assets/../escape.glb",
+                transform: { translation: { x: 0, y: 0, z: 0 }, scale: 1.0 },
+                visible: true,
+            }),
+        );
+        const badP = sampleParticles(0);
+        badP.emitRadius = -5.0;
+        const eRad = errCode(() => nvforever.vfx.spawnParticleEmitter(badP));
+        return `${ePath}|${eNan}|${eSeg}|${eKind}|${eGlb}|${eRad}`;
     } else if (id === clearId) {
         const w1 = nvforever.weather.clearLayer("dust");
         const w2 = nvforever.weather.clearLayer("dust");

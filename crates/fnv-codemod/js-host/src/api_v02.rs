@@ -12,7 +12,7 @@ use nvforever_codemod::v02::{
     audio_3d, mod_scope, vfx_render, weather_sky, BeamAnchor, BeamSpec, BlendMode, DecalSpec,
     HandleKind, LayerSpec, LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle,
     ParticleEmitterSpec, PostProcessPatch, PrecipitationKind, PrecipitationSpec, Rgb, SoundSource,
-    WeatherLayerPatch,
+    VfxAnchor, WeatherLayerPatch,
 };
 use rquickjs::{
     class::Trace,
@@ -341,6 +341,39 @@ fn parse_beam_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<BeamSpec> {
     })
 }
 
+fn parse_vfx_anchor(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<VfxAnchor> {
+    let anchor_v: Value<'_> = obj.get("anchor")?;
+    let v = if anchor_v.is_undefined() || anchor_v.is_null() {
+        obj.get("position")?
+    } else {
+        anchor_v
+    };
+    let Some(a) = v.into_object() else {
+        return Err(Exception::throw_type(
+            ctx,
+            "expected anchor or position object",
+        ));
+    };
+    if let Some(bone) = opt_str(ctx, &a, "bone")? {
+        let actor = req_u32(ctx, &a, "actor")?;
+        let local_offset = opt_vec3(ctx, &a, "localOffset")?.unwrap_or(Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        });
+        return Ok(VfxAnchor::Bone((actor, bone, local_offset)));
+    }
+    let world_v: Value<'_> = a.get("world")?;
+    if !world_v.is_undefined() && !world_v.is_null() {
+        return Ok(VfxAnchor::World(parse_vec3_val(ctx, world_v, "anchor.world")?));
+    }
+    Ok(VfxAnchor::World(Vec3 {
+        x: req_f32(ctx, &a, "x")?,
+        y: req_f32(ctx, &a, "y")?,
+        z: req_f32(ctx, &a, "z")?,
+    }))
+}
+
 fn parse_light_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<LightSpec> {
     let kind = match opt_str(ctx, obj, "kind")? {
         None => LightKind::Point,
@@ -349,7 +382,7 @@ fn parse_light_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<LightSpec> {
     };
     Ok(LightSpec {
         kind,
-        position: parse_vec3_val(ctx, obj.get("position")?, "position")?,
+        anchor: parse_vfx_anchor(ctx, obj)?,
         direction: opt_vec3(ctx, obj, "direction")?,
         color: opt_rgb(ctx, obj, "color")?.unwrap_or(Rgb::new(1.0, 1.0, 1.0)),
         intensity: req_f32(ctx, obj, "intensity")?,
@@ -364,7 +397,7 @@ fn parse_light_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<LightSpec> {
 
 fn parse_particle_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<ParticleEmitterSpec> {
     Ok(ParticleEmitterSpec {
-        position: parse_vec3_val(ctx, obj.get("position")?, "position")?,
+        anchor: parse_vfx_anchor(ctx, obj)?,
         velocity: opt_vec3(ctx, obj, "velocity")?.unwrap_or(Vec3 {
             x: 0.0,
             y: 0.0,
@@ -381,6 +414,8 @@ fn parse_particle_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<ParticleEmitte
         gravity: opt_f32(ctx, obj, "gravity")?.unwrap_or(0.0),
         texture: opt_str(ctx, obj, "texture")?,
         burst_count: opt_u32(ctx, obj, "burstCount")?.unwrap_or(0),
+        additive: opt_bool(ctx, obj, "additive")?.unwrap_or(false),
+        emit_radius: opt_f32(ctx, obj, "emitRadius")?.unwrap_or(0.0),
     })
 }
 
@@ -552,7 +587,7 @@ fn js_spawn_dynamic_light<'js>(
     spec_obj: Object<'js>,
 ) -> Result<Class<'js, JsOwnedHandle>> {
     let spec = parse_light_spec(&ctx, &spec_obj)?;
-    let h = vfx_render::spawn_dynamic_light(spec).map_err(|e| host_err(&ctx, e))?;
+    let h = vfx_render::spawn_dynamic_light(&spec).map_err(|e| host_err(&ctx, e))?;
     wrap_handle(ctx, h)
 }
 
@@ -709,13 +744,24 @@ fn install_vfx<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
             |ctx: Ctx<'_>, handle_v: Value<'_>, spec_obj: Object<'_>| -> Result<()> {
                 let h = extract_handle(&ctx, handle_v)?;
                 let spec = parse_light_spec(&ctx, &spec_obj)?;
-                vfx_render::update_light(h, spec).map_err(|e| host_err(&ctx, e))
+                vfx_render::update_light(h, &spec).map_err(|e| host_err(&ctx, e))
             },
         )?,
     )?;
     lib.set(
         "spawnParticleEmitter",
         Function::new(ctx.clone(), js_spawn_particle_emitter)?,
+    )?;
+    lib.set(
+        "updateParticleEmitter",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, handle_v: Value<'_>, spec_obj: Object<'_>| -> Result<()> {
+                let h = extract_handle(&ctx, handle_v)?;
+                let spec = parse_particle_spec(&ctx, &spec_obj)?;
+                vfx_render::update_particle_emitter(h, &spec).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
     )?;
     lib.set(
         "burstParticles",
@@ -771,6 +817,26 @@ fn install_audio<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
     lib.set(
         "attachSoundToRef",
         Function::new(ctx.clone(), js_attach_sound_to_ref)?,
+    )?;
+    lib.set(
+        "updateSound",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>,
+             handle_v: Value<'_>,
+             volume: f32,
+             pitch: f32,
+             pos_v: Opt<Value<'_>>|
+             -> Result<()> {
+                let h = extract_handle(&ctx, handle_v)?;
+                let pos = match pos_v.0 {
+                    None => None,
+                    Some(v) if v.is_undefined() || v.is_null() => None,
+                    Some(v) => Some(parse_vec3_val(&ctx, v, "pos")?),
+                };
+                audio_3d::update_sound(h, volume, pitch, pos).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
     )?;
     lib.set(
         "setMusicLayer",

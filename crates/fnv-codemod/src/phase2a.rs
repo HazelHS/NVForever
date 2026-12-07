@@ -20,6 +20,7 @@ pub const TARGET_MUSIC_LAYER: &str = "music.layer";
 pub const MAX_RGB_CHANNEL: f32 = 100.0;
 pub const MAX_BEAM_SEGMENTS: u16 = 64;
 pub const MAX_BURST_COUNT: u32 = 256;
+pub const MAX_EMIT_RADIUS: f32 = 1e4;
 pub const MAX_BONE_NAME_BYTES: usize = 128;
 pub const MAX_ASSET_PATH_BYTES: usize = 256;
 
@@ -115,6 +116,16 @@ pub enum BeamAnchor {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum VfxAnchor {
+    World([f32; 3]),
+    Bone {
+        actor: u32,
+        bone: String,
+        local_offset: [f32; 3],
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct BeamSpec {
     pub start: BeamAnchor,
     pub end: BeamAnchor,
@@ -132,10 +143,10 @@ pub enum LightKind {
     Spot,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LightSpec {
     pub kind: LightKind,
-    pub position: [f32; 3],
+    pub anchor: VfxAnchor,
     pub direction: Option<[f32; 3]>,
     pub color: Rgb,
     pub intensity: f32,
@@ -149,7 +160,7 @@ pub struct LightSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitterSpec {
-    pub position: [f32; 3],
+    pub anchor: VfxAnchor,
     pub velocity: [f32; 3],
     pub spread_angle: f32,
     pub rate: f32,
@@ -162,6 +173,8 @@ pub struct ParticleEmitterSpec {
     pub gravity: f32,
     pub texture: Option<String>,
     pub burst_count: u32,
+    pub additive: bool,
+    pub emit_radius: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -261,6 +274,11 @@ pub enum Phase2aCommand {
         token: HandleToken,
         spec: ParticleEmitterSpec,
     },
+    UpdateParticleEmitter {
+        owner: OwnerScope,
+        token: HandleToken,
+        spec: ParticleEmitterSpec,
+    },
     BurstParticles {
         owner: OwnerScope,
         spec: ParticleEmitterSpec,
@@ -318,6 +336,13 @@ pub enum Phase2aCommand {
         min_dist: f32,
         max_dist: f32,
         loop_audio: bool,
+    },
+    UpdateSound {
+        owner: OwnerScope,
+        token: HandleToken,
+        volume: f32,
+        pitch: f32,
+        pos: Option<[f32; 3]>,
     },
     SetMusicLayer {
         owner: OwnerScope,
@@ -727,6 +752,27 @@ pub fn validate_beam_anchor(anchor: &BeamAnchor, field: &str) -> Result<(), Stri
     }
 }
 
+pub fn validate_vfx_anchor(anchor: &VfxAnchor, field: &str) -> Result<(), String> {
+    match anchor {
+        VfxAnchor::World(p) => validate_vec3(*p, field),
+        VfxAnchor::Bone {
+            actor,
+            bone,
+            local_offset,
+        } => {
+            if *actor == 0 {
+                return Err(format!("{field} bone actor ref-id must be non-zero"));
+            }
+            if bone.is_empty() || bone.len() > MAX_BONE_NAME_BYTES {
+                return Err(format!(
+                    "{field} bone name must be 1..={MAX_BONE_NAME_BYTES} bytes"
+                ));
+            }
+            validate_vec3_max_mag(*local_offset, 1e4, &format!("{field}.local-offset"))
+        }
+    }
+}
+
 pub fn validate_beam_spec(spec: &BeamSpec) -> Result<(), String> {
     validate_beam_anchor(&spec.start, "start")?;
     validate_beam_anchor(&spec.end, "end")?;
@@ -741,7 +787,7 @@ pub fn validate_beam_spec(spec: &BeamSpec) -> Result<(), String> {
 }
 
 pub fn validate_light_spec(spec: &LightSpec) -> Result<(), String> {
-    validate_vec3(spec.position, "position")?;
+    validate_vfx_anchor(&spec.anchor, "anchor")?;
     if let Some(dir) = spec.direction {
         validate_nonzero_vec3(dir, "direction")?;
     }
@@ -759,7 +805,7 @@ pub fn validate_light_spec(spec: &LightSpec) -> Result<(), String> {
 }
 
 pub fn validate_particle_spec(spec: &ParticleEmitterSpec, burst: bool) -> Result<(), String> {
-    validate_vec3(spec.position, "position")?;
+    validate_vfx_anchor(&spec.anchor, "anchor")?;
     validate_vec3_max_mag(spec.velocity, 1e5, "velocity")?;
     if !spec.spread_angle.is_finite() || !(0.0..=std::f32::consts::PI).contains(&spec.spread_angle) {
         return Err("spread-angle must be finite and within [0.0, PI]".into());
@@ -772,6 +818,7 @@ pub fn validate_particle_spec(spec: &ParticleEmitterSpec, burst: bool) -> Result
     validate_rgb(spec.color_end, "color-end")?;
     validate_unit(spec.alpha, "alpha")?;
     validate_range(spec.gravity, -1e4, 1e4, "gravity")?;
+    validate_range(spec.emit_radius, 0.0, MAX_EMIT_RADIUS, "emit-radius")?;
     if let Some(tex) = &spec.texture {
         validate_asset_path(tex, &[".dds", ".png"], false, "texture")?;
     }
@@ -827,21 +874,7 @@ pub fn validate_post_process_patch(patch: &PostProcessPatch) -> Result<(), Strin
 }
 
 pub fn validate_mesh_instance_spec(spec: &MeshInstanceSpec) -> Result<(), String> {
-    if spec.asset.to_ascii_lowercase().ends_with(".nif") {
-        return Err(
-            "package-local .nif meshes ship in Phase 2A.1 alongside .glb/.gltf; use procedural:box|sphere|cylinder|plane for now"
-                .into(),
-        );
-    }
-    if !matches!(
-        spec.asset.as_str(),
-        "procedural:box" | "procedural:sphere" | "procedural:cylinder" | "procedural:plane"
-    ) {
-        return Err(
-            "asset must be one of procedural:box, procedural:sphere, procedural:cylinder, procedural:plane"
-                .into(),
-        );
-    }
+    validate_asset_path(&spec.asset, &[".glb", ".gltf"], true, "asset")?;
     validate_transform(spec.transform)?;
     if let Some(tint) = spec.tint {
         validate_rgb(tint, "tint")?;
@@ -976,7 +1009,7 @@ mod tests {
         .is_err());
         assert!(validate_light_spec(&LightSpec {
             kind: LightKind::Spot,
-            position: [0.0; 3],
+            anchor: VfxAnchor::World([0.0; 3]),
             direction: Some([0.0, 1.0, 0.0]),
             color: Rgb::new(1.0, 1.0, 1.0),
             intensity: 2e6,
@@ -990,7 +1023,7 @@ mod tests {
         .is_err());
         assert!(validate_light_spec(&LightSpec {
             kind: LightKind::Spot,
-            position: [0.0; 3],
+            anchor: VfxAnchor::World([0.0; 3]),
             direction: Some([0.0, 1.0, 0.0]),
             color: Rgb::new(1.0, 1.0, 1.0),
             intensity: 100.0,
@@ -1004,7 +1037,7 @@ mod tests {
         .is_err());
         assert!(validate_light_spec(&LightSpec {
             kind: LightKind::Point,
-            position: [0.0; 3],
+            anchor: VfxAnchor::World([0.0; 3]),
             direction: None,
             color: Rgb::new(1.0, 1.0, 1.0),
             intensity: 100.0,
@@ -1018,7 +1051,7 @@ mod tests {
         .is_err());
         assert!(validate_particle_spec(
             &ParticleEmitterSpec {
-                position: [0.0; 3],
+                anchor: VfxAnchor::World([0.0; 3]),
                 velocity: [2e5, 0.0, 0.0],
                 spread_angle: 0.5,
                 rate: 10.0,
@@ -1031,10 +1064,56 @@ mod tests {
                 gravity: 0.0,
                 texture: None,
                 burst_count: 1,
+                additive: false,
+                emit_radius: 0.0,
             },
             true,
         )
         .is_err());
+        // Negative or oversized emit-radius rejected cleanly.
+        assert!(validate_particle_spec(
+            &ParticleEmitterSpec {
+                anchor: VfxAnchor::Bone {
+                    actor: 0x14,
+                    bone: "Weapon".into(),
+                    local_offset: [0.0, 0.0, 10.0],
+                },
+                velocity: [0.0, 0.0, 20.0],
+                spread_angle: 0.5,
+                rate: 10.0,
+                lifetime: 1.0,
+                size_start: 1.0,
+                size_end: 2.0,
+                color_start: Rgb::new(1.0, 1.0, 1.0),
+                color_end: Rgb::new(1.0, 1.0, 1.0),
+                alpha: 1.0,
+                gravity: 0.0,
+                texture: None,
+                burst_count: 0,
+                additive: true,
+                emit_radius: -1.0,
+            },
+            false,
+        )
+        .is_err());
+        assert!(validate_vfx_anchor(
+            &VfxAnchor::Bone {
+                actor: 0,
+                bone: "Weapon".into(),
+                local_offset: [0.0; 3],
+            },
+            "anchor"
+        )
+        .is_err());
+        assert!(validate_vfx_anchor(
+            &VfxAnchor::Bone {
+                actor: 0x14,
+                bone: "Weapon".into(),
+                local_offset: [0.0, 0.0, 5.0],
+            },
+            "anchor"
+        )
+        .is_ok());
         assert!(validate_transform(MeshTransform {
             translation: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -1062,9 +1141,9 @@ mod tests {
         })
         .is_err());
 
-        // Package-local .nif rejected cleanly with explicit Phase 2A.1 message
-        let nif_err = validate_mesh_instance_spec(&MeshInstanceSpec {
-            asset: "assets/meshes/prop.nif".into(),
+        // Package-local .glb and .gltf accepted; traversal & .fbx rejected cleanly.
+        assert!(validate_mesh_instance_spec(&MeshInstanceSpec {
+            asset: "assets/meshes/beacon.glb".into(),
             transform: MeshTransform {
                 translation: [0.0; 3],
                 rotation: [0.0, 0.0, 0.0, 1.0],
@@ -1073,7 +1152,38 @@ mod tests {
             tint: None,
             visible: true,
         })
-        .unwrap_err();
-        assert!(nif_err.contains("Phase 2A.1"), "unexpected error: {nif_err}");
+        .is_ok());
+        assert!(validate_mesh_instance_spec(&MeshInstanceSpec {
+            asset: "assets/meshes/prop.gltf".into(),
+            transform: MeshTransform {
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+            },
+            tint: None,
+            visible: true,
+        })
+        .is_ok());
+        for bad_mesh in [
+            "assets/../escape.glb",
+            "assets/meshes/model.fbx",
+            "drive:/meshes/model.glb",
+            "meshes/outside_assets.glb",
+        ] {
+            assert!(
+                validate_mesh_instance_spec(&MeshInstanceSpec {
+                    asset: bad_mesh.into(),
+                    transform: MeshTransform {
+                        translation: [0.0; 3],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        scale: 1.0,
+                    },
+                    tint: None,
+                    visible: true,
+                })
+                .is_err(),
+                "expected rejection for {bad_mesh:?}"
+            );
+        }
     }
 }

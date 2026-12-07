@@ -10,7 +10,7 @@ use nvforever_codemod::v02::{
     audio_3d, mod_scope, vfx_render, weather_sky, BeamAnchor, BeamSpec, BlendMode, DecalSpec,
     HandleKind, LayerSpec, LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle,
     ParticleEmitterSpec, PostProcessPatch, PrecipitationKind, PrecipitationSpec, Rgb, SoundSource,
-    WeatherLayerPatch,
+    VfxAnchor, WeatherLayerPatch,
 };
 
 /// Opaque handle userdata. Scripts can only pass it back to host APIs.
@@ -331,6 +331,32 @@ fn parse_beam_spec(t: &Table) -> Result<BeamSpec> {
     })
 }
 
+fn parse_vfx_anchor(t: &Table) -> Result<VfxAnchor> {
+    let v = match t.get::<Value>("anchor")? {
+        Value::Nil => t.get::<Value>("position")?,
+        anchor_v => anchor_v,
+    };
+    let Value::Table(a) = &v else {
+        return Err(Error::runtime("expected anchor or position table"));
+    };
+    if let Some(bone) = opt_str(a, "bone")? {
+        let actor = req_u32(a, "actor")?;
+        let local_offset = opt_vec3(a, "local_offset")?.unwrap_or(Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        });
+        return Ok(VfxAnchor::Bone((actor, bone, local_offset)));
+    }
+    if let Value::Table(world) = a.get::<Value>("world")? {
+        return Ok(VfxAnchor::World(parse_vec3_value(
+            &Value::Table(world),
+            "anchor.world",
+        )?));
+    }
+    Ok(VfxAnchor::World(parse_vec3_value(&v, "anchor")?))
+}
+
 fn parse_light_spec(t: &Table) -> Result<LightSpec> {
     let kind = match opt_str(t, "kind")? {
         None => LightKind::Point,
@@ -339,7 +365,7 @@ fn parse_light_spec(t: &Table) -> Result<LightSpec> {
     };
     Ok(LightSpec {
         kind,
-        position: parse_vec3_value(&t.get::<Value>("position")?, "position")?,
+        anchor: parse_vfx_anchor(t)?,
         direction: opt_vec3(t, "direction")?,
         color: opt_rgb(t, "color")?.unwrap_or(Rgb::new(1.0, 1.0, 1.0)),
         intensity: req_f32(t, "intensity")?,
@@ -354,7 +380,7 @@ fn parse_light_spec(t: &Table) -> Result<LightSpec> {
 
 fn parse_particle_spec(t: &Table) -> Result<ParticleEmitterSpec> {
     Ok(ParticleEmitterSpec {
-        position: parse_vec3_value(&t.get::<Value>("position")?, "position")?,
+        anchor: parse_vfx_anchor(t)?,
         velocity: opt_vec3(t, "velocity")?.unwrap_or(Vec3 {
             x: 0.0,
             y: 0.0,
@@ -371,6 +397,8 @@ fn parse_particle_spec(t: &Table) -> Result<ParticleEmitterSpec> {
         gravity: opt_f32(t, "gravity")?.unwrap_or(0.0),
         texture: opt_str(t, "texture")?,
         burst_count: opt_u32(t, "burst_count")?.unwrap_or(0),
+        additive: opt_bool(t, "additive")?.unwrap_or(false),
+        emit_radius: opt_f32(t, "emit_radius")?.unwrap_or(0.0),
     })
 }
 
@@ -605,7 +633,7 @@ fn install_vfx(lua: &Lua) -> Result<()> {
         "spawn_dynamic_light",
         lua.create_function(|lua, spec_tbl: Table| {
             let spec = parse_light_spec(&spec_tbl)?;
-            match vfx_render::spawn_dynamic_light(spec) {
+            match vfx_render::spawn_dynamic_light(&spec) {
                 Ok(h) => wrap_handle(lua, h),
                 Err(error) => multi_err(lua, error),
             }
@@ -616,7 +644,7 @@ fn install_vfx(lua: &Lua) -> Result<()> {
         lua.create_function(|lua, (h_val, spec_tbl): (Value, Table)| {
             let h = handle(&h_val)?;
             let spec = parse_light_spec(&spec_tbl)?;
-            match vfx_render::update_light(h, spec) {
+            match vfx_render::update_light(h, &spec) {
                 Ok(()) => multi_ok_unit(),
                 Err(error) => multi_err(lua, error),
             }
@@ -628,6 +656,17 @@ fn install_vfx(lua: &Lua) -> Result<()> {
             let spec = parse_particle_spec(&spec_tbl)?;
             match vfx_render::spawn_particle_emitter(&spec) {
                 Ok(h) => wrap_handle(lua, h),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "update_particle_emitter",
+        lua.create_function(|lua, (h_val, spec_tbl): (Value, Table)| {
+            let h = handle(&h_val)?;
+            let spec = parse_particle_spec(&spec_tbl)?;
+            match vfx_render::update_particle_emitter(h, &spec) {
+                Ok(()) => multi_ok_unit(),
                 Err(error) => multi_err(lua, error),
             }
         })?,
@@ -751,6 +790,22 @@ fn install_audio(lua: &Lua) -> Result<()> {
                     &source, target, volume, pitch, min_dist, max_dist, loop_audio,
                 ) {
                     Ok(h) => wrap_handle(lua, h),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "update_sound",
+        lua.create_function(
+            |lua, (h_val, volume, pitch, pos_v): (Value, f32, f32, Option<Value>)| {
+                let h = handle(&h_val)?;
+                let pos = match pos_v {
+                    None | Some(Value::Nil) => None,
+                    Some(v) => Some(parse_vec3_value(&v, "pos")?),
+                };
+                match audio_3d::update_sound(h, volume, pitch, pos) {
+                    Ok(()) => multi_ok_unit(),
                     Err(error) => multi_err(lua, error),
                 }
             },

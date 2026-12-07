@@ -4,7 +4,7 @@ use nvforever_codemod::v02::{
     self, audio_3d, vfx_render, weather_sky, BeamAnchor, BeamSpec, BlendMode, CodeModV02,
     DecalSpec, LayerSpec, LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle,
     ParticleEmitterSpec, PostProcessPatch, PrecipitationKind, PrecipitationSpec, Rgb, SoundSource,
-    WeatherLayerPatch,
+    VfxAnchor, WeatherLayerPatch,
 };
 use nvforever_codemod::{codemod, export_codemod_v02, script, storage, types, CallCtx, Value};
 use std::cell::Cell;
@@ -69,7 +69,7 @@ fn storm_spec(name: &str) -> LayerSpec {
 fn sample_light(intensity: f32) -> LightSpec {
     LightSpec {
         kind: LightKind::Point,
-        position: v3(10.0, 20.0, 30.0),
+        anchor: VfxAnchor::World(v3(10.0, 20.0, 30.0)),
         direction: None,
         color: Rgb::new(1.0, 0.8, 0.4),
         intensity,
@@ -79,6 +79,13 @@ fn sample_light(intensity: f32) -> LightSpec {
         casts_shadows: false,
         flicker_amplitude: 0.1,
         flicker_hz: 4.0,
+    }
+}
+
+fn sample_bone_light(intensity: f32) -> LightSpec {
+    LightSpec {
+        anchor: VfxAnchor::Bone((0x14, "Weapon".into(), v3(0.0, 0.0, 8.0))),
+        ..sample_light(intensity)
     }
 }
 
@@ -97,7 +104,7 @@ fn sample_beam(segments: u16) -> BeamSpec {
 
 fn sample_particles(burst: u32) -> ParticleEmitterSpec {
     ParticleEmitterSpec {
-        position: v3(1.0, 2.0, 3.0),
+        anchor: VfxAnchor::World(v3(1.0, 2.0, 3.0)),
         velocity: v3(0.0, 0.0, 16.0),
         spread_angle: 0.5,
         rate: 12.0,
@@ -110,6 +117,18 @@ fn sample_particles(burst: u32) -> ParticleEmitterSpec {
         gravity: -20.0,
         texture: None,
         burst_count: burst,
+        additive: false,
+        emit_radius: 0.0,
+    }
+}
+
+fn sample_bone_additive_particles() -> ParticleEmitterSpec {
+    ParticleEmitterSpec {
+        anchor: VfxAnchor::Bone((0x14, "Weapon".into(), v3(0.0, 0.0, 4.0))),
+        rate: 24.0,
+        additive: true,
+        emit_radius: 12.0,
+        ..sample_particles(0)
     }
 }
 
@@ -158,11 +177,13 @@ impl CodeModV02 for Phase2aFixture {
                 return Err("rope token changed on update".into());
             }
             let light =
-                vfx_render::spawn_dynamic_light(sample_light(2500.0)).map_err(|e| e.message)?;
-            vfx_render::update_light(light, sample_light(3200.0)).map_err(|e| e.message)?;
+                vfx_render::spawn_dynamic_light(&sample_light(2500.0)).map_err(|e| e.message)?;
+            vfx_render::update_light(light, &sample_bone_light(3200.0)).map_err(|e| e.message)?;
             LIGHT.set(Some(light));
 
-            let _emitter = vfx_render::spawn_particle_emitter(&sample_particles(0))
+            let emitter = vfx_render::spawn_particle_emitter(&sample_particles(0))
+                .map_err(|e| e.message)?;
+            vfx_render::update_particle_emitter(emitter, &sample_bone_additive_particles())
                 .map_err(|e| e.message)?;
             vfx_render::burst_particles(&sample_particles(16)).map_err(|e| e.message)?;
             let _decal = vfx_render::spawn_decal(&DecalSpec {
@@ -187,7 +208,7 @@ impl CodeModV02 for Phase2aFixture {
             )
             .map_err(|e| e.message)?;
             let mesh = vfx_render::spawn_mesh_instance(&MeshInstanceSpec {
-                asset: "procedural:sphere".into(),
+                asset: "assets/meshes/beacon.glb".into(),
                 transform: ident_tf(5.0, 6.0, 7.0),
                 tint: Some(Rgb::new(0.6, 0.9, 0.6)),
                 visible: true,
@@ -202,6 +223,8 @@ impl CodeModV02 for Phase2aFixture {
                 1.0,
             )
             .map_err(|e| e.message)?;
+            audio_3d::update_sound(s2d, 0.75, 1.35, Some(v3(12.0, 24.0, 36.0)))
+                .map_err(|e| e.message)?;
             SOUND.set(Some(s2d));
             let _s3d = audio_3d::play_sound_3d(
                 &SoundSource::Form(0x1234),
@@ -260,7 +283,19 @@ impl CodeModV02 for Phase2aFixture {
                     message: "missing".into(),
                 })
             });
-            Ok(Value::Text(format!("{e_path}|{e_nan}|{e_seg}|{e_kind}")))
+            let e_glb = err_code(vfx_render::spawn_mesh_instance(&MeshInstanceSpec {
+                asset: "assets/../escape.glb".into(),
+                transform: ident_tf(0.0, 0.0, 0.0),
+                tint: None,
+                visible: true,
+            }));
+            let e_rad = err_code(vfx_render::spawn_particle_emitter(&ParticleEmitterSpec {
+                emit_radius: -5.0,
+                ..sample_particles(0)
+            }));
+            Ok(Value::Text(format!(
+                "{e_path}|{e_nan}|{e_seg}|{e_kind}|{e_glb}|{e_rad}"
+            )))
         } else if id == clear {
             let w1 = weather_sky::clear_weather_layer("dust").map_err(|e| e.message)?;
             let w2 = weather_sky::clear_weather_layer("dust").map_err(|e| e.message)?;
@@ -281,7 +316,7 @@ impl CodeModV02 for Phase2aFixture {
                     ..WeatherLayerPatch::default()
                 },
             );
-            let _ = vfx_render::spawn_dynamic_light(sample_light(1000.0));
+            let _ = vfx_render::spawn_dynamic_light(&sample_light(1000.0));
             let _ = audio_3d::play_sound_2d(
                 &SoundSource::Asset("assets/audio/rad_thunder.wav".into()),
                 1.0,
@@ -314,7 +349,7 @@ impl CodeModV02 for Phase2aFixture {
             &storm_spec("during-shutdown"),
             WeatherLayerPatch::default(),
         ));
-        let l = err_code(vfx_render::spawn_dynamic_light(sample_light(500.0)));
+        let l = err_code(vfx_render::spawn_dynamic_light(&sample_light(500.0)));
         let _ = storage::set("shutdown_guard", format!("{w}|{l}").as_bytes());
     }
 }

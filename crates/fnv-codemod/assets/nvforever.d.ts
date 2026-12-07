@@ -188,6 +188,10 @@ declare namespace NVForever {
   }
 
   export type BeamAnchor = Vec3 | { world: Vec3 } | { actor: FormId; bone: string };
+  export type VfxAnchor =
+    | Vec3
+    | { world: Vec3 }
+    | { actor: FormId; bone: string; localOffset?: Vec3 };
 
   export interface BeamSpec {
     start: BeamAnchor;
@@ -204,7 +208,8 @@ declare namespace NVForever {
 
   export interface LightSpec {
     kind?: LightKind;
-    position: Vec3;
+    anchor?: VfxAnchor;
+    position?: Vec3;
     direction?: Vec3;
     color?: Rgb;
     intensity: number;
@@ -217,7 +222,8 @@ declare namespace NVForever {
   }
 
   export interface ParticleEmitterSpec {
-    position: Vec3;
+    anchor?: VfxAnchor;
+    position?: Vec3;
     velocity?: Vec3;
     spreadAngle?: number;
     rate?: number;
@@ -230,6 +236,8 @@ declare namespace NVForever {
     gravity?: number;
     texture?: string;
     burstCount?: number;
+    additive?: boolean;
+    emitRadius?: number;
   }
 
   export interface DecalSpec {
@@ -297,6 +305,7 @@ declare namespace NVForever {
     spawnDynamicLight(spec: LightSpec): OwnedHandle;
     updateLight(handle: OwnedHandle, spec: LightSpec): void;
     spawnParticleEmitter(spec: ParticleEmitterSpec): OwnedHandle;
+    updateParticleEmitter(handle: OwnedHandle, spec: ParticleEmitterSpec): void;
     burstParticles(spec: ParticleEmitterSpec): void;
     spawnDecal(spec: DecalSpec): OwnedHandle;
     setPostProcessLayer(spec: LayerSpec, patch: PostProcessPatch): void;
@@ -324,6 +333,7 @@ declare namespace NVForever {
       maxDist: number,
       loopAudio: boolean,
     ): OwnedHandle;
+    updateSound(handle: OwnedHandle, volume: number, pitch: number, pos?: Vec3 | null): void;
     setMusicLayer(spec: MusicLayerSpec): void;
     clearMusicLayer(name: string): boolean;
     stopSound(handle: OwnedHandle): void;

@@ -249,6 +249,7 @@ export type WeatherState = {
 }
 
 export type BeamAnchor = Vec3 | { world: Vec3 } | { actor: FormId, bone: string }
+export type VfxAnchor = Vec3 | { world: Vec3 } | { actor: FormId, bone: string, local_offset: Vec3? }
 
 export type BeamSpec = {
     start: BeamAnchor,
@@ -265,7 +266,8 @@ export type LightKind = "point" | "spot"
 
 export type LightSpec = {
     kind: LightKind?,
-    position: Vec3,
+    anchor: VfxAnchor?,
+    position: Vec3?,
     direction: Vec3?,
     color: Rgb?,
     intensity: number,
@@ -278,7 +280,8 @@ export type LightSpec = {
 }
 
 export type ParticleEmitterSpec = {
-    position: Vec3,
+    anchor: VfxAnchor?,
+    position: Vec3?,
     velocity: Vec3?,
     spread_angle: number?,
     rate: number?,
@@ -291,6 +294,8 @@ export type ParticleEmitterSpec = {
     gravity: number?,
     texture: string?,
     burst_count: number?,
+    additive: boolean?,
+    emit_radius: number?,
 }
 
 export type DecalSpec = {
@@ -354,6 +359,7 @@ declare vfx: {
     spawn_dynamic_light: (spec: LightSpec) -> (OwnedHandle?, HostError?),
     update_light: (handle: OwnedHandle, spec: LightSpec) -> (boolean?, HostError?),
     spawn_particle_emitter: (spec: ParticleEmitterSpec) -> (OwnedHandle?, HostError?),
+    update_particle_emitter: (handle: OwnedHandle, spec: ParticleEmitterSpec) -> (boolean?, HostError?),
     burst_particles: (spec: ParticleEmitterSpec) -> (boolean?, HostError?),
     spawn_decal: (spec: DecalSpec) -> (OwnedHandle?, HostError?),
     set_post_process_layer: (spec: LayerSpec, patch: PostProcessPatch) -> (boolean?, HostError?),
@@ -366,6 +372,7 @@ declare audio: {
     play_sound_2d: (source: SoundSource, volume: number?, pitch: number?) -> (OwnedHandle?, HostError?),
     play_sound_3d: (source: SoundSource, pos: Vec3, volume: number, pitch: number, min_dist: number, max_dist: number) -> (OwnedHandle?, HostError?),
     attach_sound_to_ref: (source: SoundSource, target: FormId, volume: number, pitch: number, min_dist: number, max_dist: number, loop_audio: boolean) -> (OwnedHandle?, HostError?),
+    update_sound: (handle: OwnedHandle, volume: number, pitch: number, pos: Vec3?) -> (boolean?, HostError?),
     set_music_layer: (spec: MusicLayerSpec) -> (boolean?, HostError?),
     clear_music_layer: (name: string) -> (boolean?, HostError?),
     stop_sound: (handle: OwnedHandle) -> (boolean?, HostError?),

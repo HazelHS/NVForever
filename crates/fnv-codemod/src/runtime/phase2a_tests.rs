@@ -180,9 +180,29 @@ fn rust_luau_and_js_v02_guests_produce_identical_phase2a_traces() {
     assert_eq!(r_out[0], "ok:wx=Some(350):prec=rain:r=1:l=2:s=6");
     assert_eq!(
         r_out[1],
-        "err:invalid-arg|err:invalid-arg|err:invalid-arg|err:not-found"
+        "err:invalid-arg|err:invalid-arg|err:invalid-arg|err:not-found|err:invalid-arg|err:invalid-arg"
     );
     assert_eq!(r_out[2], "true:false:true:true:err:not-found");
+
+    // Verify Phase 2A.1 commands arrived identically across all three guests.
+    assert!(
+        r_cmds
+            .iter()
+            .any(|c| matches!(c, Phase2aCommand::UpdateParticleEmitter { spec, .. } if spec.additive && spec.emit_radius == 12.0)),
+        "expected UpdateParticleEmitter with additive+emit_radius"
+    );
+    assert!(
+        r_cmds
+            .iter()
+            .any(|c| matches!(c, Phase2aCommand::UpdateSound { volume, pitch, pos: Some([12.0, 24.0, 36.0]), .. } if (*volume - 0.75).abs() < 1e-5 && (*pitch - 1.35).abs() < 1e-5)),
+        "expected UpdateSound with modulated volume/pitch/pos"
+    );
+    assert!(
+        r_cmds
+            .iter()
+            .any(|c| matches!(c, Phase2aCommand::SpawnMeshInstance { spec, .. } if spec.asset == "assets/meshes/beacon.glb")),
+        "expected SpawnMeshInstance with .glb asset"
+    );
 
     // Verify ZERO commands from P2a_TrapAfterAlloc or on_shutdown leaked to the adapter.
     for cmd in &r_cmds {

@@ -29,6 +29,13 @@ local function sample_light(intensity)
     }
 end
 
+local function sample_bone_light(intensity)
+    local l = sample_light(intensity)
+    l.position = nil
+    l.anchor = { actor = 0x14, bone = "Weapon", local_offset = { x = 0, y = 0, z = 8 } }
+    return l
+end
+
 local function sample_beam(segments)
     return {
         start = { x = 0, y = 0, z = 10 },
@@ -57,6 +64,16 @@ local function sample_particles(burst)
         gravity = -20.0,
         burst_count = burst,
     }
+end
+
+local function sample_bone_additive_particles()
+    local p = sample_particles(0)
+    p.position = nil
+    p.anchor = { actor = 0x14, bone = "Weapon", local_offset = { x = 0, y = 0, z = 4 } }
+    p.rate = 24.0
+    p.additive = true
+    p.emit_radius = 12.0
+    return p
 end
 
 function on_init()
@@ -91,8 +108,9 @@ function on_call(id, args, _ctx)
         local rope2 = assert(vfx.set_rope(rope, sample_beam(8)))
         assert(mod_scope.token(rope2) == mod_scope.token(rope))
         light_h = assert(vfx.spawn_dynamic_light(sample_light(2500.0)))
-        assert(vfx.update_light(light_h, sample_light(3200.0)))
-        assert(vfx.spawn_particle_emitter(sample_particles(0)))
+        assert(vfx.update_light(light_h, sample_bone_light(3200.0)))
+        local emitter = assert(vfx.spawn_particle_emitter(sample_particles(0)))
+        assert(vfx.update_particle_emitter(emitter, sample_bone_additive_particles()))
         assert(vfx.burst_particles(sample_particles(16)))
         assert(vfx.spawn_decal({
             position = { x = 0, y = 0, z = 0 },
@@ -110,7 +128,7 @@ function on_call(id, args, _ctx)
             saturation = 0.85,
         }))
         local mesh = assert(vfx.spawn_mesh_instance({
-            asset = "procedural:sphere",
+            asset = "assets/meshes/beacon.glb",
             transform = { translation = { x = 5, y = 6, z = 7 }, scale = 1.0 },
             tint = { r = 0.6, g = 0.9, b = 0.6 },
             visible = true,
@@ -118,6 +136,7 @@ function on_call(id, args, _ctx)
         assert(vfx.update_mesh_instance(mesh, { translation = { x = 8, y = 9, z = 10 }, scale = 1.0 }, false))
 
         sound_h = assert(audio.play_sound_2d("assets/audio/rad_thunder.wav", 0.9, 1.0))
+        assert(audio.update_sound(sound_h, 0.75, 1.35, { x = 12, y = 24, z = 36 }))
         assert(audio.play_sound_3d(0x1234, { x = 10, y = 20, z = 30 }, 0.8, 1.0, 64.0, 1024.0))
         assert(audio.attach_sound_to_ref("assets/audio/dust_wind.wav", 0x14, 0.6, 1.0, 32.0, 512.0, true))
         assert(audio.set_music_layer({
@@ -143,7 +162,15 @@ function on_call(id, args, _ctx)
         local e_nan = err_code(weather.trigger_lightning({ x = 0/0, y = 0, z = 0 }, 1.0, { r = 1, g = 1, b = 1 }))
         local e_seg = err_code(vfx.draw_beam(sample_beam(0)))
         local e_kind = err_code(audio.stop_sound(light_h))
-        return e_path .. "|" .. e_nan .. "|" .. e_seg .. "|" .. e_kind
+        local e_glb = err_code(vfx.spawn_mesh_instance({
+            asset = "assets/../escape.glb",
+            transform = { translation = { x = 0, y = 0, z = 0 }, scale = 1.0 },
+            visible = true,
+        }))
+        local bad_p = sample_particles(0)
+        bad_p.emit_radius = -5.0
+        local e_rad = err_code(vfx.spawn_particle_emitter(bad_p))
+        return e_path .. "|" .. e_nan .. "|" .. e_seg .. "|" .. e_kind .. "|" .. e_glb .. "|" .. e_rad
     elseif id == clear_id then
         local w1 = weather.clear_layer("dust")
         local w2 = weather.clear_layer("dust")

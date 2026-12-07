@@ -111,6 +111,11 @@ interface vfx-render {
         bone(tuple<ref-id, string>),
     }
 
+    variant vfx-anchor {
+        %world(vec3),
+        bone(tuple<ref-id, string, vec3>),
+    }
+
     record beam-spec {
         start: beam-anchor,
         end: beam-anchor,
@@ -126,7 +131,7 @@ interface vfx-render {
 
     record light-spec {
         kind: light-kind,
-        position: vec3,
+        anchor: vfx-anchor,
         direction: option<vec3>,
         color: rgb,
         intensity: f32,
@@ -139,7 +144,7 @@ interface vfx-render {
     }
 
     record particle-emitter-spec {
-        position: vec3,
+        anchor: vfx-anchor,
         velocity: vec3,
         spread-angle: f32,
         rate: f32,
@@ -152,6 +157,8 @@ interface vfx-render {
         gravity: f32,
         texture: option<string>,
         burst-count: u32,
+        additive: bool,
+        emit-radius: f32,
     }
 
     record decal-spec {
@@ -187,6 +194,7 @@ interface vfx-render {
     spawn-dynamic-light: func(spec: light-spec) -> result<owned-handle, error>;
     update-light: func(handle: owned-handle, spec: light-spec) -> result<_, error>;
     spawn-particle-emitter: func(spec: particle-emitter-spec) -> result<owned-handle, error>;
+    update-particle-emitter: func(handle: owned-handle, spec: particle-emitter-spec) -> result<_, error>;
     burst-particles: func(spec: particle-emitter-spec) -> result<_, error>;
     spawn-decal: func(spec: decal-spec) -> result<owned-handle, error>;
     set-post-process-layer: func(spec: layer-spec, patch: post-process-patch) -> result<_, error>;
@@ -217,6 +225,7 @@ interface audio-3d {
     play-sound-2d: func(source: sound-source, volume: f32, pitch: f32) -> result<owned-handle, error>;
     play-sound-3d: func(source: sound-source, pos: vec3, volume: f32, pitch: f32, min-dist: f32, max-dist: f32) -> result<owned-handle, error>;
     attach-sound-to-ref: func(source: sound-source, target: ref-id, volume: f32, pitch: f32, min-dist: f32, max-dist: f32, loop-audio: bool) -> result<owned-handle, error>;
+    update-sound: func(handle: owned-handle, volume: f32, pitch: f32, pos: option<vec3>) -> result<_, error>;
     set-music-layer: func(spec: music-layer-spec) -> result<_, error>;
     clear-music-layer: func(name: string) -> result<bool, error>;
     stop-sound: func(handle: owned-handle) -> result<_, error>;
