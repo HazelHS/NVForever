@@ -39832,6 +39832,7 @@ expect = [
   { re = 'baked reverb: interior [0-9A-F]{8}( baked in \d+ ms: \d+ regions|: \d+ regions read from the cache)', label = "the King's house was baked, or read back from the cache" },
   { re = 'baked reverb: interior [0-9A-F]{8}: room [0-9A-F]{8} \(\d+ m³, decay \d+\.\d\d s', label = "the player stands in one of its rooms, which plays its own reverb" },
   { re = 'baked reverb summary: on, \d+ interiors baked .*, [1-9]\d* rooms heard \(\d+ grown\), .*, 0 cache writes failed', label = "the summary: on, a room heard, no failed cache writes" },
+  { re = 'baked reverb summary: .*, [1-9]\d* far sounds rung wetter', label = "far sounds in the King's house rang wetter than near ones (audio.md section 14.15)" },
 ]
 
 [[scenario]]
@@ -39914,6 +39915,7 @@ expect = [
   { re = 'baked reverb: square \(-17,0\) of [0-9A-F]{8}( baked in \d+ ms: 256 probes, \d+ empty|: probes read from the cache)', label = "the player's square was baked, or read back from the cache" },
   { re = 'baked reverb: square \(-17,0\) of [0-9A-F]{8}: (open: dry|decay \d+\.\d\d s)', label = "the square plays what its probes say" },
   { re = 'baked reverb summary: on, .*, [1-9]\d* squares heard', label = "the summary counts the square" },
+  { re = 'baked reverb summary: .*, [1-9]\d* far sounds rung wetter', label = "far sounds in Goodsprings rang wetter than near ones (audio.md section 14.15)" },
 ]
 
 [[scenario]]

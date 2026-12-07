@@ -1261,7 +1261,8 @@ greyed without Reverb.
   absorption; reflections by the early hits' delay (−400 mB at 5 ms, 2000 mB a decade
   quieter), at that delay; reverb delay 1.5 × it; reverb level from the decay and the
   volume (a longer decay, a louder tail; the same decay in more space, a quieter one). Every value is
-  held within the 30 presets' own range.
+  held within the 30 presets' own range. Retuned by ear on 2026-12-07 (§14.15): the
+  decay spread and the level louder the bigger and longer.
 - **Cache**: `<home>\cache\acoustics\<key>\<cell FormID>.bin`, NVForever's own format
   (`NVFA`, version 1) with a `manifest.txt`; `<key>` hashes the baker's version, its
   settings and every plugin's name, size and modification time in load order. Written
@@ -1363,7 +1364,8 @@ NVForever's own design [design] (docs/design/baked-room-reverb.md "Exteriors",
   enclosure `e` = 1 − openness; under 0.15 dry. Reflections at the walls' distance and back
   (`2d / 343 m/s`), −1600 mB at 5 m on every side, 6 dB less per doubling of the
   distance, 3 dB less per halving of the walls' share; none without walls. Decay
-  0.8 + 0.9 e + 0.6 e · cover s; Reverb −2600 + 2000 e + 600 cover mB; Reverb Delay half
+  0.8 + 0.9 e + 0.6 e · cover s; Reverb −2600 + 2000 e + 600 cover mB (both levels 18 dB
+  up since §14.15: reflections +200 mB at 5 m, reverb −800 + …); Reverb Delay half
   the reflections' plus 11 ms. Both levels start 40 dB down at the dry edge and reach
   full 0.15 of enclosure later, so a place does not switch its reverb on at once
   (outdoors they may go below the room presets' least, to −10000). Room −1000, Room HF
@@ -1470,6 +1472,37 @@ reverb are on and the cell's bake has openings; there is no switch of its own.
   blocked); the frames that cast took 18 µs on average (9 µs without).
 - **Check**: `N heard round through openings` at the end of the `sound occlusion summary`
   line; smoke `sound-occlusion-round-doc-mitchell`.
+
+### 14.15 Baked room reverb: tuned to be heard (2026-12-07)
+
+NVForever's own levels [design]. In the owner's playtest of stages 1-6, shots inside,
+outside and in rooms of different sizes of one interior sounded the same with Baked room
+reverb on or off [observed 2026-12-07]. Why, measured (`fnvtool acoustics probe`): Doc
+Mitchell's six rooms came out at decay 0.73-1.06 s and reverb −449 to +89 mB, against the
+authored Small Room's 1.10 s and +500 (the bake slightly drier, its rooms within 5 dB of
+one another); outdoors the Strip's square played −1790 mB and Goodsprings' −2200, about
+40 dB under the dry sound after the room level and the trim of §14.6; and a sound's
+reverb fell with its distance exactly as its dry sound did. Three changes:
+
+- **Rooms** (`fnv_acoustics::params::Params::from_estimate`): the decay is spread away
+  from 1.1 s, `1.1 · (T / 1.1)^1.3` (0.7 s plays 0.61 s, 2 s plays 2.4 s); the reverb level
+  is `500 + 2500 log10(T / 1.1 s) + 600 log10(V / 50 m³)` mB, louder the longer a room
+  rings and the bigger it is (a 50 m³ room at 1.1 s still lands on Small Room's +500),
+  within the presets' −2514 to +1700. The textbook level at 1 m (§14.10) is no longer used:
+  it made a bigger room quieter, which the ear does not expect. The cache's baker version
+  is 3, so interiors bake again.
+- **Outdoors** (`Params::from_probe`): both levels 18 dB up (reflections +200 mB at 5 m,
+  reverb −800 + 2000 e + 600 cover); the decays and the fade in from the dry edge are
+  kept. The cache's key holds the baker version, so squares are measured again too.
+- **Far sounds** (`nvf_play::reverb::distance_lift`): where the baked reverb plays, a
+  placed sound effect's send is raised to `g^(0.5 − 1)` for the gain `g` its distance
+  alone leaves it (at most 4 times, 12 dB), so its reverb falls half as fast as its dry
+  sound and a far shot is heard wetter, as the reverberant sound of a room is about as
+  loud everywhere [documented: textbook room acoustics] while the direct sound falls.
+  Taken at the sound's start. Placed loops and voices are not raised. The authored
+  environment alone (Baked room reverb off) is played as before, so §14.6's level and the
+  owner's #5830 are unchanged.
+- **Check**: `N far sounds rung wetter` at the end of the `baked reverb summary` line.
 
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 

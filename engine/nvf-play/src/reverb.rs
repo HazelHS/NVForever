@@ -61,6 +61,12 @@
 //!   docs/spec-notes/audio.md §14.6), so the level is NVForever's own choice; the
 //!   presets' levels relative to one another, their delays and decay times are kept.
 //!
+//! - **Far sounds** [design, baked room reverb]: where the measured room reverb plays
+//!   (`crate::baked_reverb`, the Sound tab's Baked room reverb), a placed sound effect's
+//!   send is raised as its distance lowers it ([`distance_lift`]), so its reverb falls
+//!   half as fast as its dry sound (in decibels) and a far shot is heard wetter, as in a
+//!   room. With the authored environment alone the send is as above.
+//!
 //! Switched off by the Sound tab's Reverb switch (`reverb`, kept in the INI) or
 //! `nvforever --no-reverb`. A `reverb summary` line at the end.
 
@@ -269,7 +275,8 @@ pub struct Reverb {
     /// Frames of tail still to play once the input has ended.
     tail: usize,
     rate: f32,
-    /// The share of the sound sent into the reverb, 0 to 1 ([`RoomSend::send`]).
+    /// The share of the sound sent into the reverb, 0 to 1 ([`RoomSend::send`]), times
+    /// its distance lift ([`RoomSend::lift`]).
     send: f32,
 }
 
@@ -282,20 +289,44 @@ pub struct RoomSend {
     pub send: f32,
     /// The reverb ends with the sound: no tail after it (a spoken line, [`for_voice`]).
     pub cut_at_end: bool,
+    /// How much more is sent because the sound is far ([`distance_lift`]), 1 to
+    /// [`MAX_LIFT`]; 1 but where the measured room reverb plays (crate::baked_reverb).
+    pub lift: f32,
 }
 
 impl RoomSend {
     /// The whole sound into `preset`.
     pub fn full(preset: Preset) -> RoomSend {
-        RoomSend { preset, send: 1.0, cut_at_end: false }
+        RoomSend { preset, send: 1.0, cut_at_end: false, lift: 1.0 }
     }
 
     /// This sound's reverb at `rate`.
     pub fn reverb(&self, rate: u32) -> Reverb {
         let r = Reverb::new(&self.preset, rate);
         let tail = if self.cut_at_end { 0 } else { r.tail };
-        Reverb { send: self.send.clamp(0.0, 1.0), tail, ..r }
+        Reverb { send: self.send.clamp(0.0, 1.0) * self.lift.clamp(1.0, MAX_LIFT), tail, ..r }
     }
+}
+
+/// How fast a far sound's reverb falls against its dry sound: the reverb plays at the dry
+/// gain to this power, so a sound 20 dB down by its distance rings only 10 dB down
+/// [design: in a room the reverberant sound is about as loud everywhere while the direct
+/// sound falls with distance (textbook room acoustics), so a far sound is heard wetter;
+/// 0 would keep the reverb as loud as near, 1 fall with the dry sound; halfway, as the
+/// sound's own reverb also stands for the part of the room near it].
+pub const LIFT_EXPONENT: f32 = 0.5;
+/// The most a far sound's send is raised (12 dB) [design: a sound at the edge of hearing
+/// does not come back as a loud echo].
+pub const MAX_LIFT: f32 = 4.0;
+
+/// The send's raise for a sound whose distance alone takes it to `distance_gain` (0 to 1)
+/// of its level (module notes, "Far sounds"): `distance_gain^(LIFT_EXPONENT − 1)`, from 1
+/// up to [`MAX_LIFT`].
+pub fn distance_lift(distance_gain: f32) -> f32 {
+    if distance_gain.is_nan() || distance_gain <= 0.0 {
+        return MAX_LIFT;
+    }
+    distance_gain.min(1.0).powf(LIFT_EXPONENT - 1.0).clamp(1.0, MAX_LIFT)
 }
 
 /// `fDialogReverbAttenuation` of the [Audio] section of the install's
@@ -416,7 +447,7 @@ pub fn for_sound(room: Option<Preset>, settings: &SfxSettings, s: &Sound) -> Opt
         return None;
     }
     let send = send_of(s.reverb_attenuation_percent);
-    room.filter(|_| send > 0.0).map(|preset| RoomSend { preset, send, cut_at_end: false })
+    room.filter(|_| send > 0.0).map(|preset| RoomSend { preset, send, cut_at_end: false, lift: 1.0 })
 }
 
 /// The reverb a spoken line is played through (module notes, "Voices"): the listener's
@@ -424,7 +455,7 @@ pub fn for_sound(room: Option<Preset>, settings: &SfxSettings, s: &Sound) -> Opt
 /// place (`placed` false: the conversation with the player, a 2D line) or when either
 /// switch is off.
 pub fn for_voice(room: Option<Preset>, reverb_on: bool, voice_reverb_on: bool, placed: bool) -> Option<RoomSend> {
-    room.filter(|_| reverb_on && voice_reverb_on && placed).map(|preset| RoomSend { preset, send: VOICE_SEND, cut_at_end: true })
+    room.filter(|_| reverb_on && voice_reverb_on && placed).map(|preset| RoomSend { preset, send: VOICE_SEND, cut_at_end: true, lift: 1.0 })
 }
 
 /// The environment of the cell the listener is in (module notes).
@@ -571,7 +602,7 @@ mod tests {
         let p = preset(Some("Stone Corridor")).unwrap();
         let early = (p.reflections_delay * 22050.0).round() as usize;
         let reflected = |send: f32| {
-            let mut r = RoomSend { preset: *p, send, cut_at_end: false }.reverb(22050);
+            let mut r = RoomSend { preset: *p, send, cut_at_end: false, lift: 1.0 }.reverb(22050);
             let first = r.process(1.0, 1.0);
             let mut out = vec![first];
             while let Some(f) = r.tail() {
@@ -580,10 +611,27 @@ mod tests {
             out[early].0
         };
         // The dry sound is whole; what is reflected scales with the send.
-        let mut r = RoomSend { preset: *p, send: 0.2, cut_at_end: false }.reverb(22050);
+        let mut r = RoomSend { preset: *p, send: 0.2, cut_at_end: false, lift: 1.0 }.reverb(22050);
         assert_eq!(r.process(1.0, 1.0), (1.0, 1.0));
         assert!((reflected(0.2) - 0.2 * reflected(1.0)).abs() < 1e-5);
         assert_eq!(reflected(0.0), 0.0);
+    }
+
+    #[test]
+    fn a_far_sound_rings_wetter_up_to_the_most() {
+        // Near: nothing raised. 20 dB down by distance: the send 10 dB up, so the reverb
+        // is 10 dB down. Far beyond: held to the most; out of hearing too.
+        assert_eq!(distance_lift(1.0), 1.0);
+        assert!((distance_lift(0.1) - 10f32.sqrt()).abs() < 1e-4);
+        assert_eq!(distance_lift(0.001), MAX_LIFT);
+        assert_eq!(distance_lift(0.0), MAX_LIFT);
+        assert_eq!(distance_lift(f32::NAN), MAX_LIFT);
+        // The lift goes on the send, which alone stays held to 1.
+        let p = *preset(Some("Small Room")).unwrap();
+        let r = RoomSend { preset: p, send: 0.5, cut_at_end: false, lift: 2.0 }.reverb(22050);
+        assert_eq!(r.send, 1.0);
+        let r = RoomSend { preset: p, send: 3.0, cut_at_end: false, lift: 9.0 }.reverb(22050);
+        assert_eq!(r.send, MAX_LIFT);
     }
 
     #[test]

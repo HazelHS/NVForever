@@ -26,8 +26,9 @@ use crate::region::{Opening, Region};
 use crate::rooms::RoomBox;
 
 /// Bumped whenever a bake's output changes for the same inputs (part of the key).
-/// 2: grown regions and openings (stage 3).
-pub const BAKER_VERSION: u32 = 2;
+/// 2: grown regions and openings (stage 3). 3: rooms' reverb by what the ear expects
+/// (louder the bigger and longer), decays spread (params.rs).
+pub const BAKER_VERSION: u32 = 3;
 /// The file format's version. 2: regions of several boxes, a kind, and openings.
 pub const FORMAT: u32 = 2;
 const MAGIC: &[u8; 4] = b"NVFA";
@@ -319,7 +320,7 @@ mod tests {
         let lo = vec![("FalloutNV.esm".to_string(), 100, 5)];
         let (a, manifest) = key(&cfg, &lo);
         assert_eq!(a.len(), 16);
-        assert!(manifest.contains("plugin FalloutNV.esm 100 5") && manifest.contains("do not share") && manifest.contains("baker 2") && manifest.contains("grid 16"));
+        assert!(manifest.contains("plugin FalloutNV.esm 100 5") && manifest.contains("do not share") && manifest.contains("baker 3") && manifest.contains("grid 16"));
         assert_eq!(a, key(&cfg, &lo).0);
         assert_ne!(a, key(&FloodConfig { rays: 32, ..cfg }, &lo).0);
         assert_ne!(a, key(&cfg, &[("FalloutNV.esm".to_string(), 100, 6)]).0);

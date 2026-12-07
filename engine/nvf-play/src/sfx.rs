@@ -1009,6 +1009,8 @@ pub struct Sfx {
     /// their own place's instead of the listener's.
     pub sound_places: Option<std::sync::Arc<crate::baked_reverb::SoundPlaces>>,
     pub own_place: u32,
+    /// Sounds whose reverb send was raised for their distance (`crate::reverb::distance_lift`).
+    pub reverb_lifted: u32,
     pub reverbed: u32,
     /// Sounds kept out of the room's reverb by their Reverb Attenuation Control (100),
     /// and the sum of the sends of those played through one (`crate::reverb::send_of`).
@@ -1103,6 +1105,7 @@ impl Sfx {
             room_reverb: None,
             sound_places: None,
             own_place: 0,
+            reverb_lifted: 0,
             reverbed: 0,
             reverb_kept_out: 0,
             reverb_send_sum: 0.0,
@@ -2465,8 +2468,14 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     let category = SoundCategory::of_effect(s.edid.as_deref());
     // A sound at a place in a room of its own rings with that room (crate::baked_reverb).
     let own = sfx.own_reverb(at);
-    let reverb = crate::reverb::for_sound(own.unwrap_or(sfx.room_reverb), settings, s);
+    let mut reverb = crate::reverb::for_sound(own.unwrap_or(sfx.room_reverb), settings, s);
     sfx.own_place += (own.is_some() && reverb.is_some()) as u32;
+    // Where the measured room reverb plays, a far sound is heard wetter (crate::reverb,
+    // "Far sounds").
+    if let (Some(p), Some(d), true) = (reverb.as_mut(), distance.filter(|_| !own_place), sfx.sound_places.is_some()) {
+        p.lift = crate::reverb::distance_lift(at_distance(d));
+        sfx.reverb_lifted += (p.lift > 1.0) as u32;
+    }
     if reverb.is_none() && sfx.room_reverb.is_some() && settings.reverb && crate::reverb::send_of(s.reverb_attenuation_percent) <= 0.0 {
         sfx.reverb_kept_out += 1;
     }

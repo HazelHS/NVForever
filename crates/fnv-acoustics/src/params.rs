@@ -5,8 +5,11 @@
 //!
 //! - **Room** −1000 mB and **HF reference** 5 kHz, as in every preset; **Diffusion** and
 //!   **Density** 100 %, as in most.
-//! - **Decay Time**: the low band's decay ([`Estimate::t60`]); **Decay HF Ratio** the high
-//!   band's over it.
+//! - **Decay Time**: the low band's decay ([`Estimate::t60`]), spread away from Small
+//!   Room's 1.1 s by [`DECAY_SPREAD`] (a shorter room shorter, a longer one longer), so
+//!   the rooms of one house differ by ear [design: the measured decays of a house's rooms
+//!   lie within a few tenths of a second, which is not heard under a shot]; **Decay HF
+//!   Ratio** the high band's over the measured low band's.
 //! - **Room HF**: what the high band loses against the low over [`BOUNCES`] reflections
 //!   off the surfaces met, `BOUNCES · 2000 log10((1 − ā_high) / (1 − ā_low))` mB, and
 //!   Generic's −100 [design].
@@ -16,10 +19,17 @@
 //!   Small Room −400 mB at 5 ms, Medium Room −1000 at 10, Large Room −1600 at 20, Large
 //!   Hall −2000 at 30].
 //! - **Reverb Delay**: 1.5 × the reflections' delay [design: the room presets' ratio].
-//!   **Reverb**: the reverberant level against the direct sound at 1 m,
-//!   `1000 log10(16π T / (0.161 V))` mB [documented: textbook room acoustics, the
-//!   diffuse field of absorption area `A = 0.161 V / T`], less [`REVERB_OFFSET`], which
-//!   puts a small room of 50 m³ ringing 1.1 s at Small Room's +500 [design].
+//!   **Reverb**: as the ear expects a room, not as a meter at 1 m from the source would
+//!   read it [design]: louder the longer the room rings and the bigger it is,
+//!   `REVERB_AT_SMALL + REVERB_PER_DECAY · log10(T / 1.1 s) + REVERB_PER_VOLUME ·
+//!   log10(V / 50 m³)` mB, so a small room of 50 m³ ringing 1.1 s lands on Small Room's
+//!   +500. The reverberant level against the direct sound at 1 m,
+//!   `1000 log10(16π T / (0.161 V))` [documented: textbook room acoustics], falls as a
+//!   room grows (the same sound spread over more air), and was the first mapping: the
+//!   rooms of a house came out within 5 dB of one another and quieter than the stock
+//!   environment, and could not be told apart in game [observed 2026-12-07, the owner's
+//!   playtest]. A far sound's reverb is raised in the player (`nvf_play::reverb`,
+//!   "Far sounds"), which is where the bigger room's wetter sound is heard.
 
 use crate::estimate::Estimate;
 use crate::outdoor::Probe;
@@ -27,8 +37,19 @@ use serde::Serialize;
 
 /// Reflections over which the high band's loss is counted for Room HF [design].
 pub const BOUNCES: f32 = 4.0;
-/// Taken off the reverberant level [design: Small Room's +500 mB at 50 m³ and 1.1 s].
-pub const REVERB_OFFSET: f32 = 337.0;
+/// Reverb of a room of 50 m³ ringing 1.1 s, mB [design: Small Room's +500].
+pub const REVERB_AT_SMALL: f32 = 500.0;
+/// Reverb gained for each tenfold of the decay time, mB [design: 0.4 s about 11 dB
+/// under 1.1 s, 2.9 s (Cave's) about 10 dB over].
+pub const REVERB_PER_DECAY: f32 = 2500.0;
+/// Reverb gained for each tenfold of the volume, mB [design: a 500 m³ hall 6 dB over a
+/// 50 m³ room of the same decay].
+pub const REVERB_PER_VOLUME: f32 = 600.0;
+/// The decay time a room's decay is spread away from, s [design: Small Room's].
+pub const DECAY_CENTRE: f32 = 1.1;
+/// The power the decay's ratio to [`DECAY_CENTRE`] is raised to [design: 0.7 s comes out
+/// 0.61 s, 2 s comes out 2.4 s].
+pub const DECAY_SPREAD: f32 = 1.3;
 
 /// The ranges of DirectSound's 30 I3DL2 presets [documented: dsound.h, the values
 /// `nvf_play::reverb::PRESETS` holds].
@@ -40,9 +61,10 @@ pub const REFLECTIONS_DELAY: (f32, f32) = (0.001, 0.300);
 pub const REVERB: (f32, f32) = (-2514.0, 1700.0);
 pub const REVERB_DELAY: (f32, f32) = (0.002, 0.100);
 
-/// Outdoors ([`Params::from_probe`]) [design: about the open-air presets, City, Plain,
-/// Forest and Mountains, whose decay is 1.49 s, reflections −2273 to −2780 mB, reverb −2514
-/// to −613 mB]. Enclosure is 1 − openness.
+/// Outdoors ([`Params::from_probe`]) [design: the decays about the open-air presets', City,
+/// Plain, Forest and Mountains, whose decay is 1.49 s, reflections −2273 to −2780 mB,
+/// reverb −2514 to −613 mB; the levels 18 dB over theirs, which were not heard].
+/// Enclosure is 1 − openness.
 /// Below this enclosure a place plays dry: open ground.
 pub const DRY_BELOW: f32 = 0.15;
 /// Over this much more enclosure the levels come up from 40 dB down, so that a place does
@@ -54,11 +76,13 @@ pub const OUT_DECAY: f32 = 0.8;
 pub const OUT_DECAY_ENCLOSED: f32 = 0.9;
 pub const OUT_DECAY_COVERED: f32 = 0.6;
 /// Reflections at walls 5 m away on every side, mB; 6 dB less for each doubling of the
-/// distance, 3 dB less for each halving of the walls' share.
-pub const OUT_REFLECTIONS: f32 = -1600.0;
+/// distance, 3 dB less for each halving of the walls' share. Raised 18 dB from the
+/// open-air presets' levels (−1600) [design: a street's echo came out about 40 dB under
+/// the shot and was not heard, observed 2026-12-07, the owner's playtest].
+pub const OUT_REFLECTIONS: f32 = 200.0;
 /// Reverb: this, plus [`OUT_REVERB_ENCLOSED`] × enclosure, plus [`OUT_REVERB_COVERED`] ×
-/// cover, mB.
-pub const OUT_REVERB: f32 = -2600.0;
+/// cover, mB. Raised 18 dB as [`OUT_REFLECTIONS`] (−2600).
+pub const OUT_REVERB: f32 = -800.0;
 pub const OUT_REVERB_ENCLOSED: f32 = 2000.0;
 pub const OUT_REVERB_COVERED: f32 = 600.0;
 /// Outdoors the levels may go below the room presets' least, to fade in (I3DL2's floor).
@@ -99,15 +123,16 @@ fn within(x: f32, (lo, hi): (f32, f32)) -> f32 {
 
 impl Params {
     pub fn from_estimate(e: &Estimate) -> Params {
-        let decay = within(e.t60[0], DECAY);
+        let measured = within(e.t60[0], DECAY);
+        let decay = within(DECAY_CENTRE * (measured / DECAY_CENTRE).powf(DECAY_SPREAD), DECAY);
         let hf_ratio = within(e.hf_ratio, HF_RATIO);
         let [lo, hi] = e.absorption;
         let room_hf = within(-100.0 + BOUNCES * 2000.0 * ((1.0 - hi) / (1.0 - lo)).log10(), ROOM_HF);
         let delay = within(e.reflections_delay_s, REFLECTIONS_DELAY);
         let reflections = within(-400.0 - 2000.0 * (delay / 0.005).log10(), REFLECTIONS);
         let reverb_delay = within(1.5 * delay, REVERB_DELAY);
-        let level = 1000.0 * (16.0 * std::f32::consts::PI * decay / (0.161 * e.volume_m3.max(1.0))).log10();
-        let reverb = within(level - REVERB_OFFSET, REVERB);
+        let level = REVERB_AT_SMALL + REVERB_PER_DECAY * (measured / DECAY_CENTRE).log10() + REVERB_PER_VOLUME * (e.volume_m3.max(1.0) / 50.0).log10();
+        let reverb = within(level, REVERB);
         Params {
             room: -1000,
             room_hf: room_hf.round() as i32,
@@ -181,8 +206,8 @@ mod tests {
         // A street: half the rays escape, walls 10 m off on half the ring.
         let street = wet(Params::from_probe(&probe(0.5, 700.0, 0.5, 0.0)));
         assert!((street.reflections_delay - 20.0 / 343.0).abs() < 1e-4, "{street:?}");
-        assert_eq!(street.reflections, -1600 - 602 - 301);
-        assert_eq!(street.reverb, -1600);
+        assert_eq!(street.reflections, 200 - 602 - 301);
+        assert_eq!(street.reverb, 200);
         assert!((street.decay_time - 1.25).abs() < 1e-5);
         // Under a bridge: more enclosed, covered: longer and louder.
         let bridge = wet(Params::from_probe(&probe(0.3, 350.0, 0.4, 1.0)));
@@ -221,11 +246,18 @@ mod tests {
     }
 
     #[test]
-    fn bigger_and_farther_is_quieter_and_soft_surfaces_dull_it() {
+    fn bigger_and_longer_rings_louder_and_soft_surfaces_dull_it() {
         let small = Params::from_estimate(&est(50.0, [1.1, 1.0], [0.05, 0.05], 0.005));
         let hall = Params::from_estimate(&est(2000.0, [1.8, 1.4], [0.05, 0.05], 0.03));
-        assert!(hall.reverb < small.reverb && hall.reflections < small.reflections);
+        // The hall's late reverb is louder and longer; its first reflections come later
+        // and quieter.
+        assert!(hall.reverb > small.reverb && hall.decay_time > 1.8 && hall.reflections < small.reflections, "{hall:?}");
+        // 500 + 535 + 961 mB, held to the presets' most.
+        assert_eq!(hall.reverb, REVERB.1 as i32);
         assert_eq!(hall.reflections, -1956);
+        // Two rooms of one house a few tenths apart are spread further apart.
+        let (a, b) = (Params::from_estimate(&est(90.0, [0.75, 0.7], [0.1, 0.1], 0.005)), Params::from_estimate(&est(400.0, [1.05, 1.0], [0.1, 0.1], 0.008)));
+        assert!(b.decay_time - a.decay_time > 1.05 - 0.75 && b.reverb - a.reverb > 600, "{a:?} {b:?}");
         let cloth = Params::from_estimate(&est(50.0, [0.4, 0.2], [0.15, 0.6], 0.005));
         assert!(cloth.room_hf < -2000, "{cloth:?}");
     }

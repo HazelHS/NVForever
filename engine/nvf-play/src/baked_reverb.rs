@@ -879,7 +879,7 @@ fn report(mut exit: MessageReader<AppExit>, b: Res<BakedReverb>, settings: Res<S
     }
     let mean = |ms: u128, n: u32| if n > 0 { ms / n as u128 } else { 0 };
     info!(
-        "baked reverb summary: {}, {} interiors baked (mean {} ms), {} read from the cache, {} without regions, {} changes of room, {} rooms heard ({} grown), {} squares baked (mean {} ms, world copies {} ms in all), {} squares read from the cache, {} squares heard ({} with reverb), {} changes between dry and reverb, {} cache writes failed, {} hand-written files read ({} refused), {} hand-written regions heard, {} sounds through their own place's environment",
+        "baked reverb summary: {}, {} interiors baked (mean {} ms), {} read from the cache, {} without regions, {} changes of room, {} rooms heard ({} grown), {} squares baked (mean {} ms, world copies {} ms in all), {} squares read from the cache, {} squares heard ({} with reverb), {} changes between dry and reverb, {} cache writes failed, {} hand-written files read ({} refused), {} hand-written regions heard, {} sounds through their own place's environment, {} far sounds rung wetter",
         if settings.baked_reverb { "on" } else { "off" },
         b.baked,
         mean(b.bake_ms, b.baked),
@@ -899,7 +899,8 @@ fn report(mut exit: MessageReader<AppExit>, b: Res<BakedReverb>, settings: Res<S
         b.hand_read,
         b.hand_refused,
         b.hand_heard.len(),
-        sfx.map_or(0, |s| s.own_place)
+        sfx.as_ref().map_or(0, |s| s.own_place),
+        sfx.as_ref().map_or(0, |s| s.reverb_lifted)
     );
 }
 
