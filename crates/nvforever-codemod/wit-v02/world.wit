@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Code-mod API 0.2. The frozen 0.1 package is the checked copy under
+// deps/api-0.1.0 and stays byte-identical to schemas/codemod/wit/world.wit.
+package nvforever:api@0.2.0;
+
+interface modifier-types {
+    enum blend-mode { add, multiply, override }
+    record layer-spec { name: string, priority: s32, weight: f32, mode: blend-mode }
+
+    enum handle-kind {
+        light,
+        beam,
+        rope,
+        particle-emitter,
+        decal,
+        mesh-instance,
+        sound,
+        input-binding,
+        tether,
+        runtime-form,
+        world-reference,
+        leveled-list-injection,
+        animation,
+        attached-prop,
+        ai-order,
+        encounter-spawner,
+        dialogue-tree,
+        vehicle,
+    }
+    record owned-handle { token: u64, kind: handle-kind }
+}
+
+// Ungated: each operation affects only resources the calling mod owns.
+interface mod-scope {
+    use nvforever:api/types@0.1.0.{error};
+    use modifier-types.{owned-handle};
+
+    clear-layer: func(name: string) -> result<bool, error>;
+    release-handle: func(handle: owned-handle) -> result<_, error>;
+}
+
+// Host link surface. Optional exports are resolved separately.
+world code-mod-host-v02 {
+    include nvforever:api/code-mod-host@0.1.0;
+    import modifier-types;
+    import mod-scope;
+}
+
+world code-mod-v02 {
+    include nvforever:api/code-mod-gameplay-visual@0.1.0;
+    import modifier-types;
+    import mod-scope;
+    use nvforever:api/types@0.1.0.{value};
+    use nvforever:api/script@0.1.0.{call-ctx};
+    export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;
+}
