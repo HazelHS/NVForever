@@ -1040,6 +1040,10 @@ struct Args {
     /// the settings page's Sound tab switch `baked-reverb`, kept in the INI, wins).
     #[arg(long)]
     baked_reverb: bool,
+    /// With --play: muffle placed sounds behind walls, floors and closed doors (the
+    /// settings page's Sound tab switch `sound-occlusion`, kept in the INI, wins).
+    #[arg(long)]
+    sound_occlusion: bool,
     /// With --play: dialogue voice volume, 1 = as recorded.
     #[arg(long, default_value_t = 1.0)]
     voice_volume: f32,
@@ -2637,7 +2641,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.insert_resource(nvf_play::script::NoMessages);
     }
     app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, ..Default::default() });
-    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, baked_reverb: args.baked_reverb, ..Default::default() });
+    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, baked_reverb: args.baked_reverb, occlusion: args.sound_occlusion, ..Default::default() });
     match baked_reverb_cache(&args) {
         Some(c) => {
             info!("baked reverb cache: {}", c.dir.display());

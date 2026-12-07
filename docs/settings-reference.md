@@ -995,6 +995,14 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - Command-line switches: `--baked-reverb`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
+### `sound-occlusion`: Sound occlusion
+
+- On the page: Sounds behind walls, floors and closed doors are quieter and duller, as if
+  heard through them. Off: every sound is heard as if in plain view.
+- Off by default.
+- Command-line switches: `--sound-occlusion`
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
 ## Controls › Input
 
 The Controls tab's own rows (Input Device, Automatic Input Switching and Rumble here; Invert
