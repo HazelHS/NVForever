@@ -166,7 +166,7 @@ pub fn named_choices(key: &str) -> Option<Vec<Choice>> {
 
 /// Frame generation (frame_gen.rs `FrameGenKind`: shown `FSR 3.1`, kept `fsr`).
 pub fn frame_gen_choices() -> Vec<Choice> {
-    vec![choice("Off", "off"), choice("FSR 3.1", "fsr"), choice("DLSS", "dlss")]
+    vec![choice("Off", "off"), choice("FSR 3.1", "fsr"), choice("DLSS", "dlss"), choice("ANR (Experimental)", "anr")]
 }
 
 /// Shared list aliases for the values that do not depend on a display or language directory.

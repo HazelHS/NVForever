@@ -3307,6 +3307,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         settings::register(&mut app);
         dlss_download::add(&mut app);
         app.insert_resource(anr_download::Policy { network_allowed: !args.no_default_network });
+        app.add_systems(Update, anr_download::poll_download);
         quality_probe::register(&mut app);
         if !reuse_pilot {
             app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));

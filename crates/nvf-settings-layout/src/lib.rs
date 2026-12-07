@@ -1303,6 +1303,10 @@ pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     // `TerrainLayersKey`), so the row greys while it is on (the game's page also says so by
     // its own rule, nvforever settings.rs `parallax_status`).
     ("terrain-parallax", "terrain-anti-tiling", &["Off"], "Not with Terrain anti-tiling."),
+    // The presenter cannot run with frame generation (its presenter owns the stand-ins) or
+    // latency reduction (whose markers describe the render thread's own present);
+    // deferred_present.rs keeps both off whatever the row says.
+    ("deferred-present", "frame-generation", &["Off"], "Not with frame generation."),
 ];
 
 /// What a row needs of another row to apply: `parent` on (a switch on, a list past its first

@@ -87,19 +87,20 @@ use crate::fsr::PreparedFsr;
 use crate::upscaler::prep::PreparedUpscale;
 
 /// Which frame generation the Frame generation row (`--frame-generation`) asks for: none, FSR
-/// 3.1's (this module) or NVIDIA's DLSS Frame Generation through Streamline (`dlss/frame_gen.rs`,
-/// #2317).
+/// 3.1's (this module), NVIDIA's DLSS Frame Generation through Streamline (`dlss/frame_gen.rs`,
+/// #2317), or Apex Neural Rendering (`anr_fg.rs`, experimental opt-in).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FrameGenKind {
     #[default]
     Off,
     Fsr,
     Dlss,
+    Anr,
 }
 
 impl FrameGenKind {
     /// The row's choices, in order.
-    pub const ALL: [FrameGenKind; 3] = [FrameGenKind::Off, FrameGenKind::Fsr, FrameGenKind::Dlss];
+    pub const ALL: [FrameGenKind; 4] = [FrameGenKind::Off, FrameGenKind::Fsr, FrameGenKind::Dlss, FrameGenKind::Anr];
 
     /// The name the row shows.
     pub fn name(self) -> &'static str {
@@ -107,6 +108,7 @@ impl FrameGenKind {
             FrameGenKind::Off => "Off",
             FrameGenKind::Fsr => "FSR 3.1",
             FrameGenKind::Dlss => "DLSS",
+            FrameGenKind::Anr => "ANR (Experimental)",
         }
     }
 
@@ -116,6 +118,7 @@ impl FrameGenKind {
             FrameGenKind::Off => "off",
             FrameGenKind::Fsr => "fsr",
             FrameGenKind::Dlss => "dlss",
+            FrameGenKind::Anr => "anr",
         }
     }
 
@@ -126,6 +129,7 @@ impl FrameGenKind {
         FrameGenKind::ALL.into_iter().find(|k| k.stored() == t || k.name().to_ascii_lowercase() == t).or(match t.as_str() {
             "true" | "on" | "1" | "yes" | "fsr 3" | "fsr3" => Some(FrameGenKind::Fsr),
             "false" | "0" | "no" => Some(FrameGenKind::Off),
+            "anr-experimental" | "anr (beta)" => Some(FrameGenKind::Anr),
             _ => None,
         })
     }
@@ -181,6 +185,37 @@ pub fn dlss_unavailable_reason(world: &World) -> Option<&'static str> {
         Some("Needs an upscaler")
     } else if world.resource::<crate::frame_pace::FramePace>().sync == crate::frame_pace::DisplaySync::Vsync {
         Some("Needs vsync off")
+    } else {
+        None
+    }
+}
+
+/// Whether this device has a Vulkan backend able to host ANR FG (`FG-V.B20`).
+#[derive(Resource, Clone, Copy, Default)]
+pub struct AnrSupport(pub bool);
+
+/// Why the row's `ANR (Experimental)` choice cannot run now, in the settings page's words.
+/// When ANR files are missing on Windows and online downloads are allowed, this returns `None`
+/// so selecting `ANR (Experimental)` can prompt for consent and download the pinned FG-V.B20 tree.
+pub fn anr_unavailable_reason(world: &World) -> Option<&'static str> {
+    if !cfg!(windows) {
+        return Some("Windows only");
+    }
+    if !world.get_resource::<AnrSupport>().is_some_and(|s| s.0) {
+        return Some("Needs Vulkan");
+    }
+    if !crate::anr_download::installed_on_disk() {
+        if !crate::anr_download::offered(world) {
+            return Some("ANR files missing");
+        }
+        return None;
+    }
+    if crate::upscaler::effective(world).sgsr2().is_some() {
+        Some("Needs FSR 3.1 or DLSS")
+    } else if !crate::upscaler::temporal_active(world) {
+        Some("Needs an upscaler")
+    } else if !world.resource::<crate::frame_pace::FramePace>().sync.vsync() {
+        Some("Needs vsync")
     } else {
         None
     }
@@ -307,6 +342,13 @@ impl Plugin for FrameGenPlugin {
     }
 
     fn finish(&self, app: &mut App) {
+        let vulkan = app.get_sub_app(RenderApp).is_some_and(|render| {
+            render.world().get_resource::<RenderAdapter>().is_some_and(|adapter| adapter.get_info().backend == wgpu::Backend::Vulkan)
+        });
+        app.insert_resource(AnrSupport(vulkan));
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.insert_resource(AnrSupport(vulkan));
+        }
         let supported = app.get_sub_app(RenderApp).is_some_and(|render| {
             let world = render.world();
             let (Some(adapter), Some(device)) = (world.get_resource::<RenderAdapter>(), world.get_resource::<RenderDevice>()) else { return false };
@@ -427,6 +469,7 @@ fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
         FrameGenKind::Off => None,
         FrameGenKind::Fsr => unavailable_reason(world),
         FrameGenKind::Dlss => dlss_unavailable_reason(world),
+        FrameGenKind::Anr => anr_unavailable_reason(world),
     };
     let refresh = world.resource::<crate::frame_pace::Refresh>().millihertz;
     let now = (kind, reason, refresh);
@@ -440,6 +483,13 @@ fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
         (FrameGenKind::Dlss, Some(why)) => return warn!("frame generation: DLSS chosen but not running ({why})"),
         (FrameGenKind::Dlss, None) => {
             return info!("frame generation: DLSS Frame Generation (NVIDIA, through Streamline; the generated frames per real frame on the Generated frames row; latency reduction on)")
+        }
+        (FrameGenKind::Anr, Some(why)) => return warn!("frame generation: ANR (Experimental) chosen but not running ({why})"),
+        (FrameGenKind::Anr, None) if !crate::anr_download::installed_on_disk() => {
+            return warn!("frame generation: ANR (Experimental) chosen but files are not installed yet (download via Settings or Launcher)")
+        }
+        (FrameGenKind::Anr, None) => {
+            return info!("frame generation: ANR (Experimental) selected (Apex Neural Rendering FG-V.B20 on Vulkan)")
         }
         _ => {}
     }
