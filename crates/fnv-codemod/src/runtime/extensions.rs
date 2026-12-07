@@ -259,9 +259,10 @@ impl Host {
     ) -> anyhow::Result<()> {
         self.purge_faulted_boxes(Some(game));
         let ini = crate::config::overrides(home);
+        let source = super::script_host::PackageSource::read(package, vfs)?;
         self.load_impl(
             &package.manifest,
-            &package.read_bytes(vfs)?,
+            source.borrow(),
             Some(game),
             State::from_package(package, &ini)?,
             false,

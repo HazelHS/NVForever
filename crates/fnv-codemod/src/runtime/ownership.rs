@@ -1,0 +1,675 @@
+//! Host-owned API 0.2 scope state: layers, owned handles, call transactions
+//! and generation-scoped retirement.
+//!
+//! Every store holds a [`TierScope`] for its [`OwnerScope`]. Guest
+//! `mod-scope` calls and subsystem producers mutate the shared
+//! [`ScopeState`]; committed changes reach the pluggable [`ScopeAdapter`].
+//! Retirement is host-owned, idempotent and independent of guest code: an
+//! explicit path names its reason and the store's drop is the backstop.
+
+use super::{Game, GuestCall};
+use crate::modifiers::{
+    LayerEntry, LayerName, LayerRow, LayeredModifierRegistry, ModifierError, OwnerScope,
+    SessionEpoch, TierKind,
+};
+use crate::owned_handles::{
+    HandleError, HandleKind, HandleToken, OwnedEntry, OwnedHandleRegistry, OwnedResource,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// A layer target: a stable property path such as `weather.fog.start`.
+/// Subsystem slices define their own paths.
+pub type ScopeTarget = String;
+
+/// Why an owner's resources were retired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RetireReason {
+    /// `Host::unload` / `Host::unload_in_game`.
+    Unload,
+    /// The generation was replaced by a hot reload.
+    Reload,
+    /// The gameplay store trapped or its host operation failed.
+    GameplayTrap,
+    /// The visual store trapped or overran its epoch deadline.
+    VisualFault,
+    /// Gameplay reclaimed the visual store's memory.
+    VisualEviction,
+    /// `Host::shutdown`.
+    Shutdown,
+    /// A save restore started a new session.
+    Restore,
+    /// The instance failed before its init completed.
+    InitFailed,
+    /// The store was dropped without an explicit reason (host drop backstop).
+    Dropped,
+}
+
+/// A committed change, delivered to the [`ScopeAdapter`] in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopeEvent {
+    /// `mod-scope.clear-layer` removed layers; recompute these targets.
+    LayersCleared {
+        owner: OwnerScope,
+        name: LayerName,
+        targets: Vec<ScopeTarget>,
+    },
+    /// `mod-scope.release-handle` released handles, dependents first.
+    HandlesReleased {
+        owner: OwnerScope,
+        released: Vec<(HandleToken, OwnedResource)>,
+    },
+    /// Every layer and handle of `owner` was retired.
+    OwnerRetired {
+        owner: OwnerScope,
+        reason: RetireReason,
+        targets: Vec<ScopeTarget>,
+        released: Vec<(HandleToken, OwnedResource)>,
+    },
+}
+
+/// Receives committed scope changes. Engine subsystems (Phase 2A–2D)
+/// implement this to recompute layered properties and despawn resources at
+/// their next safe boundary. Implementations must be idempotent per event.
+pub trait ScopeAdapter: Send {
+    fn apply(&mut self, event: &ScopeEvent);
+}
+
+/// The default adapter: the in-memory registries are the only state.
+#[derive(Debug, Default)]
+pub struct NullScopeAdapter;
+
+impl ScopeAdapter for NullScopeAdapter {
+    fn apply(&mut self, _: &ScopeEvent) {}
+}
+
+/// Records every committed event; cloned handles share the log.
+#[derive(Clone, Debug, Default)]
+pub struct RecordingScopeAdapter(Arc<Mutex<Vec<ScopeEvent>>>);
+
+impl RecordingScopeAdapter {
+    pub fn events(&self) -> Vec<ScopeEvent> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn take(&self) -> Vec<ScopeEvent> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl ScopeAdapter for RecordingScopeAdapter {
+    fn apply(&mut self, event: &ScopeEvent) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.clone());
+    }
+}
+
+enum Undo {
+    Layer(ScopeTarget, LayerName, LayerEntry<f64>),
+    Handle(HandleToken, OwnedEntry),
+}
+
+/// Changes staged by one guest call. Commit publishes the events; rollback
+/// restores the registries and drops the events.
+#[derive(Default)]
+struct Transaction {
+    undo: Vec<Undo>,
+    events: Vec<ScopeEvent>,
+}
+
+/// Registries and adapter shared by every store of one host.
+pub struct ScopeState {
+    layers: LayeredModifierRegistry<ScopeTarget, f64>,
+    handles: OwnedHandleRegistry,
+    adapter: Box<dyn ScopeAdapter>,
+    open: BTreeMap<OwnerScope, Transaction>,
+    retired: BTreeSet<OwnerScope>,
+}
+
+impl Default for ScopeState {
+    fn default() -> Self {
+        Self::new(Box::new(NullScopeAdapter))
+    }
+}
+
+impl ScopeState {
+    pub fn new(adapter: Box<dyn ScopeAdapter>) -> Self {
+        Self {
+            layers: LayeredModifierRegistry::default(),
+            handles: OwnedHandleRegistry::default(),
+            adapter,
+            open: BTreeMap::new(),
+            retired: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn set_adapter(&mut self, adapter: Box<dyn ScopeAdapter>) {
+        self.adapter = adapter;
+    }
+
+    pub fn layers(&self) -> &LayeredModifierRegistry<ScopeTarget, f64> {
+        &self.layers
+    }
+
+    pub fn handles(&self) -> &OwnedHandleRegistry {
+        &self.handles
+    }
+
+    pub fn is_retired(&self, owner: &OwnerScope) -> bool {
+        self.retired.contains(owner)
+    }
+
+    /// Start staging `owner`'s changes for one guest call. An already open
+    /// transaction for the same owner keeps staging.
+    pub(super) fn begin(&mut self, owner: &OwnerScope) {
+        self.open.entry(owner.clone()).or_default();
+    }
+
+    /// Publish `owner`'s staged changes to the adapter.
+    pub(super) fn commit(&mut self, owner: &OwnerScope) {
+        if let Some(transaction) = self.open.remove(owner) {
+            for event in &transaction.events {
+                self.adapter.apply(event);
+            }
+        }
+    }
+
+    /// Undo `owner`'s staged changes; the adapter never sees them.
+    pub(super) fn rollback(&mut self, owner: &OwnerScope) {
+        let Some(transaction) = self.open.remove(owner) else {
+            return;
+        };
+        for undo in transaction.undo.into_iter().rev() {
+            match undo {
+                Undo::Layer(target, name, entry) => {
+                    self.layers.insert_unchecked(owner, target, name, entry);
+                }
+                Undo::Handle(token, entry) => self.handles.restore(token, entry),
+            }
+        }
+    }
+
+    fn record(&mut self, owner: &OwnerScope, event: ScopeEvent, undo: Vec<Undo>) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => {
+                transaction.undo.extend(undo);
+                transaction.events.push(event);
+            }
+            None => self.adapter.apply(&event),
+        }
+    }
+
+    /// Remove `owner`'s layers named `name` across targets.
+    pub fn clear_layer(&mut self, owner: &OwnerScope, name: &LayerName) -> bool {
+        let removed = self.layers.remove_named(owner, name);
+        if removed.is_empty() {
+            return false;
+        }
+        let targets = removed.iter().map(|(target, _)| target.clone()).collect();
+        let undo = removed
+            .into_iter()
+            .map(|(target, entry)| Undo::Layer(target, name.clone(), entry))
+            .collect();
+        self.record(
+            owner,
+            ScopeEvent::LayersCleared {
+                owner: owner.clone(),
+                name: name.clone(),
+                targets,
+            },
+            undo,
+        );
+        true
+    }
+
+    /// Release one of `owner`'s handles and its dependents.
+    pub fn release_handle(
+        &mut self,
+        owner: &OwnerScope,
+        token: HandleToken,
+        kind: HandleKind,
+    ) -> Result<(), HandleError> {
+        let released = self.handles.release(owner, token, kind)?;
+        let summary = released
+            .iter()
+            .map(|(token, entry)| (*token, entry.resource))
+            .collect();
+        let undo = released
+            .into_iter()
+            .map(|(token, entry)| Undo::Handle(token, entry))
+            .collect();
+        self.record(
+            owner,
+            ScopeEvent::HandlesReleased {
+                owner: owner.clone(),
+                released: summary,
+            },
+            undo,
+        );
+        Ok(())
+    }
+
+    /// Discard staged changes, then retire every layer and handle of
+    /// `owner`. Returns `false` when the owner was already retired.
+    pub fn retire_owner(&mut self, owner: &OwnerScope, reason: RetireReason) -> bool {
+        self.rollback(owner);
+        if !self.retired.insert(owner.clone()) {
+            return false;
+        }
+        let mut targets: Vec<_> = self
+            .layers
+            .remove_owner(owner)
+            .into_iter()
+            .map(|(target, _, _)| target)
+            .collect();
+        targets.dedup();
+        let released = self
+            .handles
+            .retire_owner(owner)
+            .into_iter()
+            .map(|(token, entry)| (token, entry.resource))
+            .collect();
+        self.adapter.apply(&ScopeEvent::OwnerRetired {
+            owner: owner.clone(),
+            reason,
+            targets,
+            released,
+        });
+        true
+    }
+
+    /// Producer: add or replace layers for a live owner.
+    pub fn upsert_layers(
+        &mut self,
+        owner: &OwnerScope,
+        load_ordinal: u32,
+        rows: Vec<LayerRow<ScopeTarget, f64>>,
+    ) -> Result<(), ScopeError> {
+        if self.is_retired(owner) {
+            return Err(ScopeError::Retired);
+        }
+        Ok(self.layers.upsert_batch(owner, load_ordinal, rows)?)
+    }
+
+    /// Producer: register a resource for a live owner.
+    pub fn insert_handle(
+        &mut self,
+        owner: &OwnerScope,
+        resource: OwnedResource,
+        depends_on: BTreeSet<HandleToken>,
+    ) -> Result<HandleToken, ScopeError> {
+        if self.is_retired(owner) {
+            return Err(ScopeError::Retired);
+        }
+        Ok(self.handles.insert(owner, resource, depends_on)?)
+    }
+}
+
+/// A refused producer call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopeError {
+    Retired,
+    Layer(ModifierError),
+    Handle(HandleError),
+}
+
+impl From<ModifierError> for ScopeError {
+    fn from(error: ModifierError) -> Self {
+        Self::Layer(error)
+    }
+}
+
+impl From<HandleError> for ScopeError {
+    fn from(error: HandleError) -> Self {
+        Self::Handle(error)
+    }
+}
+
+impl std::fmt::Display for ScopeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Retired => f.write_str("the owner scope has been retired"),
+            Self::Layer(error) => error.fmt(f),
+            Self::Handle(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ScopeError {}
+
+pub(super) type SharedScope = Arc<Mutex<ScopeState>>;
+
+pub(super) fn lock(scope: &SharedScope) -> MutexGuard<'_, ScopeState> {
+    scope.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One store's owner. Dropping it retires the owner, so every path that
+/// disposes of a store (trap, fault, eviction, reload, shutdown, host drop)
+/// cleans up even without an explicit call.
+pub(super) struct TierScope {
+    state: SharedScope,
+    pub(super) owner: OwnerScope,
+    /// Reason reported if the store is dropped before an explicit retire.
+    pub(super) reason: RetireReason,
+}
+
+impl TierScope {
+    pub(super) fn new(state: SharedScope, owner: OwnerScope) -> Self {
+        Self {
+            state,
+            owner,
+            reason: RetireReason::InitFailed,
+        }
+    }
+
+    pub(super) fn state(&self) -> MutexGuard<'_, ScopeState> {
+        lock(&self.state)
+    }
+
+    pub(super) fn begin(&self) {
+        self.state().begin(&self.owner);
+    }
+
+    pub(super) fn commit(&self) {
+        self.state().commit(&self.owner);
+    }
+
+    pub(super) fn retire(&self, reason: RetireReason) -> bool {
+        self.state().retire_owner(&self.owner, reason)
+    }
+
+    /// Move a live store to a new owner, retiring the old one.
+    pub(super) fn rebind(&mut self, owner: OwnerScope, reason: RetireReason) {
+        self.retire(reason);
+        self.owner = owner;
+    }
+}
+
+impl Drop for TierScope {
+    fn drop(&mut self) {
+        self.state().retire_owner(&self.owner, self.reason);
+    }
+}
+
+impl super::Host {
+    /// The current session epoch. Each save restore starts a new one.
+    pub fn session_epoch(&self) -> SessionEpoch {
+        self.session
+    }
+
+    /// The live owner of `id`'s store in `tier`, if that store is running.
+    pub fn scope_owner(&self, id: &str, tier: TierKind) -> Option<OwnerScope> {
+        let module = self.mods.iter().find(|m| m.id == id)?;
+        match tier {
+            TierKind::Gameplay => Some(module.gameplay.as_ref()?.store.data().scope.owner.clone()),
+            TierKind::Visual => Some(
+                module
+                    .visual
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()?
+                    .store
+                    .data()
+                    .scope
+                    .owner
+                    .clone(),
+            ),
+        }
+    }
+
+    fn live_owner(&self, id: &str, tier: TierKind) -> anyhow::Result<(OwnerScope, u32)> {
+        let owner = self
+            .scope_owner(id, tier)
+            .ok_or_else(|| anyhow::anyhow!("code mod {id} has no running {tier:?} store"))?;
+        let ordinal = self.mods.iter().position(|m| m.id == id).unwrap_or_default();
+        Ok((owner, u32::try_from(ordinal)?))
+    }
+
+    /// Producer for engine subsystems and tests: add or replace layers owned
+    /// by `id`'s live store in `tier`. The batch is validated as a whole.
+    pub fn scope_upsert_layers(
+        &mut self,
+        id: &str,
+        tier: TierKind,
+        rows: Vec<LayerRow<ScopeTarget, f64>>,
+    ) -> anyhow::Result<()> {
+        let (owner, ordinal) = self.live_owner(id, tier)?;
+        lock(&self.scope).upsert_layers(&owner, ordinal, rows)?;
+        Ok(())
+    }
+
+    /// Producer for engine subsystems and tests: register a resource owned by
+    /// `id`'s live store in `tier` and return its guest-visible token.
+    pub fn scope_insert_handle(
+        &mut self,
+        id: &str,
+        tier: TierKind,
+        resource: OwnedResource,
+        depends_on: BTreeSet<HandleToken>,
+    ) -> anyhow::Result<HandleToken> {
+        let (owner, _) = self.live_owner(id, tier)?;
+        Ok(lock(&self.scope).insert_handle(&owner, resource, depends_on)?)
+    }
+
+    /// Read the shared scope state, e.g. to fold a layered property.
+    pub fn with_scope<R>(&self, read: impl FnOnce(&ScopeState) -> R) -> R {
+        read(&lock(&self.scope))
+    }
+
+    /// Stop `id` in place: run its bounded `on-shutdown`, park its storage
+    /// and RNG for the save, retire both scopes and remove its registrations.
+    /// Returns `false` when `id` has no running store. Reload the package to
+    /// start a new generation.
+    pub fn unload_in_game(&mut self, id: &str, game: &mut Game<'_>) -> anyhow::Result<bool> {
+        self.unload_impl(id, Some(game))
+    }
+
+    /// [`Self::unload_in_game`] without a game; message-box purges are queued.
+    pub fn unload(&mut self, id: &str) -> anyhow::Result<bool> {
+        self.unload_impl(id, None)
+    }
+
+    fn unload_impl(&mut self, id: &str, mut game: Option<&mut Game<'_>>) -> anyhow::Result<bool> {
+        self.purge_faulted_boxes(game.as_deref_mut());
+        let Some(index) = self.mods.iter().position(|m| m.id == id) else {
+            return Ok(false);
+        };
+        if self.mods[index].gameplay.is_none() {
+            return Ok(false);
+        }
+        // A trapping shutdown retires through the gameplay-trap path instead.
+        let _ = self.lifecycle_call(id, game.as_deref_mut(), GuestCall::Shutdown);
+        self.retire_owner(index, RetireReason::Unload);
+        let module = &mut self.mods[index];
+        if let Some(tier) = module.gameplay.take() {
+            self.saved.insert(
+                module.id.clone(),
+                super::persistence::snapshot_tier(&module.version, &tier),
+            );
+            let instance = tier.store.data().instance_id;
+            match game {
+                Some(game) => game.code_mod_purge_boxes(instance),
+                None => self.pending_box_purges.push(super::InstanceIdentity {
+                    index,
+                    id: instance,
+                }),
+            }
+        }
+        *module.visual.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.loaded
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        self.registry.remove_mod(index);
+        Ok(true)
+    }
+
+    /// Retire both scopes of the mod at `index` with an explicit reason.
+    pub(super) fn retire_owner(&self, index: usize, reason: RetireReason) {
+        if let Some(module) = self.mods.get(index) {
+            module.retire(reason);
+        }
+    }
+
+    /// Start a new session: retire every live owner and rebind the running
+    /// stores to fresh owners in the new epoch.
+    pub(super) fn begin_session(&mut self) {
+        self.session = self.session.next();
+        let session = self.session;
+        for module in &mut self.mods {
+            if let Some(tier) = module.gameplay.as_mut() {
+                let scope = &mut tier.store.data_mut().scope;
+                let owner = OwnerScope {
+                    session,
+                    ..scope.owner.clone()
+                };
+                scope.rebind(owner, RetireReason::Restore);
+            }
+            if let Some(tier) = module
+                .visual
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                let scope = &mut tier.store.data_mut().scope;
+                let owner = OwnerScope {
+                    session,
+                    ..scope.owner.clone()
+                };
+                scope.rebind(owner, RetireReason::Restore);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modifiers::{BlendMode, InstanceGeneration, Layer, SessionEpoch, TierKind};
+
+    fn owner(generation: u64) -> OwnerScope {
+        OwnerScope::new(
+            SessionEpoch::FIRST,
+            "m",
+            InstanceGeneration(generation),
+            TierKind::Gameplay,
+        )
+    }
+
+    fn layer(target: &str, name: &str) -> LayerRow<ScopeTarget, f64> {
+        LayerRow {
+            target: target.into(),
+            name: LayerName::new(name).unwrap(),
+            layer: Layer {
+                priority: 0,
+                weight: 1.0,
+                mode: BlendMode::Add,
+                value: 1.0,
+            },
+        }
+    }
+
+    #[test]
+    fn transactions_commit_publish_and_rollback_restore() {
+        let recorder = RecordingScopeAdapter::default();
+        let mut state = ScopeState::new(Box::new(recorder.clone()));
+        let m = owner(1);
+        state
+            .upsert_layers(&m, 0, vec![layer("fog", "storm"), layer("wind", "storm")])
+            .unwrap();
+        let light = state
+            .insert_handle(&m, OwnedResource::new(HandleKind::Light, 9), BTreeSet::new())
+            .unwrap();
+        let storm = LayerName::new("storm").unwrap();
+
+        state.begin(&m);
+        assert!(state.clear_layer(&m, &storm));
+        assert!(!state.clear_layer(&m, &storm));
+        state.release_handle(&m, light, HandleKind::Light).unwrap();
+        assert_eq!(
+            state.release_handle(&m, light, HandleKind::Light),
+            Err(HandleError::NotFound)
+        );
+        assert!(recorder.events().is_empty());
+        state.rollback(&m);
+        assert_eq!(state.layers().owner_len(&m), 2);
+        assert!(state.handles().get(&m, light, HandleKind::Light).is_ok());
+        assert!(recorder.events().is_empty());
+
+        state.begin(&m);
+        assert!(state.clear_layer(&m, &storm));
+        state.release_handle(&m, light, HandleKind::Light).unwrap();
+        state.commit(&m);
+        assert_eq!(
+            recorder.take(),
+            [
+                ScopeEvent::LayersCleared {
+                    owner: m.clone(),
+                    name: storm,
+                    targets: vec!["fog".into(), "wind".into()],
+                },
+                ScopeEvent::HandlesReleased {
+                    owner: m.clone(),
+                    released: vec![(light, OwnedResource::new(HandleKind::Light, 9))],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn retirement_rolls_back_then_retires_once_and_blocks_producers() {
+        let recorder = RecordingScopeAdapter::default();
+        let mut state = ScopeState::new(Box::new(recorder.clone()));
+        let m = owner(1);
+        let next = owner(2);
+        state.upsert_layers(&m, 0, vec![layer("fog", "a")]).unwrap();
+        let light = state
+            .insert_handle(&m, OwnedResource::new(HandleKind::Light, 1), BTreeSet::new())
+            .unwrap();
+        state.upsert_layers(&next, 0, vec![layer("fog", "a")]).unwrap();
+        state.begin(&m);
+        state.release_handle(&m, light, HandleKind::Light).unwrap();
+        // A trap mid-call: the staged release is undone and retirement
+        // reports the handle, so its backend is still cleaned up.
+        assert!(state.retire_owner(&m, RetireReason::GameplayTrap));
+        assert!(!state.retire_owner(&m, RetireReason::Dropped));
+        assert_eq!(
+            recorder.take(),
+            [ScopeEvent::OwnerRetired {
+                owner: m.clone(),
+                reason: RetireReason::GameplayTrap,
+                targets: vec!["fog".into()],
+                released: vec![(light, OwnedResource::new(HandleKind::Light, 1))],
+            }]
+        );
+        assert_eq!(
+            state.upsert_layers(&m, 0, vec![layer("fog", "b")]),
+            Err(ScopeError::Retired)
+        );
+        assert_eq!(state.layers().owner_len(&next), 1);
+    }
+
+    #[test]
+    fn tier_scope_drop_is_the_retirement_backstop() {
+        let recorder = RecordingScopeAdapter::default();
+        let shared: SharedScope = Arc::new(Mutex::new(ScopeState::new(Box::new(recorder.clone()))));
+        let mut tier = TierScope::new(Arc::clone(&shared), owner(1));
+        tier.reason = RetireReason::Dropped;
+        tier.rebind(owner(2), RetireReason::Restore);
+        drop(tier);
+        let reasons: Vec<_> = recorder
+            .take()
+            .into_iter()
+            .map(|event| match event {
+                ScopeEvent::OwnerRetired { owner, reason, .. } => (owner.generation.0, reason),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [(1, RetireReason::Restore), (2, RetireReason::Dropped)]
+        );
+    }
+}
