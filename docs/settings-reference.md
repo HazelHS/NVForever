@@ -997,15 +997,33 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - Command-line switches: `--baked-reverb`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
-### `baked-reverb-level`: Baked reverb level
+### `baked-reverb-level`: Room echo: shots and explosions
 
-- On the page: How loud the measured rooms' echo is, over the place's own reverb. Every
-  sound in a measured place is heard in it.
+- On the page: How loud a measured room's echo of gunfire and explosions is, over the
+  place's own reverb.
 - In full: A slider from +0 to +20 dB, +15 at first; greyed without Baked room reverb.
   Where a measured room or square plays, every world sound goes into its reverb (a sound
   whose record keeps it out of the place's own reverb sends half, most first-person shots
-  among them), placed loops and a weapon's held fire too, and placed lines at this level
-  (audio.md §14.16). The place's own reverb, with Baked room reverb off, is unchanged.
+  among them), placed loops and a weapon's held fire too (audio.md §14.16). This one sets
+  the sounds weapons fire with and explosions make, by the records that name them (WEAP
+  shoot sounds, EXPL sounds). The place's own reverb, with Baked room reverb off, is
+  unchanged.
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
+### `baked-reverb-level-voice`: Room echo: voices
+
+- On the page: How loud a measured room's echo of what people say around you is.
+- In full: A slider from +0 to +20 dB, +10 at first; greyed without Baked room reverb or
+  Voice reverb. Lines said at a place; conversations stay dry (audio.md §14.16).
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
+### `baked-reverb-level-other`: Room echo: other sounds
+
+- On the page: How loud a measured room's echo of every other sound is: footsteps, doors,
+  impacts, creatures, machines.
+- In full: A slider from +0 to +20 dB, +15 at first; greyed without Baked room reverb.
+  Every world sound that is not a shot or an explosion, placed loops included
+  (audio.md §14.16).
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
 ### `sound-occlusion`: Sound occlusion

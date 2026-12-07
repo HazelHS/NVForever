@@ -1538,8 +1538,14 @@ measured instead.
     record of 100 sends half, 80 three fifths, 0 all (`reverb::for_sound_at`);
   - a loop of `crate::sfx::LoopSound` (a weapon's fire while it is held, a script's
     loop) rings in the listener's room, the reverb running on through its repeats;
-  - everything reflected plays at the Sound tab's **Baked reverb level**
-    (`baked-reverb-level`): +0 to +20 dB over the authored level, +15 at first.
+  - everything reflected plays at the Sound tab's level for its kind, +0 to +20 dB over
+    the authored level: **Room echo: shots and explosions** (`baked-reverb-level`, +15
+    at first), the sounds a WEAP fires with (Shoot 3D, Dist, 2D, 3D Looping and the
+    silenced mod's) and an EXPL's two sounds, by the records that name them
+    [documented: xEdit WEAP, EXPL]; **Room echo: voices** (`baked-reverb-level-voice`,
+    +10 at first, so what is said stays clear [design]), lines said at a place; and
+    **Room echo: other sounds** (`baked-reverb-level-other`, +15 at first), the rest
+    (owner request 2026-12-07).
 - **At +15 dB** [observed 2026-12-07]: the shotgun's 400-800 ms band −8.0, −2.0,
   −5.0 dB (4 to 10 dB over reverb off), its peaks 2 dB up; the pistol's −10.5 and −16.9
   against −20.2 and −21.3 off. At +10 dB the shotgun's rose 2 to 6 dB; at +20 it was

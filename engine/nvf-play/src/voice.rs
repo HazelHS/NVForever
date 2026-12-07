@@ -750,7 +750,7 @@ fn play(
                 // Where the baked reverb plays, at its level (crate::reverb, "The baked level").
                 if let (Some(p), Some(x), Some(st)) = (reverb.as_mut(), sfx.as_ref(), sfx_settings.as_ref()) {
                     if x.sound_places.is_some() {
-                        p.level = crate::reverb::baked_level_gain(st.baked_reverb_level);
+                        p.level = crate::reverb::baked_level_gain(st.baked_reverb_level_voice);
                     }
                 }
                 let entity = match (settings.play, cry.as_ref(), cut_sounds.as_mut()) {

@@ -69,9 +69,11 @@
 //!
 //! - **The baked level** [design, owner's playtest 2026-12-07, audio.md section 14.16]:
 //!   where the baked reverb plays, every world sound goes in (its send at least
-//!   [`BAKED_SEND_FLOOR`], [`for_sound_at`]) at the Sound tab's Baked reverb level
-//!   (`baked-reverb-level`, [`baked_level_gain`]: 0 to [`BAKED_LEVEL_MAX_DB`] over the
-//!   authored level), placed lines said around the player too.
+//!   [`BAKED_SEND_FLOOR`], [`for_sound_at`]) at the Sound tab's level for its kind
+//!   ([`baked_level_gain`]: 0 to [`BAKED_LEVEL_MAX_DB`] over the authored level): shots
+//!   and explosions (`baked-reverb-level`, the sounds weapons fire with and explosions
+//!   make, `crate::sfx::blasts_of`), lines said around the player
+//!   (`baked-reverb-level-voice`) and every other sound (`baked-reverb-level-other`).
 //! - **Loops** [design]: where the baked reverb plays, a [`crate::sfx::LoopSound`] loop (a
 //!   weapon's fire while it is held, a script's loop) rings in the listener's room: its
 //!   playing repeats the file inside, so the reverb runs on through the repeats; it stops
@@ -467,8 +469,8 @@ pub fn for_sound(room: Option<Preset>, settings: &SfxSettings, s: &Sound) -> Opt
 /// [`for_sound`], or where the baked reverb plays (`baked`, the listener's or the sound's
 /// place measured; module notes, "The baked level"): every world sound the record does
 /// not keep out by its flags goes in, its send at least [`BAKED_SEND_FLOOR`], at the
-/// Sound tab's level.
-pub fn for_sound_at(room: Option<Preset>, settings: &SfxSettings, s: &Sound, baked: bool) -> Option<RoomSend> {
+/// Sound tab's level slider part `level_part` for its kind (`crate::sfx::Sfx::level_part`).
+pub fn for_sound_at(room: Option<Preset>, settings: &SfxSettings, s: &Sound, baked: bool, level_part: f32) -> Option<RoomSend> {
     if !baked {
         return for_sound(room, settings, s);
     }
@@ -476,7 +478,7 @@ pub fn for_sound_at(room: Option<Preset>, settings: &SfxSettings, s: &Sound, bak
         return None;
     }
     let send = BAKED_SEND_FLOOR + (1.0 - BAKED_SEND_FLOOR) * send_of(s.reverb_attenuation_percent);
-    room.map(|preset| RoomSend { preset, send, cut_at_end: false, lift: 1.0, level: baked_level_gain(settings.baked_reverb_level) })
+    room.map(|preset| RoomSend { preset, send, cut_at_end: false, lift: 1.0, level: baked_level_gain(level_part) })
 }
 
 /// The least share of a sound sent into the baked reverb [design: a record's Reverb
@@ -491,6 +493,9 @@ pub const BAKED_LEVEL_MAX_DB: f32 = 20.0;
 /// The slider's part at first, +15 dB [design: chosen by measuring recorded shots,
 /// audio.md section 14.16: +10 dB raised a shot's tail 2 to 6 dB, +20 as loud as the shot].
 pub const BAKED_LEVEL_DEFAULT: f32 = 0.75;
+/// The voices' slider at first, +10 dB [design: a line rings less than a shot, so that
+/// what is said stays clear].
+pub const BAKED_LEVEL_VOICE_DEFAULT: f32 = 0.5;
 
 /// The baked level slider's part (0 to 1) as a gain on the send: 0 dB to
 /// [`BAKED_LEVEL_MAX_DB`] over the authored reverb's level.
@@ -691,19 +696,19 @@ mod tests {
     #[test]
     fn the_baked_reverb_takes_in_every_world_sound_at_its_level() {
         let p = *preset(Some("Small Room")).unwrap();
-        let settings = SfxSettings { baked_reverb_level: 0.25, ..SfxSettings::default() };
+        let settings = SfxSettings::default();
         let kept_out = Sound { reverb_attenuation_percent: 100.0, ..Sound::default() };
         // The authored reverb keeps it out; the baked one sends half, 5 dB up.
-        assert!(for_sound_at(Some(p), &settings, &kept_out, false).is_none());
-        let r = for_sound_at(Some(p), &settings, &kept_out, true).unwrap();
+        assert!(for_sound_at(Some(p), &settings, &kept_out, false, 0.25).is_none());
+        let r = for_sound_at(Some(p), &settings, &kept_out, true, 0.25).unwrap();
         assert_eq!(r.send, BAKED_SEND_FLOOR);
         assert!((r.level - 10f32.powf(0.25)).abs() < 1e-4);
         let all = Sound { reverb_attenuation_percent: 0.0, ..Sound::default() };
-        assert_eq!(for_sound_at(Some(p), &settings, &all, true).unwrap().send, 1.0);
+        assert_eq!(for_sound_at(Some(p), &settings, &all, true, 0.25).unwrap().send, 1.0);
         // Reverb off, or a menu sound: none.
-        assert!(for_sound_at(Some(p), &SfxSettings { reverb: false, ..settings }, &all, true).is_none());
+        assert!(for_sound_at(Some(p), &SfxSettings { reverb: false, ..settings }, &all, true, 0.25).is_none());
         let menu = Sound { edid: Some("UIMenuOK".into()), ..Sound::default() };
-        assert!(for_sound_at(Some(p), &settings, &menu, true).is_none());
+        assert!(for_sound_at(Some(p), &settings, &menu, true, 0.25).is_none());
         assert_eq!(baked_level_gain(0.0), 1.0);
         assert!((baked_level_gain(1.0) - 10.0).abs() < 1e-4);
         assert_eq!(baked_level_gain(f32::NAN), baked_level_gain(BAKED_LEVEL_DEFAULT));

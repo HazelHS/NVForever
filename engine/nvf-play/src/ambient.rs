@@ -237,7 +237,7 @@ fn start_loop(commands: &mut Commands, amb: &mut Ambient, sfx: &mut Sfx, setting
             // A placed loop sounds in the room it is heard in (crate::reverb), or in its
             // own when that is another (crate::baked_reverb).
             let own = sfx.own_reverb(at);
-            let reverb = crate::reverb::for_sound_at(own.unwrap_or(sfx.room_reverb), settings, &s, sfx.sound_places.is_some());
+            let reverb = crate::reverb::for_sound_at(own.unwrap_or(sfx.room_reverb), settings, &s, sfx.sound_places.is_some(), sfx.level_part(FormId(sound), settings));
             sfx.own_place += (own.is_some() && reverb.is_some()) as u32;
             sfx.reverbed += reverb.is_some() as u32;
             sfx.reverb_send_sum += reverb.map_or(0.0, |r| r.send);

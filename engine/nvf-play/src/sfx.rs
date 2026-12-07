@@ -134,14 +134,18 @@ pub struct SfxSettings {
     /// Placed sounds muffled by what stands between them and the listener
     /// ([`crate::occlusion`]); off by default.
     pub occlusion: bool,
-    /// How loud the baked reverb plays, the Sound tab's slider part 0 to 1
-    /// ([`crate::reverb::baked_level_gain`]).
+    /// How loud the baked reverb plays shots and explosions ([`Sfx::blasts`]), the Sound
+    /// tab's slider part 0 to 1 ([`crate::reverb::baked_level_gain`]).
     pub baked_reverb_level: f32,
+    /// The same for lines said around the player (`crate::voice`).
+    pub baked_reverb_level_voice: f32,
+    /// The same for every other sound.
+    pub baked_reverb_level_other: f32,
 }
 
 impl Default for SfxSettings {
     fn default() -> Self {
-        SfxSettings { play: true, volume: 1.0, reverb: true, baked_reverb: false, occlusion: false, baked_reverb_level: crate::reverb::BAKED_LEVEL_DEFAULT }
+        SfxSettings { play: true, volume: 1.0, reverb: true, baked_reverb: false, occlusion: false, baked_reverb_level: crate::reverb::BAKED_LEVEL_DEFAULT, baked_reverb_level_voice: crate::reverb::BAKED_LEVEL_VOICE_DEFAULT, baked_reverb_level_other: crate::reverb::BAKED_LEVEL_DEFAULT }
     }
 }
 
@@ -968,6 +972,9 @@ pub fn static_gain(s: &Sound) -> f32 {
 #[derive(Resource)]
 pub struct Sfx {
     pub forms: FxForms,
+    /// The sounds of shots and explosions ([`blasts_of`]), which ring at the Sound tab's
+    /// shots and explosions level of the baked reverb.
+    pub blasts: std::collections::HashSet<FormId>,
     /// Sound files by archive path ([`FileState`]), and the paths still being decoded.
     files: HashMap<String, FileState>,
     decoding: Vec<String>,
@@ -1087,7 +1094,9 @@ impl Sfx {
     }
 
     pub fn new(forms: FxForms) -> Sfx {
+        let blasts = blasts_of(&forms);
         Sfx {
+            blasts,
             forms,
             loop_start: HashMap::new(),
             files: HashMap::new(),
@@ -1846,7 +1855,7 @@ fn start_looping(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<PcmS
             // Where the baked reverb plays, the loop rings in the listener's room as it goes
             // round (its own playing repeats inside, so the reverb runs on through the
             // repeats; crate::reverb, "Loops").
-            let reverb = if sfx.sound_places.is_some() { crate::reverb::for_sound_at(sfx.room_reverb, out.settings, &r.s, true) } else { None };
+            let reverb = if sfx.sound_places.is_some() { crate::reverb::for_sound_at(sfx.room_reverb, out.settings, &r.s, true, sfx.level_part(sound, out.settings)) } else { None };
             sfx.loops_reverbed += reverb.is_some() as u32;
             out.assets.add(PcmSound { looped: true, reverb, ..pcm })
         }
@@ -2479,7 +2488,7 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     let category = SoundCategory::of_effect(s.edid.as_deref());
     // A sound at a place in a room of its own rings with that room (crate::baked_reverb).
     let own = sfx.own_reverb(at);
-    let mut reverb = crate::reverb::for_sound_at(own.unwrap_or(sfx.room_reverb), settings, s, sfx.sound_places.is_some());
+    let mut reverb = crate::reverb::for_sound_at(own.unwrap_or(sfx.room_reverb), settings, s, sfx.sound_places.is_some(), sfx.level_part(sound, settings));
     sfx.own_place += (own.is_some() && reverb.is_some()) as u32;
     // Where the measured room reverb plays, a far sound is heard wetter (crate::reverb,
     // "Far sounds").
@@ -2535,7 +2544,26 @@ pub(crate) fn is_interface(edid: Option<&str>) -> bool {
     e.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("UI"))
 }
 
+/// The sounds a weapon fires with (its Shoot 3D, Dist, 2D and 3D Looping sounds and its
+/// silenced mod's) and an explosion makes (its two sounds), by the records that name
+/// them [documented: xEdit WEAP `SNAM`, `XNAM`, `NAM7`, `WMS1`, `WMS2`; EXPL `DATA`].
+pub fn blasts_of(forms: &FxForms) -> std::collections::HashSet<FormId> {
+    let weapons = forms.weapons.values().flat_map(|w| [w.shoot_3d, w.shoot_dist, w.shoot_2d, w.shoot_loop, w.mod_shoot_3d, w.mod_shoot_dist, w.mod_shoot_2d]);
+    let explosions = forms.explosions.values().flat_map(|e| [e.sound_1, e.sound_2]);
+    weapons.chain(explosions).flatten().collect()
+}
+
 impl Sfx {
+    /// The baked reverb level slider a sound follows: shots and explosions', or the other
+    /// sounds' (crate::reverb, "The baked level").
+    pub fn level_part(&self, sound: FormId, settings: &SfxSettings) -> f32 {
+        if self.blasts.contains(&sound) {
+            settings.baked_reverb_level
+        } else {
+            settings.baked_reverb_level_other
+        }
+    }
+
     /// The `sfx voices: …` exit line: the most slots taken (fading voices and reserved ones
     /// counted), the requests that waited for a slot to empty (Q) and what became of them
     /// (Q = started + cancelled + expired + silenced at start + still waiting), and the
@@ -2637,6 +2665,22 @@ impl Plugin for SfxPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shots_and_explosions_follow_their_own_room_echo_level() {
+        use fnv_combat::fx::{ExplosionFx, WeaponFx};
+        let mut forms = FxForms::default();
+        forms.weapons.insert(FormId(1), WeaponFx { shoot_2d: Some(FormId(10)), shoot_3d: Some(FormId(11)), shoot_loop: Some(FormId(12)), mod_shoot_2d: Some(FormId(13)), equip: Some(FormId(14)), ..WeaponFx::default() });
+        forms.explosions.insert(FormId(2), ExplosionFx { sound_1: Some(FormId(20)), sound_2: Some(FormId(21)), ..ExplosionFx::default() });
+        let sfx = Sfx::new(forms);
+        let settings = SfxSettings { baked_reverb_level: 0.9, baked_reverb_level_other: 0.1, ..SfxSettings::default() };
+        for blast in [10, 11, 12, 13, 20, 21] {
+            assert_eq!(sfx.level_part(FormId(blast), &settings), 0.9, "{blast}");
+        }
+        // A weapon's equip sound, or any other: the other sounds' level.
+        assert_eq!(sfx.level_part(FormId(14), &settings), 0.1);
+        assert_eq!(sfx.level_part(FormId(99), &settings), 0.1);
+    }
 
     #[test]
     fn the_voice_limit_holds_back_a_crowd() {

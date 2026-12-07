@@ -640,22 +640,35 @@ pub fn register_settings(app: &mut App) {
                 slider: None,
             },
         );
-        add_setting(
-            app,
-            Setting::slider(
+        // The baked reverb's levels by kind of sound (crate::reverb, "The baked level").
+        type Level = (&'static str, &'static str, &'static str, fn(&World) -> f32, fn(&mut World, f32));
+        let levels: [Level; 3] = [
+            (
                 "baked-reverb-level",
-                GROUP_SOUND,
-                "Baked reverb level",
-                "How loud the measured rooms' echo is, over the place's own reverb. Every sound in a measured place is heard in it.",
-                Slider {
-                    get: |w| w.resource::<crate::sfx::SfxSettings>().baked_reverb_level,
-                    set: |w, v| w.resource_mut::<crate::sfx::SfxSettings>().baked_reverb_level = v,
-                    min: 0.0,
-                    step: 0.05,
-                    shown: Some(|v| format!("+{:.0} dB", v * crate::reverb::BAKED_LEVEL_MAX_DB)),
-                },
+                "Room echo: shots and explosions",
+                "How loud a measured room's echo of gunfire and explosions is, over the place's own reverb.",
+                |w| w.resource::<crate::sfx::SfxSettings>().baked_reverb_level,
+                |w, v| w.resource_mut::<crate::sfx::SfxSettings>().baked_reverb_level = v,
             ),
-        );
+            (
+                "baked-reverb-level-voice",
+                "Room echo: voices",
+                "How loud a measured room's echo of what people say around you is.",
+                |w| w.resource::<crate::sfx::SfxSettings>().baked_reverb_level_voice,
+                |w, v| w.resource_mut::<crate::sfx::SfxSettings>().baked_reverb_level_voice = v,
+            ),
+            (
+                "baked-reverb-level-other",
+                "Room echo: other sounds",
+                "How loud a measured room's echo of every other sound is: footsteps, doors, impacts, creatures, machines.",
+                |w| w.resource::<crate::sfx::SfxSettings>().baked_reverb_level_other,
+                |w, v| w.resource_mut::<crate::sfx::SfxSettings>().baked_reverb_level_other = v,
+            ),
+        ];
+        for (key, label, note, get, set) in levels {
+            let slider = Slider { get, set, min: 0.0, step: 0.05, shown: Some(|v| format!("+{:.0} dB", v * crate::reverb::BAKED_LEVEL_MAX_DB)) };
+            add_setting(app, Setting::slider(key, GROUP_SOUND, label, note, slider));
+        }
         add_setting(
             app,
             Setting {
