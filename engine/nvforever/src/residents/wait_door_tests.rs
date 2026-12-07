@@ -182,8 +182,8 @@ fn wait_started_sandbox_walk_through_a_load_door_emits_no_door_passed() {
     game.menu = Some(nvf_play::script::MENU_SLEEP_WAIT);
     let world = crate::outfits::tests::empty_world_data();
     let clock = Clock {
-        hour: 16.5,
-        days_passed: 5.7,
+        hour: Some(16.5),
+        days_passed: Some(5.7),
         rate: 0.0,
     };
     let mut residents = Residents::build(&world, &[], clock, 100.0, true).unwrap();
