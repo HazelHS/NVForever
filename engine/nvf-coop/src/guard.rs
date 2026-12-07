@@ -86,6 +86,8 @@ pub enum Kind {
     Clock,
     Scene,
     Actors,
+    /// Unreliable code-mod channel datagram (`crate::codemod_net`).
+    CodemodUnreliable,
     /// An item of the reliable stream, by its first byte (its `crate::repl` kind).
     Item(u8),
 }
@@ -133,6 +135,8 @@ pub fn default_rate(kind: Kind) -> Option<Rate> {
         Kind::Item(repl_kind::DIGEST) => r(16.0, 4.0),
         Kind::Item(repl_kind::EFFECTS) => r(1.0, 0.2),
         Kind::Item(repl_kind::BLAST) => r(24.0, 12.0),
+        Kind::Item(crate::codemod_net::CODEMOD_REL) => r(128.0, 96.0),
+        Kind::CodemodUnreliable => r(96.0, 64.0),
         Kind::Item(_) => None,
     }
 }
@@ -155,7 +159,7 @@ pub const ITEM_KIND_MAX: u8 = crate::action::ACTION;
 /// through to the game side, whose `crate::repl` and `crate::progress` unpackers read only
 /// their own kinds and ignore the rest].
 pub fn item_kind_known(kind: u8) -> bool {
-    kind <= 0x3F || kind == crate::action::ACTION
+    kind <= 0x3F || kind == crate::action::ACTION || kind == crate::codemod_net::CODEMOD_REL
 }
 /// The longest an emote's clip time can be, seconds [design].
 pub const EMOTE_T_MAX: f32 = 3600.0;
@@ -462,6 +466,9 @@ impl Guard {
                 Ok(None)
             }
             Msg::Look { look, .. } => bounded(look.len() <= LOOK_MAX),
+            Msg::CodemodUnreliable { payload } => {
+                bounded(payload.len() <= crate::codemod_net::CODEMOD_UNREL_MAX)
+            }
             Msg::Rel { frame, .. } => bounded(frame_fits(frame)),
             Msg::State { state, .. } => {
                 state_bounds(state)?;

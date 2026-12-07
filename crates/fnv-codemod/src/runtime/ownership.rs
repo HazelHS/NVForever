@@ -21,6 +21,7 @@ use crate::phase2b1::{Phase2b1Action, Phase2b1Command, Phase2b1Host};
 use crate::phase2c::{Phase2cAction, Phase2cCommand, Phase2cHost};
 use crate::phase2c1::{Phase2c1Action, Phase2c1Command, Phase2c1Host};
 use crate::phase2d::{Phase2dAction, Phase2dCommand, Phase2dHost};
+use crate::phase3a::{ModRateLimiter, Phase3aAction, Phase3aCommand, Phase3aHost};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -129,6 +130,10 @@ enum ScopeAction {
         owner: OwnerScope,
         command: Phase2dCommand,
     },
+    Phase3a {
+        owner: OwnerScope,
+        command: Phase3aCommand,
+    },
     Scope(ScopeEvent),
 }
 
@@ -138,6 +143,9 @@ enum ScopeAction {
 struct Transaction {
     undo: Vec<Undo>,
     actions: Vec<ScopeAction>,
+    staged_state_sets: BTreeSet<(String, String)>,
+    staged_state_deletes: BTreeSet<(String, String)>,
+    staged_entities: BTreeMap<HandleToken, String>,
 }
 
 /// Registries and adapter shared by every store of one host.
@@ -151,6 +159,8 @@ pub struct ScopeState {
     phase2c: Option<Arc<dyn Phase2cHost>>,
     phase2c1: Option<Arc<dyn Phase2c1Host>>,
     phase2d: Option<Arc<dyn Phase2dHost>>,
+    phase3a: Option<Arc<dyn Phase3aHost>>,
+    rate_limiter: ModRateLimiter,
     open: BTreeMap<OwnerScope, Transaction>,
     retired: BTreeSet<OwnerScope>,
 }
@@ -173,6 +183,8 @@ impl ScopeState {
             phase2c: None,
             phase2c1: None,
             phase2d: None,
+            phase3a: None,
+            rate_limiter: ModRateLimiter::default(),
             open: BTreeMap::new(),
             retired: BTreeSet::new(),
         }
@@ -224,6 +236,88 @@ impl ScopeState {
 
     pub(super) fn phase2d(&self) -> Option<Arc<dyn Phase2dHost>> {
         self.phase2d.clone()
+    }
+
+    pub(super) fn set_phase3a(&mut self, host: Arc<dyn Phase3aHost>) {
+        self.phase3a = Some(host);
+    }
+
+    pub(super) fn phase3a(&self) -> Option<Arc<dyn Phase3aHost>> {
+        self.phase3a.clone()
+    }
+
+    pub(super) fn check_net_rate(&mut self, mod_id: &str, bytes: usize) -> bool {
+        self.rate_limiter
+            .check_and_consume(mod_id, std::time::Instant::now(), bytes)
+    }
+
+    /// Check whether `(table_key, entry_key)` can be inserted without exceeding
+    /// `MAX_REPLICATED_ENTRIES_PER_MOD`, accounting for both committed state and
+    /// same-turn staged sets/deletes.
+    pub(super) fn can_insert_replicated_state(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        table_key: &str,
+        entry_key: &str,
+    ) -> bool {
+        let key = (table_key.to_owned(), entry_key.to_owned());
+        let committed_exists = self
+            .phase3a
+            .as_deref()
+            .is_some_and(|h| h.get_replicated_state(mod_id, table_key, entry_key).is_some());
+        let tx = self.open.get(owner);
+        let staged_set = tx.is_some_and(|t| t.staged_state_sets.contains(&key));
+        let staged_del = tx.is_some_and(|t| t.staged_state_deletes.contains(&key));
+        if staged_set || (committed_exists && !staged_del) {
+            return true;
+        }
+        let committed_count = self
+            .phase3a
+            .as_deref()
+            .map_or(0, |h| h.replicated_state_count(mod_id));
+        let added = tx.map_or(0, |t| {
+            t.staged_state_sets
+                .iter()
+                .filter(|(tk, ek)| {
+                    self.phase3a
+                        .as_deref()
+                        .is_none_or(|h| h.get_replicated_state(mod_id, tk, ek).is_none())
+                })
+                .count()
+        });
+        let removed = tx.map_or(0, |t| {
+            t.staged_state_deletes
+                .iter()
+                .filter(|(tk, ek)| {
+                    self.phase3a
+                        .as_deref()
+                        .is_some_and(|h| h.get_replicated_state(mod_id, tk, ek).is_some())
+                })
+                .count()
+        });
+        let effective = committed_count.saturating_add(added).saturating_sub(removed);
+        effective < crate::phase3a::MAX_REPLICATED_ENTRIES_PER_MOD
+    }
+
+    /// Check whether `entity_key` is already registered in committed state or
+    /// earlier in the same guest call transaction.
+    pub(super) fn has_effective_entity_key(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        entity_key: &str,
+    ) -> bool {
+        if self
+            .open
+            .get(owner)
+            .is_some_and(|t| t.staged_entities.values().any(|k| k == entity_key))
+        {
+            return true;
+        }
+        self.phase3a
+            .as_deref()
+            .is_some_and(|h| h.has_replicated_entity_key(mod_id, entity_key))
     }
 
     pub(super) fn weather_state(&self) -> WeatherStateSnapshot {
@@ -285,6 +379,11 @@ impl ScopeState {
                             phase2d.apply_actions(&[Phase2dAction::Command { owner, command }]);
                         }
                     }
+                    ScopeAction::Phase3a { owner, command } => {
+                        if let Some(phase3a) = &self.phase3a {
+                            phase3a.apply_actions(&[Phase3aAction::Command { owner, command }]);
+                        }
+                    }
                     ScopeAction::Scope(event) => {
                         self.adapter.apply(&event);
                         if let Some(phase2a) = &self.phase2a {
@@ -303,7 +402,10 @@ impl ScopeState {
                             phase2c1.apply_actions(&[Phase2c1Action::Scope(event.clone())]);
                         }
                         if let Some(phase2d) = &self.phase2d {
-                            phase2d.apply_actions(&[Phase2dAction::Scope(event)]);
+                            phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
+                        }
+                        if let Some(phase3a) = &self.phase3a {
+                            phase3a.apply_actions(&[Phase3aAction::Scope(event)]);
                         }
                     }
                 }
@@ -342,6 +444,11 @@ impl ScopeState {
         }
         if let Some(phase2d) = &self.phase2d {
             for (owner, token) in phase2d.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase3a) = &self.phase3a {
+            for (owner, token) in phase3a.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -391,7 +498,10 @@ impl ScopeState {
                     phase2c1.apply_actions(&[Phase2c1Action::Scope(event.clone())]);
                 }
                 if let Some(phase2d) = &self.phase2d {
-                    phase2d.apply_actions(&[Phase2dAction::Scope(event)]);
+                    phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
+                }
+                if let Some(phase3a) = &self.phase3a {
+                    phase3a.apply_actions(&[Phase3aAction::Scope(event)]);
                 }
             }
         }
@@ -469,6 +579,57 @@ impl ScopeState {
             None => {
                 if let Some(phase2d) = &self.phase2d {
                     phase2d.apply_actions(&[Phase2dAction::Command {
+                        owner: owner.clone(),
+                        command,
+                    }]);
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_phase3a_command(
+        &mut self,
+        owner: &OwnerScope,
+        command: Phase3aCommand,
+    ) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => {
+                match &command {
+                    Phase3aCommand::SetReplicatedState {
+                        table_key,
+                        entry_key,
+                        ..
+                    } => {
+                        let k = (table_key.clone(), entry_key.clone());
+                        transaction.staged_state_deletes.remove(&k);
+                        transaction.staged_state_sets.insert(k);
+                    }
+                    Phase3aCommand::DeleteReplicatedState {
+                        table_key,
+                        entry_key,
+                    } => {
+                        let k = (table_key.clone(), entry_key.clone());
+                        transaction.staged_state_sets.remove(&k);
+                        transaction.staged_state_deletes.insert(k);
+                    }
+                    Phase3aCommand::RegisterReplicatedEntity { token, spec } => {
+                        transaction
+                            .staged_entities
+                            .insert(*token, spec.entity_key.clone());
+                    }
+                    Phase3aCommand::RemoveReplicatedEntity { token } => {
+                        transaction.staged_entities.remove(token);
+                    }
+                    _ => {}
+                }
+                transaction.actions.push(ScopeAction::Phase3a {
+                    owner: owner.clone(),
+                    command,
+                });
+            }
+            None => {
+                if let Some(phase3a) = &self.phase3a {
+                    phase3a.apply_actions(&[Phase3aAction::Command {
                         owner: owner.clone(),
                         command,
                     }]);
@@ -615,8 +776,12 @@ impl ScopeState {
             phase2c1.apply_actions(&[Phase2c1Action::Scope(event.clone())]);
         }
         if let Some(phase2d) = &self.phase2d {
-            phase2d.apply_actions(&[Phase2dAction::Scope(event)]);
+            phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
         }
+        if let Some(phase3a) = &self.phase3a {
+            phase3a.apply_actions(&[Phase3aAction::Scope(event)]);
+        }
+        self.rate_limiter.remove_mod(&owner.mod_id);
         true
     }
 

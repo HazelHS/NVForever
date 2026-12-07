@@ -176,6 +176,7 @@ pub(crate) mod net_settings;
 mod test_service;
 mod areas;
 pub(crate) mod checks;
+mod codemod_sync;
 mod far_combat;
 pub(crate) mod leave;
 mod progress;
@@ -441,6 +442,8 @@ pub(crate) struct Coop {
     progress: progress::Shared,
     /// The host's story for the guests (`story`).
     story: story::Shared,
+    /// Code Mods 0.3 Pillar 1 (`coop-net`) sync state (`codemod_sync`).
+    codemod: codemod_sync::CodemodSync,
 }
 
 impl Coop {
@@ -532,6 +535,7 @@ impl Coop {
             social_open: social::Open::default(),
             progress: Default::default(),
             story: Default::default(),
+            codemod: Default::default(),
         }
     }
 }
@@ -620,7 +624,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
             .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
-            .add_systems(Update, (progress::progress, story::share_story).chain().after(take_events));
+            .add_systems(Update, (progress::progress, story::share_story, codemod_sync::pump).chain().after(take_events));
     }
 }
 
@@ -2271,11 +2275,15 @@ fn take_events(
             Event::Reliable { id, item } if item.first() == Some(&nvf_coop::action::ACTION) => coop.actions_in.push((id, item)),
             // Shared progress (`progress`).
             Event::Reliable { id, item } if nvf_coop::progress::is_progress_item(&item) => coop.progress.heard.push((id, item)),
+            // Code Mods 0.3 Pillar 1 (`coop-net`).
+            Event::Reliable { id, item } if nvf_coop::codemod_net::is_codemod_item(&item) => coop.codemod.inbound_rel.push((id, item)),
+            Event::CodemodUnreliable { id, payload } => coop.codemod.inbound_unrel.push((id, payload)),
             // For `replication::replicate`; a stream started again also sends the host's
             // progress views again from the start.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
-                if matches!(e, Event::RelReset { .. }) {
+                if let Event::RelReset { id } = e {
                     coop.progress.views.again();
+                    coop.codemod.rel_resets.push(id);
                 }
                 coop.repl.inbox.push(e)
             }

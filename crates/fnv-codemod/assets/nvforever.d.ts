@@ -768,6 +768,95 @@ declare namespace NVForever {
     detachVehicleJoint(handle: OwnedHandle): void;
     setWinchLength(handle: OwnedHandle, restLength: number): void;
   }
+
+  // API 0.3 Pillar 1 (net.sync / events): Co-op & Multiplayer Mod Sync
+  export interface NetOwnedHandle {
+    readonly __netOwnedHandleBrand: unique symbol;
+  }
+
+  export type ModSyncStatus = "matching" | "missing" | "version-mismatch";
+  export type ReplicatedEntityKind = "weather" | "quest" | "vehicle" | "prop" | "custom";
+  export type EventKindV03 =
+    | "net-message"
+    | "replicated-state-changed"
+    | "replicated-entity-updated"
+    | "peer-joined"
+    | "peer-left";
+
+  export interface PeerInfo {
+    peerId: number;
+    name: string;
+    isHost: boolean;
+    pingMs: number;
+  }
+
+  export interface ModSyncEntry {
+    peerId: number;
+    modId: string;
+    version: string;
+    sha256: string;
+    status: ModSyncStatus;
+  }
+
+  export interface LobbyStatus {
+    connected: boolean;
+    isHost: boolean;
+    localPeerId: number;
+    peers: PeerInfo[];
+    modSync: ModSyncEntry[];
+  }
+
+  export interface ReplicatedEntitySpec {
+    entityKey: string;
+    kind: ReplicatedEntityKind;
+    pos: Vec3;
+    rot: { x: number; y: number; z: number; w: number };
+    vel?: Vec3;
+    meta?: Uint8Array | number[] | string;
+  }
+
+  export interface ReplicatedEntityState {
+    entityKey: string;
+    ownerMod: string;
+    kind: ReplicatedEntityKind;
+    pos: Vec3;
+    rot: { x: number; y: number; z: number; w: number };
+    vel: Vec3;
+    meta: Uint8Array;
+    seq: number;
+  }
+
+  export interface CoopNetApi {
+    getLobbyStatus(): LobbyStatus;
+    sendToPeer(peerId: number, channel: string, payload: Uint8Array | number[] | string, reliable: boolean): void;
+    sendToHost(channel: string, payload: Uint8Array | number[] | string, reliable: boolean): void;
+    broadcast(channel: string, payload: Uint8Array | number[] | string, reliable: boolean): void;
+    setReplicatedState(tableKey: string, entryKey: string, value: Uint8Array | number[] | string): void;
+    deleteReplicatedState(tableKey: string, entryKey: string): void;
+    getReplicatedState(tableKey: string, entryKey: string): Uint8Array | null;
+    listReplicatedKeys(tableKey: string): string[];
+    registerReplicatedEntity(spec: ReplicatedEntitySpec): NetOwnedHandle;
+    updateReplicatedEntity(
+      handle: NetOwnedHandle,
+      pos: Vec3,
+      rot: { x: number; y: number; z: number; w: number },
+      vel: Vec3,
+      meta?: Uint8Array | number[] | string | null,
+    ): void;
+    removeReplicatedEntity(handle: NetOwnedHandle): void;
+    getReplicatedEntity(entityKey: string): ReplicatedEntityState | null;
+    listReplicatedEntities(): ReplicatedEntityState[];
+  }
+
+  export interface EventsV03Api {
+    subscribe(kind: EventKindV03): void;
+    unsubscribe(kind: EventKindV03): void;
+  }
+
+  export interface Api {
+    readonly coopNet?: CoopNetApi;
+    readonly eventsV03?: EventsV03Api;
+  }
 }
 
 declare const nvforever: NVForever.Api;
@@ -777,6 +866,7 @@ declare const nvf: NVForever.Api;
 declare function onInit(): void;
 declare function onEvent(kind: NVForever.EventKind, data: Record<string, unknown>): void;
 declare function onEventV02(kind: NVForever.EventKindV02, data: Record<string, unknown>): void;
+declare function onEventV03(event: Record<string, unknown>): void;
 declare function onPreDamage(event: NVForever.PreDamageEvent): NVForever.DamageDecision | void;
 declare function onDialogueChoice(event: NVForever.DialogueChoiceEvent): NVForever.DialogueResponse | void;
 declare function onCall(

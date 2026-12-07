@@ -643,6 +643,8 @@ pub enum Msg {
     /// packets of one round share `seq`. `ms`: the host's clock when the round went (its
     /// session's milliseconds), so a guest can tell how late each round is.
     Actors { seq: u32, ms: u32, poses: Vec<ActorPose> },
+    /// Unreliable code-mod channel datagram (`crate::codemod_net`).
+    CodemodUnreliable { payload: Vec<u8> },
 }
 
 impl Msg {
@@ -671,6 +673,7 @@ impl Msg {
             Msg::Door { .. } => Kind::Door,
             Msg::Revive { .. } => Kind::Revive,
             Msg::Actors { .. } => Kind::Actors,
+            Msg::CodemodUnreliable { .. } => Kind::CodemodUnreliable,
         }
     }
 }
@@ -744,6 +747,8 @@ pub enum Event {
     /// Some of the host's moving actors (guests only), with the host's clock when they
     /// went (milliseconds) and this game's when they came.
     Actors { ms: u32, here_ms: u32, poses: Vec<ActorPose> },
+    /// Unreliable code-mod channel datagram from player `id` (the host: 0).
+    CodemodUnreliable { id: u8, payload: Vec<u8> },
 }
 
 impl Event {
@@ -752,7 +757,7 @@ impl Event {
     fn about(&self) -> Option<u8> {
         match self {
             Event::Welcomed(id) | Event::Lost(id) | Event::Back(id) | Event::Left(id) => Some(*id),
-            Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } => Some(*id),
+            Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } | Event::CodemodUnreliable { id, .. } => Some(*id),
             Event::Refused | Event::HostLost | Event::HostBack | Event::HostGone | Event::Kicked { .. } => Some(0),
             Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::Actors { .. } => None,
         }
@@ -1085,6 +1090,39 @@ impl Session {
             all
         } else {
             self.rel.push(item)
+        }
+    }
+
+    /// Send an unreliable code-mod datagram: host to guest `to` (None: every guest),
+    /// guest to host (`to` ignored). Drops cleanly if oversized or disconnected.
+    pub fn send_codemod_unreliable(&mut self, to: Option<u8>, payload: Vec<u8>) -> bool {
+        if payload.len() > crate::codemod_net::CODEMOD_UNREL_MAX {
+            return false;
+        }
+        if self.is_host() {
+            let addrs: Vec<SocketAddr> = self
+                .peers
+                .iter()
+                .filter(|p| to.is_none_or(|t| t == p.id))
+                .filter_map(|p| p.addr)
+                .collect();
+            let msg = Msg::CodemodUnreliable { payload };
+            for addr in addrs {
+                self.sock_send(&msg, addr);
+            }
+            true
+        } else {
+            let Role::Guest {
+                host: Some(host),
+                id: Some(_),
+                ..
+            } = &self.role
+            else {
+                return false;
+            };
+            let host = *host;
+            self.sock_send(&Msg::CodemodUnreliable { payload }, host);
+            true
         }
     }
 
@@ -1698,6 +1736,10 @@ impl Session {
                     self.push_event(Event::ReviveAsked { by, target, perks });
                 }
             }
+            Msg::CodemodUnreliable { payload } => {
+                let Some(id) = peer else { return };
+                self.push_event(Event::CodemodUnreliable { id, payload });
+            }
             // Dropped by the guard: only the host sends these.
             Msg::Welcome { .. } | Msg::Full { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => {}
             Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => {}
@@ -1932,6 +1974,9 @@ impl Session {
                 let here_ms = self.started.elapsed().as_millis() as u32;
                 self.push_event(Event::Actors { ms, here_ms, poses });
             }
+            Msg::CodemodUnreliable { payload } => {
+                self.push_event(Event::CodemodUnreliable { id: 0, payload });
+            }
             Msg::Lines { seq, lines } => {
                 if self.world.heard_lines.is_some_and(|l| !fresh(seq, l)) {
                     return;
@@ -2146,6 +2191,11 @@ impl Link {
     #[must_use = "a full stream refuses the item"]
     pub fn send_reliable(&self, to: Option<u8>, item: Vec<u8>) -> bool {
         self.with(|s| s.send_reliable(to, item))
+    }
+
+    /// [`Session::send_codemod_unreliable`].
+    pub fn send_codemod_unreliable(&self, to: Option<u8>, payload: Vec<u8>) -> bool {
+        self.with(|s| s.send_codemod_unreliable(to, payload))
     }
 
     pub fn traffic(&self) -> Vec<Traffic> {
@@ -2508,6 +2558,12 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
                 p.write(&mut b);
             }
         }
+        Msg::CodemodUnreliable { payload } => {
+            b.push(45);
+            let payload = &payload[..payload.len().min(crate::codemod_net::CODEMOD_UNREL_MAX)];
+            b.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+            b.extend_from_slice(payload);
+        }
     }
     b
 }
@@ -2721,6 +2777,15 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
             let mut pr = crate::repl::Reader(r.take(n * ACTOR_BYTES)?);
             let poses = (0..n).map(|_| ActorPose::read(&mut pr)).collect::<Option<Vec<_>>>()?;
             Msg::Actors { seq, ms, poses }
+        }
+        45 => {
+            let n = usize::from(r.u16()?);
+            if n > crate::codemod_net::CODEMOD_UNREL_MAX {
+                return None;
+            }
+            Msg::CodemodUnreliable {
+                payload: r.take(n)?.to_vec(),
+            }
         }
         _ => return None,
     };

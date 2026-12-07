@@ -36,6 +36,7 @@ mod ownership;
 mod persistence;
 mod script_host;
 mod v02;
+mod v03;
 use bridge::{Bridge, GuestCall};
 pub use ownership::{
     NullScopeAdapter, RecordingScopeAdapter, RetireReason, ScopeAdapter, ScopeError, ScopeEvent,
@@ -360,6 +361,7 @@ fn engine() -> Result<&'static Engine> {
 enum Prepared {
     V01(CodeModHostPre<Data>),
     V02(v02::CodeModHostV02Pre<Data>),
+    V03(v03::CodeModHostV03Pre<Data>),
 }
 
 impl Prepared {
@@ -367,6 +369,7 @@ impl Prepared {
         match self {
             Self::V01(pre) => pre.instance_pre(),
             Self::V02(pre) => pre.instance_pre(),
+            Self::V03(pre) => pre.instance_pre(),
         }
     }
 }
@@ -383,6 +386,7 @@ pub struct Host {
     engine: &'static Engine,
     linker: Linker<Data>,
     linker_v02: Linker<Data>,
+    linker_v03: Linker<Data>,
     cache: Option<Cache>,
     loaded: Loaded,
     save_seed: u64,
@@ -529,6 +533,9 @@ impl Host {
         let mut linker_v02 = Linker::new(engine);
         v02::CodeModHostV02::add_to_linker::<_, HasSelf<_>>(&mut linker_v02, |data| data)?;
         wasi::link(&mut linker_v02)?;
+        let mut linker_v03 = Linker::new(engine);
+        v03::CodeModHostV03::add_to_linker::<_, HasSelf<_>>(&mut linker_v03, |data| data)?;
+        wasi::link(&mut linker_v03)?;
         let cache = cache_trust.and_then(|trust| match Cache::open(trust) {
             Ok(cache) => Some(cache),
             Err(e) => {
@@ -541,6 +548,7 @@ impl Host {
             engine,
             linker,
             linker_v02,
+            linker_v03,
             cache,
             save_seed,
             start_time,
@@ -648,6 +656,19 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.3 Pillar 1 (Phase 3A) engine bridge (`coop-net`).
+    pub fn set_phase3a_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3a::Phase3aHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3A host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3a(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -677,10 +698,10 @@ impl Host {
             },
         };
         let is_script_host = source.scripts().is_some();
-        // Trusted bundled script hosts import the unified 0.2 world and gate 0.2
+        // Trusted bundled script hosts import the unified 0.3 world and gate 0.2/0.3
         // APIs at runtime on `codemod.api-version()` (with host defense-in-depth).
         // Untrusted Wasm components are strictly checked against their manifest API.
-        let import_api = if is_script_host { ApiVersion::V02 } else { api };
+        let import_api = if is_script_host { ApiVersion::V03 } else { api };
         let ty = component.component_type();
         let mut imports = Vec::new();
         let mut legacy_remove = false;
@@ -785,13 +806,23 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
-            (ApiVersion::V02, _) | (ApiVersion::V01, true) => {
+            (ApiVersion::V02, false) => {
                 let pre = self
                     .linker_v02
                     .instantiate_pre(&component)
                     .map_err(|e| e.context("link component imports"))?;
                 Prepared::V02(
                     v02::CodeModHostV02Pre::new(pre)
+                        .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
+                )
+            }
+            (ApiVersion::V03, _) | (ApiVersion::V01 | ApiVersion::V02, true) => {
+                let pre = self
+                    .linker_v03
+                    .instantiate_pre(&component)
+                    .map_err(|e| e.context("link component imports"))?;
+                Prepared::V03(
+                    v03::CodeModHostV03Pre::new(pre)
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
@@ -1200,6 +1231,10 @@ impl Host {
             .get_func(&mut store, "on-event-v02")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_event_v03 = instance
+            .get_func(&mut store, "on-event-v03")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_pre_damage = instance
             .get_func(&mut store, "on-pre-damage")
             .map(|f| f.typed(&store))
@@ -1268,6 +1303,7 @@ impl Host {
             call_function,
             on_event,
             on_event_v02,
+            on_event_v03,
             on_pre_damage,
             on_dialogue_choice,
             on_hook,
@@ -1361,6 +1397,46 @@ impl Host {
                 index,
                 game.as_deref_mut(),
                 GuestCall::EventV02(wit_event.clone()),
+            );
+        }
+    }
+
+    /// Deliver one API 0.3 (`events-v03`) event to subscribed API 0.3 mods.
+    pub fn dispatch_event_v03(
+        &mut self,
+        game: Option<&mut Game<'_>>,
+        event: crate::phase3a::EventV03,
+    ) {
+        if !self.call_stack.is_empty() {
+            return;
+        }
+        let kind_bit = event.kind().bit();
+        let target_mod_id = event.target_mod_id().map(str::to_owned);
+        let wit_event = v03::to_wit_event_v03(&event);
+        let mut game = game;
+        for index in 0..self.mods.len() {
+            let Some(tier) = self.mods[index].gameplay.as_ref() else {
+                continue;
+            };
+            if tier.on_event_v03.is_none() {
+                continue;
+            }
+            let data = tier.store.data();
+            if data.api < ApiVersion::V03 || !data.permissions.contains("events") {
+                continue;
+            }
+            if let Some(ref owner_mod) = target_mod_id {
+                if &data.id != owner_mod {
+                    continue;
+                }
+            }
+            if (data.extensions.events_v03_mask & kind_bit) == 0 {
+                continue;
+            }
+            let _ = self.run_gameplay(
+                index,
+                game.as_deref_mut(),
+                GuestCall::EventV03(wit_event.clone()),
             );
         }
     }
@@ -1863,6 +1939,7 @@ struct Tier {
     on_visual_tick: Option<TypedFunc<(f32,), ()>>,
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
     on_event_v02: Option<TypedFunc<(v02::events_v02::EventV02,), ()>>,
+    on_event_v03: Option<TypedFunc<(v03::events_v03::EventV03,), ()>>,
     on_pre_damage: Option<
         TypedFunc<
             (v02::combat_pipeline::PreDamageEvent,),
@@ -1948,6 +2025,9 @@ mod phase2c_tests;
 mod phase2c1_tests;
 #[cfg(test)]
 mod phase2d_tests;
+
+#[cfg(test)]
+mod phase3a_tests;
 
 #[cfg(test)]
 mod tests;

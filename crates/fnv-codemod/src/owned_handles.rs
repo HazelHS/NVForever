@@ -63,10 +63,11 @@ pub enum HandleKind {
     Terminal,
     StatusEffect,
     VehicleJoint,
+    ReplicatedEntity,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -96,6 +97,7 @@ impl HandleKind {
         Self::Terminal,
         Self::StatusEffect,
         Self::VehicleJoint,
+        Self::ReplicatedEntity,
     ];
 
     /// WIT spelling.
@@ -130,6 +132,7 @@ impl HandleKind {
             Self::Terminal => "terminal",
             Self::StatusEffect => "status-effect",
             Self::VehicleJoint => "vehicle-joint",
+            Self::ReplicatedEntity => "replicated-entity",
         }
     }
 
@@ -160,6 +163,7 @@ impl HandleKind {
             Self::Vehicle | Self::VehicleJoint => CleanupDomain::Vehicle,
             Self::HudElement | Self::Terminal => CleanupDomain::Ui,
             Self::Projectile => CleanupDomain::Combat,
+            Self::ReplicatedEntity => CleanupDomain::CoopNet,
         }
     }
 }
@@ -184,6 +188,7 @@ pub enum CleanupDomain {
     Vehicle,
     Ui,
     Combat,
+    CoopNet,
 }
 
 /// A backend registration behind a token. `backend` is private to the
@@ -725,7 +730,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 29);
+        assert_eq!(HandleKind::ALL.len(), 30);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

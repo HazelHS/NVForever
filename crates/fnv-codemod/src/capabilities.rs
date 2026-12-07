@@ -54,6 +54,19 @@ const fn v02(
     }
 }
 
+const fn v03(
+    token: &'static str,
+    label: &'static str,
+    interfaces: &'static [&'static str],
+) -> CapabilityDescriptor {
+    CapabilityDescriptor {
+        token,
+        since: ApiVersion::V03,
+        label,
+        interfaces,
+    }
+}
+
 /// Every capability, 0.1 tokens first, in a stable order.
 pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v01(
@@ -74,7 +87,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Change the game world",
         &["refs", "actors", "inventory", "quests", "globals", "script"],
     ),
-    v01("events", "Receive game events", &["events", "events-v02"]),
+    v01("events", "Receive game events", &["events", "events-v02", "events-v03"]),
     v01("script.functions", "Add script functions", &["script"]),
     v01("hooks", "Adjust game calculations", &["hooks"]),
     v01("save", "Store data in saves", &["storage"]),
@@ -111,6 +124,11 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02("ai.control", "Direct actors and companions", &["ai-patrols"]),
     v02("dialogue.write", "Add dialogue", &["dialogue-audio"]),
     v02("vehicles.control", "Spawn and drive vehicles", &["vehicles"]),
+    v03(
+        "net.sync",
+        "Sync code-mod messages and state in co-op",
+        &["coop-net"],
+    ),
 ];
 
 /// Look up a token regardless of API version.
@@ -186,6 +204,9 @@ const V02_GATED: &[&str] = &[
     "vehicles",
 ];
 
+/// Gated interfaces in `nvforever:api@0.3.0`.
+const V03_GATED: &[&str] = &["coop-net", "events-v03"];
+
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImportRule {
@@ -216,6 +237,15 @@ pub(crate) fn import_rule(
         (0, 2) if V02_UNGATED.contains(&interface) => Ok(ImportRule::Ungated),
         (0, 2) if V02_GATED.contains(&interface) => Ok(ImportRule::Gated),
         (0, 2) => bail!(
+            "interface {interface} is unavailable in code-mod API {}",
+            api.as_str()
+        ),
+        (0, 3) if api < ApiVersion::V03 => bail!(
+            "nvforever:api/{interface}@0.3 requires api = \"0.3\" (manifest declares api = \"{}\")",
+            api.as_str()
+        ),
+        (0, 3) if V03_GATED.contains(&interface) => Ok(ImportRule::Gated),
+        (0, 3) => bail!(
             "interface {interface} is unavailable in code-mod API {}",
             api.as_str()
         ),
@@ -267,6 +297,8 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "ai-patrols" => Some("ai.control"),
         "dialogue-audio" => Some("dialogue.write"),
         "vehicles" => Some("vehicles.control"),
+        "coop-net" => Some("net.sync"),
+        "events-v03" => Some("events"),
         _ => None,
     }
 }
@@ -313,6 +345,9 @@ mod tests {
             ]
         );
         assert_eq!(tokens(ApiVersion::V02).count(), 23);
+        let added_v03: Vec<_> = tokens(ApiVersion::V03).skip(23).collect();
+        assert_eq!(added_v03, ["net.sync"]);
+        assert_eq!(tokens(ApiVersion::V03).count(), 24);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();
@@ -326,7 +361,10 @@ mod tests {
         validate_permission(ApiVersion::V02, "vfx.draw").unwrap();
         let error = validate_permission(ApiVersion::V01, "vfx.draw").unwrap_err();
         assert!(error.to_string().contains("requires api = \"0.2\""));
-        assert!(validate_permission(ApiVersion::V02, "net.http")
+        let v03_err = validate_permission(ApiVersion::V02, "net.sync").unwrap_err();
+        assert!(v03_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "net.sync").unwrap();
+        assert!(validate_permission(ApiVersion::V03, "net.http")
             .unwrap_err()
             .to_string()
             .contains("unknown permission"));
@@ -358,7 +396,20 @@ mod tests {
         }
         assert!(import_rule(ApiVersion::V02, (0, 2), "forms").is_err());
         assert!(import_rule(ApiVersion::V02, (0, 3), "mod-scope").is_err());
-        assert!(import_rule(ApiVersion::V02, (1, 0), "forms").is_err());
+        assert!(import_rule(ApiVersion::V02, (0, 3), "coop-net").is_err());
+        for interface in V03_GATED {
+            assert_eq!(
+                import_rule(ApiVersion::V03, (0, 3), interface).unwrap(),
+                ImportRule::Gated
+            );
+            assert!(import_rule(ApiVersion::V02, (0, 3), interface).is_err());
+            assert!(import_rule(ApiVersion::V01, (0, 3), interface).is_err());
+            let token = import_permission(interface, None).unwrap();
+            assert!(capability(token).unwrap().since <= ApiVersion::V03);
+            assert!(capability(token).unwrap().interfaces.contains(interface));
+        }
+        assert!(import_rule(ApiVersion::V03, (0, 3), "mod-scope").is_err());
+        assert!(import_rule(ApiVersion::V03, (1, 0), "forms").is_err());
         assert_eq!(
             import_rule(ApiVersion::V02, (0, 1), "storage").unwrap(),
             ImportRule::Gated

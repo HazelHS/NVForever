@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Code-mod API 0.3. The frozen 0.1 and 0.2 packages are the checked copies
+// under deps/api-0.1.0 and deps/api-0.2.0 and stay byte-identical to
+// schemas/codemod/wit/world.wit and schemas/codemod/wit-v02/world.wit.
+package nvforever:api@0.3.0;
+
+// Gated by `net.sync` (api = "0.3").
+interface coop-net {
+    use nvforever:api/types@0.1.0.{vec3, error};
+    use nvforever:api/vehicles@0.2.0.{quat};
+
+    enum net-handle-kind {
+        replicated-entity,
+    }
+
+    record owned-handle {
+        token: u64,
+        kind: net-handle-kind,
+    }
+
+    enum mod-sync-status {
+        matching,
+        missing,
+        version-mismatch,
+    }
+
+    record peer-info {
+        peer-id: u32,
+        name: string,
+        is-host: bool,
+        ping-ms: u32,
+    }
+
+    record mod-sync-entry {
+        peer-id: u32,
+        mod-id: string,
+        version: string,
+        sha256: string,
+        status: mod-sync-status,
+    }
+
+    record lobby-status {
+        connected: bool,
+        is-host: bool,
+        local-peer-id: u32,
+        peers: list<peer-info>,
+        mod-sync: list<mod-sync-entry>,
+    }
+
+    enum replicated-entity-kind {
+        weather,
+        quest,
+        vehicle,
+        prop,
+        custom,
+    }
+
+    record replicated-entity-spec {
+        entity-key: string,
+        kind: replicated-entity-kind,
+        pos: vec3,
+        rot: quat,
+        vel: vec3,
+        meta: list<u8>,
+    }
+
+    record replicated-entity-state {
+        entity-key: string,
+        owner-mod: string,
+        kind: replicated-entity-kind,
+        pos: vec3,
+        rot: quat,
+        vel: vec3,
+        meta: list<u8>,
+        seq: u32,
+    }
+
+    get-lobby-status: func() -> lobby-status;
+    send-to-peer: func(peer-id: u32, channel: string, payload: list<u8>, reliable: bool) -> result<_, error>;
+    send-to-host: func(channel: string, payload: list<u8>, reliable: bool) -> result<_, error>;
+    broadcast: func(channel: string, payload: list<u8>, reliable: bool) -> result<_, error>;
+
+    set-replicated-state: func(table-key: string, entry-key: string, value: list<u8>) -> result<_, error>;
+    delete-replicated-state: func(table-key: string, entry-key: string) -> result<_, error>;
+    get-replicated-state: func(table-key: string, entry-key: string) -> option<list<u8>>;
+    list-replicated-keys: func(table-key: string) -> list<string>;
+
+    register-replicated-entity: func(spec: replicated-entity-spec) -> result<owned-handle, error>;
+    update-replicated-entity: func(handle: owned-handle, pos: vec3, rot: quat, vel: vec3, meta: option<list<u8>>) -> result<_, error>;
+    remove-replicated-entity: func(handle: owned-handle) -> result<_, error>;
+    get-replicated-entity: func(entity-key: string) -> option<replicated-entity-state>;
+    list-replicated-entities: func() -> list<replicated-entity-state>;
+}
+
+// Gated by `events` (api = "0.3").
+interface events-v03 {
+    use coop-net.{peer-info, replicated-entity-state};
+
+    enum event-kind-v03 {
+        net-message,
+        replicated-state-changed,
+        replicated-entity-updated,
+        peer-joined,
+        peer-left,
+    }
+
+    record net-message-info {
+        sender-peer: u32,
+        channel: string,
+        payload: list<u8>,
+        reliable: bool,
+    }
+
+    record replicated-state-changed-info {
+        table-key: string,
+        entry-key: string,
+        value: option<list<u8>>,
+    }
+
+    record replicated-entity-updated-info {
+        entity-key: string,
+        removed: bool,
+        state: option<replicated-entity-state>,
+    }
+
+    record peer-joined-info {
+        peer: peer-info,
+    }
+
+    record peer-left-info {
+        peer-id: u32,
+    }
+
+    variant event-v03 {
+        net-message(net-message-info),
+        replicated-state-changed(replicated-state-changed-info),
+        replicated-entity-updated(replicated-entity-updated-info),
+        peer-joined(peer-joined-info),
+        peer-left(peer-left-info),
+    }
+
+    subscribe-v03: func(kind: event-kind-v03);
+    unsubscribe-v03: func(kind: event-kind-v03);
+}
+
+// Host link surface. Optional exports are resolved separately.
+world code-mod-host-v03 {
+    include nvforever:api/code-mod-host-v02@0.2.0;
+    import coop-net;
+    import events-v03;
+}
+
+world code-mod-v03 {
+    include nvforever:api/code-mod-v02@0.2.0;
+    import coop-net;
+    import events-v03;
+    use events-v03.{event-v03};
+    export on-event-v03: func(e: event-v03);
+}

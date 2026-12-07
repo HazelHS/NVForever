@@ -68,7 +68,7 @@ fn manifest_api_version_gates_capability_tokens() {
     assert_eq!(v02.permissions.len(), 23);
     assert_eq!(v02.api, "0.2");
 
-    for api in ["0.3", "1.0", "0.2.0", ""] {
+    for api in ["0.4", "1.0", "0.2.0", ""] {
         let error = Manifest::parse(&MANIFEST.replace("api = \"0.1\"", &format!("api = \"{api}\"")))
             .unwrap_err();
         assert!(error.to_string().contains("unsupported code-mod API"), "{api}: {error}");
@@ -89,7 +89,7 @@ function-prefix = "LuaTwo_"
     assert_eq!(Manifest::parse(script).unwrap().api_version().unwrap(), ApiVersion::V02);
     assert!(Manifest::parse(&script.replace("api = \"0.2\"", "api = \"0.1\"")).is_err());
     assert_eq!(crate::API_VERSION, "0.1");
-    assert_eq!(crate::API_VERSIONS, ["0.1", "0.2"]);
+    assert_eq!(crate::API_VERSIONS, ["0.1", "0.2", "0.3"]);
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn preflight_keeps_01_strict_and_admits_02_imports_only_for_02_manifests() {
 
     for (name, message) in [
         ("nvforever:api/forms@0.2.0", "unavailable in code-mod API 0.2"),
-        ("nvforever:api/mod-scope@0.3.0", "incompatible with code-mod API 0.2"),
+        ("nvforever:api/mod-scope@0.3.0", "requires api = \"0.3\""),
         ("nvforever:api/mod-scope@0.2.0-rc1", "incompatible with code-mod API 0.2"),
         ("nvforever:api/weather@0.2.0", "unavailable in code-mod API 0.2"),
     ] {
