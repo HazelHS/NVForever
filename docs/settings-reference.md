@@ -991,7 +991,9 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   NVForever's cache, never the game's folder. Where nothing was measured the place's own
   echo plays. A sound in another room rings with that room. A mod can set a place's echo
   by hand with a file under `acoustics\` (audio.md §14.13), which wins over the
-  measurement. NVForever's own; the original plays no reverb on PC.
+  measurement. With Sound occlusion on too, a sound behind a wall indoors is heard round
+  through the doorways between the rooms (audio.md §14.14). NVForever's own; the original
+  plays no reverb on PC.
 - Command-line switches: `--baked-reverb`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
@@ -999,7 +1001,9 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: Sounds behind walls, floors and closed doors are quieter and duller, as if
   heard through them. Off: every sound is heard as if in plain view.
-- Off by default.
+- In full: Off by default. With Baked room reverb on too, indoors a sound behind a wall is
+  also heard round through the doorways between the rooms, less muffled and from the
+  doorway's side (audio.md §14.14).
 - Command-line switches: `--sound-occlusion`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 

@@ -530,12 +530,15 @@ fn hook(state: Res<VoiceState>, settings: Res<VoiceSettings>, mut script: ResMut
 /// The left and right gains of a line heard from where its speaker is now (0 out of
 /// hearing), for the nearer listener (split screen's player 2 too:
 /// `crate::sfx::SecondListener`).
-fn placed_gains(sim: &SimState, player: Option<&Player>, second: Option<&SecondListener>, speaker: FormId, through: bool) -> [f32; 2] {
+/// A line heard round a corner is panned from where its way comes in
+/// (`crate::occlusion::Occlusion::heard_at`).
+fn placed_gains(sim: &SimState, player: Option<&Player>, second: Option<&SecondListener>, occlusion: Option<&crate::occlusion::Occlusion>, speaker: FormId, through: bool) -> [f32; 2] {
     let Some(p) = player else { return [1.0, 1.0] };
     match hearing(sim, p, speaker) {
         Some((at, _)) => {
             let g = heard_by(p.eye(), second, at, |d| line_gain(d, through));
-            let [l, r] = heard_pan(p.eye(), p.heading, second, at);
+            let from = occlusion.filter(|_| !through).map_or(at, |o| o.heard_at(at));
+            let [l, r] = heard_pan(p.eye(), p.heading, second, from);
             [l * g, r * g]
         }
         None => [0.0, 0.0],
@@ -584,7 +587,7 @@ fn play(
     let cover_now = std::time::Instant::now();
     for (speaker, p) in st.playing.iter() {
         if let Some(pan) = &p.pan {
-            pan.set(placed_gains(&sim, player, second, p.place, p.through));
+            pan.set(placed_gains(&sim, player, second, occlusion.as_deref(), p.place, p.through));
             // Muffled by what stands between (crate::occlusion); not a line said through a
             // talking activator, heard from its speaker.
             if let (Some(o), Some(pl), false) = (occlusion.as_deref_mut(), player, p.through) {
@@ -674,7 +677,7 @@ fn play(
             }
             _ => None,
         };
-        let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, s.place, s.through)));
+        let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, occlusion.as_deref(), s.place, s.through)));
         if let (Some(pan), Some(Some((at, _))), Some(o), false) = (&pan, heard, occlusion.as_deref_mut(), s.through) {
             o.track(pan, at);
         }

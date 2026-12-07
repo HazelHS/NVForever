@@ -34,6 +34,15 @@
 //!   muffled plays exactly as without this module. With the switch off every tracked
 //!   sound's muffle goes back to 0.
 //!
+//! - **Round corners** (stage 6 of baked room reverb, [`around`];
+//!   `fnv_acoustics::portals`, docs/spec-notes/audio.md §14.14): indoors, with Baked room
+//!   reverb on too and the cell baked, a place the rays find blocked whose region is
+//!   another than the listener's is also reached through the openings between the
+//!   regions. When that way's muffle is less than the rays', the sound plays with it, and
+//!   is panned as if from the way's first opening ([`Occlusion::heard_at`]). Within a
+//!   region, outdoors, or with either switch off, the rays' muffle and the sound's own
+//!   place stand.
+//!
 //! A `sound occlusion summary` line at the end of a run with the switch on.
 
 use std::collections::HashMap;
@@ -44,6 +53,9 @@ use fnv_phys::layers::{self, LayerSet};
 use fnv_phys::{Filter, Queries};
 
 use crate::phys::PhysState;
+use fnv_acoustics::cache::BakedCell;
+use fnv_acoustics::portals;
+use fnv_acoustics::region::region_at;
 use crate::player::Player;
 use crate::sfx::{Pan, SecondListener, SfxSettings, SoundAt};
 
@@ -148,6 +160,19 @@ struct Checked {
     share: f32,
     at: f64,
     used: f64,
+    /// Heard from here (the first opening of the way round), when the way round wins.
+    via: Option<[f32; 3]>,
+}
+
+/// The way round from `eye` to a sound at `at` through `rooms`' openings (module notes):
+/// its muffle and its first opening's middle; `None` within one region, outside the
+/// regions, or with no way within reach.
+pub fn around(rooms: &BakedCell, eye: [f32; 3], at: [f32; 3]) -> Option<(f32, [f32; 3])> {
+    let region = |p: [f32; 3]| region_at(&rooms.regions, |r| (r.marker, r.boxes.as_slice()), p, crate::baked_reverb::GROW);
+    let (from, to) = (region(eye)?, region(at)?);
+    let r = portals::route(&rooms.openings, from as u32, eye, to as u32, at)?;
+    let muffle = portals::route_muffle(&r, &rooms.openings, len(sub(at, eye)));
+    Some((muffle, rooms.openings[r.openings[0]].center))
 }
 
 /// The sounds tracked this frame, the checks by place, and the run's counts.
@@ -161,6 +186,8 @@ pub struct Occlusion {
     pub rays: u64,
     pub half: u64,
     pub whole: u64,
+    /// Checks the way round through openings made less muffled.
+    pub round: u64,
     /// Frames that cast rays, and the time they took (seconds).
     pub frames: u64,
     pub seconds: f64,
@@ -175,9 +202,15 @@ impl Occlusion {
         self.tracked.push((pan.clone(), at));
     }
 
+    /// Where a sound at `at` is heard from: the first opening of its way round when that
+    /// won its last check, else its place.
+    pub fn heard_at(&self, at: [f32; 3]) -> [f32; 3] {
+        self.checks.get(&cell_of(at)).and_then(|c| c.via).unwrap_or(at)
+    }
+
     /// The blocked share of a place, from its check when that is recent enough, else cast
-    /// now.
-    fn share(&mut self, q: &Queries<'_>, filter: &Filter, eye: [f32; 3], at: [f32; 3], now: f64) -> f32 {
+    /// now; less when the way round through `rooms`' openings is.
+    fn share(&mut self, q: &Queries<'_>, filter: &Filter, eye: [f32; 3], at: [f32; 3], now: f64, rooms: Option<&BakedCell>) -> f32 {
         let key = cell_of(at);
         if let Some(c) = self.checks.get_mut(&key) {
             c.used = now;
@@ -185,12 +218,20 @@ impl Occlusion {
                 return c.share;
             }
         }
-        let (share, cast) = blocked_share(q, filter, eye, at);
+        let (mut share, cast) = blocked_share(q, filter, eye, at);
+        let mut via = None;
+        if share > 0.0 {
+            if let Some((m, first)) = rooms.and_then(|r| around(r, eye, at)).filter(|(m, _)| *m < share) {
+                share = m;
+                via = Some(first);
+                self.round += 1;
+            }
+        }
         self.checked += 1;
         self.rays += cast as u64;
         self.half += u64::from(share >= 0.5);
         self.whole += u64::from(share >= 1.0);
-        self.checks.insert(key, Checked { share, at: now, used: now });
+        self.checks.insert(key, Checked { share, at: now, used: now, via });
         share
     }
 }
@@ -214,6 +255,7 @@ fn occlude(
     player: Option<Res<Player>>,
     second: Option<Res<SecondListener>>,
     time: Res<Time<Real>>,
+    sfx: Option<Res<crate::sfx::Sfx>>,
     sounds: Query<&SoundAt>,
 ) {
     let tracked = std::mem::take(&mut occ.tracked);
@@ -232,8 +274,10 @@ fn occlude(
     let eye = player.eye();
     let second = second.as_deref();
     let q = phys.world.queries_no_hitvol();
+    // The interior's rooms and openings, while Baked room reverb plays them.
+    let rooms = sfx.as_deref().and_then(|s| s.sound_places.as_deref()).and_then(|p| p.interior()).filter(|c| !c.openings.is_empty());
     for (pan, at) in sounds.iter().map(|s| (&s.pan, s.at)).chain(tracked.iter().map(|(p, at)| (p, *at))) {
-        let share = occ.share(&q, &filter, nearer_eye(eye, second, at), at, now);
+        let share = occ.share(&q, &filter, nearer_eye(eye, second, at), at, now, rooms);
         pan.set_muffle(share);
     }
     occ.checks.retain(|_, c| now - c.used < FORGET);
@@ -247,8 +291,8 @@ fn report(mut exit: MessageReader<AppExit>, occ: Res<Occlusion>) {
     if exit.read().last().is_some() && occ.was_on {
         let mean_us = if occ.frames > 0 { occ.seconds / occ.frames as f64 * 1e6 } else { 0.0 };
         info!(
-            "sound occlusion summary: {} checks, {} rays, {} at least half blocked, {} wholly blocked, {} frames casting (mean {mean_us:.0} us)",
-            occ.checked, occ.rays, occ.half, occ.whole, occ.frames
+            "sound occlusion summary: {} checks, {} rays, {} at least half blocked, {} wholly blocked, {} frames casting (mean {mean_us:.0} us), {} heard round through openings",
+            occ.checked, occ.rays, occ.half, occ.whole, occ.frames, occ.round
         );
     }
 }
@@ -367,6 +411,43 @@ mod tests {
         assert_eq!(blocked_share(&q, &filter, [0.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0]), (0.0, 0));
     }
 
+    /// The wall's two sides as two baked rooms, x below 500 and above, and a doorway
+    /// round its end at y = 600.
+    fn two_rooms() -> BakedCell {
+        use fnv_acoustics::cache::BakedRegion;
+        use fnv_acoustics::region::Opening;
+        let room = |id: u32, cx: f32| BakedRegion {
+            id,
+            marker: true,
+            boxes: vec![fnv_acoustics::rooms::RoomBox { id, center: [cx, 0.0, 100.0], rot: fnv_world::transform::IDENTITY, half: [500.0, 800.0, 300.0] }],
+            params: crate::baked_reverb::params_of(crate::reverb::preset(Some("Room")).unwrap()),
+            volume_m3: 100.0,
+        };
+        BakedCell { cell: 1, regions: vec![room(1, 0.0), room(2, 1000.0)], openings: vec![Opening { a: 0, b: 1, center: [500.0, 600.0, 100.0], area_m2: 2.0 }] }
+    }
+
+    #[test]
+    fn a_sound_behind_the_wall_is_heard_round_through_the_doorway() {
+        let mut w = walled();
+        let filter = sound_filter();
+        let q = w.queries_no_hitvol();
+        let rooms = two_rooms();
+        let (eye, at) = ([0.0, 0.0, 100.0], [1000.0, 0.0, 84.0]);
+        let mut occ = Occlusion::default();
+        let m = occ.share(&q, &filter, eye, at, 0.0, Some(&rooms));
+        let (expected, via) = around(&rooms, eye, at).unwrap();
+        assert!(m < 1.0 && (m - expected).abs() < 1e-6, "{m}");
+        assert_eq!(via, [500.0, 600.0, 100.0]);
+        assert_eq!(occ.heard_at(at), via);
+        assert_eq!(occ.round, 1);
+        // Without the rooms the wall stands whole, heard from its place.
+        let mut plain = Occlusion::default();
+        assert_eq!(plain.share(&q, &filter, eye, at, 0.0, None), 1.0);
+        assert_eq!(plain.heard_at(at), at);
+        // In the listener's own room: no way round to take.
+        assert_eq!(around(&rooms, eye, [-300.0, 0.0, 84.0]), None);
+    }
+
     #[test]
     fn a_check_is_kept_for_its_recheck_time() {
         let mut w = walled();
@@ -374,10 +455,10 @@ mod tests {
         let mut occ = Occlusion::default();
         let q = w.queries_no_hitvol();
         let at = [1000.0, 0.0, 84.0];
-        assert_eq!(occ.share(&q, &filter, [0.0, 0.0, 100.0], at, 0.0), 1.0);
+        assert_eq!(occ.share(&q, &filter, [0.0, 0.0, 100.0], at, 0.0, None), 1.0);
         // The listener walked round the wall: the check stands until it is old enough.
-        assert_eq!(occ.share(&q, &filter, [1000.0, 500.0, 100.0], at, RECHECK / 2.0), 1.0);
-        assert_eq!(occ.share(&q, &filter, [1000.0, 500.0, 100.0], at, RECHECK * 1.5), 0.0);
+        assert_eq!(occ.share(&q, &filter, [1000.0, 500.0, 100.0], at, RECHECK / 2.0, None), 1.0);
+        assert_eq!(occ.share(&q, &filter, [1000.0, 500.0, 100.0], at, RECHECK * 1.5, None), 0.0);
         assert_eq!((occ.checked, occ.rays, occ.half, occ.whole), (2, 2 * RAYS as u64, 1, 1));
     }
 }

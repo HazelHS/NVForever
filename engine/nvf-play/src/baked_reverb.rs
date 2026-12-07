@@ -285,6 +285,12 @@ pub struct SoundPlaces {
 }
 
 impl SoundPlaces {
+    /// The interior's bake while the listener is in it (its regions and openings, for
+    /// `crate::occlusion::around`).
+    pub fn interior(&self) -> Option<&BakedCell> {
+        self.inside.as_ref().map(|(c, _)| &**c)
+    }
+
     /// The environment a sound starting at `p` plays through when its place has one of
     /// its own (`Some(None)`: no reverb); `None` leaves it the listener's.
     pub fn at(&self, p: [f32; 3]) -> Option<Option<Preset>> {

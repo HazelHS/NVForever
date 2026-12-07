@@ -1179,8 +1179,9 @@ As built (`nvf_play::occlusion`, the decoders in `nvf_play::sfx`):
   `(x + k (low(x) − x)) (1 − 0.7 k)`, `low` a one-pole low-pass at 1 kHz: a wholly muffled
   sound is the low-passed sound 10.5 dB down. At `k` = 0 the sample is untouched, bit for
   bit, so with the switch off nothing changes. The reverb takes the muffled sound.
-- **Not built**: sound around corners through interior portals (`rooms.rs`'s room and
-  portal graph), reverb shaped by the space around the listener, HRTF.
+- **Round corners**: with Baked room reverb on too, indoors a blocked sound may be heard
+  through the openings between the baked rooms instead (§14.14).
+- **Not built**: HRTF.
 - **Check**: the `sound occlusion summary` line at the end of a run with the switch on
   (checks, rays, checks at least half and wholly blocked, frames that cast and their mean
   time); smoke scenario `sound-occlusion-doc-mitchell`.
@@ -1440,6 +1441,35 @@ and "At runtime", `fnv_acoustics::overrides`, `nvf_play::baked_reverb`).
 - Smoke: `baked-reverb-hand-doc-mitchell`, `baked-reverb-hand-goodsprings` (fixture files
   under `tools/smoke/fixtures/acoustics-hand/`, mounted with `--mod-layer`; nothing is
   written to `Data`).
+
+### 14.14 Baked room reverb: sound round corners through openings (stage 6)
+
+NVForever's own design [design] (docs/design/baked-room-reverb.md stage 6,
+`fnv_acoustics::portals`, `nvf_play::occlusion::around`). It joins occlusion (§14.8) and
+the baked rooms (§14.10-14.11): it works indoors when both Sound occlusion and Baked room
+reverb are on and the cell's bake has openings; there is no switch of its own.
+
+- **When**: a place the occlusion rays find blocked (any share), when the listener's eye
+  and the sound are each in a baked region (the region test of §14.10, room markers'
+  boxes first; hand-written regions of §14.13 have no openings and are not used) and the
+  two regions differ.
+- **The way round**: the shortest from the eye to the sound through at most 4 openings,
+  by the straight legs eye → each opening's middle → the sound. Within a region every
+  opening is taken to reach every other one; no rays check the legs.
+- **Its muffle**: 0.3 for each opening, 0.3 more for one of no area, falling linearly to
+  nothing at 2 m² (a doorway), and 0.01 for each metre the way adds over the straight
+  line; at most 1. It is played when it is less than the rays' share (§14.8's low-pass
+  and level). One doorway round a short corner is about a third of the way to a wall.
+- **Where it is heard from**: the way's first opening: the sound's pan (§14.5) turns to
+  it, for sound effects at a place, placed loops and lines said at a place, its level
+  still by the sound's own distance. It is kept with the place's check (0.1 s), so a sound
+  that starts takes it from the next frame.
+- **Seen** [observed 2026-12-07, Doc Mitchell's house from the hallway, 18 s, both
+  switches on, the rooms read from the cache]: 682 checks, 343 heard round through
+  openings, 89 still wholly blocked (occlusion alone, 14 s: 489 checks, 328 wholly
+  blocked); the frames that cast took 18 µs on average (9 µs without).
+- **Check**: `N heard round through openings` at the end of the `sound occlusion summary`
+  line; smoke `sound-occlusion-round-doc-mitchell`.
 
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 

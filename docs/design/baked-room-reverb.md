@@ -1,11 +1,12 @@
 # Baked room reverb from the world's collision (proposal)
 
-**Status: stages 1 to 5 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`,
+**Status: stages 1 to 6 built locally** (crate `fnv-acoustics`; `fnvtool acoustics probe`,
 `survey`, `outdoor` and `outdoor-survey`; in the game, the Sound tab's Baked room reverb,
-`engine/nvf-play/src/baked_reverb.rs`; audio.md §14.9 to §14.13). Every interior with air
+`engine/nvf-play/src/baked_reverb.rs`; audio.md §14.9 to §14.14). Every interior with air
 plays its rooms (by room markers, else grown); outdoors, each square the player walks in
 plays its probe grid; a mod's hand-written file wins over the bake; each sound at a place
-rings with the room it starts in. It is all NVForever's own design [design]: the
+rings with the room it starts in; with Sound occlusion (#6028) on too, a sound behind a
+wall is heard round through the doorways. It is all NVForever's own design [design]: the
 original game plays no reverb on PC as shipped (`bEnableEnviroEffectsOnPC=0`,
 docs/spec-notes/audio.md §14.6), so no part of this is a claim about it or a parity target.
 
@@ -76,7 +77,9 @@ to be made: **baked from the world's collision**, on the player's machine.
    30 presets span, so nothing sounds stranger than a stock environment.
 5. **Openings.** Where two regions touch, store the opening (its centre and area). The
    runtime does not need it at first; it is the portal graph that sound around corners
-   (#6028's next step) needs.
+   (#6028's next step) needs. Built (stage 6, audio.md §14.14): the shortest way through
+   at most 4 openings, a muffle by the openings and the way's extra length, the sound
+   panned from the first opening.
 
 ## Exteriors: a 2D grid at head height
 

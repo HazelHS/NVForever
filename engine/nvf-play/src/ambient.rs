@@ -386,7 +386,8 @@ fn play(
             if let Some(p) = amb.loops.get(&m.key) {
                 p.set(gain);
                 if let Some(pan) = &p.pan {
-                    pan.set(heard_pan(eye, player.heading, second.as_deref(), m.at));
+                    let from = occlusion.as_deref().map_or(m.at, |o| o.heard_at(m.at));
+                    pan.set(heard_pan(eye, player.heading, second.as_deref(), from));
                     if let Some(o) = occlusion.as_deref_mut() {
                         o.track(pan, m.at);
                     }

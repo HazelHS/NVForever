@@ -2151,12 +2151,14 @@ pub fn listener_submerged(phys: Option<Res<crate::phys::PhysState>>, player: Opt
     }
 }
 
-/// Turn the sounds playing at a place with the nearer listener ([`heard_pan`]).
-pub fn pan_sounds(player: Option<Res<Player>>, second: Option<Res<SecondListener>>, sounds: Query<&SoundAt>) {
+/// Turn the sounds playing at a place with the nearer listener ([`heard_pan`]); one heard
+/// round a corner from where its way comes in (`crate::occlusion::Occlusion::heard_at`).
+pub fn pan_sounds(player: Option<Res<Player>>, second: Option<Res<SecondListener>>, occlusion: Option<Res<crate::occlusion::Occlusion>>, sounds: Query<&SoundAt>) {
     let Some(p) = player else { return };
     let (eye, heading, second) = (p.eye(), p.heading, second.as_deref());
     for s in &sounds {
-        s.pan.set(heard_pan(eye, heading, second, s.at));
+        let from = occlusion.as_deref().map_or(s.at, |o| o.heard_at(s.at));
+        s.pan.set(heard_pan(eye, heading, second, from));
     }
 }
 

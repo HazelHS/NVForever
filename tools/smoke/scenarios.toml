@@ -14001,6 +14001,18 @@ expect = [
 ]
 
 [[scenario]]
+name = "sound-occlusion-round-doc-mitchell"
+source = "baked room reverb stage 6 (docs/spec-notes/audio.md section 14.14): with Sound occlusion and Baked room reverb on, the placed sounds behind the hallway's wall in Doc Mitchell's house are also reached through the doorways between the house's grown rooms, and the way round is less muffled than the wall (2026-12-07)"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/occlusion.rs", "crates/fnv-acoustics/src/portals.rs", "engine/nvf-play/src/baked_reverb.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--sound-occlusion", "--baked-reverb"]
+run_seconds = 18
+expect = [
+  { re = 'sound occlusion summary: .* (?P<n>\d+) wholly blocked', range = [1, 5000], label = "some sounds are still behind walls with no way round" },
+  { re = 'sound occlusion summary: .*, (?P<n>\d+) heard round through openings', range = [20, 5000], label = "sounds of the rooms north of the wall are heard round through the doorways" },
+]
+
+[[scenario]]
 name = "cave-skeletons"
 source = "owner's playtest list 5, item 71 (docs/spec-notes/dead-on-spawn.md §5.1): the Goodsprings cave's four clutter skeletons (MSTT with XRGD) drawn lying in their stored pose, their collision posed with them (2026-10-20)"
 areas = ["world", "ragdoll", "physics"]
