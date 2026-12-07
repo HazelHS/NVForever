@@ -399,6 +399,7 @@ export type EventKindV02 =
     | "terminal-choice"
     | "effect-tick"
     | "effect-end"
+    | "vehicle-impact"
 
 export type SweepHit = {
     point: Vec3,
@@ -637,4 +638,29 @@ declare status_effects: {
     define_effect: (spec: { effect_key: string, name: string, category: "buff" | "debuff" | "chem" | "disease", icon: string?, tint: number?, modifiers: { { av: number, delta: number } }, tick_interval_secs: number? }) -> (OwnedHandle?, HostError?),
     apply_effect: (actor: FormId, effect_key: string, duration_secs: number, magnitude: number?) -> (boolean?, HostError?),
     clear_effect: (actor: FormId, effect_key: string) -> (boolean?, HostError?),
+}
+
+declare vehicles: {
+    define_vehicle: (spec: {
+        vehicle_key: string,
+        name: string,
+        asset: string,
+        drive_kind: "wheeled" | "bike" | "hover-boat" | "vtol-aircraft",
+        mass: number,
+        half_extents: Vec3,
+        com_offset: Vec3?,
+        wheels: { { mount: Vec3, radius: number, travel: number, stiffness: number, damping: number, steerable: boolean, driven: boolean, max_steer_rad: number, grip: number } },
+        seats: { { role: "driver" | "passenger" | "gunner", local_pos: Vec3, exit_offset: Vec3 } },
+        trunk_capacity: number?,
+        tuning: { engine_force: number?, brake_force: number?, max_speed_units: number?, anti_roll: number?, bike_lean_max_rad: number?, hover_height: number?, buoyancy_strength: number?, vtol_lift_force: number?, vtol_torque: number?, linear_drag: number?, angular_drag: number? }?,
+    }) -> (boolean?, HostError?),
+    spawn_vehicle: (vehicle_key: string, pos: Vec3, rot: { x: number, y: number, z: number, w: number }?) -> (OwnedHandle?, HostError?),
+    set_controls: (handle: OwnedHandle, controls: { throttle: number?, steer: number?, brake: number?, handbrake: boolean?, pitch: number?, roll: number?, lift: number? }) -> (boolean?, HostError?),
+    apply_force: (handle: OwnedHandle, force: Vec3, local_point: Vec3?) -> (boolean?, HostError?),
+    apply_torque: (handle: OwnedHandle, torque: Vec3) -> (boolean?, HostError?),
+    set_part_transform: (handle: OwnedHandle, part_name: string, local_pos: Vec3?, local_rot: { x: number, y: number, z: number, w: number }?, local_scale: Vec3?) -> (boolean?, HostError?),
+    mount_actor: (handle: OwnedHandle, seat_index: number, actor: FormId) -> (boolean?, HostError?),
+    dismount_actor: (handle: OwnedHandle, actor: FormId) -> (boolean?, HostError?),
+    open_vehicle_trunk: (handle: OwnedHandle) -> (boolean?, HostError?),
+    get_vehicle_state: (handle: OwnedHandle) -> ({ pos: Vec3, rot: { x: number, y: number, z: number, w: number }, linear_vel: Vec3, angular_vel: Vec3, speed_kmh: number, rpm: number, altitude: number, submerged: number, wheels: { { grounded: boolean, slip: number, travel: number, contact_pos: Vec3, spin_rad: number } } }?, HostError?),
 }

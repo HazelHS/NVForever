@@ -11,7 +11,7 @@ use nvforever_codemod::types::{Error as HostError, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
     hud_overlay, input_camera, mod_scope, physics_movement, quests_world, rpg_economy,
-    spatial_query, status_effects, vfx_render, weather_sky,
+    spatial_query, status_effects, vehicles, vfx_render, weather_sky,
     ActivatorTarget, AmmoDef, ArmorDef, AxisKind, BeamAnchor, BeamSpec, BlendMode,
     CameraLayerPatch, ConsumableDef, DamageDecision, DamageKind, DecalSpec, DialogueCheck,
     DialogueChoice, DialogueChoiceEvent, DialogueResponse, DialogueTarget, EncounterSpawnerSpec,
@@ -517,6 +517,7 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
     install_quests_world(ctx, nv)?;
     install_rpg_economy(ctx, nv)?;
     install_status_effects(ctx, nv)?;
+    install_vehicles(ctx, nv)?;
     ctx.globals().set("nvf", nv.clone())?;
     Ok(())
 }
@@ -1736,6 +1737,16 @@ pub fn event_v02_args<'js>(ctx: &Ctx<'js>, event: EventV02) -> Result<Vec<Value<
             };
             data.set("reason", reason)?;
             "effect-end"
+        }
+        EventV02::VehicleImpact(i) => {
+            data.set("handleToken", i.handle_token as f64)?;
+            if let Some(hr) = i.hit_ref {
+                data.set("hitRef", hr)?;
+            }
+            data.set("impulse", i.impulse)?;
+            data.set("point", vec3_obj(ctx, i.point)?)?;
+            data.set("normal", vec3_obj(ctx, i.normal)?)?;
+            "vehicle-impact"
         }
     };
     Ok(vec![
@@ -3192,5 +3203,305 @@ fn install_status_effects<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
         )?,
     )?;
     nv.set("statusEffects", lib)?;
+    Ok(())
+}
+
+fn parse_quat_js(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<vehicles::Quat> {
+    if v.is_null() || v.is_undefined() {
+        return Ok(vehicles::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 });
+    }
+    if let Some(arr) = v.as_array() {
+        if arr.len() != 4 {
+            return Err(js_err(
+                ctx,
+                &format!("{field} array must have exactly 4 elements"),
+            ));
+        }
+        return Ok(vehicles::Quat {
+            x: val_f32(ctx, &arr.get::<Value<'_>>(0)?, "x")?,
+            y: val_f32(ctx, &arr.get::<Value<'_>>(1)?, "y")?,
+            z: val_f32(ctx, &arr.get::<Value<'_>>(2)?, "z")?,
+            w: val_f32(ctx, &arr.get::<Value<'_>>(3)?, "w")?,
+        });
+    }
+    if let Some(obj) = v.as_object() {
+        return Ok(vehicles::Quat {
+            x: opt_f32(ctx, obj, "x")?.unwrap_or(0.0),
+            y: opt_f32(ctx, obj, "y")?.unwrap_or(0.0),
+            z: opt_f32(ctx, obj, "z")?.unwrap_or(0.0),
+            w: opt_f32(ctx, obj, "w")?.unwrap_or(1.0),
+        });
+    }
+    Err(js_err(ctx, &format!("{field} must be a quaternion object or array")))
+}
+
+fn quat_to_js<'js>(ctx: &Ctx<'js>, q: vehicles::Quat) -> Result<Object<'js>> {
+    let o = Object::new(ctx.clone())?;
+    o.set("x", q.x)?;
+    o.set("y", q.y)?;
+    o.set("z", q.z)?;
+    o.set("w", q.w)?;
+    Ok(o)
+}
+
+fn js_define_vehicle<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<()> {
+    let dk_str = opt_str(&ctx, &obj, "driveKind")?
+        .or(opt_str(&ctx, &obj, "drive_kind")?)
+        .unwrap_or_else(|| "wheeled".into());
+    let drive_kind = match dk_str.as_str() {
+        "wheeled" => vehicles::DriveKind::Wheeled,
+        "bike" => vehicles::DriveKind::Bike,
+        "hover-boat" | "hover_boat" => vehicles::DriveKind::HoverBoat,
+        "vtol-aircraft" | "vtol_aircraft" => vehicles::DriveKind::VtolAircraft,
+        other => return Err(js_err(&ctx, &format!("unknown driveKind {other:?}"))),
+    };
+    let mut wheels = Vec::new();
+    if let Ok(wv) = obj.get::<_, Value<'js>>("wheels") {
+        if let Some(arr) = wv.as_array() {
+            for item in arr.iter::<Object<'js>>() {
+                let w = item?;
+                wheels.push(vehicles::WheelSpec {
+                    mount: parse_vec3(&ctx, &w.get::<_, Value<'js>>("mount")?, "wheel.mount")?,
+                    radius: opt_f32(&ctx, &w, "radius")?.unwrap_or(20.0),
+                    travel: opt_f32(&ctx, &w, "travel")?.unwrap_or(20.0),
+                    stiffness: opt_f32(&ctx, &w, "stiffness")?.unwrap_or(20_000.0),
+                    damping: opt_f32(&ctx, &w, "damping")?.unwrap_or(3_000.0),
+                    steerable: opt_bool(&ctx, &w, "steerable")?.unwrap_or(false),
+                    driven: opt_bool(&ctx, &w, "driven")?.unwrap_or(false),
+                    max_steer_rad: opt_f32(&ctx, &w, "maxSteerRad")?
+                        .or(opt_f32(&ctx, &w, "max_steer_rad")?)
+                        .unwrap_or(0.55),
+                    grip: opt_f32(&ctx, &w, "grip")?.unwrap_or(1.5),
+                });
+            }
+        }
+    }
+    let mut seats = Vec::new();
+    if let Ok(sv) = obj.get::<_, Value<'js>>("seats") {
+        if let Some(arr) = sv.as_array() {
+            for item in arr.iter::<Object<'js>>() {
+                let s = item?;
+                let role = match opt_str(&ctx, &s, "role")?.as_deref().unwrap_or("driver") {
+                    "driver" => vehicles::SeatRole::Driver,
+                    "passenger" => vehicles::SeatRole::Passenger,
+                    "gunner" => vehicles::SeatRole::Gunner,
+                    other => return Err(js_err(&ctx, &format!("unknown seat role {other:?}"))),
+                };
+                let lp_val = s.get::<_, Value<'js>>("localPos")
+                    .ok()
+                    .filter(|v| !v.is_undefined())
+                    .unwrap_or_else(|| s.get::<_, Value<'js>>("local_pos").unwrap_or_else(|_| Value::new_undefined(ctx.clone())));
+                let eo_val = s.get::<_, Value<'js>>("exitOffset")
+                    .ok()
+                    .filter(|v| !v.is_undefined())
+                    .unwrap_or_else(|| s.get::<_, Value<'js>>("exit_offset").unwrap_or_else(|_| Value::new_undefined(ctx.clone())));
+                seats.push(vehicles::SeatSpec {
+                    role,
+                    local_pos: parse_vec3(&ctx, &lp_val, "seat.localPos")?,
+                    exit_offset: parse_vec3(&ctx, &eo_val, "seat.exitOffset")?,
+                });
+            }
+        }
+    }
+    let tuning = match obj.get::<_, Value<'js>>("tuning").ok().and_then(|v| v.into_object()) {
+        Some(tt) => Some(vehicles::VehicleTuning {
+            engine_force: opt_f32(&ctx, &tt, "engineForce")?.or(opt_f32(&ctx, &tt, "engine_force")?).unwrap_or(14_000.0),
+            brake_force: opt_f32(&ctx, &tt, "brakeForce")?.or(opt_f32(&ctx, &tt, "brake_force")?).unwrap_or(22_000.0),
+            max_speed_units: opt_f32(&ctx, &tt, "maxSpeedUnits")?.or(opt_f32(&ctx, &tt, "max_speed_units")?).unwrap_or(1400.0),
+            anti_roll: opt_f32(&ctx, &tt, "antiRoll")?.or(opt_f32(&ctx, &tt, "anti_roll")?).unwrap_or(4_000.0),
+            bike_lean_max_rad: opt_f32(&ctx, &tt, "bikeLeanMaxRad")?.or(opt_f32(&ctx, &tt, "bike_lean_max_rad")?).unwrap_or(0.45),
+            hover_height: opt_f32(&ctx, &tt, "hoverHeight")?.or(opt_f32(&ctx, &tt, "hover_height")?).unwrap_or(28.0),
+            buoyancy_strength: opt_f32(&ctx, &tt, "buoyancyStrength")?.or(opt_f32(&ctx, &tt, "buoyancy_strength")?).unwrap_or(1.8),
+            vtol_lift_force: opt_f32(&ctx, &tt, "vtolLiftForce")?.or(opt_f32(&ctx, &tt, "vtol_lift_force")?).unwrap_or(22_000.0),
+            vtol_torque: opt_f32(&ctx, &tt, "vtolTorque")?.or(opt_f32(&ctx, &tt, "vtol_torque")?).unwrap_or(5_000.0),
+            linear_drag: opt_f32(&ctx, &tt, "linearDrag")?.or(opt_f32(&ctx, &tt, "linear_drag")?).unwrap_or(0.18),
+            angular_drag: opt_f32(&ctx, &tt, "angularDrag")?.or(opt_f32(&ctx, &tt, "angular_drag")?).unwrap_or(1.6),
+        }),
+        None => None,
+    };
+    let he_val = obj.get::<_, Value<'js>>("halfExtents")
+        .ok()
+        .filter(|v| !v.is_undefined())
+        .unwrap_or_else(|| obj.get::<_, Value<'js>>("half_extents").unwrap_or_else(|_| Value::new_undefined(ctx.clone())));
+    let com_val = obj.get::<_, Value<'js>>("comOffset")
+        .ok()
+        .filter(|v| !v.is_undefined())
+        .unwrap_or_else(|| obj.get::<_, Value<'js>>("com_offset").unwrap_or_else(|_| Value::new_undefined(ctx.clone())));
+    let com_offset = if com_val.is_null() || com_val.is_undefined() {
+        Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    } else {
+        parse_vec3(&ctx, &com_val, "comOffset")?
+    };
+    let spec = vehicles::VehicleSpec {
+        vehicle_key: opt_str(&ctx, &obj, "vehicleKey")?
+            .or(opt_str(&ctx, &obj, "vehicle_key")?)
+            .ok_or_else(|| js_err(&ctx, "vehicleKey is required"))?,
+        name: req_str(&ctx, &obj, "name")?,
+        asset: req_str(&ctx, &obj, "asset")?,
+        drive_kind,
+        mass: opt_f32(&ctx, &obj, "mass")?.unwrap_or(900.0),
+        half_extents: parse_vec3(&ctx, &he_val, "halfExtents")?,
+        com_offset,
+        wheels,
+        seats,
+        trunk_capacity: opt_f32(&ctx, &obj, "trunkCapacity")?.or(opt_f32(&ctx, &obj, "trunk_capacity")?),
+        tuning,
+    };
+    vehicles::define_vehicle(&spec).map_err(|e| host_err(&ctx, e))
+}
+
+fn install_vehicles<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("defineVehicle", Function::new(ctx.clone(), js_define_vehicle)?)?;
+    lib.set(
+        "spawnVehicle",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, key: String, pos: Value<'js>, rot: Opt<Value<'js>>| -> Result<Class<'js, JsOwnedHandle>> {
+                let p = parse_vec3(&ctx, &pos, "pos")?;
+                let r = match rot.0 {
+                    Some(rv) => parse_quat_js(&ctx, &rv, "rot")?,
+                    None => vehicles::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
+                };
+                let h = vehicles::spawn_vehicle(&key, p, r).map_err(|e| host_err(&ctx, e))?;
+                wrap_handle(ctx, h)
+            },
+        )?,
+    )?;
+    lib.set(
+        "setControls",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>, obj: Object<'js>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                let c = vehicles::VehicleControls {
+                    throttle: opt_f32(&ctx, &obj, "throttle")?.unwrap_or(0.0),
+                    steer: opt_f32(&ctx, &obj, "steer")?.unwrap_or(0.0),
+                    brake: opt_f32(&ctx, &obj, "brake")?.unwrap_or(0.0),
+                    handbrake: opt_bool(&ctx, &obj, "handbrake")?.unwrap_or(false),
+                    pitch: opt_f32(&ctx, &obj, "pitch")?.unwrap_or(0.0),
+                    roll: opt_f32(&ctx, &obj, "roll")?.unwrap_or(0.0),
+                    lift: opt_f32(&ctx, &obj, "lift")?.unwrap_or(0.0),
+                };
+                vehicles::set_controls(h, c).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "applyForce",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>, force: Value<'js>, lp: Opt<Value<'js>>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                let f = parse_vec3(&ctx, &force, "force")?;
+                let p = match lp.0 {
+                    Some(v) if !v.is_null() && !v.is_undefined() => parse_vec3(&ctx, &v, "localPoint")?,
+                    _ => Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                };
+                vehicles::apply_force(h, f, p).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "applyTorque",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>, torque: Value<'js>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                let t = parse_vec3(&ctx, &torque, "torque")?;
+                vehicles::apply_torque(h, t).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setPartTransform",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             hval: Value<'js>,
+             part: String,
+             pos: Opt<Value<'js>>,
+             rot: Opt<Value<'js>>,
+             scale: Opt<Value<'js>>|
+             -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                let p = match pos.0 {
+                    Some(v) if !v.is_null() && !v.is_undefined() => parse_vec3(&ctx, &v, "localPos")?,
+                    _ => Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                };
+                let r = match rot.0 {
+                    Some(v) => parse_quat_js(&ctx, &v, "localRot")?,
+                    None => vehicles::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
+                };
+                let s = match scale.0 {
+                    Some(v) if !v.is_null() && !v.is_undefined() => parse_vec3(&ctx, &v, "localScale")?,
+                    _ => Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+                };
+                vehicles::set_part_transform(h, &part, p, r, s).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "mountActor",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>, seat_index: u32, actor: u32| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                vehicles::mount_actor(h, seat_index, actor).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "dismountActor",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>, actor: u32| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                vehicles::dismount_actor(h, actor).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "openVehicleTrunk",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                vehicles::open_vehicle_trunk(h).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "getVehicleState",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>| -> Result<Object<'js>> {
+                let h = extract_handle(&ctx, hval)?;
+                let st = vehicles::get_vehicle_state(h).map_err(|e| host_err(&ctx, e))?;
+                let out = Object::new(ctx.clone())?;
+                out.set("pos", vec3_obj(&ctx, st.pos)?)?;
+                out.set("rot", quat_to_js(&ctx, st.rot)?)?;
+                out.set("linearVel", vec3_obj(&ctx, st.linear_vel)?)?;
+                out.set("angularVel", vec3_obj(&ctx, st.angular_vel)?)?;
+                out.set("speedKmh", st.speed_kmh)?;
+                out.set("rpm", st.rpm)?;
+                out.set("altitude", st.altitude)?;
+                out.set("submerged", st.submerged)?;
+                let arr = rquickjs::Array::new(ctx.clone())?;
+                for (i, w) in st.wheels.into_iter().enumerate() {
+                    let wo = Object::new(ctx.clone())?;
+                    wo.set("grounded", w.grounded)?;
+                    wo.set("slip", w.slip)?;
+                    wo.set("travel", w.travel)?;
+                    wo.set("contactPos", vec3_obj(&ctx, w.contact_pos)?)?;
+                    wo.set("spinRad", w.spin_rad)?;
+                    arr.set(i, wo)?;
+                }
+                out.set("wheels", arr)?;
+                Ok(out)
+            },
+        )?,
+    )?;
+    nv.set("vehicles", lib)?;
     Ok(())
 }

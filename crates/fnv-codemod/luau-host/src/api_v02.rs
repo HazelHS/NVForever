@@ -9,7 +9,7 @@ use nvforever_codemod::types::{Error as HostError, ErrorCode, Quat, Transform, V
 use nvforever_codemod::v02::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
     hud_overlay, input_camera, mod_scope, physics_movement, quests_world, rpg_economy,
-    spatial_query, status_effects, vfx_render, weather_sky,
+    spatial_query, status_effects, vehicles, vfx_render, weather_sky,
     ActivatorTarget, AmmoDef, ArmorDef, AxisKind, BeamAnchor, BeamSpec, BlendMode,
     CameraLayerPatch, ConsumableDef, DamageDecision, DamageKind, DecalSpec, DialogueCheck,
     DialogueChoice, DialogueChoiceEvent, DialogueResponse, DialogueTarget, EncounterSpawnerSpec,
@@ -501,6 +501,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_quests_world(lua)?;
     install_rpg_economy(lua)?;
     install_status_effects(lua)?;
+    install_vehicles(lua)?;
     Ok(())
 }
 
@@ -1603,6 +1604,16 @@ pub fn event_v02_args(lua: &Lua, event: EventV02) -> Result<MultiValue> {
             };
             data.set("reason", reason)?;
             "effect-end"
+        }
+        EventV02::VehicleImpact(i) => {
+            data.set("handle_token", i.handle_token as f64)?;
+            if let Some(hr) = i.hit_ref {
+                data.set("hit_ref", hr)?;
+            }
+            data.set("impulse", i.impulse)?;
+            data.set("point", vec3_table(lua, i.point)?)?;
+            data.set("normal", vec3_table(lua, i.normal)?)?;
+            "vehicle-impact"
         }
     };
     Ok(MultiValue::from_iter([
@@ -3044,5 +3055,279 @@ fn install_status_effects(lua: &Lua) -> Result<()> {
         })?,
     )?;
     lua.globals().set("status_effects", lib)?;
+    Ok(())
+}
+
+fn parse_quat_luau(v: &Value, field: &str) -> Result<vehicles::Quat> {
+    if v.is_nil() {
+        return Ok(vehicles::Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 });
+    }
+    let t = match v {
+        Value::Table(t) => t,
+        _ => return Err(Error::runtime(format!("{field} must be a quaternion table"))),
+    };
+    let read_c = |k: &str, idx: i64| -> Result<f32> {
+        if let Ok(val) = t.get::<Value>(k) {
+            if !val.is_nil() {
+                return match val {
+                    Value::Number(n) => Ok(n as f32),
+                    Value::Integer(n) => Ok(n as f32),
+                    _ => Err(Error::runtime(format!("{field}.{k} must be a number"))),
+                };
+            }
+        }
+        match t.get::<Value>(idx)? {
+            Value::Number(n) => Ok(n as f32),
+            Value::Integer(n) => Ok(n as f32),
+            _ => Err(Error::runtime(format!("{field}[{idx}] must be a number"))),
+        }
+    };
+    Ok(vehicles::Quat {
+        x: read_c("x", 1)?,
+        y: read_c("y", 2)?,
+        z: read_c("z", 3)?,
+        w: read_c("w", 4)?,
+    })
+}
+
+fn quat_to_table(lua: &Lua, q: vehicles::Quat) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("x", q.x)?;
+    t.set("y", q.y)?;
+    t.set("z", q.z)?;
+    t.set("w", q.w)?;
+    Ok(t)
+}
+
+fn install_vehicles(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "define_vehicle",
+        lua.create_function(|lua, t: Table| {
+            let drive_kind = match opt_str(&t, "drive_kind")?.as_deref().unwrap_or("wheeled") {
+                "wheeled" => vehicles::DriveKind::Wheeled,
+                "bike" => vehicles::DriveKind::Bike,
+                "hover-boat" | "hover_boat" => vehicles::DriveKind::HoverBoat,
+                "vtol-aircraft" | "vtol_aircraft" => vehicles::DriveKind::VtolAircraft,
+                other => return Err(Error::runtime(format!("unknown drive_kind {other:?}"))),
+            };
+            let mut wheels = Vec::new();
+            if let Value::Table(wt) = t.get::<Value>("wheels")? {
+                for pair in wt.sequence_values::<Table>() {
+                    let w = pair?;
+                    wheels.push(vehicles::WheelSpec {
+                        mount: parse_vec3_value(&w.get::<Value>("mount")?, "wheel.mount")?,
+                        radius: opt_f32(&w, "radius")?.unwrap_or(20.0),
+                        travel: opt_f32(&w, "travel")?.unwrap_or(20.0),
+                        stiffness: opt_f32(&w, "stiffness")?.unwrap_or(20_000.0),
+                        damping: opt_f32(&w, "damping")?.unwrap_or(3_000.0),
+                        steerable: opt_bool(&w, "steerable")?.unwrap_or(false),
+                        driven: opt_bool(&w, "driven")?.unwrap_or(false),
+                        max_steer_rad: opt_f32(&w, "max_steer_rad")?.unwrap_or(0.55),
+                        grip: opt_f32(&w, "grip")?.unwrap_or(1.5),
+                    });
+                }
+            }
+            let mut seats = Vec::new();
+            if let Value::Table(st) = t.get::<Value>("seats")? {
+                for pair in st.sequence_values::<Table>() {
+                    let s = pair?;
+                    let role = match opt_str(&s, "role")?.as_deref().unwrap_or("driver") {
+                        "driver" => vehicles::SeatRole::Driver,
+                        "passenger" => vehicles::SeatRole::Passenger,
+                        "gunner" => vehicles::SeatRole::Gunner,
+                        other => return Err(Error::runtime(format!("unknown seat role {other:?}"))),
+                    };
+                    seats.push(vehicles::SeatSpec {
+                        role,
+                        local_pos: parse_vec3_value(&s.get::<Value>("local_pos")?, "seat.local_pos")?,
+                        exit_offset: parse_vec3_value(&s.get::<Value>("exit_offset")?, "seat.exit_offset")?,
+                    });
+                }
+            }
+            let tuning = match t.get::<Value>("tuning")? {
+                Value::Table(tt) => Some(vehicles::VehicleTuning {
+                    engine_force: opt_f32(&tt, "engine_force")?.unwrap_or(14_000.0),
+                    brake_force: opt_f32(&tt, "brake_force")?.unwrap_or(22_000.0),
+                    max_speed_units: opt_f32(&tt, "max_speed_units")?.unwrap_or(1400.0),
+                    anti_roll: opt_f32(&tt, "anti_roll")?.unwrap_or(4_000.0),
+                    bike_lean_max_rad: opt_f32(&tt, "bike_lean_max_rad")?.unwrap_or(0.45),
+                    hover_height: opt_f32(&tt, "hover_height")?.unwrap_or(28.0),
+                    buoyancy_strength: opt_f32(&tt, "buoyancy_strength")?.unwrap_or(1.8),
+                    vtol_lift_force: opt_f32(&tt, "vtol_lift_force")?.unwrap_or(22_000.0),
+                    vtol_torque: opt_f32(&tt, "vtol_torque")?.unwrap_or(5_000.0),
+                    linear_drag: opt_f32(&tt, "linear_drag")?.unwrap_or(0.18),
+                    angular_drag: opt_f32(&tt, "angular_drag")?.unwrap_or(1.6),
+                }),
+                _ => None,
+            };
+            let com_val = t.get::<Value>("com_offset")?;
+            let com_offset = if com_val.is_nil() {
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+            } else {
+                parse_vec3_value(&com_val, "com_offset")?
+            };
+            let spec = vehicles::VehicleSpec {
+                vehicle_key: req_str(&t, "vehicle_key")?,
+                name: req_str(&t, "name")?,
+                asset: req_str(&t, "asset")?,
+                drive_kind,
+                mass: opt_f32(&t, "mass")?.unwrap_or(900.0),
+                half_extents: parse_vec3_value(&t.get::<Value>("half_extents")?, "half_extents")?,
+                com_offset,
+                wheels,
+                seats,
+                trunk_capacity: opt_f32(&t, "trunk_capacity")?,
+                tuning,
+            };
+            match vehicles::define_vehicle(&spec) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "spawn_vehicle",
+        lua.create_function(|lua, (key, pos, rot): (LuaString, Value, Value)| {
+            let p = parse_vec3_value(&pos, "pos")?;
+            let r = parse_quat_luau(&rot, "rot")?;
+            match vehicles::spawn_vehicle(&text(&key)?, p, r) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_controls",
+        lua.create_function(|lua, (hval, t): (Value, Table)| {
+            let h = handle(&hval)?;
+            let controls = vehicles::VehicleControls {
+                throttle: opt_f32(&t, "throttle")?.unwrap_or(0.0),
+                steer: opt_f32(&t, "steer")?.unwrap_or(0.0),
+                brake: opt_f32(&t, "brake")?.unwrap_or(0.0),
+                handbrake: opt_bool(&t, "handbrake")?.unwrap_or(false),
+                pitch: opt_f32(&t, "pitch")?.unwrap_or(0.0),
+                roll: opt_f32(&t, "roll")?.unwrap_or(0.0),
+                lift: opt_f32(&t, "lift")?.unwrap_or(0.0),
+            };
+            match vehicles::set_controls(h, controls) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "apply_force",
+        lua.create_function(|lua, (hval, force, local_pt): (Value, Value, Value)| {
+            let h = handle(&hval)?;
+            let f = parse_vec3_value(&force, "force")?;
+            let lp = if local_pt.is_nil() {
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+            } else {
+                parse_vec3_value(&local_pt, "local_point")?
+            };
+            match vehicles::apply_force(h, f, lp) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "apply_torque",
+        lua.create_function(|lua, (hval, torque): (Value, Value)| {
+            let h = handle(&hval)?;
+            let t = parse_vec3_value(&torque, "torque")?;
+            match vehicles::apply_torque(h, t) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_part_transform",
+        lua.create_function(
+            |lua, (hval, part, pos, rot, scale): (Value, LuaString, Value, Value, Value)| {
+                let h = handle(&hval)?;
+                let p = if pos.is_nil() {
+                    Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+                } else {
+                    parse_vec3_value(&pos, "local_pos")?
+                };
+                let r = parse_quat_luau(&rot, "local_rot")?;
+                let s = if scale.is_nil() {
+                    Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+                } else {
+                    parse_vec3_value(&scale, "local_scale")?
+                };
+                match vehicles::set_part_transform(h, &text(&part)?, p, r, s) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "mount_actor",
+        lua.create_function(|lua, (hval, seat_idx, actor): (Value, u32, u32)| {
+            let h = handle(&hval)?;
+            match vehicles::mount_actor(h, seat_idx, actor) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "dismount_actor",
+        lua.create_function(|lua, (hval, actor): (Value, u32)| {
+            let h = handle(&hval)?;
+            match vehicles::dismount_actor(h, actor) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "open_vehicle_trunk",
+        lua.create_function(|lua, hval: Value| {
+            let h = handle(&hval)?;
+            match vehicles::open_vehicle_trunk(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "get_vehicle_state",
+        lua.create_function(|lua, hval: Value| {
+            let h = handle(&hval)?;
+            match vehicles::get_vehicle_state(h) {
+                Ok(st) => {
+                    let out = lua.create_table()?;
+                    out.set("pos", vec3_table(lua, st.pos)?)?;
+                    out.set("rot", quat_to_table(lua, st.rot)?)?;
+                    out.set("linear_vel", vec3_table(lua, st.linear_vel)?)?;
+                    out.set("angular_vel", vec3_table(lua, st.angular_vel)?)?;
+                    out.set("speed_kmh", st.speed_kmh)?;
+                    out.set("rpm", st.rpm)?;
+                    out.set("altitude", st.altitude)?;
+                    out.set("submerged", st.submerged)?;
+                    let wt = lua.create_table()?;
+                    for (idx, w) in st.wheels.into_iter().enumerate() {
+                        let row = lua.create_table()?;
+                        row.set("grounded", w.grounded)?;
+                        row.set("slip", w.slip)?;
+                        row.set("travel", w.travel)?;
+                        row.set("contact_pos", vec3_table(lua, w.contact_pos)?)?;
+                        row.set("spin_rad", w.spin_rad)?;
+                        wt.set(idx + 1, row)?;
+                    }
+                    out.set("wheels", wt)?;
+                    Ok(MultiValue::from_iter([Value::Table(out)]))
+                }
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("vehicles", lib)?;
     Ok(())
 }

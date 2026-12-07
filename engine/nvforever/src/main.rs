@@ -55,6 +55,7 @@ mod codemod_content;
 mod codemod_hud;
 mod codemod_projectiles;
 mod codemod_vfx;
+mod codemod_vehicles;
 mod codemod_visual;
 mod codemod_weather;
 mod view_hold;
@@ -2559,6 +2560,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(args.clone())
     .init_resource::<codemod_weather::CodemodWeather>()
     .init_resource::<codemod_vfx::CodemodVfxState>()
+    .init_resource::<codemod_vehicles::CodemodVehiclesRenderState>()
     .init_resource::<codemod_hud::CodemodHudState>()
     .init_resource::<codemod_projectiles::CodemodProjectileState>()
     .init_resource::<codemod_content::CodemodContentState>()
@@ -2582,6 +2584,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             codemod_hud::drive_codemod_hud,
             codemod_projectiles::drive_codemod_projectiles,
             codemod_content::drive_codemod_content,
+            codemod_vehicles::drive_vehicles,
         )
             .after(nvf_play::PlaySet::Scripts),
     )
@@ -3403,6 +3406,13 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase2c1_bridge(bridge2c1.clone());
         app.insert_resource(bridge2c1);
+        let bridge2d = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2d::Phase2dBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2d_bridge(bridge2d.clone());
+        app.insert_resource(bridge2d);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

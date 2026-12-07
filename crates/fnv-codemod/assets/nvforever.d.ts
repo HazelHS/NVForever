@@ -359,7 +359,8 @@ declare namespace NVForever {
     | "custom-activate"
     | "terminal-choice"
     | "effect-tick"
-    | "effect-end";
+    | "effect-end"
+    | "vehicle-impact";
 
   export interface SweepHit {
     readonly point: Vec3;
@@ -558,6 +559,7 @@ declare namespace NVForever {
     readonly questsWorld?: QuestsWorldApi;
     readonly rpgEconomy?: RpgEconomyApi;
     readonly statusEffects?: StatusEffectsApi;
+    readonly vehicles?: VehiclesApi;
   }
 
   export interface Rgba { r: number; g: number; b: number; a?: number; }
@@ -715,6 +717,31 @@ declare namespace NVForever {
     defineEffect(spec: { effectKey: string; name: string; category: "buff" | "debuff" | "chem" | "disease"; icon?: string | null; tint?: number; modifiers: Array<{ av: number; delta: number }>; tickIntervalSecs?: number }): OwnedHandle;
     applyEffect(actor: FormId, effectKey: string, durationSecs: number, magnitude?: number): void;
     clearEffect(actor: FormId, effectKey: string): boolean;
+  }
+  export interface Quat { x: number; y: number; z: number; w: number }
+  export interface VehiclesApi {
+    defineVehicle(spec: {
+      vehicleKey: string;
+      name: string;
+      asset: string;
+      driveKind: "wheeled" | "bike" | "hover-boat" | "vtol-aircraft";
+      mass: number;
+      halfExtents: Vec3;
+      comOffset?: Vec3;
+      wheels: Array<{ mount: Vec3; radius: number; travel: number; stiffness: number; damping: number; steerable: boolean; driven: boolean; maxSteerRad: number; grip: number }>;
+      seats: Array<{ role: "driver" | "passenger" | "gunner"; localPos: Vec3; exitOffset: Vec3 }>;
+      trunkCapacity?: number;
+      tuning?: Record<string, number>;
+    }): void;
+    spawnVehicle(vehicleKey: string, pos: Vec3, rot?: Quat): OwnedHandle;
+    setControls(handle: OwnedHandle, controls: { throttle?: number; steer?: number; brake?: number; handbrake?: boolean; pitch?: number; roll?: number; lift?: number }): void;
+    applyForce(handle: OwnedHandle, force: Vec3, localPoint?: Vec3): void;
+    applyTorque(handle: OwnedHandle, torque: Vec3): void;
+    setPartTransform(handle: OwnedHandle, partName: string, localPos?: Vec3, localRot?: Quat, localScale?: Vec3): void;
+    mountActor(handle: OwnedHandle, seatIndex: number, actor: FormId): void;
+    dismountActor(handle: OwnedHandle, actor: FormId): void;
+    openVehicleTrunk(handle: OwnedHandle): void;
+    getVehicleState(handle: OwnedHandle): { pos: Vec3; rot: Quat; linearVel: Vec3; angularVel: Vec3; speedKmh: number; rpm: number; altitude: number; submerged: number; wheels: Array<{ grounded: boolean; slip: number; travel: number; contactPos: Vec3; spinRad: number }> };
   }
 }
 

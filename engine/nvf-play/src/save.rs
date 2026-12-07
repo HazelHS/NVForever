@@ -227,6 +227,7 @@ impl PendingLoad {
             versions: code_mod_versions,
             runtime_forms_v1: body.runtime_forms_v1,
             codemod_world_v1: body.codemod_world_v1,
+            codemod_vehicles_v1: body.codemod_vehicles_v1,
         });
         (PendingEngine(body.engine, path, order), scripts)
     }
@@ -731,6 +732,13 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
     body.codemod_world_v1 = world
         .get_resource::<crate::codemod_p2c1::Phase2c1Bridge>()
         .and_then(|b| b.export_world_section());
+    body.codemod_vehicles_v1 = world
+        .get_resource::<crate::codemod_p2d::Phase2dBridge>()
+        .and_then(|b| {
+            world
+                .get_resource::<crate::sim::SimState>()
+                .and_then(|sim| b.build_save_section(sim))
+        });
     let snapshot_ms = t0.elapsed().as_secs_f64() * 1e3;
     world.resource_mut::<SaveWrites>().waiting.push(Unwritten {
         path,
@@ -1450,15 +1458,16 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
     // Code-mod storage keys are opaque to the FormID walker, and the RNG word
     // position can exceed u64. Deserialize these records from the original
     // bytes so serde_json::Value cannot round their position through f64.
-    let (code_mods, runtime_forms_v1, codemod_world_v1) = {
+    let (code_mods, runtime_forms_v1, codemod_world_v1, codemod_vehicles_v1) = {
         let had_cm = raw.as_object_mut().and_then(|fields| fields.remove("codemods")).is_some();
         let had_rf = raw.as_object_mut().and_then(|fields| fields.remove("runtime_forms_v1")).is_some();
         let had_cw = raw.as_object_mut().and_then(|fields| fields.remove("codemod_world_v1")).is_some();
-        if had_cm || had_rf || had_cw {
+        let had_cv = raw.as_object_mut().and_then(|fields| fields.remove("codemod_vehicles_v1")).is_some();
+        if had_cm || had_rf || had_cw || had_cv {
             let original: fnv_save::SaveBody<serde::de::IgnoredAny> = serde_json::from_slice(&f.body).map_err(with_path)?;
-            (original.codemods, original.runtime_forms_v1, original.codemod_world_v1)
+            (original.codemods, original.runtime_forms_v1, original.codemod_world_v1, original.codemod_vehicles_v1)
         } else {
-            (Default::default(), None, None)
+            (Default::default(), None, None, None)
         }
     };
     let report = fnv_save::remap_json_with(&mut raw, &remap, &fnv_game::game::SAVE_PAIR_FIELDS);
@@ -1466,6 +1475,7 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
     body.codemods = code_mods;
     body.runtime_forms_v1 = runtime_forms_v1;
     body.codemod_world_v1 = codemod_world_v1;
+    body.codemod_vehicles_v1 = codemod_vehicles_v1;
     let gone = |id: fnv_sim::FormId| fnv_save::is_gone(id.0);
     let dropped_game = body.game.drop_gone(gone);
     let e = &mut body.engine;

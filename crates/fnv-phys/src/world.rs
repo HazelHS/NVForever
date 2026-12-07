@@ -482,7 +482,7 @@ pub struct PhysWorld {
     /// (`CollisionObject::shell` times the reference's scale).
     shells: HashMap<ColliderHandle, f32>,
     /// Colliders changed since the broad phase was last updated.
-    dirty: bool,
+    pub(crate) dirty: bool,
     /// Which [`DirtyBy`] marked it since the last refresh or step (a bit each;
     /// diagnostics only).
     dirty_by: u8,
@@ -526,6 +526,10 @@ pub struct PhysWorld {
     /// Owner-scoped spring-damped rigid-body grabs solved inside `step()`.
     mod_grabs: BTreeMap<u64, (crate::movement_mod::ModGrabSpec, RigidBodyHandle)>,
     next_mod_grab: u64,
+    /// Unified rigid-body vehicles (`crate::vehicles`) solved once per fixed substep.
+    pub(crate) vehicles: BTreeMap<u32, crate::vehicles::VehicleBody>,
+    pub(crate) vehicle_bodies: HashMap<RigidBodyHandle, u32>,
+    pub(crate) vehicle_impacts: Vec<crate::vehicles::VehicleImpact>,
 }
 
 impl PhysWorld {
@@ -594,6 +598,9 @@ impl PhysWorld {
             quarantined: Default::default(),
             mod_grabs: BTreeMap::new(),
             next_mod_grab: 0,
+            vehicles: BTreeMap::new(),
+            vehicle_bodies: HashMap::new(),
+            vehicle_impacts: Vec::new(),
         }
     }
 
@@ -1493,6 +1500,7 @@ impl PhysWorld {
             let _span = tracing::info_span!("phys::grip_buoy").entered();
             self.drive_grip();
             self.drive_mod_grabs();
+            self.drive_vehicles();
             self.buoy();
         }
         // The poses the coming step starts from, for drawing between steps (`crate::drawn`):
@@ -1502,6 +1510,7 @@ impl PhysWorld {
             let _span = tracing::info_span!("phys::rapier_step").entered();
             let began = crate::step_cores::begin();
             self.step_world();
+            self.collect_vehicle_impacts();
             crate::step_cores::end(began, &mut self.step_cores);
             let c = &self.w.physics_pipeline.counters;
             for (a, t) in self.solver_ms.iter_mut().zip([c.solver.velocity_assembly_time, c.solver.velocity_resolution_time, c.stages.collision_detection_time, c.stages.island_construction_time, c.stages.ccd_time, c.step_time]) {
@@ -1871,6 +1880,9 @@ impl PhysWorld {
             quarantined: self.quarantined.clone(),
             mod_grabs: self.mod_grabs.clone(),
             next_mod_grab: self.next_mod_grab,
+            vehicles: self.vehicles.clone(),
+            vehicle_bodies: self.vehicle_bodies.clone(),
+            vehicle_impacts: self.vehicle_impacts.clone(),
         }
     }
 

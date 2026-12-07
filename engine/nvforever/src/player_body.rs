@@ -4744,6 +4744,21 @@ fn drive_body(
 
     let script_scale = sim.as_deref().and_then(|s| s.script_scale(FormId::PLAYER_REF.0)).unwrap_or(1.0).max(nvf_play::sim::MIN_DRAWN_SCALE);
     let third_view = control.third_person_view();
+    if seat.seated && furniture.0.is_none() {
+        // Vehicle-mounted seat without a furniture animation clip: suppress the headless
+        // first-person own-body rig so it never stands awkwardly on the vehicle chassis.
+        player.body_eye = None;
+        view.pivot = None;
+        m.head.pivot_reset();
+        anim.ready = false;
+        anim.muzzle = None;
+        anim.casing = None;
+        state.muzzle_entity = None;
+        state.casing_entity = None;
+        state.weapon_aim = None;
+        show_rigs(body, &mut commands, &mut visibility, Seen { body: false, head: false, arms: false, weapon: false }, false, hidden);
+        return;
+    }
     if let Some(o) = furniture.0.as_ref() {
         // On furniture: the third-person body plays the furniture's clip where the
         // furniture has it. In first person the view is that body's eye and the body is

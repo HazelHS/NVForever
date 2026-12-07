@@ -55,6 +55,7 @@ pub mod step_cores;
 pub mod swim;
 mod tapered_cylinder;
 pub mod terrain;
+pub mod vehicles;
 pub mod water;
 pub mod world;
 
@@ -74,6 +75,10 @@ pub use ragdoll::{ContactTally, RagdollContacts, RagdollReport, RagdollStart};
 pub use placed::{ref_collision, ref_collision_with, ModelCollision, RefCollision, RefCollisionOptions};
 pub use quarantine::{QuarantineReport, Remedy};
 pub use swim::Stroke;
+pub use vehicles::{
+    DriveKind, VehicleControls, VehicleImpact, VehicleSpawnSpec, VehicleTelemetry, VehicleTuning,
+    WheelSpec, WheelTelemetry, MAX_VEHICLES_IN_WORLD, MAX_VEHICLE_WHEELS, VEHICLE_PHYS_ID_BASE,
+};
 pub use water::{PlacedWater, WaterArea};
 pub use world::{
     AddReport, BodyState, DirtyBy, Filter, Key, Owner, PhysParams, PhysWorld, PreparedRef, PreparedTerrain, Queries, QueryConsumer, RayHit,

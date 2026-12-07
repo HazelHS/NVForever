@@ -46,7 +46,7 @@ pub mod bindings {
 pub use bindings::nvforever::api0_2_0::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
     hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, quests_world,
-    rpg_economy, spatial_query, status_effects, vfx_render, weather_sky,
+    rpg_economy, spatial_query, status_effects, vehicles, vfx_render, weather_sky,
 };
 pub use modifier_types::{BlendMode, HandleKind, LayerSpec, OwnedHandle};
 pub use weather_sky::{PrecipitationKind, PrecipitationSpec, Rgb, WeatherLayerPatch, WeatherState};
@@ -62,7 +62,8 @@ pub use events_v02::{
     CraftInfo, CraftOutput, CrosshairTargetInfo, CustomActivateInfo, EffectEndInfo,
     EffectEndReason, EffectTickInfo, EventKindV02, EventV02, FootstepInfo, HackInfo,
     InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo, ProjectileHitInfo,
-    RadialSelectInfo, ReloadInfo, TerminalChoiceInfo, WeaponFireInfo, WeatherTickInfo,
+    RadialSelectInfo, ReloadInfo, TerminalChoiceInfo, VehicleImpactInfo, WeaponFireInfo,
+    WeatherTickInfo,
 };
 pub use hud_overlay::{
     HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, RadialEntry, RadialMenuSpec, Rgba,
@@ -87,6 +88,10 @@ pub use rpg_economy::{
     VendorSpec,
 };
 pub use status_effects::{EffectAvMod, EffectCategory, StatusEffectSpec};
+pub use vehicles::{
+    DriveKind, Quat, SeatRole, SeatSpec, VehicleControls, VehicleSpec, VehicleState, VehicleTuning,
+    WheelSpec, WheelState,
+};
 
 use crate::{types, CallCtx, Event, HookInput, HookOutput, Value};
 
@@ -379,7 +384,7 @@ impl AxisKind {
 }
 
 impl EventKindV02 {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::WeaponFire,
         Self::ProjectileHit,
         Self::Jump,
@@ -397,6 +402,7 @@ impl EventKindV02 {
         Self::TerminalChoice,
         Self::EffectTick,
         Self::EffectEnd,
+        Self::VehicleImpact,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -418,6 +424,7 @@ impl EventKindV02 {
             Self::TerminalChoice => "terminal-choice",
             Self::EffectTick => "effect-tick",
             Self::EffectEnd => "effect-end",
+            Self::VehicleImpact => "vehicle-impact",
         }
     }
 

@@ -1940,7 +1940,8 @@ fn to_p2b_hook(kind: EventKindV02) -> Option<Phase2bHook> {
         | EventKindV02::CustomActivate
         | EventKindV02::TerminalChoice
         | EventKindV02::EffectTick
-        | EventKindV02::EffectEnd => {
+        | EventKindV02::EffectEnd
+        | EventKindV02::VehicleImpact => {
             return None;
         }
     })

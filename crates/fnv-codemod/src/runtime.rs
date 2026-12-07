@@ -635,6 +635,19 @@ impl Host {
         Ok(())
     }
 
+    /// Install the Phase 2D engine bridge (`vehicles`).
+    pub fn set_phase2d_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2d::Phase2dHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 2D host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase2d(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -1317,7 +1330,8 @@ impl Host {
             | crate::phase2b::EventV02::CustomActivate { owner_mod_id, .. }
             | crate::phase2b::EventV02::TerminalChoice { owner_mod_id, .. }
             | crate::phase2b::EventV02::EffectTick { owner_mod_id, .. }
-            | crate::phase2b::EventV02::EffectEnd { owner_mod_id, .. } => owner_mod_id.clone(),
+            | crate::phase2b::EventV02::EffectEnd { owner_mod_id, .. }
+            | crate::phase2b::EventV02::VehicleImpact { owner_mod_id, .. } => owner_mod_id.clone(),
             _ => None,
         };
         let wit_event = v02::to_wit_event_v02(&event);
@@ -1930,6 +1944,8 @@ mod phase2b1_tests;
 mod phase2c_tests;
 #[cfg(test)]
 mod phase2c1_tests;
+#[cfg(test)]
+mod phase2d_tests;
 
 #[cfg(test)]
 mod tests;

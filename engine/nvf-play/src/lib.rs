@@ -40,6 +40,7 @@ pub mod codemod_p2b;
 pub mod codemod_p2b1;
 pub mod codemod_p2c;
 pub mod codemod_p2c1;
+pub mod codemod_p2d;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
@@ -627,7 +628,8 @@ impl Plugin for PlayPlugin {
             .add_plugins(codemod_p2b::CodemodPhase2bPlugin)
             .add_plugins(codemod_p2b1::CodemodPhase2b1Plugin)
             .add_plugins(codemod_p2c::Phase2cPlugin)
-            .add_plugins(codemod_p2c1::CodemodPhase2c1Plugin);
+            .add_plugins(codemod_p2c1::CodemodPhase2c1Plugin)
+            .add_plugins(codemod_p2d::CodemodPhase2dPlugin);
         test_aid::setup(app);
         stress::setup(app);
         if benchmark {

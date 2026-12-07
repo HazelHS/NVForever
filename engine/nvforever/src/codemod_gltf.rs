@@ -84,6 +84,8 @@ struct GltfScene {
 #[derive(Deserialize)]
 struct GltfNode {
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     mesh: Option<usize>,
     #[serde(default)]
     children: Vec<usize>,
@@ -208,6 +210,7 @@ pub struct ParsedGltfPrimitive {
 
 /// Flattened, validated glTF node tree ready to spawn under a root entity.
 pub struct ParsedGltfNode {
+    pub name: Option<String>,
     pub transform: Transform,
     pub primitives: Vec<ParsedGltfPrimitive>,
     pub children: Vec<ParsedGltfNode>,
@@ -256,16 +259,31 @@ pub fn spawn_parsed_gltf(
     root_transform: Transform,
     visibility: Visibility,
 ) -> Entity {
+    spawn_parsed_gltf_named(commands, meshes, materials, images, asset, root_transform, visibility).0
+}
+
+/// Spawn a parsed glTF asset hierarchy and return `(root_entity, named_parts)` where
+/// each named glTF node maps to `(entity, base_local_transform)` for live articulation.
+pub fn spawn_parsed_gltf_named(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    asset: ParsedGltfAsset,
+    root_transform: Transform,
+    visibility: Visibility,
+) -> (Entity, BTreeMap<String, (Entity, Transform)>) {
     let uploaded: BTreeMap<usize, Handle<Image>> = asset
         .images
         .into_iter()
         .map(|(idx, img)| (idx, images.add(img)))
         .collect();
     let root = commands.spawn((root_transform, visibility)).id();
+    let mut named = BTreeMap::new();
     for node in asset.roots {
-        spawn_node_recursive(commands, meshes, materials, &uploaded, root, node);
+        spawn_node_recursive(commands, meshes, materials, &uploaded, root, node, &mut named);
     }
-    root
+    (root, named)
 }
 
 fn spawn_node_recursive(
@@ -275,10 +293,17 @@ fn spawn_node_recursive(
     uploaded: &BTreeMap<usize, Handle<Image>>,
     parent: Entity,
     node: ParsedGltfNode,
+    named: &mut BTreeMap<String, (Entity, Transform)>,
 ) {
+    let base_tf = node.transform;
     let entity = commands
-        .spawn((node.transform, Visibility::Inherited, ChildOf(parent)))
+        .spawn((base_tf, Visibility::Inherited, ChildOf(parent)))
         .id();
+    if let Some(name) = node.name {
+        if !name.is_empty() {
+            named.entry(name).or_insert((entity, base_tf));
+        }
+    }
     for mut prim in node.primitives {
         if let Some(img_idx) = prim.base_color_image_idx {
             prim.material.base_color_texture = uploaded.get(&img_idx).cloned();
@@ -294,7 +319,7 @@ fn spawn_node_recursive(
         ));
     }
     for child in node.children {
-        spawn_node_recursive(commands, meshes, materials, uploaded, entity, child);
+        spawn_node_recursive(commands, meshes, materials, uploaded, entity, child, named);
     }
 }
 
@@ -423,6 +448,7 @@ where
                 &mut budget,
             )?;
             roots.push(ParsedGltfNode {
+                name: None,
                 transform: Transform::IDENTITY,
                 primitives: prims,
                 children: Vec::new(),
@@ -663,6 +689,7 @@ where
         )?);
     }
     Ok(ParsedGltfNode {
+        name: node.name.clone(),
         transform,
         primitives,
         children,

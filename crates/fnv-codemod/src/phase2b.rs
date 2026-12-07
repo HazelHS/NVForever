@@ -157,6 +157,7 @@ pub enum EventKindV02 {
     TerminalChoice = 1 << 14,
     EffectTick = 1 << 15,
     EffectEnd = 1 << 16,
+    VehicleImpact = 1 << 17,
 }
 
 impl EventKindV02 {
@@ -290,6 +291,15 @@ pub enum EventV02 {
         effect_key: String,
         reason: EffectEndReason,
     },
+    VehicleImpact {
+        /// Owning mod ID for the vehicle handle.
+        owner_mod_id: Option<String>,
+        handle_token: u64,
+        hit_ref: Option<u32>,
+        impulse: f32,
+        point: [f32; 3],
+        normal: [f32; 3],
+    },
 }
 
 impl EventV02 {
@@ -312,6 +322,7 @@ impl EventV02 {
             Self::TerminalChoice { .. } => EventKindV02::TerminalChoice,
             Self::EffectTick { .. } => EventKindV02::EffectTick,
             Self::EffectEnd { .. } => EventKindV02::EffectEnd,
+            Self::VehicleImpact { .. } => EventKindV02::VehicleImpact,
         }
     }
 }

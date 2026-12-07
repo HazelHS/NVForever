@@ -110,7 +110,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     ),
     v02("ai.control", "Direct actors and companions", &["ai-patrols"]),
     v02("dialogue.write", "Add dialogue", &["dialogue-audio"]),
-    v02("vehicles.control", "Spawn and drive vehicles", &[]),
+    v02("vehicles.control", "Spawn and drive vehicles", &["vehicles"]),
 ];
 
 /// Look up a token regardless of API version.
@@ -183,6 +183,7 @@ const V02_GATED: &[&str] = &[
     "quests-world",
     "rpg-economy",
     "status-effects",
+    "vehicles",
 ];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
@@ -265,6 +266,7 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "content" | "quests-world" | "rpg-economy" | "status-effects" => Some("content.define"),
         "ai-patrols" => Some("ai.control"),
         "dialogue-audio" => Some("dialogue.write"),
+        "vehicles" => Some("vehicles.control"),
         _ => None,
     }
 }

@@ -453,3 +453,35 @@ when `api = "0.2"`:
   - Bounded, versioned optional section in `SaveBody` (`crates/fnv-save/src/lib.rs`) persisting
     quest stages/objectives, discovered map markers, and active timed effects; entries for
     uninstalled mods stay as inert tombstones without affecting Pip-Boy, compass, or actor AVs.
+
+---
+
+## 12. Phase 2D Contracts: Unified Rigid-Body `vehicles` (`vehicles.control`) [design]
+
+Phase 2D adds the `vehicles.control`-gated `vehicles` interface to `nvforever:api@0.2.0` and
+`vehicle-impact` to `events-v02`, exposed identically across Rust SDK (`nvforever_codemod::v02`),
+Luau (`vehicles`), and QuickJS (`nvforever.vehicles`) strictly when `api = "0.2"`:
+
+- **Unified Rapier `0.36.1` Vehicle Physics (`crates/fnv-phys/src/vehicles.rs`):**
+  - Runs ONCE per fixed substep inside `PhysWorld::step` (across regular, seated, and noclip
+    player branches — zero double-stepping) with dynamic CCD-enabled chassis bodies in the
+    synthetic ID range `[0xFE7F_6000, 0xFE7F_7000)`.
+  - Supports all four `drive-kind` modes: `wheeled` (`0..=8` wheel raycast suspension,
+    combined-traction tire solver, handbrake, anti-roll), `bike` (2-wheel suspension +
+    speed-dependent lean-banking gyro), `hover-boat` (4-corner water buoyancy / hover cushion +
+    thrust/rudder), and `vtol-aircraft` (collective lift, cyclic pitch/roll/yaw, aerodynamic drag).
+  - Bounded `apply-force` / `apply-torque` (converted via `PhysParams::units_per_metre`) and
+    per-frame collision impulse draining into `events-v02::vehicle-impact`.
+- **Reciprocal Seat Occupancy & Articulated `.glb` Rendering:**
+  - `mount-actor` / `dismount-actor` suspend player walking/fall/inertia bookkeeping via
+    `PlayerSeat` (`hold` + `game = true`), lock actors to authoritative seat poses, and dismount
+    via deterministic `character_spot` clearance candidates (auto-dismounting cleanly on
+    handle release, `OwnerRetired`, or reload).
+  - Named child nodes inside sandboxed `.glb`/`.gltf` vehicle models are tracked per vehicle
+    so `set-part-transform` animates spinning wheels, steering wheels, rotors, and turrets in
+    real time atop upright `view_rotation` chassis poses.
+- **Persistent Vehicle Trunk & Bounded `.nvfsave` Persistence:**
+  - Vehicles declaring `trunk-capacity` allocate a persistent container in `[0xFE7F_7000, 0xFE7F_8000)`
+    opened via `open-vehicle-trunk` (closing cleanly on unload) and persisted with vehicle pose
+    and trunk item stacks in `.nvfsave` (`codemod_vehicles_v1`, streaming-bounded serde with
+    inert tombstones when a mod is uninstalled).

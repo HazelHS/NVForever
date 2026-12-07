@@ -121,6 +121,7 @@ pub(crate) struct Saved {
     pub versions: Vec<(String, String)>,
     pub runtime_forms_v1: Option<fnv_save::RuntimeFormsSection>,
     pub codemod_world_v1: Option<fnv_save::CodemodWorldSection>,
+    pub codemod_vehicles_v1: Option<fnv_save::CodemodVehiclesSection>,
 }
 
 /// Startup plan made using the same mounted Data and plugins as the game.
@@ -142,6 +143,7 @@ pub struct Launch {
     phase2b1: Option<crate::codemod_p2b1::Phase2b1Bridge>,
     phase2c: Option<crate::codemod_p2c::Phase2cBridge>,
     phase2c1: Option<crate::codemod_p2c1::Phase2c1Bridge>,
+    phase2d: Option<crate::codemod_p2d::Phase2dBridge>,
 }
 
 impl Launch {
@@ -242,6 +244,7 @@ impl Launch {
             phase2b1: None,
             phase2c: None,
             phase2c1: None,
+            phase2d: None,
         };
         launch.resolve();
         Some(launch)
@@ -297,6 +300,14 @@ impl Launch {
 
     pub(crate) fn phase2c1_bridge(&self) -> Option<&crate::codemod_p2c1::Phase2c1Bridge> {
         self.phase2c1.as_ref()
+    }
+
+    pub fn set_phase2d_bridge(&mut self, bridge: crate::codemod_p2d::Phase2dBridge) {
+        self.phase2d = Some(bridge);
+    }
+
+    pub(crate) fn phase2d_bridge(&self) -> Option<&crate::codemod_p2d::Phase2dBridge> {
+        self.phase2d.as_ref()
     }
 
     pub(crate) fn phase2c_bridge(&self) -> Option<&crate::codemod_p2c::Phase2cBridge> {
@@ -569,6 +580,10 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase2c1 {
                             host.set_phase2c1_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase2d {
+                            host.set_phase2d_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

@@ -46,7 +46,7 @@ wasmtime::component::bindgen!({
 pub(super) use nvforever::api0_2_0::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
     hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, quests_world,
-    rpg_economy, spatial_query, status_effects, vfx_render, weather_sky,
+    rpg_economy, spatial_query, status_effects, vehicles, vfx_render, weather_sky,
 };
 
 impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
@@ -1174,6 +1174,7 @@ fn from_wit_event_kind_v02(kind: events_v02::EventKindV02) -> phase2b::EventKind
         W::TerminalChoice => phase2b::EventKindV02::TerminalChoice,
         W::EffectTick => phase2b::EventKindV02::EffectTick,
         W::EffectEnd => phase2b::EventKindV02::EffectEnd,
+        W::VehicleImpact => phase2b::EventKindV02::VehicleImpact,
     }
 }
 
@@ -1371,6 +1372,20 @@ pub(super) fn to_wit_event_v02(event: &phase2b::EventV02) -> events_v02::EventV0
                 phase2b::EffectEndReason::Cleared => events_v02::EffectEndReason::Cleared,
                 phase2b::EffectEndReason::Retired => events_v02::EffectEndReason::Retired,
             },
+        }),
+        E::VehicleImpact {
+            handle_token,
+            hit_ref,
+            impulse,
+            point,
+            normal,
+            ..
+        } => events_v02::EventV02::VehicleImpact(events_v02::VehicleImpactInfo {
+            handle_token: *handle_token,
+            hit_ref: *hit_ref,
+            impulse: *impulse,
+            point: to_wit_vec3(*point),
+            normal: to_wit_vec3(*normal),
         }),
     }
 }
@@ -4033,5 +4048,321 @@ impl status_effects::Host for Data {
             },
         );
         Ok(existed)
+    }
+}
+
+fn from_wit_quat(q: vehicles::Quat) -> [f32; 4] {
+    [q.x, q.y, q.z, q.w]
+}
+
+fn to_wit_quat(q: [f32; 4]) -> vehicles::Quat {
+    vehicles::Quat {
+        x: q[0],
+        y: q[1],
+        z: q[2],
+        w: q[3],
+    }
+}
+
+impl vehicles::Host for Data {
+    fn define_vehicle(&mut self, spec: vehicles::VehicleSpec) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let domain = crate::phase2d::VehicleSpec {
+            vehicle_key: spec.vehicle_key,
+            name: spec.name,
+            asset: spec.asset,
+            drive_kind: match spec.drive_kind {
+                vehicles::DriveKind::Wheeled => crate::phase2d::DriveKind::Wheeled,
+                vehicles::DriveKind::Bike => crate::phase2d::DriveKind::Bike,
+                vehicles::DriveKind::HoverBoat => crate::phase2d::DriveKind::HoverBoat,
+                vehicles::DriveKind::VtolAircraft => crate::phase2d::DriveKind::VtolAircraft,
+            },
+            mass: spec.mass,
+            half_extents: from_wit_vec3(spec.half_extents),
+            com_offset: from_wit_vec3(spec.com_offset),
+            wheels: spec
+                .wheels
+                .into_iter()
+                .map(|w| crate::phase2d::WheelSpec {
+                    mount: from_wit_vec3(w.mount),
+                    radius: w.radius,
+                    travel: w.travel,
+                    stiffness: w.stiffness,
+                    damping: w.damping,
+                    steerable: w.steerable,
+                    driven: w.driven,
+                    max_steer_rad: w.max_steer_rad,
+                    grip: w.grip,
+                })
+                .collect(),
+            seats: spec
+                .seats
+                .into_iter()
+                .map(|s| crate::phase2d::SeatSpec {
+                    role: match s.role {
+                        vehicles::SeatRole::Driver => crate::phase2d::SeatRole::Driver,
+                        vehicles::SeatRole::Passenger => crate::phase2d::SeatRole::Passenger,
+                        vehicles::SeatRole::Gunner => crate::phase2d::SeatRole::Gunner,
+                    },
+                    local_pos: from_wit_vec3(s.local_pos),
+                    exit_offset: from_wit_vec3(s.exit_offset),
+                })
+                .collect(),
+            trunk_capacity: spec.trunk_capacity,
+            tuning: spec.tuning.map(|t| crate::phase2d::VehicleTuning {
+                engine_force: t.engine_force,
+                brake_force: t.brake_force,
+                max_speed_units: t.max_speed_units,
+                anti_roll: t.anti_roll,
+                bike_lean_max_rad: t.bike_lean_max_rad,
+                hover_height: t.hover_height,
+                buoyancy_strength: t.buoyancy_strength,
+                vtol_lift_force: t.vtol_lift_force,
+                vtol_torque: t.vtol_torque,
+                linear_drag: t.linear_drag,
+                angular_drag: t.angular_drag,
+            }),
+        };
+        crate::phase2d::validate_vehicle_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::DefineVehicle { spec: domain },
+        );
+        Ok(())
+    }
+
+    fn spawn_vehicle(
+        &mut self,
+        vehicle_key: String,
+        pos: types::Vec3,
+        rot: vehicles::Quat,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        crate::phase2d::validate_key(&vehicle_key, "vehicle-key").map_err(invalid_arg)?;
+        let pos_arr = from_wit_vec3(pos);
+        phase2a::validate_vec3(pos_arr, "pos").map_err(invalid_arg)?;
+        let rot_arr = crate::phase2d::validate_quat(from_wit_quat(rot), "rot").map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::Vehicle,
+            0,
+            crate::phase2d::MAX_VEHICLES_PER_MOD,
+            "vehicles",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::SpawnVehicle {
+                token,
+                vehicle_key,
+                pos: pos_arr,
+                rot: rot_arr,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn set_controls(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        controls: vehicles::VehicleControls,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let domain = crate::phase2d::validate_controls(crate::phase2d::VehicleControls {
+            throttle: controls.throttle,
+            steer: controls.steer,
+            brake: controls.brake,
+            handbrake: controls.handbrake,
+            pitch: controls.pitch,
+            roll: controls.roll,
+            lift: controls.lift,
+        })
+        .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::SetControls {
+                token,
+                controls: domain,
+            },
+        );
+        Ok(())
+    }
+
+    fn apply_force(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        force: types::Vec3,
+        local_point: types::Vec3,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let (force_arr, local_pt) =
+            crate::phase2d::validate_force(from_wit_vec3(force), from_wit_vec3(local_point))
+                .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::ApplyForce {
+                token,
+                force: force_arr,
+                local_point: local_pt,
+            },
+        );
+        Ok(())
+    }
+
+    fn apply_torque(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        torque: types::Vec3,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let torque_arr = crate::phase2d::validate_torque(from_wit_vec3(torque)).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::ApplyTorque {
+                token,
+                torque: torque_arr,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_part_transform(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        part_name: String,
+        local_pos: types::Vec3,
+        local_rot: vehicles::Quat,
+        local_scale: types::Vec3,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let (pos, rot, scale) = crate::phase2d::validate_part_transform(
+            &part_name,
+            from_wit_vec3(local_pos),
+            from_wit_quat(local_rot),
+            from_wit_vec3(local_scale),
+        )
+        .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::SetPartTransform {
+                token,
+                part_name,
+                local_pos: pos,
+                local_rot: rot,
+                local_scale: scale,
+            },
+        );
+        Ok(())
+    }
+
+    fn mount_actor(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        seat_index: u32,
+        actor: u32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        if actor == 0 {
+            return Err(invalid_arg("actor must be non-zero".to_string()));
+        }
+        if seat_index as usize >= crate::phase2d::MAX_VEHICLE_SEATS {
+            return Err(invalid_arg(format!(
+                "seat_index {seat_index} exceeds max seats {}",
+                crate::phase2d::MAX_VEHICLE_SEATS
+            )));
+        }
+        let owner = self.scope.owner.clone();
+        if let Some(host) = self.scope.state().phase2d() {
+            host.validate_mount(&owner, token, seat_index, actor)
+                .map_err(invalid_arg)?;
+        }
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::MountActor {
+                token,
+                seat_index,
+                actor,
+            },
+        );
+        Ok(())
+    }
+
+    fn dismount_actor(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        actor: u32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", false)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        if actor == 0 {
+            return Err(invalid_arg("actor must be non-zero".to_string()));
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::DismountActor { token, actor },
+        );
+        Ok(())
+    }
+
+    fn open_vehicle_trunk(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let owner = self.scope.owner.clone();
+        if let Some(host) = self.scope.state().phase2d() {
+            host.validate_open_trunk(&owner, token)
+                .map_err(invalid_arg)?;
+        }
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::OpenVehicleTrunk { token },
+        );
+        Ok(())
+    }
+
+    fn get_vehicle_state(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+    ) -> Result<vehicles::VehicleState, types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", false)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let owner = self.scope.owner.clone();
+        let state = match self.scope.state().phase2d() {
+            Some(host) => host.get_vehicle_state(&owner, token).map_err(p2b_host_err)?,
+            None => crate::phase2d::VehicleState::default(),
+        };
+        Ok(vehicles::VehicleState {
+            pos: to_wit_vec3(state.pos),
+            rot: to_wit_quat(state.rot),
+            linear_vel: to_wit_vec3(state.linear_vel),
+            angular_vel: to_wit_vec3(state.angular_vel),
+            speed_kmh: state.speed_kmh,
+            rpm: state.rpm,
+            altitude: state.altitude,
+            submerged: state.submerged,
+            wheels: state
+                .wheels
+                .into_iter()
+                .map(|w| vehicles::WheelState {
+                    grounded: w.grounded,
+                    slip: w.slip,
+                    travel: w.travel,
+                    contact_pos: to_wit_vec3(w.contact_pos),
+                    spin_rad: w.spin_rad,
+                })
+                .collect(),
+        })
     }
 }
