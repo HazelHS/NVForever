@@ -134,11 +134,14 @@ pub struct SfxSettings {
     /// Placed sounds muffled by what stands between them and the listener
     /// ([`crate::occlusion`]); off by default.
     pub occlusion: bool,
+    /// How loud the baked reverb plays, the Sound tab's slider part 0 to 1
+    /// ([`crate::reverb::baked_level_gain`]).
+    pub baked_reverb_level: f32,
 }
 
 impl Default for SfxSettings {
     fn default() -> Self {
-        SfxSettings { play: true, volume: 1.0, reverb: true, baked_reverb: false, occlusion: false }
+        SfxSettings { play: true, volume: 1.0, reverb: true, baked_reverb: false, occlusion: false, baked_reverb_level: crate::reverb::BAKED_LEVEL_DEFAULT }
     }
 }
 
@@ -1011,6 +1014,8 @@ pub struct Sfx {
     pub own_place: u32,
     /// Sounds whose reverb send was raised for their distance (`crate::reverb::distance_lift`).
     pub reverb_lifted: u32,
+    /// Loops played through the baked reverb (`crate::reverb`, "Loops").
+    pub loops_reverbed: u32,
     pub reverbed: u32,
     /// Sounds kept out of the room's reverb by their Reverb Attenuation Control (100),
     /// and the sum of the sends of those played through one (`crate::reverb::send_of`).
@@ -1106,6 +1111,7 @@ impl Sfx {
             sound_places: None,
             own_place: 0,
             reverb_lifted: 0,
+            loops_reverbed: 0,
             reverbed: 0,
             reverb_kept_out: 0,
             reverb_send_sum: 0.0,
@@ -1837,7 +1843,12 @@ fn start_looping(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<PcmS
             if let Some((a, b)) = pcm.loop_region {
                 debug!("sfx: {} goes round frames {a}..{b} of its file", r.name);
             }
-            out.assets.add(PcmSound { looped: true, ..pcm })
+            // Where the baked reverb plays, the loop rings in the listener's room as it goes
+            // round (its own playing repeats inside, so the reverb runs on through the
+            // repeats; crate::reverb, "Loops").
+            let reverb = if sfx.sound_places.is_some() { crate::reverb::for_sound_at(sfx.room_reverb, out.settings, &r.s, true) } else { None };
+            sfx.loops_reverbed += reverb.is_some() as u32;
+            out.assets.add(PcmSound { looped: true, reverb, ..pcm })
         }
         None => handle,
     };
@@ -2468,7 +2479,7 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     let category = SoundCategory::of_effect(s.edid.as_deref());
     // A sound at a place in a room of its own rings with that room (crate::baked_reverb).
     let own = sfx.own_reverb(at);
-    let mut reverb = crate::reverb::for_sound(own.unwrap_or(sfx.room_reverb), settings, s);
+    let mut reverb = crate::reverb::for_sound_at(own.unwrap_or(sfx.room_reverb), settings, s, sfx.sound_places.is_some());
     sfx.own_place += (own.is_some() && reverb.is_some()) as u32;
     // Where the measured room reverb plays, a far sound is heard wetter (crate::reverb,
     // "Far sounds").
@@ -2476,7 +2487,7 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
         p.lift = crate::reverb::distance_lift(at_distance(d));
         sfx.reverb_lifted += (p.lift > 1.0) as u32;
     }
-    if reverb.is_none() && sfx.room_reverb.is_some() && settings.reverb && crate::reverb::send_of(s.reverb_attenuation_percent) <= 0.0 {
+    if reverb.is_none() && sfx.room_reverb.is_some() && settings.reverb && sfx.sound_places.is_none() && crate::reverb::send_of(s.reverb_attenuation_percent) <= 0.0 {
         sfx.reverb_kept_out += 1;
     }
     if distance.is_some() && !no_radii(s) && s.attenuation_curve.is_some_and(|c| c != DEFAULT_ATTENUATION_CURVE) {

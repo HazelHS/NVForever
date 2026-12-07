@@ -746,7 +746,13 @@ fn play(
                 let said_at = heard.flatten().map(|h| h.0);
                 let room = sfx.as_ref().and_then(|x| x.own_reverb(said_at).unwrap_or(x.room_reverb));
                 let reverb_on = sfx_settings.as_ref().is_some_and(|x| x.reverb);
-                let reverb = crate::reverb::for_voice(room, reverb_on, settings.reverb, pan.is_some() && out_of_hearing.is_none());
+                let mut reverb = crate::reverb::for_voice(room, reverb_on, settings.reverb, pan.is_some() && out_of_hearing.is_none());
+                // Where the baked reverb plays, at its level (crate::reverb, "The baked level").
+                if let (Some(p), Some(x), Some(st)) = (reverb.as_mut(), sfx.as_ref(), sfx_settings.as_ref()) {
+                    if x.sound_places.is_some() {
+                        p.level = crate::reverb::baked_level_gain(st.baked_reverb_level);
+                    }
+                }
                 let entity = match (settings.play, cry.as_ref(), cut_sounds.as_mut()) {
                     // One cry: its samples, at the speaker's place (or whole at both ears).
                     (true, Some((pcm, ..)), Some(cut_sounds)) => {

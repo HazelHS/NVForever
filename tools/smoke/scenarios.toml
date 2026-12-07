@@ -39919,6 +39919,76 @@ expect = [
 ]
 
 [[scenario]]
+name = "reverb-tails-off"
+source = "audio.md section 14.15: the same six hunting shotgun shots in Doc Mitchell's hallway (its first-person shot sends all of itself into the reverb, Reverb Attenuation Control 0), recorded from the mix bus (NVF_PLAY_TEST_AUDIO_RECORD) with reverb off, so the reverb's tail is measured instead of heard (2026-12-07)"
+areas = ["audio"]
+paths = ["tools/audio/**", "engine/nvf-play/src/reverb.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--no-reverb"]
+run_seconds = 26
+env = { NVFOREVER_HOME = "reverb-tails-home", NVF_PLAY_TEST_AUDIO_RECORD = "reverb-tails-off.wav", NVF_PLAY_TEST_EQUIP = "0008ED0B", NVF_PLAY_TEST_GIVE = "0008ECF5:50", NVF_PLAY_TEST_CONTROL = "4:weapon,9:fire,11.5:fire,14:fire,16.5:fire,19:fire,21.5:fire" }
+manual = "python tools/audio/tails.py target/smoke/reverb-tails-off.wav target/smoke/reverb-tails-stock.wav target/smoke/reverb-tails-baked.wav: the bands after each shot, in dB under its peak, and the difference reverb makes"
+expect = [
+  { re = 'audio record: writing reverb-tails-off\.wav', label = "the mix was recorded" },
+  { re = 'reverb summary: .* 0 sounds through a reverb', label = "no sound went through a reverb" },
+]
+
+[[scenario]]
+name = "reverb-tails-stock"
+source = "audio.md section 14.15: the same six hunting shotgun shots in Doc Mitchell's hallway (its first-person shot sends all of itself into the reverb, Reverb Attenuation Control 0), recorded from the mix bus (NVF_PLAY_TEST_AUDIO_RECORD) with the authored environment (Small Room), so the reverb's tail is measured instead of heard (2026-12-07)"
+areas = ["audio"]
+paths = ["tools/audio/**", "engine/nvf-play/src/reverb.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
+run_seconds = 26
+env = { NVFOREVER_HOME = "reverb-tails-home", NVF_PLAY_TEST_AUDIO_RECORD = "reverb-tails-stock.wav", NVF_PLAY_TEST_EQUIP = "0008ED0B", NVF_PLAY_TEST_GIVE = "0008ECF5:50", NVF_PLAY_TEST_CONTROL = "4:weapon,9:fire,11.5:fire,14:fire,16.5:fire,19:fire,21.5:fire" }
+manual = "python tools/audio/tails.py target/smoke/reverb-tails-off.wav target/smoke/reverb-tails-stock.wav target/smoke/reverb-tails-baked.wav: the bands after each shot, in dB under its peak, and the difference reverb makes"
+expect = [
+  { re = 'audio record: writing reverb-tails-stock\.wav', label = "the mix was recorded" },
+  { re = 'reverb summary: .*environments Small Room, [1-9]\d* sounds through a reverb', label = "the shots went through Small Room" },
+]
+
+[[scenario]]
+name = "reverb-tails-baked"
+source = "audio.md section 14.15: the same six hunting shotgun shots in Doc Mitchell's hallway (its first-person shot sends all of itself into the reverb, Reverb Attenuation Control 0), recorded from the mix bus (NVF_PLAY_TEST_AUDIO_RECORD) with the baked rooms, so the reverb's tail is measured instead of heard (2026-12-07)"
+areas = ["audio"]
+paths = ["tools/audio/**", "engine/nvf-play/src/reverb.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--baked-reverb"]
+run_seconds = 26
+env = { NVFOREVER_HOME = "reverb-tails-home", NVF_PLAY_TEST_AUDIO_RECORD = "reverb-tails-baked.wav", NVF_PLAY_TEST_EQUIP = "0008ED0B", NVF_PLAY_TEST_GIVE = "0008ECF5:50", NVF_PLAY_TEST_CONTROL = "4:weapon,9:fire,11.5:fire,14:fire,16.5:fire,19:fire,21.5:fire" }
+manual = "python tools/audio/tails.py target/smoke/reverb-tails-off.wav target/smoke/reverb-tails-stock.wav target/smoke/reverb-tails-baked.wav: the bands after each shot, in dB under its peak, and the difference reverb makes"
+expect = [
+  { re = 'audio record: writing reverb-tails-baked\.wav', label = "the mix was recorded" },
+  { re = 'baked reverb summary: on, .*[1-9]\d* rooms heard', label = "the shots went through a baked room" },
+]
+
+[[scenario]]
+name = "reverb-tails-pistol-off"
+source = "audio.md section 14.16: six 9mm pistol shots in Doc Mitchell's hallway recorded from the mix bus with reverb off; the pistol's first-person shot (WPN9mmFire2D) stores Reverb Attenuation Control 100, kept out of the authored reverb (2026-12-07)"
+areas = ["audio"]
+paths = ["tools/audio/**", "engine/nvf-play/src/reverb.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--no-reverb"]
+run_seconds = 26
+env = { NVFOREVER_HOME = "reverb-tails-home", NVF_PLAY_TEST_AUDIO_RECORD = "reverb-tails-pistol-off.wav", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:50", NVF_PLAY_TEST_CONTROL = "4:weapon,9:fire,11.5:fire,14:fire,16.5:fire,19:fire,21.5:fire" }
+manual = "python tools/audio/tails.py target/smoke/reverb-tails-pistol-off.wav target/smoke/reverb-tails-pistol-baked.wav: with the baked reverb the pistol's shots ring though its record keeps them out of the authored reverb"
+expect = [
+  { re = 'audio record: writing reverb-tails-pistol-off\.wav', label = "the mix was recorded" },
+  { re = 'reverb summary: .* 0 sounds through a reverb', label = "no sound went through a reverb" },
+]
+
+[[scenario]]
+name = "reverb-tails-pistol-baked"
+source = "audio.md section 14.16: the same pistol shots with the baked rooms: every world sound goes in, a record kept out of the authored reverb at half its send (2026-12-07)"
+areas = ["audio"]
+paths = ["tools/audio/**", "engine/nvf-play/src/reverb.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--baked-reverb"]
+run_seconds = 26
+env = { NVFOREVER_HOME = "reverb-tails-home", NVF_PLAY_TEST_AUDIO_RECORD = "reverb-tails-pistol-baked.wav", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:50", NVF_PLAY_TEST_CONTROL = "4:weapon,9:fire,11.5:fire,14:fire,16.5:fire,19:fire,21.5:fire" }
+manual = "python tools/audio/tails.py target/smoke/reverb-tails-pistol-off.wav target/smoke/reverb-tails-pistol-baked.wav"
+expect = [
+  { re = 'audio record: writing reverb-tails-pistol-baked\.wav', label = "the mix was recorded" },
+  { re = 'reverb summary: .*, 0 kept out by their reverb attenuation control', label = "no sound was kept out of the baked reverb by its record" },
+]
+
+[[scenario]]
 name = "baked-reverb-hand-doc-mitchell"
 source = "baked room reverb stage 5 (docs/design/baked-room-reverb.md, audio.md section 14.13): a hand-written acoustics file in a mod folder (the fixture, mounted as a layer for the run; nothing is written to Data) wins over the bake: its region over the whole house plays Bathroom with the decay it writes (2026-12-06)"
 areas = ["audio"]

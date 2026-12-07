@@ -997,6 +997,17 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - Command-line switches: `--baked-reverb`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
+### `baked-reverb-level`: Baked reverb level
+
+- On the page: How loud the measured rooms' echo is, over the place's own reverb. Every
+  sound in a measured place is heard in it.
+- In full: A slider from +0 to +20 dB, +15 at first; greyed without Baked room reverb.
+  Where a measured room or square plays, every world sound goes into its reverb (a sound
+  whose record keeps it out of the place's own reverb sends half, most first-person shots
+  among them), placed loops and a weapon's held fire too, and placed lines at this level
+  (audio.md §14.16). The place's own reverb, with Baked room reverb off, is unchanged.
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
 ### `sound-occlusion`: Sound occlusion
 
 - On the page: Sounds behind walls, floors and closed doors are quieter and duller, as if

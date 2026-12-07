@@ -112,6 +112,13 @@
 //! Test aid (unattended runs only; no effect unless set):
 //! `NVF_PLAY_TEST_AUDIO_REOPEN=<seconds>[,...]` drops the device and opens the default
 //! one again at each time, as a switch of device would.
+//! `NVF_PLAY_TEST_AUDIO_RECORD=<file.wav>` writes the mix as the output gets it (after the
+//! limiter, 48 kHz stereo, 32-bit float) to that file for the whole run, with a device or
+//! without, so what is heard can be measured without listening
+//! (`tools/audio/tails.py`). Blocks of 0.1 s go to a writer thread; the header is
+//! rewritten after each, so a run that is stopped leaves a file that plays. A block the
+//! writer has not taken (16 waiting) is dropped and counted: `audio record: N s written
+//! to <file>, M blocks dropped` at the end. Never point it into the game's folder.
 
 use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -635,6 +642,22 @@ pub fn register_settings(app: &mut App) {
         );
         add_setting(
             app,
+            Setting::slider(
+                "baked-reverb-level",
+                GROUP_SOUND,
+                "Baked reverb level",
+                "How loud the measured rooms' echo is, over the place's own reverb. Every sound in a measured place is heard in it.",
+                Slider {
+                    get: |w| w.resource::<crate::sfx::SfxSettings>().baked_reverb_level,
+                    set: |w, v| w.resource_mut::<crate::sfx::SfxSettings>().baked_reverb_level = v,
+                    min: 0.0,
+                    step: 0.05,
+                    shown: Some(|v| format!("+{:.0} dB", v * crate::reverb::BAKED_LEVEL_MAX_DB)),
+                },
+            ),
+        );
+        add_setting(
+            app,
             Setting {
                 key: "sound-occlusion",
                 group: GROUP_SOUND,
@@ -861,6 +884,8 @@ fn measure(peak: &mut f32, over: &mut u64, s: f32) {
 pub(crate) struct MixBus {
     source: MixerSource,
     limiter: Limiter,
+    /// `NVF_PLAY_TEST_AUDIO_RECORD` (module notes).
+    record: Option<Recorder>,
     /// The right sample of a frame a pull of an odd number of samples stopped inside
     /// (the output pulls whole frames; kept so an odd pull loses nothing).
     carry: Option<f32>,
@@ -868,7 +893,7 @@ pub(crate) struct MixBus {
 
 impl MixBus {
     fn new(source: MixerSource) -> MixBus {
-        MixBus { source, limiter: Limiter::new(), carry: None }
+        MixBus { source, limiter: Limiter::new(), carry: None, record: Recorder::from_env() }
     }
 
     /// `n` samples of the mix as the output gets them, each to `each`, measured into
@@ -891,6 +916,9 @@ impl MixBus {
             meter.limited += limited as u64;
             measure(&mut meter.post_peak, &mut meter.post_over, l);
             measure(&mut meter.post_peak, &mut meter.post_over, r);
+            if let Some(rec) = self.record.as_mut() {
+                rec.push(l, r);
+            }
             each(l);
             left -= 1;
             if left > 0 {
@@ -900,6 +928,117 @@ impl MixBus {
                 self.carry = Some(r);
             }
         }
+    }
+}
+
+/// Samples in one block the recorder hands its writer: 0.1 s of 48 kHz stereo.
+const RECORD_BLOCK: usize = 9600;
+
+/// The test aid `NVF_PLAY_TEST_AUDIO_RECORD` (module notes): the bus's output into a WAV
+/// file through a writer thread. A test aid only: the audio thread allocates a block each
+/// 0.1 s while it records.
+struct Recorder {
+    block: Vec<f32>,
+    tx: std::sync::mpsc::SyncSender<Vec<f32>>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl Recorder {
+    fn from_env() -> Option<Recorder> {
+        let path = std::env::var("NVF_PLAY_TEST_AUDIO_RECORD").ok().filter(|p| !p.is_empty())?;
+        let file = match std::fs::File::create(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                warn!("audio record: {path}: {e}");
+                return None;
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(16);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let dropped_w = dropped.clone();
+        let spawned = std::thread::Builder::new().name("audio record".into()).spawn(move || {
+            let mut w = WavWriter { file, samples: 0 };
+            if let Err(e) = w.header() {
+                warn!("audio record: {path}: {e}");
+                return;
+            }
+            info!("audio record: writing {path}");
+            while let Ok(block) = rx.recv() {
+                if let Err(e) = w.block(&block) {
+                    warn!("audio record: {path}: {e}");
+                    return;
+                }
+            }
+            info!(
+                "audio record: {:.1} s written to {path}, {} blocks dropped",
+                w.samples as f64 / (RATE as f64 * CHANNELS as f64),
+                dropped_w.load(Ordering::Relaxed)
+            );
+        });
+        if let Err(e) = spawned {
+            warn!("audio record: no writer thread: {e}");
+            return None;
+        }
+        Some(Recorder { block: Vec::with_capacity(RECORD_BLOCK), tx, dropped })
+    }
+
+    fn push(&mut self, l: f32, r: f32) {
+        self.block.push(l);
+        self.block.push(r);
+        if self.block.len() >= RECORD_BLOCK {
+            let full = std::mem::replace(&mut self.block, Vec::with_capacity(RECORD_BLOCK));
+            if self.tx.try_send(full).is_err() {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl Drop for Recorder {
+    /// The last part block goes to the writer; the channel's end then ends its thread.
+    fn drop(&mut self) {
+        if !self.block.is_empty() {
+            let _ = self.tx.try_send(std::mem::take(&mut self.block));
+        }
+    }
+}
+
+/// A 32-bit float stereo WAV file at the mixer's rate, its sizes rewritten after each block.
+struct WavWriter {
+    file: std::fs::File,
+    samples: u64,
+}
+
+impl WavWriter {
+    fn header(&mut self) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        let data = (self.samples * 4).min(u32::MAX as u64 - 64) as u32;
+        let (ch, rate) = (CHANNELS, RATE);
+        let mut h = Vec::with_capacity(44);
+        h.extend_from_slice(b"RIFF");
+        h.extend_from_slice(&(36 + data).to_le_bytes());
+        h.extend_from_slice(b"WAVEfmt ");
+        h.extend_from_slice(&16u32.to_le_bytes());
+        h.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+        h.extend_from_slice(&ch.to_le_bytes());
+        h.extend_from_slice(&rate.to_le_bytes());
+        h.extend_from_slice(&(rate * ch as u32 * 4).to_le_bytes());
+        h.extend_from_slice(&(ch * 4).to_le_bytes());
+        h.extend_from_slice(&32u16.to_le_bytes());
+        h.extend_from_slice(b"data");
+        h.extend_from_slice(&data.to_le_bytes());
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&h)?;
+        self.file.seek(SeekFrom::End(0))?;
+        Ok(())
+    }
+
+    fn block(&mut self, b: &[f32]) -> std::io::Result<()> {
+        use std::io::Write;
+        let bytes: Vec<u8> = b.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.file.write_all(&bytes)?;
+        self.samples += b.len() as u64;
+        self.header()
     }
 }
 

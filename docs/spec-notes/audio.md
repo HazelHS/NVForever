@@ -1504,6 +1504,55 @@ reverb fell with its distance exactly as its dry sound did. Three changes:
   owner's #5830 are unchanged.
 - **Check**: `N far sounds rung wetter` at the end of the `baked reverb summary` line.
 
+### 14.16 Baked room reverb: measured at the output, every sound in, a level (2026-12-07)
+
+NVForever's own [design], after the owner heard no difference again with §14.15
+[observed 2026-12-07: Doc Mitchell's house, Goodsprings and its saloon]. The run log of
+that playtest showed the rooms chosen and 678 sounds through a reverb, so the output was
+measured instead.
+
+- **Recording the output**: the test aid `NVF_PLAY_TEST_AUDIO_RECORD=<file.wav>`
+  (`nvf_play::audio_out`) writes the mix bus after the limiter, what the device gets, as
+  48 kHz stereo float. `tools/audio/tails.py` finds each loud onset (a shot) and gives the
+  mean level 150-400, 400-800 and 800-1500 ms after it, in dB under its peak; recordings
+  of the same scripted shots with reverb off and on differ only by the reverb. Smoke
+  `reverb-tails-off`, `-stock`, `-baked` (six hunting shotgun shots in Doc Mitchell's
+  hallway) and `reverb-tails-pistol-off`, `-pistol-baked` (the 9mm pistol).
+- **What it found** [observed 2026-12-07, the 400-800 ms band of the shotgun's three
+  loud shots]: reverb off −12.2, −11.6, −9.4 dB; the authored Small Room −12.4, −11.7,
+  −8.4; the baked rooms at §14.15's level the same. The shot's file carries its own tail
+  about 12 dB under its peak, and the reverb, 20 dB under the preset's levels (§14.6's
+  trim and the presets' Room of −1000 mB), was below it: heard by no one, measured by
+  nothing. The shot went in at its full send (`sfx: WPNShotgunHuntingFire2D through
+  reverb Baked room (send 1.00)`, a debug line).
+- **Kept out by the records** [observed, `fnvtool esm decode`]: the first-person shots
+  of the 10mm and 9mm pistols, the .357 and .44 revolvers, the Varmint and Service
+  rifles and the Cowboy Repeater (their Shoot 2D sounds) store Reverb Attenuation Control
+  100, so §15.5 sends nothing of them; the Hunting Shotgun, the 10mm SMG and the Hunting
+  Rifle store 0; the Caravan and single shotguns and the Laser Rifle 80. In a sample of
+  the SOUN records by Editor ID prefix, 80 (a fifth sent) is the most common value.
+- **The change**, only where the baked reverb plays (a measured room or square; the
+  authored reverb alone is played as before):
+  - every world sound goes in that its flags (Environment Ignored, Menu Sound) and the
+    interface names do not keep out, its send `0.5 + 0.5 × (1 − control / 100)`: a
+    record of 100 sends half, 80 three fifths, 0 all (`reverb::for_sound_at`);
+  - a loop of `crate::sfx::LoopSound` (a weapon's fire while it is held, a script's
+    loop) rings in the listener's room, the reverb running on through its repeats;
+  - everything reflected plays at the Sound tab's **Baked reverb level**
+    (`baked-reverb-level`): +0 to +20 dB over the authored level, +15 at first.
+- **At +15 dB** [observed 2026-12-07]: the shotgun's 400-800 ms band −8.0, −2.0,
+  −5.0 dB (4 to 10 dB over reverb off), its peaks 2 dB up; the pistol's −10.5 and −16.9
+  against −20.2 and −21.3 off. At +10 dB the shotgun's rose 2 to 6 dB; at +20 it was
+  as loud as the shot. The 800-1500 ms band hardly changes in the house: its rooms ring
+  0.65 to 1.05 s.
+- **Not changed**: the authored reverb's level (#5830); background loops, music and
+  radio stay dry; a loop's reverb stops with its fade-out (no tail after the last shot of
+  held fire).
+- **Check**: the five `reverb-tails-*` smoke scenarios record; compare them with
+  `python tools/audio/tails.py` (their `manual` line). `N loops through the baked reverb`
+  is not logged; `0 kept out by their reverb attenuation control` in the `reverb summary`
+  where the baked reverb plays.
+
 ## 15. Sounds the records name that were not played (ESM audit group 5)
 
 From the ESM gap audit (docs/handoff/esm-gap-audit-2026-10-21.md, "Sound"). Counts are
