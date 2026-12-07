@@ -23,8 +23,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::{invalid, verify_archive, DownloadFile, Payload, ASSET_SIZE, ASSET_URL};
+use super::{invalid, verify_archive, Acknowledged, DownloadFile, Payload, ASSET_SIZE, ASSET_URL, FOLDER_NAME, PROVIDER_DLL};
 use crate::download::{body_time, fetch, http_agent};
+use crate::open_shared_read;
 
 // Open the directory itself and deny rename/delete while its children are used.
 fn open_directory(path: &Path, access: u32) -> io::Result<File> {
@@ -194,7 +195,7 @@ fn check_directory_path(directory: &File, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-const FOLDER: &str = "anr";
+const FOLDER: &str = FOLDER_NAME;
 const SHARE_DIRECTORY: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
 fn staging_name() -> String {
@@ -513,10 +514,185 @@ fn fetch_archive() -> io::Result<Payload> {
     verify_archive(&bytes)
 }
 
-pub(super) fn download() -> io::Result<()> {
+fn check_executable_redirection(executable: &Path) -> io::Result<()> {
+    refuse_redirection(executable)?;
+    let file = open_shared_read(executable)?;
+    check_kind(&file, false)?;
+    refuse_redirection(&canonical_path(&file)?)
+}
+
+fn refuse_redirection(executable: &Path) -> io::Result<()> {
+    let mut local = executable.as_os_str().to_os_string();
+    local.push(".local");
+    let entry = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(local);
+    match entry {
+        Ok(_) => Err(invalid("Windows DLL redirection (.local) is enabled beside the executable")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Verified on-disk ANR FG provider tree. Holds the locked ancestor directory chain, the `anr`
+/// folder handle, and a read-only handle on `nvngx_dlssg.dll` for as long as the engine uses it.
+pub struct Bundle {
+    _directories: Vec<File>,
+    _dll: File,
+    dll_path: PathBuf,
+    dll_id: FileIdentity,
+    folder_path: PathBuf,
+    executable: PathBuf,
+}
+
+impl Bundle {
+    /// Verifies `<exe_dir>/anr` against every pinned size and SHA-256 hash. Returns `Ok(None)`
+    /// when the `anr` folder does not exist.
+    pub fn open(executable: &Path) -> io::Result<Option<Self>> {
+        Self::open_with_pins(executable, super::pins::FILES, PROVIDER_DLL)
+    }
+
+    fn open_with_pins(executable: &Path, pins: &[DownloadFile], dll_name: &'static str) -> io::Result<Option<Self>> {
+        let executable = std::path::absolute(executable)?;
+        let program_dir = executable.parent().ok_or_else(|| invalid("The executable has no parent folder"))?;
+        let mut directories = lock_directory_chain(program_dir)?;
+        let program = directories.last().ok_or_else(|| invalid("The ANR program folder could not be opened"))?;
+        let program_canonical = canonical_path(program)?;
+        let anr_dir = match open_relative(program, FOLDER, GENERIC_READ, SHARE_DIRECTORY, FILE_OPEN, FILE_DIRECTORY_FILE) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        check_kind(&anr_dir, true)?;
+        check_executable_redirection(&executable)?;
+        let folder_path = canonical_path(&anr_dir)?;
+        let expected_folder = program_canonical.join(FOLDER);
+        check_directory_path(&anr_dir, &expected_folder)?;
+        let mut tree = Tree::default();
+        for pin in pins.iter().filter(|pin| !pin.name.is_empty()) {
+            tree.expect(pin.name, *pin);
+        }
+        tree.verify(&anr_dir, &expected_folder)?;
+        let dll_pin = pins
+            .iter()
+            .find(|pin| pin.name == dll_name)
+            .ok_or_else(|| invalid("ANR manifest is missing the provider DLL"))?;
+        let dll_file = open_relative(&anr_dir, dll_name, GENERIC_READ, FILE_SHARE_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE)?;
+        check_kind(&dll_file, false)?;
+        let mut hash = fnv_util::sha256::Stream::new();
+        let size = io::copy(&mut (&dll_file).take(dll_pin.size + 1), &mut HashWriter(&mut hash))?;
+        if size != dll_pin.size || crate::parse_sha256(dll_pin.sha256) != Some(hash.finish()) {
+            return Err(invalid(format!("{dll_name} failed ANR size or SHA-256 verification")));
+        }
+        let dll_path = canonical_path(&dll_file)?;
+        let dll_id = file_identity(&dll_file)?;
+        directories.push(anr_dir);
+        Ok(Some(Self {
+            _directories: directories,
+            _dll: dll_file,
+            dll_path,
+            dll_id,
+            folder_path,
+            executable,
+        }))
+    }
+
+    pub fn dll_path(&self) -> &Path {
+        &self.dll_path
+    }
+
+    pub fn folder_path(&self) -> &Path {
+        &self.folder_path
+    }
+
+    /// Confirms that a loaded module's path refers to the exact file identity pinned by this bundle.
+    pub fn matches_dll(&self, path: &Path) -> io::Result<bool> {
+        let file = open_shared_read(path)?;
+        check_kind(&file, false)?;
+        Ok(file_identity(&file)? == self.dll_id && canonical_path(&file)? == self.dll_path)
+    }
+
+    /// Refuses Windows `.local` DLL redirection immediately before loading the provider DLL.
+    pub fn check_redirection(&self) -> io::Result<()> {
+        check_executable_redirection(&self.executable)
+    }
+}
+
+/// Recursively deletes children inside `parent` using handle-relative `OBJ_DONT_REPARSE` opens.
+/// Any reparse point inside the tree is refused rather than followed.
+fn remove_tree_contents(parent: &File, path: &Path) -> io::Result<()> {
+    check_directory_path(parent, path)?;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let child_path = path.join(&name);
+        let child_meta = fs::symlink_metadata(&child_path)?;
+        if child_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("ANR folder contains a reparse point; refusing to remove"));
+        }
+        if child_meta.is_dir() {
+            let dir = open_relative_name(
+                parent,
+                &name,
+                GENERIC_READ | DELETE | FILE_READ_ATTRIBUTES,
+                SHARE_DIRECTORY,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE,
+            )?;
+            check_kind(&dir, true)?;
+            remove_tree_contents(&dir, &child_path)?;
+            delete_on_close(&dir)?;
+        } else {
+            let file = open_relative_name(
+                parent,
+                &name,
+                DELETE | FILE_READ_ATTRIBUTES,
+                0,
+                FILE_OPEN,
+                FILE_NON_DIRECTORY_FILE,
+            )?;
+            check_kind(&file, false)?;
+            delete_on_close(&file)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn uninstall(program_dir: &Path) -> io::Result<()> {
+    let folder = std::path::absolute(program_dir)?;
+    let chain = lock_directory_chain(&folder)?;
+    let program = chain.last().ok_or_else(|| invalid("The ANR program folder could not be opened"))?;
+    let program_canonical = canonical_path(program)?;
+    let destination = program_canonical.join(FOLDER);
+    fnv_install::guard_write(&folder.join(FOLDER), None).map_err(io::Error::other)?;
+    fnv_install::guard_write(&destination, None).map_err(io::Error::other)?;
+    let anr_dir = match open_relative(
+        program,
+        FOLDER,
+        GENERIC_READ | DELETE | FILE_READ_ATTRIBUTES,
+        SHARE_DIRECTORY,
+        FILE_OPEN,
+        FILE_DIRECTORY_FILE,
+    ) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    check_kind(&anr_dir, true)?;
+    remove_tree_contents(&anr_dir, &destination)?;
+    delete_on_close(&anr_dir)
+}
+
+pub(super) fn download_into(program_dir: &Path) -> io::Result<()> {
+    install(program_dir, super::pins::FILES, fetch_archive, |_| Ok(()))
+}
+
+pub(super) fn download(_: Acknowledged) -> io::Result<()> {
     let executable = std::env::current_exe()?;
     let folder = executable.parent().ok_or_else(|| invalid("The executable has no parent folder"))?;
-    install(folder, super::pins::FILES, fetch_archive, |_| Ok(()))
+    download_into(folder)
 }
 
 #[cfg(test)]

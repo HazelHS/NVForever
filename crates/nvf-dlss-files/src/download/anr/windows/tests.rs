@@ -189,3 +189,83 @@ fn anr_refuses_even_a_pinned_file_if_it_is_hard_linked() {
     assert!(error.to_string().contains("hard-linked"), "{error}");
     assert_eq!(fs::read(&outside).unwrap(), b"hello");
 }
+
+const DLL_PIN: DownloadFile = DownloadFile {
+    name: PROVIDER_DLL,
+    zip_path: "",
+    size: 5,
+    sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+};
+
+fn sample_bundle_payload() -> io::Result<Payload> {
+    Ok(vec![(DLL_PIN.name, b"hello".to_vec()), (PIN.name, b"hello".to_vec())])
+}
+
+#[test]
+fn anr_bundle_open_verifies_pins_and_refuses_tampering_and_dot_local() {
+    let scratch = Scratch::new();
+    let exe = scratch.0.join("nvforever.exe");
+    fs::write(&exe, b"exe").unwrap();
+    // Absent anr folder returns Ok(None).
+    assert!(Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).unwrap().is_none());
+
+    // Valid installed tree opens, pins the DLL handle, and matches its canonical path.
+    install(&scratch.0, &[DLL_PIN, PIN], sample_bundle_payload, |_| Ok(())).unwrap();
+    let bundle = Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).unwrap().expect("bundle");
+    assert!(bundle.matches_dll(bundle.dll_path()).unwrap());
+    assert!(bundle.matches_dll(&scratch.0.join(FOLDER).join(PROVIDER_DLL)).unwrap());
+    assert!(bundle.check_redirection().is_ok());
+
+    // While the bundle is open, the DLL cannot be overwritten (shared read only).
+    assert!(fs::write(scratch.0.join(FOLDER).join(PROVIDER_DLL), b"tampr").is_err());
+
+    // Adding an <exe>.local marker fails check_redirection and Bundle::open.
+    let dot_local = scratch.0.join("nvforever.exe.local");
+    fs::write(&dot_local, b"").unwrap();
+    assert!(bundle.check_redirection().is_err());
+    drop(bundle);
+    let err = Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).err().unwrap();
+    assert!(err.to_string().contains("redirection"), "{err}");
+    fs::remove_file(&dot_local).unwrap();
+
+    // Unexpected file in anr/ is rejected.
+    let rogue = scratch.0.join(FOLDER).join("rogue.dll");
+    fs::write(&rogue, b"bad").unwrap();
+    assert!(Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).is_err());
+    fs::remove_file(&rogue).unwrap();
+
+    // Tampered file bytes are rejected.
+    fs::write(scratch.0.join(FOLDER).join(PIN.name), b"world").unwrap();
+    assert!(Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).is_err());
+}
+
+#[test]
+fn anr_uninstall_removes_installed_tree_and_refuses_junctions() {
+    let scratch = Scratch::new();
+    // Absent folder is a no-op.
+    uninstall(&scratch.0).unwrap();
+
+    // Install and uninstall cleanly.
+    install(&scratch.0, &[DLL_PIN, PIN], sample_bundle_payload, |_| Ok(())).unwrap();
+    assert!(scratch.0.join(FOLDER).join(PROVIDER_DLL).is_file());
+    uninstall(&scratch.0).unwrap();
+    assert!(!scratch.0.join(FOLDER).exists());
+
+    // Junction at <program_dir>/anr is refused without touching target contents.
+    let target = scratch.0.join("outside-target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep.txt"), b"safe").unwrap();
+    let anr_junction = scratch.0.join(FOLDER);
+    assert!(std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&anr_junction)
+        .arg(&target)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let err = uninstall(&scratch.0).unwrap_err();
+    assert!(err.to_string().contains("reparse"), "{err}");
+    assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"safe");
+    fs::remove_dir(&anr_junction).unwrap();
+}

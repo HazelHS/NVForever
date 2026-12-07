@@ -409,6 +409,12 @@ pub struct App {
     ffx_licence: bool,
     #[cfg(windows)]
     ffx_rx: Option<Receiver<std::io::Result<()>>>,
+    #[cfg(windows)]
+    anr: crate::anr::Status,
+    #[cfg(windows)]
+    anr_consent: bool,
+    #[cfg(windows)]
+    anr_rx: Option<Receiver<std::io::Result<()>>>,
     reports_rx: Option<Receiver<Result<crate::reports::Deleted, String>>>,
     // News.
     news: Vec<(Post, Option<Arc<[u8]>>)>,
@@ -939,6 +945,12 @@ impl App {
             ffx_licence: false,
             #[cfg(windows)]
             ffx_rx: None,
+            #[cfg(windows)]
+            anr: crate::anr::Status::read(None),
+            #[cfg(windows)]
+            anr_consent: false,
+            #[cfg(windows)]
+            anr_rx: None,
             reports_rx: None,
             news: Vec::new(),
             news_state: NewsState::Off,
@@ -1114,8 +1126,12 @@ impl App {
         self.exe = launch::find_game(configured.as_deref(), game.as_ref());
         // The game folder may have changed: the Benchmark page looks for its quality presets again.
         self.bench_tiers = None;
-        // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
+        // The DLSS and ANR folders are beside the game this INI starts.
         self.dlss = crate::dlss::Status::read(self.exe.as_deref());
+        #[cfg(windows)]
+        {
+            self.anr = crate::anr::Status::read(self.exe.as_deref());
+        }
     }
 
     fn launcher_flag(&self, key: &str, default: bool) -> bool {
@@ -1684,6 +1700,8 @@ impl eframe::App for App {
         self.poll_install(ctx);
         #[cfg(windows)]
         self.poll_ffx();
+        #[cfg(windows)]
+        self.poll_anr();
         let running = self.running();
         self.poll_update(ctx, running);
         if self.upd.refuses_close() && ctx.input(|i| i.viewport().close_requested()) {
@@ -1719,6 +1737,8 @@ impl eframe::App for App {
         self.dlss_licence_window(ctx);
         #[cfg(windows)]
         self.ffx_licence_window(ctx);
+        #[cfg(windows)]
+        self.anr_consent_window(ctx);
         self.installer_window(ctx);
         self.keep_quit_window(ctx);
         self.take_dropped(ctx);
@@ -2830,6 +2850,8 @@ impl App {
                     self.dlss_card(ui);
                     #[cfg(windows)]
                     self.ffx_card(ui);
+                    #[cfg(windows)]
+                    self.anr_card(ui);
                 }
                 // A row with no words built in (a Tweaks row before the game wrote its menu) only
                 // while the INI holds it.
@@ -3433,6 +3455,125 @@ impl App {
             Ok(Ok(())) => ("AMD FSR SDK verified and installed. Restart NVForever if it is already running.".into(), false),
         });
         self.ffx_rx = None;
+    }
+
+    #[cfg(windows)]
+    fn anr_card(&mut self, ui: &mut egui::Ui) {
+        use nvf_dlss_files::anr;
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Apex Neural Rendering (Experimental)").strong().size(17.0));
+            ui.label(
+                RichText::new(
+                    "Optional community frame generation (ANR FG-V.B20) for NVIDIA RTX 20–50 / GTX 16, AMD RX 5000–9000, and Intel Arc GPUs on Vulkan. Select ANR (Experimental) under Display → Frame generation after installing.",
+                )
+                .small()
+                .color(WEAK),
+            );
+            ui.label(RichText::new(self.anr.summary()).small().color(if self.anr.complete() { theme::GOOD } else { WEAK }));
+            if self.anr_rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Downloading and verifying ANR FG-V.B20…");
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    let can_download = self.default_network && self.exe.is_some() && !self.anr.complete();
+                    let hint = if self.anr.complete() {
+                        "ANR FG-V.B20 is already installed."
+                    } else if !self.default_network {
+                        "Disabled by --no-default-network."
+                    } else if self.exe.is_none() {
+                        "Choose the NVForever executable in the Game tab first."
+                    } else {
+                        "Review the third-party notice and confirm the download."
+                    };
+                    if ui.add_enabled(can_download, gold_button("Download ANR FG-V.B20…", can_download)).on_disabled_hover_text(hint).on_hover_text(hint).clicked() {
+                        self.anr_consent = true;
+                    }
+                    if self.anr.removable()
+                        && ui.button("Remove ANR").on_hover_text("Delete the installed anr folder beside nvforever.exe.").clicked()
+                    {
+                        if let Some(dir) = self.anr.program_dir.clone() {
+                            match guard_write(&dir.join(anr::FOLDER_NAME), self.game().as_ref())
+                                .map_err(|e| e.to_string())
+                                .and_then(|()| anr::uninstall(&dir).map_err(|e| e.to_string()))
+                            {
+                                Ok(()) => {
+                                    self.anr = crate::anr::Status::read(self.exe.as_deref());
+                                    self.message = Some(("Removed the ANR FG-V.B20 files.".into(), false));
+                                }
+                                Err(why) => self.message = Some((format!("Could not remove ANR files: {why}"), true)),
+                            }
+                        }
+                    }
+                    if ui.button("Refresh").clicked() {
+                        self.anr = crate::anr::Status::read(self.exe.as_deref());
+                    }
+                });
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    #[cfg(windows)]
+    fn anr_consent_window(&mut self, ctx: &egui::Context) {
+        use nvf_dlss_files::anr;
+        if !self.anr_consent || !self.default_network || self.anr_rx.is_some() {
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("anr-consent")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
+            ui.set_width(600.0);
+            ui.label(RichText::new("Download Apex Neural Rendering (FG-V.B20)?").size(20.0).strong().color(GOLD));
+            ui.add_space(6.0);
+            ui.label(crate::anr::CONSENT_NOTICE);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(gold_button("Accept and download", true)).clicked_by(egui::PointerButton::Primary) {
+                    self.anr_consent = false;
+                    let result = self.exe.as_ref().ok_or_else(|| "Choose the NVForever executable first.".to_string()).and_then(|exe| {
+                        let exe = std::path::absolute(exe).map_err(|e| e.to_string())?;
+                        let dir = exe.parent().ok_or("The executable has no program folder.")?;
+                        guard_write(&dir.join(anr::FOLDER_NAME), self.game().as_ref()).map_err(|e| e.to_string())?;
+                        Ok(dir.to_path_buf())
+                    });
+                    match result {
+                        Ok(dir) => {
+                            let (tx, rx) = channel();
+                            let ctx = ctx.clone();
+                            let network_allowed = self.default_network;
+                            std::thread::spawn(move || {
+                                let _ = tx.send(anr::install_into(anr::Acknowledged::by_player(), network_allowed, &dir));
+                                ctx.request_repaint();
+                            });
+                            self.anr_rx = Some(rx);
+                        }
+                        Err(why) => self.message = Some((why, true)),
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    self.anr_consent = false;
+                }
+                ui.hyperlink_to("Open release on GitHub", anr::RELEASE_URL);
+            });
+        });
+        if modal.should_close() {
+            self.anr_consent = false;
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_anr(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.anr_rx else { return };
+        self.message = Some(match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => ("The ANR FG-V.B20 download stopped.".into(), true),
+            Ok(Err(why)) => (format!("The ANR FG-V.B20 download failed: {why}"), true),
+            Ok(Ok(())) => ("ANR FG-V.B20 verified and installed. Select ANR (Experimental) under Display → Frame generation.".into(), false),
+        });
+        self.anr_rx = None;
+        self.anr = crate::anr::Status::read(self.exe.as_deref());
     }
 
     /// The value of `key` as the page shows it now: an unsaved change, else the INI's.

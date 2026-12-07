@@ -1,13 +1,30 @@
 //! The pinned Apex Compute FG V.B20 addon. The Windows installer uses only the
 //! provider tree and never executes the release's scripts.
 use std::io;
+use std::path::{Path, PathBuf};
 
+use super::DownloadFile;
 #[cfg(any(windows, test))]
-use super::{decode, zip, DownloadFile};
-#[cfg(any(windows, test))]
+use super::{decode, zip};
 mod pins;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub use windows::Bundle;
+
+/// Subfolder under the executable's directory holding the verified ANR FG provider tree.
+pub const FOLDER_NAME: &str = "anr";
+/// Provider DLL inside [`FOLDER_NAME`].
+pub const PROVIDER_DLL: &str = "nvngx_dlssg.dll";
+/// Pinned SHA-256 of the FG-V.B20 `nvngx_dlssg.dll` provider binary.
+pub const PROVIDER_SHA256: &str = "138abe36a55003847dcf2b18c5e208138fb8e542b263cfeeb36613f362cee6f6";
+/// Pinned upstream release tag.
+pub const RELEASE_VERSION: &str = "FG-V.B20";
+/// Public upstream release page shown in the opt-in consent dialog.
+pub const RELEASE_URL: &str = "https://github.com/apex-compute/ANR/releases/tag/FG-V.B20";
+/// Number of provider files installed into [`FOLDER_NAME`].
+pub const INSTALLED_FILE_COUNT: usize = 30;
 
 // Official Apex Compute FG V.B20 addon. See docs/spec-notes/anr-frame-generation.md.
 #[cfg(windows)]
@@ -17,7 +34,45 @@ const ASSET_SIZE: u64 = 4_130_422;
 #[cfg(any(windows, test))]
 const ASSET_SHA256: &str = "750885d982b0e58e815004da698999f3b85f20c84a28c33cc15ae54e555f70ae";
 
-/// Acknowledgment for one download, issued by the affirmative button in the Frame generation settings.
+/// Lightweight on-disk presence summary for `<program_dir>/anr` (no network access, no hashing).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallStatus {
+    pub folder: PathBuf,
+    pub present: usize,
+    pub total: usize,
+    pub dll_present: bool,
+    pub folder_exists: bool,
+}
+
+impl InstallStatus {
+    /// Every pinned provider file exists at its expected relative path.
+    pub fn complete(&self) -> bool {
+        self.total > 0 && self.present == self.total && self.dll_present
+    }
+
+    /// The `anr` folder or at least one expected file exists on disk.
+    pub fn any_present(&self) -> bool {
+        self.folder_exists || self.present > 0
+    }
+}
+
+/// Checks whether the pinned ANR provider files exist under `program_dir/anr`.
+pub fn install_status(program_dir: &Path) -> InstallStatus {
+    let folder = program_dir.join(FOLDER_NAME);
+    let folder_exists = folder.exists();
+    let mut present = 0usize;
+    let mut total = 0usize;
+    for pin in pins::FILES.iter().filter(|pin| !pin.name.is_empty()) {
+        total += 1;
+        if folder.join(pin.name).is_file() {
+            present += 1;
+        }
+    }
+    let dll_present = folder.join(PROVIDER_DLL).is_file();
+    InstallStatus { folder, present, total, dll_present, folder_exists }
+}
+
+/// Acknowledgment for one download, issued by the affirmative button in the Frame generation settings or launcher.
 pub struct Acknowledged(());
 
 impl Acknowledged {
@@ -26,8 +81,8 @@ impl Acknowledged {
     }
 }
 
-/// Installs the pinned Windows provider under the executable's directory, on the caller's worker thread.
-pub fn install(_: Acknowledged, network_allowed: bool) -> io::Result<()> {
+/// Installs the pinned Windows provider under the current executable's directory, on the caller's worker thread.
+pub fn install(acknowledged: Acknowledged, network_allowed: bool) -> io::Result<()> {
     if !network_allowed {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -35,9 +90,42 @@ pub fn install(_: Acknowledged, network_allowed: bool) -> io::Result<()> {
         ));
     }
     #[cfg(windows)]
-    return windows::download();
+    return windows::download(acknowledged);
     #[cfg(not(windows))]
-    Err(io::Error::new(io::ErrorKind::Unsupported, "ANR download is available on Windows only"))
+    {
+        let _ = acknowledged;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "ANR download is available on Windows only"))
+    }
+}
+
+/// Installs the pinned Windows provider under `program_dir/anr`, on the caller's worker thread.
+pub fn install_into(acknowledged: Acknowledged, network_allowed: bool, program_dir: &Path) -> io::Result<()> {
+    let _ = acknowledged;
+    if !network_allowed {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "ANR download disabled by --no-default-network",
+        ));
+    }
+    #[cfg(windows)]
+    return windows::download_into(program_dir);
+    #[cfg(not(windows))]
+    {
+        let _ = program_dir;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "ANR download is available on Windows only"))
+    }
+}
+
+/// Removes an installed `program_dir/anr` folder without following reparse points or junctions.
+/// Returns `Ok(())` if the folder is already absent.
+pub fn uninstall(program_dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows::uninstall(program_dir);
+    #[cfg(not(windows))]
+    {
+        let _ = program_dir;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "ANR uninstall is available on Windows only"))
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -125,6 +213,40 @@ mod tests {
     fn anr_offline_policy_refuses_even_an_acknowledged_request() {
         let error = install(Acknowledged::by_player(), false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let dir = std::env::temp_dir();
+        let error_into = install_into(Acknowledged::by_player(), false, &dir).unwrap_err();
+        assert_eq!(error_into.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn anr_installed_file_count_matches_pins() {
+        let count = pins::FILES.iter().filter(|file| !file.name.is_empty()).count();
+        assert_eq!(count, INSTALLED_FILE_COUNT);
+        let dll = pins::FILES.iter().find(|file| file.name == PROVIDER_DLL).expect("provider DLL pin");
+        assert_eq!(dll.sha256, PROVIDER_SHA256);
+    }
+
+    #[test]
+    fn anr_install_status_reports_empty_and_partial_folders() {
+        let root = std::env::temp_dir().join(format!("nvf-anr-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let empty = install_status(&root);
+        assert!(!empty.folder_exists);
+        assert!(!empty.any_present());
+        assert!(!empty.complete());
+        assert_eq!(empty.present, 0);
+        assert_eq!(empty.total, INSTALLED_FILE_COUNT);
+
+        std::fs::create_dir_all(root.join(FOLDER_NAME)).unwrap();
+        std::fs::write(root.join(FOLDER_NAME).join(PROVIDER_DLL), b"stub").unwrap();
+        let partial = install_status(&root);
+        assert!(partial.folder_exists);
+        assert!(partial.any_present());
+        assert!(partial.dll_present);
+        assert_eq!(partial.present, 1);
+        assert!(!partial.complete());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

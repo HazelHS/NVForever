@@ -1,6 +1,8 @@
 //! Shared launcher models and platform front ends. Android does not link the desktop UI or updater.
 
 #[cfg(feature = "desktop")]
+mod anr;
+#[cfg(feature = "desktop")]
 mod app;
 pub mod bench;
 pub mod catalog;
