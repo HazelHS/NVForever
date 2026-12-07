@@ -782,7 +782,8 @@ declare namespace NVForever {
     | "replicated-entity-updated"
     | "peer-joined"
     | "peer-left"
-    | "portal-traversed";
+    | "portal-traversed"
+    | "interop-topic";
 
   export interface PeerInfo {
     peerId: number;
@@ -980,10 +981,38 @@ declare namespace NVForever {
     clearMaterialOverrideLayer(layer: string): void;
   }
 
+  // API 0.3 Pillar 4 (interop.export / interop.call): Mod-to-Mod Public Interop
+  export interface ExportedFnInfo {
+    modId: string;
+    fnName: string;
+    schemaHint: string;
+  }
+
+  export interface LoadedModInfo {
+    modId: string;
+    version: string;
+    api: string;
+  }
+
+  export interface ModInteropApi {
+    exportFunction(fnName: string, schemaHint?: string | null): void;
+    unexportFunction(fnName: string): void;
+    publishTopic(topic: string, payload: Uint8Array | string): number;
+    subscribeTopic(publisherModId: string, topic: string): void;
+    unsubscribeTopic(publisherModId: string, topic: string): void;
+    callMod(targetModId: string, fnName: string, payload: Uint8Array | string): Uint8Array;
+    listModExports(targetModId?: string | null): ExportedFnInfo[];
+    listLoadedMods(): LoadedModInfo[];
+    onInteropCall(
+      handler: ((callerModId: string, fnName: string, payload: Uint8Array) => Uint8Array | string) | null | undefined,
+    ): void;
+  }
+
   export interface Api {
     readonly coopNet?: CoopNetApi;
     readonly worldBuilder?: WorldBuilderApi;
     readonly renderFx?: RenderFxApi;
+    readonly modInterop?: ModInteropApi;
     readonly eventsV03?: EventsV03Api;
   }
 }
@@ -996,6 +1025,11 @@ declare function onInit(): void;
 declare function onEvent(kind: NVForever.EventKind, data: Record<string, unknown>): void;
 declare function onEventV02(kind: NVForever.EventKindV02, data: Record<string, unknown>): void;
 declare function onEventV03(event: Record<string, unknown>): void;
+declare function onInteropCall(
+  callerModId: string,
+  fnName: string,
+  payload: Uint8Array,
+): Uint8Array | string;
 declare function onPreDamage(event: NVForever.PreDamageEvent): NVForever.DamageDecision | void;
 declare function onDialogueChoice(event: NVForever.DialogueChoiceEvent): NVForever.DialogueResponse | void;
 declare function onCall(

@@ -9,11 +9,12 @@ use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserDa
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba};
 use nvforever_codemod::v03::{
-    coop_net, events_v03, render_fx, world_builder, DoorPortalSpec, EventKindV03, EventV03,
-    HudRttSpec, InteriorCellSpec, LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry,
-    NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec,
-    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
-    SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    coop_net, events_v03, mod_interop, render_fx, world_builder, DoorPortalSpec, EventKindV03,
+    EventV03, ExportedFnInfo, HudRttSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
+    MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec,
+    NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec, RenderFxOwnedHandle,
+    ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState, SpawnPoint,
+    TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
 };
 
 #[derive(Clone, Copy)]
@@ -308,6 +309,7 @@ fn parse_event_kind_v03(name: &str) -> Result<EventKindV03> {
         "peer-joined" => Ok(EventKindV03::PeerJoined),
         "peer-left" => Ok(EventKindV03::PeerLeft),
         "portal-traversed" => Ok(EventKindV03::PortalTraversed),
+        "interop-topic" => Ok(EventKindV03::InteropTopic),
         _ => Err(Error::runtime(format!("unknown events_v03 kind {name:?}"))),
     }
 }
@@ -357,8 +359,85 @@ pub fn event_v03_args(lua: &Lua, event: EventV03) -> Result<MultiValue> {
                 None => t.set("dst_cell", Value::Nil)?,
             }
         }
+        EventV03::InteropTopic(info) => {
+            t.set("kind", "interop-topic")?;
+            t.set("publisher_mod_id", info.publisher_mod_id)?;
+            t.set("topic", info.topic)?;
+            t.set("payload", lua.create_string(&info.payload)?)?;
+        }
     }
     Ok(MultiValue::from_iter([Value::Table(t)]))
+}
+
+const INTEROP_HANDLER_KEY: &str = "__nvf_interop_call_handler";
+
+pub fn invoke_interop_call(
+    lua: &Lua,
+    caller_mod_id: &str,
+    fn_name: &str,
+    payload: &[u8],
+) -> std::result::Result<std::result::Result<Vec<u8>, HostError>, String> {
+    let handler: Value = match lua.named_registry_value::<Value>(INTEROP_HANDLER_KEY) {
+        Ok(Value::Function(f)) => Value::Function(f),
+        _ => lua
+            .globals()
+            .get::<Value>("on_interop_call")
+            .map_err(|e| e.to_string())?,
+    };
+    let Value::Function(func) = handler else {
+        return Ok(Err(HostError {
+            code: ErrorCode::NotFound,
+            message: "on_interop_call handler is not registered".into(),
+        }));
+    };
+    let caller_str = lua.create_string(caller_mod_id).map_err(|e| e.to_string())?;
+    let fn_str = lua.create_string(fn_name).map_err(|e| e.to_string())?;
+    let payload_str = lua.create_string(payload).map_err(|e| e.to_string())?;
+    match func.call::<MultiValue>((caller_str, fn_str, payload_str)) {
+        Ok(values) => {
+            let first = values.get(0).cloned().unwrap_or(Value::Nil);
+            if matches!(first, Value::Nil) {
+                let err_msg = match values.get(1) {
+                    Some(Value::String(s)) => s.to_string_lossy(),
+                    Some(Value::Table(t)) => t
+                        .get::<String>("message")
+                        .unwrap_or_else(|_| "interop call failed".into()),
+                    _ => "on_interop_call returned nil".into(),
+                };
+                return Ok(Err(HostError {
+                    code: ErrorCode::Failed,
+                    message: err_msg,
+                }));
+            }
+            match parse_bytes(&first, "on_interop_call return") {
+                Ok(bytes) => Ok(Ok(bytes)),
+                Err(e) => Ok(Err(HostError {
+                    code: ErrorCode::WrongType,
+                    message: e.to_string(),
+                })),
+            }
+        }
+        Err(e) => Ok(Err(HostError {
+            code: ErrorCode::Failed,
+            message: e.to_string(),
+        })),
+    }
+}
+
+fn exported_fn_table(lua: &Lua, info: &ExportedFnInfo) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("mod_id", info.mod_id.as_str())?;
+    t.set("fn_name", info.fn_name.as_str())?;
+    t.set("schema_hint", info.schema_hint.as_str())?;
+    Ok(t)
+}
+
+fn loaded_mod_table(lua: &Lua, info: &LoadedModInfo) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("mod_id", info.mod_id.as_str())?;
+    t.set("version", info.version.as_str())?;
+    t.set("api", info.api.as_str())?;
+    Ok(t)
 }
 
 pub fn install(lua: &Lua) -> Result<()> {
@@ -976,10 +1055,126 @@ pub fn install(lua: &Lua) -> Result<()> {
         })?,
     )?;
 
+    let interop = lua.create_table()?;
+
+    interop.set(
+        "export_function",
+        lua.create_function(|lua, (fn_name, schema_hint): (LuaString, Value)| {
+            let fn_name = fn_name.to_str()?.to_owned();
+            let hint = match schema_hint {
+                Value::Nil => String::new(),
+                Value::String(s) => s.to_str()?.to_owned(),
+                _ => return Err(Error::runtime("expected string or nil for schema_hint")),
+            };
+            match mod_interop::export_function(&fn_name, &hint) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    interop.set(
+        "unexport_function",
+        lua.create_function(|lua, fn_name: LuaString| {
+            match mod_interop::unexport_function(&fn_name.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    interop.set(
+        "publish_topic",
+        lua.create_function(|lua, (topic, payload): (LuaString, Value)| {
+            let topic = topic.to_str()?.to_owned();
+            let bytes = parse_bytes(&payload, "payload")?;
+            match mod_interop::publish_topic(&topic, &bytes) {
+                Ok(count) => Ok(MultiValue::from_iter([Value::Number(f64::from(count))])),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    interop.set(
+        "subscribe_topic",
+        lua.create_function(|lua, (publisher_mod_id, topic): (LuaString, LuaString)| {
+            match mod_interop::subscribe_topic(&publisher_mod_id.to_str()?, &topic.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    interop.set(
+        "unsubscribe_topic",
+        lua.create_function(|lua, (publisher_mod_id, topic): (LuaString, LuaString)| {
+            match mod_interop::unsubscribe_topic(&publisher_mod_id.to_str()?, &topic.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    interop.set(
+        "call_mod",
+        lua.create_function(|lua, (target_mod_id, fn_name, payload): (LuaString, LuaString, Value)| {
+            let target = target_mod_id.to_str()?.to_owned();
+            let func = fn_name.to_str()?.to_owned();
+            let bytes = parse_bytes(&payload, "payload")?;
+            match mod_interop::call_mod(&target, &func, &bytes) {
+                Ok(resp) => Ok(MultiValue::from_iter([Value::String(
+                    lua.create_string(&resp)?,
+                )])),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    interop.set(
+        "list_mod_exports",
+        lua.create_function(|lua, target_mod_id: Value| {
+            let filter = match target_mod_id {
+                Value::Nil => None,
+                Value::String(s) => Some(s.to_str()?.to_owned()),
+                _ => return Err(Error::runtime("expected string or nil for target_mod_id")),
+            };
+            let list = mod_interop::list_mod_exports(filter.as_deref());
+            let out = lua.create_table()?;
+            for (i, item) in list.iter().enumerate() {
+                out.set(i + 1, exported_fn_table(lua, item)?)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    interop.set(
+        "list_loaded_mods",
+        lua.create_function(|lua, ()| {
+            let list = mod_interop::list_loaded_mods();
+            let out = lua.create_table()?;
+            for (i, item) in list.iter().enumerate() {
+                out.set(i + 1, loaded_mod_table(lua, item)?)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    interop.set(
+        "on_interop_call",
+        lua.create_function(|lua, handler: Value| match handler {
+            Value::Function(_) | Value::Nil => {
+                lua.set_named_registry_value(INTEROP_HANDLER_KEY, handler)?;
+                Ok(())
+            }
+            _ => Err(Error::runtime("on_interop_call expects a function or nil")),
+        })?,
+    )?;
+
     let globals = lua.globals();
     globals.set("coop_net", coop)?;
     globals.set("world_builder", wb)?;
     globals.set("render_fx", rfx)?;
+    globals.set("mod_interop", interop)?;
     globals.set("events_v03", ev)?;
     Ok(())
 }

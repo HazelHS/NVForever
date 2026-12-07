@@ -61,15 +61,18 @@ pub mod bindings {
     });
 }
 
-pub use bindings::nvforever::api0_3_0::{coop_net, events_v03, render_fx, world_builder};
+pub use bindings::nvforever::api0_3_0::{
+    coop_net, events_v03, mod_interop, render_fx, world_builder,
+};
 pub use coop_net::{
     LobbyStatus, ModSyncEntry, ModSyncStatus, NetHandleKind, OwnedHandle as NetOwnedHandle,
     PeerInfo, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
 };
 pub use events_v03::{
-    EventKindV03, EventV03, NetMessageInfo, PeerJoinedInfo, PeerLeftInfo, PortalTraversedInfo,
-    ReplicatedEntityUpdatedInfo, ReplicatedStateChangedInfo,
+    EventKindV03, EventV03, InteropTopicEvent, NetMessageInfo, PeerJoinedInfo, PeerLeftInfo,
+    PortalTraversedInfo, ReplicatedEntityUpdatedInfo, ReplicatedStateChangedInfo,
 };
+pub use mod_interop::{ExportedFnInfo, LoadedModInfo};
 pub use world_builder::{
     DoorPortalSpec, InteriorCellSpec, NavmeshQuad, NavmeshRegionSpec,
     OwnedHandle as WorldOwnedHandle, SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
@@ -148,6 +151,17 @@ pub trait CodeModV03 {
 
     fn on_event_v03(_event: EventV03) {}
 
+    fn on_interop_call(
+        _caller_mod_id: &str,
+        _fn_name: &str,
+        _payload: &[u8],
+    ) -> Result<Vec<u8>, crate::types::Error> {
+        Err(crate::types::Error {
+            code: crate::types::ErrorCode::NotFound,
+            message: "on-interop-call not implemented".into(),
+        })
+    }
+
     fn on_pre_damage(_event: PreDamageEvent) -> DamageDecision {
         DamageDecision {
             scale: 1.0,
@@ -202,6 +216,17 @@ macro_rules! export_codemod_v03 {
             }
             fn on_event_v03(event: $crate::v03::EventV03) {
                 <$guest as $crate::v03::CodeModV03>::on_event_v03(event);
+            }
+            fn on_interop_call(
+                caller_mod_id: String,
+                fn_name: String,
+                payload: Vec<u8>,
+            ) -> Result<Vec<u8>, $crate::types::Error> {
+                <$guest as $crate::v03::CodeModV03>::on_interop_call(
+                    &caller_mod_id,
+                    &fn_name,
+                    &payload,
+                )
             }
             fn on_pre_damage(
                 event: $crate::v02::PreDamageEvent,

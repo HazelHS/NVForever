@@ -163,6 +163,7 @@ pub(super) enum GuestOutput {
     Hook(Vec<u8>),
     PreDamage(super::v02::combat_pipeline::DamageDecision),
     DialogueChoice(super::v02::dialogue_audio::DialogueResponse),
+    InteropCall(Result<Vec<u8>, types::Error>),
 }
 
 pub(super) enum GuestCall<'a> {
@@ -180,6 +181,11 @@ pub(super) enum GuestCall<'a> {
         id: u32,
         args: &'a [types::Value],
         context: &'a CallCtx,
+    },
+    InteropCall {
+        caller_mod_id: String,
+        fn_name: String,
+        payload: Vec<u8>,
     },
 }
 
@@ -252,6 +258,19 @@ impl GuestCall<'_> {
                     .call_async(&mut tier.store, (id, args.to_vec(), context.clone()))
                     .await?;
                 return Ok(GuestOutput::Function(value));
+            }
+            Self::InteropCall {
+                caller_mod_id,
+                fn_name,
+                payload,
+            } => {
+                let f = tier.on_interop_call.ok_or_else(|| {
+                    wasmtime::Error::msg("guest on-interop-call export is missing")
+                })?;
+                let (value,) = f
+                    .call_async(&mut tier.store, (caller_mod_id, fn_name, payload))
+                    .await?;
+                return Ok(GuestOutput::InteropCall(value));
             }
         }
         Ok(GuestOutput::Unit)

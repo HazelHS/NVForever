@@ -1,0 +1,11 @@
+id = "mojave-economy-core"
+name = "Mojave Economy Core"
+version = "1.2.0"
+api = "0.3"
+runtime = "js"
+scripts = ["main.js"]
+authors = ["NVForever Examples"]
+license = "MIT OR Apache-2.0"
+description = "QuickJS framework mod exporting pricing/tax RPCs and publishing live market ticks via Code Mods 0.3 mod-interop."
+permissions = ["interop.export", "events"]
+function-prefix = "MojaveEcon_"

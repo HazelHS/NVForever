@@ -75,6 +75,7 @@ mod bindings {
             "nvforever:api/coop-net@0.3.0": nvforever_codemod::v03::coop_net,
             "nvforever:api/world-builder@0.3.0": nvforever_codemod::v03::world_builder,
             "nvforever:api/render-fx@0.3.0": nvforever_codemod::v03::render_fx,
+            "nvforever:api/mod-interop@0.3.0": nvforever_codemod::v03::mod_interop,
             "nvforever:api/events-v03@0.3.0": nvforever_codemod::v03::events_v03,
         },
     });
@@ -87,6 +88,7 @@ const LIFECYCLE_EXPORTS: &[&str] = &[
     "onEvent",
     "onEventV02",
     "onEventV03",
+    "onInteropCall",
     "onPreDamage",
     "onDialogueChoice",
     "onCall",
@@ -280,7 +282,7 @@ impl ScriptHost {
                                 {
                                     continue;
                                 }
-                                if cb == "onEventV03" && !is_v03 {
+                                if (cb == "onEventV03" || cb == "onInteropCall") && !is_v03 {
                                     continue;
                                 }
                                 if let Ok(val) = ns.get::<_, JsValue>(cb) {
@@ -385,6 +387,33 @@ impl Guest for GuestHost {
                     |_, _| Ok(()),
                 )
             }));
+        }
+    }
+
+    fn on_interop_call(
+        caller_mod_id: String,
+        fn_name: String,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, nvforever_codemod::types::Error> {
+        if !is_v03() {
+            return Err(nvforever_codemod::types::Error {
+                code: nvforever_codemod::types::ErrorCode::Denied,
+                message: "onInteropCall requires api = \"0.3\"".into(),
+            });
+        }
+        match with_host(|host| {
+            host.context.with(|ctx| {
+                api_v03::invoke_interop_call(&ctx, &caller_mod_id, &fn_name, &payload)
+                    .catch(&ctx)
+                    .map_err(format_caught)
+            })
+        }) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(err)) => Err(err),
+            Err(msg) => Err(nvforever_codemod::types::Error {
+                code: nvforever_codemod::types::ErrorCode::Failed,
+                message: msg,
+            }),
         }
     }
 

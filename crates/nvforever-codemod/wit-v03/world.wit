@@ -261,6 +261,32 @@ interface render-fx {
     clear-material-override-layer: func(layer: string) -> result<_, error>;
 }
 
+// Gated by `interop.export` and `interop.call` (api = "0.3").
+interface mod-interop {
+    use nvforever:api/types@0.1.0.{error};
+
+    record exported-fn-info {
+        mod-id: string,
+        fn-name: string,
+        schema-hint: string,
+    }
+
+    record loaded-mod-info {
+        mod-id: string,
+        version: string,
+        api: string,
+    }
+
+    export-function: func(fn-name: string, schema-hint: string) -> result<_, error>;
+    unexport-function: func(fn-name: string) -> result<_, error>;
+    publish-topic: func(topic: string, payload: list<u8>) -> result<u32, error>;
+    subscribe-topic: func(publisher-mod-id: string, topic: string) -> result<_, error>;
+    unsubscribe-topic: func(publisher-mod-id: string, topic: string) -> result<_, error>;
+    call-mod: func(target-mod-id: string, fn-name: string, payload: list<u8>) -> result<list<u8>, error>;
+    list-mod-exports: func(target-mod-id: option<string>) -> list<exported-fn-info>;
+    list-loaded-mods: func() -> list<loaded-mod-info>;
+}
+
 // Gated by `events` (api = "0.3").
 interface events-v03 {
     use coop-net.{peer-info, replicated-entity-state};
@@ -272,6 +298,7 @@ interface events-v03 {
         peer-joined,
         peer-left,
         portal-traversed,
+        interop-topic,
     }
 
     record net-message-info {
@@ -307,6 +334,12 @@ interface events-v03 {
         dst-cell: option<string>,
     }
 
+    record interop-topic-event {
+        publisher-mod-id: string,
+        topic: string,
+        payload: list<u8>,
+    }
+
     variant event-v03 {
         net-message(net-message-info),
         replicated-state-changed(replicated-state-changed-info),
@@ -314,6 +347,7 @@ interface events-v03 {
         peer-joined(peer-joined-info),
         peer-left(peer-left-info),
         portal-traversed(portal-traversed-info),
+        interop-topic(interop-topic-event),
     }
 
     subscribe-v03: func(kind: event-kind-v03);
@@ -326,6 +360,7 @@ world code-mod-host-v03 {
     import coop-net;
     import world-builder;
     import render-fx;
+    import mod-interop;
     import events-v03;
 }
 
@@ -334,7 +369,10 @@ world code-mod-v03 {
     import coop-net;
     import world-builder;
     import render-fx;
+    import mod-interop;
     import events-v03;
+    use nvforever:api/types@0.1.0.{error};
     use events-v03.{event-v03};
     export on-event-v03: func(e: event-v03);
+    export on-interop-call: func(caller-mod-id: string, fn-name: string, payload: list<u8>) -> result<list<u8>, error>;
 }

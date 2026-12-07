@@ -107,3 +107,29 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
   - `set-material-override-layer(layer, spec)` (`target: world-ref | mesh-handle | form | global-wetness`, `roughness-scale`, `metallic-override`, `wetness`, `snow-amount`, `emissive-color`, `emissive-pulse-hz`, `hologram-dissolve`) & `clear-material-override-layer(layer)`.
   - Prefix-scoped under `"render_fx.material"` in `ScopeState` so clearing never touches same-named layers in other subsystems.
   - Snapshots original `StandardMaterial` fields on first override and folds active sorted layers from the unpatched baseline (never compounding across frames/re-folds), restoring exact original materials on clear or `OwnerRetired`.
+
+## 5. Pillar 4 (`3D`): Mod-to-Mod Public Interop & Framework Ecosystem (`mod-interop`)
+
+### Capabilities & Semantic-Versioned Dependencies
+- **Permission tokens (strictly `api = "0.3"`):**
+  - `interop.export` — `"Export functions and publish interop topics for other code mods"` (`export-function`, `unexport-function`, `publish-topic`).
+  - `interop.call` — `"Call exported functions and subscribe to topics from other code mods"` (`subscribe-topic`, `unsubscribe-topic`, `call-mod`, `list-mod-exports`, `list-loaded-mods`).
+- **Manifest `[dependencies]`:**
+  - Supports string shorthand (`economy-core = "^1.0"`) and detailed tables (`economy-core = { version = "^1.0", optional = true }`), validated for valid mod IDs, no self-dependencies, and semver requirements (`^`, `~`, `>=`, `<=`, `>`, `<`, `=`, `*`, comma-separated AND bounds).
+  - Resolved via Kahn's algorithm with deterministic lexicographical `mod_id` tie-breaking: required and satisfied optional dependencies load and run `on-init` strictly before dependents.
+  - Missing/mismatched required dependencies cleanly disable the dependent (and transitively its dependents); cycles (including cycles through satisfied optional deps) are cleanly rejected without panicking or blocking unrelated healthy mods.
+  - Offline graph validation is exposed via `fnvtool codemod check-graph`.
+
+### WIT `0.3.0` Surface (`mod-interop`, `events-v03`, `on-interop-call`)
+- **Public Function Registry & Synchronous RPC:**
+  - `export-function(fn-name, schema-hint)` (`<= 64` B ASCII key, `<= 256` B hint, `<= 32` exports/mod; idempotent update does not double-count quota), `unexport-function(fn-name)`, `list-mod-exports(target-mod-id)`, `list-loaded-mods()`.
+  - `call-mod(target-mod-id, fn-name, payload)` (`<= 8192` B request & return; `<= 128` calls/s & `<= 262_144` B/s per caller) invokes the callee's `on-interop-call` export synchronously across language boundaries (`Rust <-> Luau <-> QuickJS`) through `Bridge::request` with zero `unsafe`.
+- **Pub-Sub Topic Bus:**
+  - `publish-topic(topic, payload)` (`<= 64` B key, `<= 8192` B payload, `<= 64` msgs/s & `<= 65_536` B/s per publisher; bounded pending queue `<= 1024`), `subscribe-topic(publisher-mod-id, topic)` (`<= 64` subscriptions/mod, idempotent), `unsubscribe-topic(publisher-mod-id, topic)`.
+  - Delivered via `events-v03::interop-topic` strictly to subscribed API `0.3` mods holding `events` + `interop.call` (never leaked to unsubscribed mods).
+
+### Re-Entrancy, Fuel Carving & Isolation Guarantees
+- **Call-stack cycle & depth enforcement:** rejects self-calls (`A -> A`), mutual recursion (`A -> B -> A`), and chains exceeding `MAX_INTEROP_CALL_DEPTH = 8`, as well as calls during `in_hook` or `in_shutdown`.
+- **Fuel carving:** `call-mod` carves remaining fuel from the caller's `Store` into the callee's `Store` (capped at `CALL_FUEL`) and returns unused fuel after the callee finishes, preventing turn-fuel amplification across nested chains.
+- **Transactional rollback & trap containment:** callee `Err` or oversized return rolls back only the callee's staged `ScopeState` mutations while keeping the callee alive; callee traps/OOFs retire only the callee and return `Err` to the caller without crashing the caller or engine.
+- **Full `OwnerRetired` cleanup:** unloading, reloading, or trapping a mod removes all its exported functions, topic subscriptions, queued deliveries, and rate-limiter buckets.

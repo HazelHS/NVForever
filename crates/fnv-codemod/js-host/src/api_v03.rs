@@ -3,14 +3,15 @@
 //! installed strictly when `codemod.api-version() == "0.3"`.
 
 use crate::api::{error_code_str, throw_coded_error};
-use nvforever_codemod::types::{Error as HostError, Vec3};
+use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba};
 use nvforever_codemod::v03::{
-    coop_net, events_v03, render_fx, world_builder, DoorPortalSpec, EventKindV03, EventV03,
-    HudRttSpec, InteriorCellSpec, LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry,
-    NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec,
-    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
-    SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    coop_net, events_v03, mod_interop, render_fx, world_builder, DoorPortalSpec, EventKindV03,
+    EventV03, ExportedFnInfo, HudRttSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
+    MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec,
+    NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec, RenderFxOwnedHandle,
+    ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState, SpawnPoint,
+    TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
 };
 use rquickjs::{
     class::Trace, function::Opt, Array, Class, Ctx, Exception, Function, JsLifetime, Object,
@@ -318,6 +319,7 @@ fn parse_event_kind_v03(ctx: &Ctx<'_>, name: &str) -> Result<EventKindV03> {
         "peer-joined" => Ok(EventKindV03::PeerJoined),
         "peer-left" => Ok(EventKindV03::PeerLeft),
         "portal-traversed" => Ok(EventKindV03::PortalTraversed),
+        "interop-topic" => Ok(EventKindV03::InteropTopic),
         _ => Err(Exception::throw_range(
             ctx,
             &format!("unknown eventsV03 kind {name:?}"),
@@ -370,8 +372,76 @@ pub fn event_v03_args<'js>(ctx: &Ctx<'js>, event: EventV03) -> Result<Vec<Value<
                 None => o.set("dstCell", Value::new_null(ctx.clone()))?,
             }
         }
+        EventV03::InteropTopic(info) => {
+            o.set("kind", "interop-topic")?;
+            o.set("publisherModId", info.publisher_mod_id)?;
+            o.set("topic", info.topic)?;
+            o.set("payload", bytes_to_js(ctx, &info.payload)?)?;
+        }
     }
     Ok(vec![o.into_value()])
+}
+
+const JS_INTEROP_HANDLER_KEY: &str = "__nvfInteropCallHandler";
+
+/// Strict byte conversion for `modInterop`: accepts ONLY `Uint8Array` or `string`.
+fn parse_interop_bytes(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Vec<u8>> {
+    if let Some(s) = v.as_string() {
+        return Ok(s.to_string()?.into_bytes());
+    }
+    if let Ok(ta) = TypedArray::<u8>::from_value(v.clone()) {
+        // SAFETY: QuickJS runs single-threaded on Wasm; slice is copied immediately.
+        if let Some(slice) = unsafe { ta.as_bytes() } {
+            return Ok(slice.to_vec());
+        }
+    }
+    Err(Exception::throw_type(
+        ctx,
+        &format!("expected Uint8Array or string for {field}"),
+    ))
+}
+
+fn exported_fn_obj<'js>(ctx: &Ctx<'js>, info: &ExportedFnInfo) -> Result<Object<'js>> {
+    let o = Object::new(ctx.clone())?;
+    o.set("modId", info.mod_id.as_str())?;
+    o.set("fnName", info.fn_name.as_str())?;
+    o.set("schemaHint", info.schema_hint.as_str())?;
+    Ok(o)
+}
+
+fn loaded_mod_obj<'js>(ctx: &Ctx<'js>, info: &LoadedModInfo) -> Result<Object<'js>> {
+    let o = Object::new(ctx.clone())?;
+    o.set("modId", info.mod_id.as_str())?;
+    o.set("version", info.version.as_str())?;
+    o.set("api", info.api.as_str())?;
+    Ok(o)
+}
+
+pub fn invoke_interop_call<'js>(
+    ctx: &Ctx<'js>,
+    caller_mod_id: &str,
+    fn_name: &str,
+    payload: &[u8],
+) -> Result<std::result::Result<Vec<u8>, HostError>> {
+    let globals = ctx.globals();
+    let registered: Value<'js> = globals.get(JS_INTEROP_HANDLER_KEY)?;
+    let handler = if registered.is_function() {
+        registered
+    } else {
+        globals.get::<_, Value<'js>>("onInteropCall")?
+    };
+    let Some(func) = handler.into_function() else {
+        return Ok(Err(HostError {
+            code: ErrorCode::NotFound,
+            message: "onInteropCall handler is not registered".into(),
+        }));
+    };
+    let caller_js = rquickjs::String::from_str(ctx.clone(), caller_mod_id)?.into_value();
+    let fn_js = rquickjs::String::from_str(ctx.clone(), fn_name)?.into_value();
+    let payload_js = bytes_to_js(ctx, payload)?;
+    let ret: Value<'js> = func.call((caller_js, fn_js, payload_js))?;
+    let bytes = parse_interop_bytes(ctx, &ret, "onInteropCall return")?;
+    Ok(Ok(bytes))
 }
 
 pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
@@ -1033,9 +1103,185 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
         })?,
     )?;
 
+    let interop = Object::new(ctx.clone())?;
+
+    interop.set(
+        "exportFunction",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, fn_name: Value<'js>, schema_hint: Opt<Value<'js>>| {
+                let Some(fn_str) = fn_name.as_string() else {
+                    return Err(Exception::throw_type(&ctx, "expected string for fnName"));
+                };
+                let hint = match schema_hint.0 {
+                    None => String::new(),
+                    Some(v) if v.is_undefined() || v.is_null() => String::new(),
+                    Some(v) => {
+                        let Some(s) = v.as_string() else {
+                            return Err(Exception::throw_type(
+                                &ctx,
+                                "expected string, null, or undefined for schemaHint",
+                            ));
+                        };
+                        s.to_string()?
+                    }
+                };
+                mod_interop::export_function(&fn_str.to_string()?, &hint)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    interop.set(
+        "unexportFunction",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, fn_name: Value<'js>| {
+            let Some(fn_str) = fn_name.as_string() else {
+                return Err(Exception::throw_type(&ctx, "expected string for fnName"));
+            };
+            mod_interop::unexport_function(&fn_str.to_string()?).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    interop.set(
+        "publishTopic",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, topic: Value<'js>, payload: Value<'js>| {
+                let Some(topic_str) = topic.as_string() else {
+                    return Err(Exception::throw_type(&ctx, "expected string for topic"));
+                };
+                let bytes = parse_interop_bytes(&ctx, &payload, "payload")?;
+                let count = mod_interop::publish_topic(&topic_str.to_string()?, &bytes)
+                    .map_err(|e| host_err(&ctx, e))?;
+                Ok(f64::from(count))
+            },
+        )?,
+    )?;
+
+    interop.set(
+        "subscribeTopic",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, publisher_mod_id: Value<'js>, topic: Value<'js>| {
+                let Some(pub_str) = publisher_mod_id.as_string() else {
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "expected string for publisherModId",
+                    ));
+                };
+                let Some(topic_str) = topic.as_string() else {
+                    return Err(Exception::throw_type(&ctx, "expected string for topic"));
+                };
+                mod_interop::subscribe_topic(&pub_str.to_string()?, &topic_str.to_string()?)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    interop.set(
+        "unsubscribeTopic",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, publisher_mod_id: Value<'js>, topic: Value<'js>| {
+                let Some(pub_str) = publisher_mod_id.as_string() else {
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "expected string for publisherModId",
+                    ));
+                };
+                let Some(topic_str) = topic.as_string() else {
+                    return Err(Exception::throw_type(&ctx, "expected string for topic"));
+                };
+                mod_interop::unsubscribe_topic(&pub_str.to_string()?, &topic_str.to_string()?)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    interop.set(
+        "callMod",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             target_mod_id: Value<'js>,
+             fn_name: Value<'js>,
+             payload: Value<'js>| {
+                let Some(target_str) = target_mod_id.as_string() else {
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "expected string for targetModId",
+                    ));
+                };
+                let Some(fn_str) = fn_name.as_string() else {
+                    return Err(Exception::throw_type(&ctx, "expected string for fnName"));
+                };
+                let bytes = parse_interop_bytes(&ctx, &payload, "payload")?;
+                let resp =
+                    mod_interop::call_mod(&target_str.to_string()?, &fn_str.to_string()?, &bytes)
+                        .map_err(|e| host_err(&ctx, e))?;
+                bytes_to_js(&ctx, &resp)
+            },
+        )?,
+    )?;
+
+    interop.set(
+        "listModExports",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, target_mod_id: Opt<Value<'js>>| {
+                let filter = match target_mod_id.0 {
+                    None => None,
+                    Some(v) if v.is_undefined() || v.is_null() => None,
+                    Some(v) => {
+                        let Some(s) = v.as_string() else {
+                            return Err(Exception::throw_type(
+                                &ctx,
+                                "expected string, null, or undefined for targetModId",
+                            ));
+                        };
+                        Some(s.to_string()?)
+                    }
+                };
+                let list = mod_interop::list_mod_exports(filter.as_deref());
+                let arr = Array::new(ctx.clone())?;
+                for (i, item) in list.iter().enumerate() {
+                    arr.set(i, exported_fn_obj(&ctx, item)?)?;
+                }
+                Ok(arr)
+            },
+        )?,
+    )?;
+
+    interop.set(
+        "listLoadedMods",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| -> Result<Array<'js>> {
+            let list = mod_interop::list_loaded_mods();
+            let arr = Array::new(ctx.clone())?;
+            for (i, item) in list.iter().enumerate() {
+                arr.set(i, loaded_mod_obj(&ctx, item)?)?;
+            }
+            Ok(arr)
+        })?,
+    )?;
+
+    interop.set(
+        "onInteropCall",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, handler: Value<'js>| {
+            if !handler.is_function() && !handler.is_null() && !handler.is_undefined() {
+                return Err(Exception::throw_type(
+                    &ctx,
+                    "onInteropCall expects a function, null, or undefined",
+                ));
+            }
+            ctx.globals().set(JS_INTEROP_HANDLER_KEY, handler)?;
+            Ok(())
+        })?,
+    )?;
+
     nv.set("coopNet", coop)?;
     nv.set("worldBuilder", wb)?;
     nv.set("renderFx", rfx)?;
+    nv.set("modInterop", interop)?;
     nv.set("eventsV03", ev)?;
     Ok(())
 }

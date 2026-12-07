@@ -21,6 +21,7 @@ use crate::phase3c::{
     self, HudRttSpec, MaterialOverrideSpec, MaterialTarget, Phase3cCommand, PostShaderSpec,
     RenderCameraSpec, MATERIAL_LAYER_TARGET_PREFIX,
 };
+use crate::phase3d;
 
 #[allow(
     ambiguous_associated_items,
@@ -30,6 +31,9 @@ mod wit_v03 {
     wasmtime::component::bindgen!({
         path: "../../schemas/codemod/wit-v03",
         world: "code-mod-host-v03",
+        imports: {
+            "nvforever:api/mod-interop": async,
+        },
         exports: { default: async },
         with: {
             "nvforever:api/types@0.1.0": crate::runtime::nvforever::api::types,
@@ -75,7 +79,9 @@ mod wit_v03 {
     });
 }
 pub(super) use wit_v03::{CodeModHostV03, CodeModHostV03Pre};
-pub(super) use wit_v03::nvforever::api0_3_0::{coop_net, events_v03, render_fx, world_builder};
+pub(super) use wit_v03::nvforever::api0_3_0::{
+    coop_net, events_v03, mod_interop, render_fx, world_builder,
+};
 
 fn invalid_arg(message: impl Into<String>) -> types::Error {
     gameplay::error(ErrorCode::InvalidArg, message.into())
@@ -255,6 +261,16 @@ pub(super) fn to_wit_event_v03(event: &EventV03) -> events_v03::EventV03 {
             portal_handle: *portal_handle,
             actor: *actor,
             dst_cell: dst_cell.clone(),
+        }),
+        EventV03::InteropTopic {
+            publisher_mod_id,
+            topic,
+            payload,
+            ..
+        } => events_v03::EventV03::InteropTopic(events_v03::InteropTopicEvent {
+            publisher_mod_id: publisher_mod_id.clone(),
+            topic: topic.clone(),
+            payload: payload.clone(),
         }),
     }
 }
@@ -1440,7 +1456,207 @@ fn from_wit_event_kind_v03(kind: events_v03::EventKindV03) -> EventKindV03 {
         events_v03::EventKindV03::PeerJoined => EventKindV03::PeerJoined,
         events_v03::EventKindV03::PeerLeft => EventKindV03::PeerLeft,
         events_v03::EventKindV03::PortalTraversed => EventKindV03::PortalTraversed,
+        events_v03::EventKindV03::InteropTopic => EventKindV03::InteropTopic,
     }
+}
+
+impl mod_interop::Host for Data {
+    async fn export_function(
+        &mut self,
+        fn_name: String,
+        schema_hint: String,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("mod-interop", "interop.export", true)?;
+        phase3d::validate_interop_key("fn-name", &fn_name).map_err(invalid_arg)?;
+        phase3d::validate_schema_hint(&schema_hint).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope
+            .state()
+            .interop_export_function(&owner, fn_name, schema_hint)
+            .map_err(failed)
+    }
+
+    async fn unexport_function(&mut self, fn_name: String) -> Result<(), types::Error> {
+        self.v03_stage("mod-interop", "interop.export", true)?;
+        phase3d::validate_interop_key("fn-name", &fn_name).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope
+            .state()
+            .interop_unexport_function(&owner, &fn_name)
+            .map_err(|msg| gameplay::error(ErrorCode::NotFound, msg))
+    }
+
+    async fn publish_topic(
+        &mut self,
+        topic: String,
+        payload: Vec<u8>,
+    ) -> Result<u32, types::Error> {
+        self.v03_stage("mod-interop", "interop.export", true)?;
+        phase3d::validate_interop_key("topic", &topic).map_err(invalid_arg)?;
+        phase3d::validate_interop_payload("publish-topic", &payload).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope
+            .state()
+            .interop_publish_topic(&owner, topic, payload)
+            .map_err(failed)
+    }
+
+    async fn subscribe_topic(
+        &mut self,
+        publisher_mod_id: String,
+        topic: String,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("mod-interop", "interop.call", true)?;
+        crate::validate_id(&publisher_mod_id)
+            .map_err(|e| invalid_arg(e.to_string()))?;
+        phase3d::validate_interop_key("topic", &topic).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope
+            .state()
+            .interop_subscribe_topic(&owner, publisher_mod_id, topic)
+            .map_err(failed)
+    }
+
+    async fn unsubscribe_topic(
+        &mut self,
+        publisher_mod_id: String,
+        topic: String,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("mod-interop", "interop.call", true)?;
+        crate::validate_id(&publisher_mod_id)
+            .map_err(|e| invalid_arg(e.to_string()))?;
+        phase3d::validate_interop_key("topic", &topic).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope
+            .state()
+            .interop_unsubscribe_topic(&owner, &publisher_mod_id, &topic)
+            .map_err(|msg| gameplay::error(ErrorCode::NotFound, msg))
+    }
+
+    async fn call_mod(
+        &mut self,
+        target_mod_id: String,
+        fn_name: String,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, types::Error> {
+        // Fuel-carved override is installed via `linker_v03` `func_wrap_async`;
+        // this fallback keeps the trait impl complete and safe.
+        self.v03_stage("mod-interop", "interop.call", true)?;
+        crate::validate_id(&target_mod_id).map_err(|e| invalid_arg(e.to_string()))?;
+        phase3d::validate_interop_key("fn-name", &fn_name).map_err(invalid_arg)?;
+        phase3d::validate_interop_payload("call-mod", &payload).map_err(invalid_arg)?;
+        let cost = target_mod_id
+            .len()
+            .saturating_add(fn_name.len())
+            .saturating_add(payload.len());
+        if !self.scope.state().interop_mut().check_call_rate(&self.id, cost) {
+            return Err(failed("interop call-mod rate limit exceeded"));
+        }
+        let caller_id = self.id.clone();
+        let (result, _) = self
+            .bridge
+            .request(move |host, game| {
+                host.invoke_interop_call(
+                    caller_id,
+                    target_mod_id,
+                    fn_name,
+                    payload,
+                    super::CALL_FUEL,
+                    game,
+                )
+            })
+            .await;
+        result
+    }
+
+    async fn list_mod_exports(
+        &mut self,
+        target_mod_id: Option<String>,
+    ) -> Vec<mod_interop::ExportedFnInfo> {
+        if self.v03_stage("mod-interop", "interop.call", false).is_err() {
+            return Vec::new();
+        }
+        self.scope
+            .state()
+            .interop_list_exports(target_mod_id.as_deref())
+            .into_iter()
+            .map(|e| mod_interop::ExportedFnInfo {
+                mod_id: e.mod_id,
+                fn_name: e.fn_name,
+                schema_hint: e.schema_hint,
+            })
+            .collect()
+    }
+
+    async fn list_loaded_mods(&mut self) -> Vec<mod_interop::LoadedModInfo> {
+        if self.v03_stage("mod-interop", "interop.call", false).is_err() {
+            return Vec::new();
+        }
+        let versions = self.loaded.read().unwrap();
+        let apis = self.loaded_api.read().unwrap();
+        versions
+            .iter()
+            .map(|(mod_id, version)| mod_interop::LoadedModInfo {
+                mod_id: mod_id.clone(),
+                version: version.clone(),
+                api: apis
+                    .get(mod_id)
+                    .map_or("0.1", |a| a.as_str())
+                    .to_owned(),
+            })
+            .collect()
+    }
+}
+
+/// Fuel-carved `mod-interop.call-mod` linker wrapper so nested cross-mod calls
+/// cannot amplify total turn fuel beyond the caller's remaining budget.
+pub(super) async fn call_mod_with_fuel(
+    store: &mut wasmtime::StoreContextMut<'_, Data>,
+    target_mod_id: String,
+    fn_name: String,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>, types::Error> {
+    store
+        .data()
+        .v03_stage("mod-interop", "interop.call", true)?;
+    crate::validate_id(&target_mod_id).map_err(|e| invalid_arg(e.to_string()))?;
+    phase3d::validate_interop_key("fn-name", &fn_name).map_err(invalid_arg)?;
+    phase3d::validate_interop_payload("call-mod", &payload).map_err(invalid_arg)?;
+    let caller_id = store.data().id.clone();
+    let cost = target_mod_id
+        .len()
+        .saturating_add(fn_name.len())
+        .saturating_add(payload.len());
+    if !store
+        .data()
+        .scope
+        .state()
+        .interop_mut()
+        .check_call_rate(&caller_id, cost)
+    {
+        return Err(failed("interop call-mod rate limit exceeded"));
+    }
+    let caller_remaining = store.get_fuel().unwrap_or(0);
+    if caller_remaining < phase3d::MIN_INTEROP_CALL_FUEL {
+        return Err(failed("insufficient caller fuel for interop call"));
+    }
+    let callee_budget = caller_remaining.min(super::CALL_FUEL);
+    let bridge = store.data().bridge.clone();
+    let (result, callee_used) = bridge
+        .request(move |host, game| {
+            host.invoke_interop_call(
+                caller_id,
+                target_mod_id,
+                fn_name,
+                payload,
+                callee_budget,
+                game,
+            )
+        })
+        .await;
+    let remaining_after = caller_remaining.saturating_sub(callee_used);
+    let _ = store.set_fuel(remaining_after);
+    result
 }
 
 impl events_v03::Host for Data {

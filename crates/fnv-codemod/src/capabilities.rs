@@ -139,6 +139,16 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Add custom post-process shaders, render-to-texture cameras, and material overrides",
         &["render-fx"],
     ),
+    v03(
+        "interop.export",
+        "Export functions and publish interop topics for other code mods",
+        &["mod-interop"],
+    ),
+    v03(
+        "interop.call",
+        "Call exported functions and subscribe to topics from other code mods",
+        &["mod-interop"],
+    ),
 ];
 
 /// Look up a token regardless of API version.
@@ -215,7 +225,13 @@ const V02_GATED: &[&str] = &[
 ];
 
 /// Gated interfaces in `nvforever:api@0.3.0`.
-const V03_GATED: &[&str] = &["coop-net", "world-builder", "render-fx", "events-v03"];
+const V03_GATED: &[&str] = &[
+    "coop-net",
+    "world-builder",
+    "render-fx",
+    "mod-interop",
+    "events-v03",
+];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +326,12 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "coop-net" => Some("net.sync"),
         "world-builder" => Some("world.build"),
         "render-fx" => Some("render.shader"),
+        "mod-interop" => match function {
+            Some("export-function" | "unexport-function" | "publish-topic") => {
+                Some("interop.export")
+            }
+            _ => Some("interop.call"),
+        },
         "events-v03" => Some("events"),
         _ => None,
     }
@@ -358,8 +380,17 @@ mod tests {
         );
         assert_eq!(tokens(ApiVersion::V02).count(), 23);
         let added_v03: Vec<_> = tokens(ApiVersion::V03).skip(23).collect();
-        assert_eq!(added_v03, ["net.sync", "world.build", "render.shader"]);
-        assert_eq!(tokens(ApiVersion::V03).count(), 26);
+        assert_eq!(
+            added_v03,
+            [
+                "net.sync",
+                "world.build",
+                "render.shader",
+                "interop.export",
+                "interop.call",
+            ]
+        );
+        assert_eq!(tokens(ApiVersion::V03).count(), 28);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();
@@ -382,6 +413,12 @@ mod tests {
         let rf_err = validate_permission(ApiVersion::V02, "render.shader").unwrap_err();
         assert!(rf_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "render.shader").unwrap();
+        let ie_err = validate_permission(ApiVersion::V02, "interop.export").unwrap_err();
+        assert!(ie_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "interop.export").unwrap();
+        let ic_err = validate_permission(ApiVersion::V02, "interop.call").unwrap_err();
+        assert!(ic_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "interop.call").unwrap();
         assert!(validate_permission(ApiVersion::V03, "net.http")
             .unwrap_err()
             .to_string()

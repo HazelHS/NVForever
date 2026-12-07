@@ -36,6 +36,11 @@ pub enum ScaffoldRuntime {
 pub enum Cmd {
     /// Validate a code-mod manifest, component imports, and lifecycle exports.
     Check { folder: PathBuf },
+    /// Validate a multi-mod dependency graph (semver requirements, topological order, cycles).
+    CheckGraph {
+        /// Directories containing code-mod packages (or a single root folder with mod subdirectories).
+        folders: Vec<PathBuf>,
+    },
     /// Show code mods in load order and the reason each disabled mod is off.
     List {
         #[command(flatten)]
@@ -81,6 +86,7 @@ pub enum Cmd {
 pub fn run(cmd: Cmd) -> Result<Value> {
     match cmd {
         Cmd::Check { folder } => check(&folder),
+        Cmd::CheckGraph { folders } => check_graph(&folders),
         Cmd::List {
             home,
             data_dir,
@@ -105,11 +111,69 @@ pub fn run(cmd: Cmd) -> Result<Value> {
 fn check(folder: &Path) -> Result<Value> {
     let package = Package::open(folder)?;
     let info = Host::new(None, 0, Duration::ZERO)?.check(&package)?;
+    let dependencies: std::collections::BTreeMap<_, _> = package
+        .manifest
+        .dependencies
+        .iter()
+        .map(|(id, spec)| {
+            (
+                id.clone(),
+                json!({
+                    "version": spec.version().to_string(),
+                    "optional": spec.is_optional(),
+                }),
+            )
+        })
+        .collect();
     Ok(json!({
         "id": package.manifest.id, "api": package.manifest.api,
+        "version": package.manifest.version.to_string(),
         "runtime": package.manifest.runtime, "scripts": package.manifest.scripts,
         "function_prefix": package.manifest.function_prefix,
-        "permissions": package.manifest.permissions, "imports": info.imports, "exports": info.exports,
+        "permissions": package.manifest.permissions,
+        "dependencies": dependencies,
+        "imports": info.imports, "exports": info.exports,
+    }))
+}
+
+fn check_graph(folders: &[PathBuf]) -> Result<Value> {
+    ensure!(
+        !folders.is_empty(),
+        "provide at least one code-mod folder or parent directory"
+    );
+    let mut discovery = fnv_codemod::Discovery::default();
+    let mut settings = Settings::default();
+    for folder in folders {
+        if folder.join("codemod.toml").is_file() {
+            let pkg = Package::open(folder)
+                .with_context(|| format!("open code mod {}", folder.display()))?;
+            let id = pkg.manifest.id.clone();
+            settings.mods.insert(id.clone(), true);
+            discovery.packages.insert(id, pkg);
+        } else {
+            let mut entries = std::fs::read_dir(folder)
+                .with_context(|| format!("read directory {}", folder.display()))?
+                .collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let path = entry.path();
+                if path.is_dir() && path.join("codemod.toml").is_file() {
+                    let pkg = Package::open(&path)
+                        .with_context(|| format!("open code mod {}", path.display()))?;
+                    let id = pkg.manifest.id.clone();
+                    settings.mods.insert(id.clone(), true);
+                    discovery.packages.insert(id, pkg);
+                }
+            }
+        }
+    }
+    let plan = resolve(&discovery, &settings, &DiscoveryOptions::default(), &[], &[]);
+    let ok = plan.disabled.is_empty();
+    Ok(json!({
+        "ok": ok,
+        "load_order": plan.order,
+        "disabled": plan.disabled,
+        "warnings": plan.warnings,
     }))
 }
 

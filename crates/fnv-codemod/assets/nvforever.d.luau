@@ -701,6 +701,7 @@ type EventKindV03 =
     | "peer-joined"
     | "peer-left"
     | "portal-traversed"
+    | "interop-topic"
 
 type PeerInfo = {
     peer_id: number,
@@ -892,4 +893,30 @@ declare render_fx: {
     destroy_render_camera: (handle: RenderFxOwnedHandle) -> (boolean?, HostError?),
     set_material_override_layer: (layer: string, spec: MaterialOverrideSpec) -> (boolean?, HostError?),
     clear_material_override_layer: (layer: string) -> (boolean?, HostError?),
+}
+
+--- API 0.3 Pillar 4 (interop.export / interop.call): Mod-to-Mod Public Interop ---
+
+type ExportedFnInfo = {
+    mod_id: string,
+    fn_name: string,
+    schema_hint: string,
+}
+
+type LoadedModInfo = {
+    mod_id: string,
+    version: string,
+    api: string,
+}
+
+declare mod_interop: {
+    export_function: (fn_name: string, schema_hint: string?) -> (boolean?, HostError?),
+    unexport_function: (fn_name: string) -> (boolean?, HostError?),
+    publish_topic: (topic: string, payload: string | { number }) -> (number?, HostError?),
+    subscribe_topic: (publisher_mod_id: string, topic: string) -> (boolean?, HostError?),
+    unsubscribe_topic: (publisher_mod_id: string, topic: string) -> (boolean?, HostError?),
+    call_mod: (target_mod_id: string, fn_name: string, payload: string | { number }) -> (string?, HostError?),
+    list_mod_exports: (target_mod_id: string?) -> { ExportedFnInfo },
+    list_loaded_mods: () -> { LoadedModInfo },
+    on_interop_call: (handler: ((caller_mod_id: string, fn_name: string, payload: string) -> (string | { number } | nil, string?))?) -> (),
 }

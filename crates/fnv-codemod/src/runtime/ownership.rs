@@ -24,6 +24,7 @@ use crate::phase2d::{Phase2dAction, Phase2dCommand, Phase2dHost};
 use crate::phase3a::{ModRateLimiter, Phase3aAction, Phase3aCommand, Phase3aHost};
 use crate::phase3b::{Phase3bAction, Phase3bCommand, Phase3bHost};
 use crate::phase3c::{Phase3cAction, Phase3cCommand, Phase3cHost};
+use crate::phase3d::{ExportedFnInfo, InteropRegistry, InteropTopicDelivery, InteropUndo};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -120,6 +121,7 @@ enum Undo {
     LayerRemove(ScopeTarget, LayerName),
     HandleRestore(HandleToken, OwnedEntry),
     HandleRemove(HandleToken),
+    Interop(InteropUndo),
 }
 
 enum ScopeAction {
@@ -143,6 +145,11 @@ enum ScopeAction {
     Phase3c {
         owner: OwnerScope,
         command: Phase3cCommand,
+    },
+    InteropPublish {
+        publisher_mod_id: String,
+        topic: String,
+        payload: Vec<u8>,
     },
     Scope(ScopeEvent),
 }
@@ -183,6 +190,7 @@ pub struct ScopeState {
     phase3a: Option<Arc<dyn Phase3aHost>>,
     phase3b: Option<Arc<dyn Phase3bHost>>,
     phase3c: Option<Arc<dyn Phase3cHost>>,
+    interop: InteropRegistry,
     rate_limiter: ModRateLimiter,
     open: BTreeMap<OwnerScope, Transaction>,
     retired: BTreeSet<OwnerScope>,
@@ -209,6 +217,7 @@ impl ScopeState {
             phase3a: None,
             phase3b: None,
             phase3c: None,
+            interop: InteropRegistry::default(),
             rate_limiter: ModRateLimiter::default(),
             open: BTreeMap::new(),
             retired: BTreeSet::new(),
@@ -277,6 +286,121 @@ impl ScopeState {
 
     pub(super) fn set_phase3c(&mut self, host: Arc<dyn Phase3cHost>) {
         self.phase3c = Some(host);
+    }
+
+    pub(super) fn interop(&self) -> &InteropRegistry {
+        &self.interop
+    }
+
+    pub(super) fn interop_mut(&mut self) -> &mut InteropRegistry {
+        &mut self.interop
+    }
+
+    pub(super) fn interop_export_function(
+        &mut self,
+        owner: &OwnerScope,
+        fn_name: String,
+        schema_hint: String,
+    ) -> Result<(), String> {
+        if self.is_retired(owner) {
+            return Err("the owner scope has been retired".into());
+        }
+        let undo = self
+            .interop
+            .export_function(&owner.mod_id, fn_name, schema_hint)?;
+        if let Some(tx) = self.open.get_mut(owner) {
+            tx.undo.push(Undo::Interop(undo));
+        }
+        Ok(())
+    }
+
+    pub(super) fn interop_unexport_function(
+        &mut self,
+        owner: &OwnerScope,
+        fn_name: &str,
+    ) -> Result<(), String> {
+        if self.is_retired(owner) {
+            return Err("the owner scope has been retired".into());
+        }
+        let undo = self.interop.unexport_function(&owner.mod_id, fn_name)?;
+        if let Some(tx) = self.open.get_mut(owner) {
+            tx.undo.push(Undo::Interop(undo));
+        }
+        Ok(())
+    }
+
+    pub(super) fn interop_subscribe_topic(
+        &mut self,
+        owner: &OwnerScope,
+        publisher_mod_id: String,
+        topic: String,
+    ) -> Result<(), String> {
+        if self.is_retired(owner) {
+            return Err("the owner scope has been retired".into());
+        }
+        let undo = self
+            .interop
+            .subscribe_topic(&owner.mod_id, publisher_mod_id, topic)?;
+        if let Some(tx) = self.open.get_mut(owner) {
+            tx.undo.push(Undo::Interop(undo));
+        }
+        Ok(())
+    }
+
+    pub(super) fn interop_unsubscribe_topic(
+        &mut self,
+        owner: &OwnerScope,
+        publisher_mod_id: &str,
+        topic: &str,
+    ) -> Result<(), String> {
+        if self.is_retired(owner) {
+            return Err("the owner scope has been retired".into());
+        }
+        let undo = self
+            .interop
+            .unsubscribe_topic(&owner.mod_id, publisher_mod_id, topic)?;
+        if let Some(tx) = self.open.get_mut(owner) {
+            tx.undo.push(Undo::Interop(undo));
+        }
+        Ok(())
+    }
+
+    pub(super) fn interop_publish_topic(
+        &mut self,
+        owner: &OwnerScope,
+        topic: String,
+        payload: Vec<u8>,
+    ) -> Result<u32, String> {
+        if self.is_retired(owner) {
+            return Err("the owner scope has been retired".into());
+        }
+        let cost = topic.len().saturating_add(payload.len());
+        if !self.interop.check_topic_rate(&owner.mod_id, cost) {
+            return Err("interop topic publish rate limit exceeded".into());
+        }
+        let sub_count = self.interop.subscribers_for(&owner.mod_id, &topic).len();
+        let queued = match self.open.get_mut(owner) {
+            Some(tx) => {
+                tx.actions.push(ScopeAction::InteropPublish {
+                    publisher_mod_id: owner.mod_id.to_string(),
+                    topic,
+                    payload,
+                });
+                sub_count
+            }
+            None => self
+                .interop
+                .enqueue_topic_deliveries(&owner.mod_id, &topic, &payload),
+        };
+        Ok(u32::try_from(queued).unwrap_or(u32::MAX))
+    }
+
+    pub(super) fn interop_list_exports(&self, target_mod_id: Option<&str>) -> Vec<ExportedFnInfo> {
+        self.interop.list_exports(target_mod_id)
+    }
+
+    pub(super) fn drain_interop_topics(&mut self) -> Vec<InteropTopicDelivery> {
+        self.interop.drain_pending_topics()
     }
 
     pub(super) fn has_effective_post_shader(
@@ -609,6 +733,14 @@ impl ScopeState {
                             phase3c.apply_actions(&[Phase3cAction::Command { owner, command }]);
                         }
                     }
+                    ScopeAction::InteropPublish {
+                        publisher_mod_id,
+                        topic,
+                        payload,
+                    } => {
+                        self.interop
+                            .enqueue_topic_deliveries(&publisher_mod_id, &topic, &payload);
+                    }
                     ScopeAction::Scope(event) => {
                         self.adapter.apply(&event);
                         if let Some(phase2a) = &self.phase2a {
@@ -711,6 +843,7 @@ impl ScopeState {
                 }
                 Undo::HandleRestore(token, entry) => self.handles.restore(token, entry),
                 Undo::HandleRemove(token) => self.handles.remove_uncommitted(owner, token),
+                Undo::Interop(undo) => self.interop.apply_undo(undo),
             }
         }
     }
@@ -1148,6 +1281,13 @@ impl ScopeState {
             phase3b.apply_actions(&[Phase3bAction::Scope(event)]);
         }
         self.rate_limiter.remove_mod(&owner.mod_id);
+        if owner.tier == TierKind::Gameplay {
+            if reason == RetireReason::Restore {
+                self.interop.clear_pending_topics_for_mod(&owner.mod_id);
+            } else {
+                self.interop.retire_mod(&owner.mod_id);
+            }
+        }
         true
     }
 
@@ -1258,6 +1398,10 @@ impl TierScope {
 
     pub(super) fn commit(&self) {
         self.state().commit(&self.owner);
+    }
+
+    pub(super) fn rollback(&self) {
+        self.state().rollback(&self.owner);
     }
 
     pub(super) fn retire(&self, reason: RetireReason) -> bool {
@@ -1383,6 +1527,10 @@ impl super::Host {
         }
         *module.visual.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.loaded
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        self.loaded_api
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);

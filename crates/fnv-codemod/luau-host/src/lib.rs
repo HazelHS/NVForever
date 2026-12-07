@@ -71,6 +71,7 @@ mod bindings {
             "nvforever:api/coop-net@0.3.0": nvforever_codemod::v03::coop_net,
             "nvforever:api/world-builder@0.3.0": nvforever_codemod::v03::world_builder,
             "nvforever:api/render-fx@0.3.0": nvforever_codemod::v03::render_fx,
+            "nvforever:api/mod-interop@0.3.0": nvforever_codemod::v03::mod_interop,
             "nvforever:api/events-v03@0.3.0": nvforever_codemod::v03::events_v03,
         },
     });
@@ -213,6 +214,29 @@ impl Guest for GuestHost {
                     |_, _| Ok(()),
                 )
             }));
+        }
+    }
+
+    fn on_interop_call(
+        caller_mod_id: String,
+        fn_name: String,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, nvforever_codemod::types::Error> {
+        if !is_v03() {
+            return Err(nvforever_codemod::types::Error {
+                code: nvforever_codemod::types::ErrorCode::Denied,
+                message: "on_interop_call requires api = \"0.3\"".into(),
+            });
+        }
+        match with_host(|host| {
+            api_v03::invoke_interop_call(&host.lua, &caller_mod_id, &fn_name, &payload)
+        }) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(err)) => Err(err),
+            Err(msg) => Err(nvforever_codemod::types::Error {
+                code: nvforever_codemod::types::ErrorCode::Failed,
+                message: msg,
+            }),
         }
     }
 
