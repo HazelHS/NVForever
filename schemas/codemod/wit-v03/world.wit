@@ -287,6 +287,95 @@ interface mod-interop {
     list-loaded-mods: func() -> list<loaded-mod-info>;
 }
 
+// Gated by `anim.rig` (api = "0.3").
+interface anim-ik {
+    use nvforever:api/types@0.1.0.{vec3, error};
+    use nvforever:api/vehicles@0.2.0.{quat};
+
+    enum anim-ik-handle-kind {
+        skinned-rig,
+    }
+
+    record owned-handle {
+        token: u64,
+        kind: anim-ik-handle-kind,
+    }
+
+    record skinned-rig-spec {
+        asset-path: string,
+        pos: vec3,
+        rot: quat,
+        scale: f32,
+        initial-clip: option<string>,
+        looping: bool,
+        speed: f32,
+    }
+
+    enum ik-solver {
+        two-bone,
+        fabrik,
+    }
+
+    enum ik-limb {
+        left-arm,
+        right-arm,
+        left-leg,
+        right-leg,
+        head-look,
+        custom-chain,
+    }
+
+    variant ik-subject {
+        actor(u32),
+        rig(owned-handle),
+    }
+
+    record ik-target-spec {
+        subject: ik-subject,
+        solver: ik-solver,
+        limb: ik-limb,
+        chain-bones: list<string>,
+        target-pos: vec3,
+        pole-vec: option<vec3>,
+        weight: f32,
+        iterations: u32,
+    }
+
+    enum ragdoll-bone-group {
+        upper-body,
+        head,
+        left-arm,
+        right-arm,
+        torso,
+        full-body,
+    }
+
+    record active-ragdoll-spec {
+        actor: u32,
+        bone-group: ragdoll-bone-group,
+        blend-weight: f32,
+        stiffness: f32,
+        damping: f32,
+        max-angle-deg: f32,
+    }
+
+    spawn-skinned-rig: func(spec: skinned-rig-spec) -> result<owned-handle, error>;
+    set-rig-transform: func(handle: owned-handle, pos: vec3, rot: quat, scale: f32) -> result<_, error>;
+    play-rig-clip: func(handle: owned-handle, clip-name: string, weight: f32, speed: f32, looping: bool, blend-secs: f32) -> result<_, error>;
+    stop-rig-clip: func(handle: owned-handle, clip-name: string, blend-out-secs: f32) -> result<_, error>;
+    set-rig-joint-override: func(handle: owned-handle, joint-name: string, rot-euler-deg: vec3, pos-offset: vec3, weight: f32) -> result<_, error>;
+    clear-rig-joint-override: func(handle: owned-handle, joint-name: string) -> result<_, error>;
+    destroy-skinned-rig: func(handle: owned-handle) -> result<_, error>;
+
+    set-ik-target: func(layer: string, spec: ik-target-spec) -> result<_, error>;
+    clear-ik-target: func(layer: string) -> result<_, error>;
+    clear-all-ik-targets: func() -> result<_, error>;
+
+    set-active-ragdoll: func(layer: string, spec: active-ragdoll-spec) -> result<_, error>;
+    impulse-active-ragdoll: func(actor: u32, bone-group: ragdoll-bone-group, impulse: vec3, duration-secs: f32) -> result<_, error>;
+    clear-active-ragdoll: func(layer: string) -> result<_, error>;
+}
+
 // Gated by `events` (api = "0.3").
 interface events-v03 {
     use coop-net.{peer-info, replicated-entity-state};
@@ -361,6 +450,7 @@ world code-mod-host-v03 {
     import world-builder;
     import render-fx;
     import mod-interop;
+    import anim-ik;
     import events-v03;
 }
 
@@ -370,6 +460,7 @@ world code-mod-v03 {
     import world-builder;
     import render-fx;
     import mod-interop;
+    import anim-ik;
     import events-v03;
     use nvforever:api/types@0.1.0.{error};
     use events-v03.{event-v03};

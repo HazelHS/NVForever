@@ -133,3 +133,28 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
 - **Fuel carving:** `call-mod` carves remaining fuel from the caller's `Store` into the callee's `Store` (capped at `CALL_FUEL`) and returns unused fuel after the callee finishes, preventing turn-fuel amplification across nested chains.
 - **Transactional rollback & trap containment:** callee `Err` or oversized return rolls back only the callee's staged `ScopeState` mutations while keeping the callee alive; callee traps/OOFs retire only the callee and return `Err` to the caller without crashing the caller or engine.
 - **Full `OwnerRetired` cleanup:** unloading, reloading, or trapping a mod removes all its exported functions, topic subscriptions, queued deliveries, and rate-limiter buckets.
+
+## 6. Pillar 5 (`3E`): Skinned glTF Rigs, Procedural IK & Active Ragdolls (`anim-ik`)
+
+### Capability & Handle Isolation
+- **Permission token:** `anim.rig` (requires `api = "0.3"`).
+  - Approval label: `"Load skinned glTF rigs, procedural IK targets, and active physics ragdoll blends"`.
+  - Unlocks `nvforever:api/anim-ik@0.3.0`.
+- **Owned handle kind (`OwnedHandleRegistry`, `CleanupDomain::Animation`):**
+  - `HandleKind::SkinnedRig` (`<= 16`/mod, `<= 64` global).
+  - Engine-side `.glb`/`.gltf` load failures reclaim handles via `Phase3eBridge::report_finished_handle` -> `drain_finished_handles()`.
+  - Frozen `0.1` and `0.2` WIT contracts remain untouched; `anim_ik` / `nvforever.animIk` never leak to `api = "0.1"` or `api = "0.2"` guests.
+
+### Skinned & Animated `.glb`/`.gltf` Rigs (`codemod_gltf.rs` + `codemod_anim_ik.rs`)
+- Extends the sandboxed glTF 2.0 loader with strict budgets (`MAX_GLTF_SKINS = 16`, `MAX_GLTF_JOINTS = 128`/skin, `MAX_GLTF_ANIMATIONS = 32`, `MAX_GLTF_ANIM_CHANNELS = 256`, `MAX_GLTF_KEYFRAMES = 16_384`), parsing `skins` (`joints`, `inverseBindMatrices` `MAT4`/`f32`, `skeleton`), bounds-checked `JOINTS_0` (`u8`/`u16`), re-normalized `WEIGHTS_0`, and `animations` (`STEP`, `LINEAR`, `CUBICSPLINE` with monotonic non-decreasing timestamps).
+- Spawns real Bevy `SkinnedMesh` + `SkinnedMeshInverseBindposes` + `DynamicSkinnedMeshBounds` hierarchies upright in NVForever's `+Z`-up world space via conjugated root transforms.
+- **WIT surface:** `spawn-skinned-rig`, `set-rig-transform`, `play-rig-clip` (multi-clip blend trees up to `4` simultaneous active layers per rig with smooth weight ramps and shortest-arc quaternion slerp), `stop-rig-clip`, `set-rig-joint-override`, `clear-rig-joint-override`, `destroy-skinned-rig`.
+
+### Procedural 2-Bone & FABRIK IK + Active Physics-Blended Ragdolls
+- **Procedural IK (`<= 32` layers/mod, prefix-scoped `"anim_ik.ik"` in `ScopeState`):**
+  - `set-ik-target`, `clear-ik-target`, `clear-all-ik-targets` supporting both `ik-subject::actor(world-ref)` (resolved via `Phase2cBridge::resolve_world_ref` so vanilla & Zero-ESP actors work) and `ik-subject::rig(owned-handle)`.
+  - Analytical law-of-cosines `solve_two_bone_ik` and iterative segment-length-preserving `solve_fabrik_ik` (zero-NaN guards on degenerate/unreachable targets), layered cleanly through `BoneOverrides` (`BoneOverrideSystems::BeforeRecord` / `Visual`) on living actor `Bip01` skeletons and applied in-frame after clip evaluation on `.glb` rigs.
+- **Active Physics-Blended Ragdolls (`<= 32` layers/mod, prefix-scoped `"anim_ik.ragdoll"` in `ScopeState`):**
+  - `set-active-ragdoll`, `impulse-active-ragdoll`, `clear-active-ragdoll` driving per-actor, per-bone-group (`upper-body`, `head`, `left-arm`, `right-arm`, `torso`, `full-body`) substepped semi-implicit Euler spring-damper deflections excited by both explicit impulses and combat `ActorPush` hits, blended via `BoneOverrides` without disturbing vanilla death `ragdoll.rs` (`Without<Corpse>`).
+  - Full `OwnerRetired` / `RetireReason::Restore` cleanup reverts all rigs, IK layers, and active ragdoll overrides with zero residual drift.
+- **Showcase:** `examples/codemods/automaton-rig-showcase/` (`assets/automaton.glb`, 9-joint skinned & animated robot blending `idle_sway` + `arm_wave`, live 2-bone IK right arm reaching toward a glowing beacon, active ragdoll spring-damper, and 2D HUD telemetry).

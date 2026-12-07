@@ -72,6 +72,7 @@ mod bindings {
             "nvforever:api/world-builder@0.3.0": nvforever_codemod::v03::world_builder,
             "nvforever:api/render-fx@0.3.0": nvforever_codemod::v03::render_fx,
             "nvforever:api/mod-interop@0.3.0": nvforever_codemod::v03::mod_interop,
+            "nvforever:api/anim-ik@0.3.0": nvforever_codemod::v03::anim_ik,
             "nvforever:api/events-v03@0.3.0": nvforever_codemod::v03::events_v03,
         },
     });

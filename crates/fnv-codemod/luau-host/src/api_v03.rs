@@ -9,12 +9,13 @@ use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserDa
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba};
 use nvforever_codemod::v03::{
-    coop_net, events_v03, mod_interop, render_fx, world_builder, DoorPortalSpec, EventKindV03,
-    EventV03, ExportedFnInfo, HudRttSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder, ActiveRagdollSpec,
+    AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo, HudRttSpec,
+    IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
     MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec,
-    NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec, RenderFxOwnedHandle,
-    ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState, SpawnPoint,
-    TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup, RenderCameraSpec,
+    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
+    SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
 };
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,75 @@ impl UserData for WorldHandle {}
 struct RenderFxHandle(RenderFxOwnedHandle);
 
 impl UserData for RenderFxHandle {}
+
+#[derive(Clone, Copy)]
+struct AnimIkHandle(AnimIkOwnedHandle);
+
+impl UserData for AnimIkHandle {}
+
+fn wrap_anim_ik_handle(lua: &Lua, h: AnimIkOwnedHandle) -> Result<MultiValue> {
+    let ud: AnyUserData = lua.create_userdata(AnimIkHandle(h))?;
+    Ok(MultiValue::from_iter([Value::UserData(ud)]))
+}
+
+fn extract_anim_ik_handle(value: &Value) -> Result<AnimIkOwnedHandle> {
+    match value {
+        Value::UserData(ud) => ud
+            .borrow::<AnimIkHandle>()
+            .map(|h| h.0)
+            .map_err(|_| Error::runtime("expected an anim_ik handle")),
+        _ => Err(Error::runtime("expected an anim_ik handle")),
+    }
+}
+
+fn parse_ik_solver(name: &str) -> Result<IkSolver> {
+    match name {
+        "two-bone" => Ok(IkSolver::TwoBone),
+        "fabrik" => Ok(IkSolver::Fabrik),
+        _ => Err(Error::runtime(format!("unknown ik solver {name:?}"))),
+    }
+}
+
+fn parse_ik_limb(name: &str) -> Result<IkLimb> {
+    match name {
+        "left-arm" => Ok(IkLimb::LeftArm),
+        "right-arm" => Ok(IkLimb::RightArm),
+        "left-leg" => Ok(IkLimb::LeftLeg),
+        "right-leg" => Ok(IkLimb::RightLeg),
+        "head-look" => Ok(IkLimb::HeadLook),
+        "custom-chain" => Ok(IkLimb::CustomChain),
+        _ => Err(Error::runtime(format!("unknown ik limb {name:?}"))),
+    }
+}
+
+fn parse_ragdoll_bone_group(name: &str) -> Result<RagdollBoneGroup> {
+    match name {
+        "upper-body" => Ok(RagdollBoneGroup::UpperBody),
+        "head" => Ok(RagdollBoneGroup::Head),
+        "left-arm" => Ok(RagdollBoneGroup::LeftArm),
+        "right-arm" => Ok(RagdollBoneGroup::RightArm),
+        "torso" => Ok(RagdollBoneGroup::Torso),
+        "full-body" => Ok(RagdollBoneGroup::FullBody),
+        _ => Err(Error::runtime(format!("unknown ragdoll bone group {name:?}"))),
+    }
+}
+
+fn parse_string_list(v: &Value, field: &str) -> Result<Vec<String>> {
+    match v {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(t) => {
+            let mut out = Vec::new();
+            for item in t.clone().sequence_values::<Value>() {
+                match item? {
+                    Value::String(s) => out.push(s.to_str()?.to_owned()),
+                    _ => return Err(Error::runtime(format!("expected string element in {field}"))),
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(Error::runtime(format!("expected array table for {field}"))),
+    }
+}
 
 fn wrap_render_fx_handle(lua: &Lua, h: RenderFxOwnedHandle) -> Result<MultiValue> {
     let ud: AnyUserData = lua.create_userdata(RenderFxHandle(h))?;
@@ -1170,11 +1240,260 @@ pub fn install(lua: &Lua) -> Result<()> {
         })?,
     )?;
 
+    // --- Pillar 5: anim_ik ---
+    let aik = lua.create_table()?;
+
+    aik.set(
+        "spawn_skinned_rig",
+        lua.create_function(|lua, spec: Table| {
+            let asset_path: String = spec.get("asset_path")?;
+            let pos = parse_vec3(&spec.get::<Value>("pos")?, "pos")?;
+            let rot = match spec.get::<Value>("rot")? {
+                Value::Nil => Quat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 1.0,
+                },
+                v => parse_quat(&v, "rot")?,
+            };
+            let scale = match spec.get::<Value>("scale")? {
+                Value::Nil => 1.0,
+                v => checked_f32(&v, "scale")?,
+            };
+            let initial_clip = opt_string(&spec, "initial_clip")?;
+            let looping = match spec.get::<Value>("looping")? {
+                Value::Nil => true,
+                Value::Boolean(b) => b,
+                _ => return Err(Error::runtime("expected boolean for looping")),
+            };
+            let speed = match spec.get::<Value>("speed")? {
+                Value::Nil => 1.0,
+                v => checked_f32(&v, "speed")?,
+            };
+            match anim_ik::spawn_skinned_rig(&SkinnedRigSpec {
+                asset_path,
+                pos,
+                rot,
+                scale,
+                initial_clip,
+                looping,
+                speed,
+            }) {
+                Ok(h) => wrap_anim_ik_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "set_rig_transform",
+        lua.create_function(|lua, (handle, pos, rot, scale): (Value, Value, Value, Value)| {
+            let h = extract_anim_ik_handle(&handle)?;
+            let pos = parse_vec3(&pos, "pos")?;
+            let rot = parse_quat(&rot, "rot")?;
+            let scale = checked_f32(&scale, "scale")?;
+            match anim_ik::set_rig_transform(h, pos, rot, scale) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "play_rig_clip",
+        lua.create_function(
+            |lua, (handle, clip_name, weight, speed, looping, blend_secs): (Value, LuaString, Value, Value, Value, Value)| {
+                let h = extract_anim_ik_handle(&handle)?;
+                let weight = checked_f32(&weight, "weight")?;
+                let speed = checked_f32(&speed, "speed")?;
+                let looping = match looping {
+                    Value::Boolean(b) => b,
+                    _ => return Err(Error::runtime("expected boolean for looping")),
+                };
+                let blend_secs = checked_f32(&blend_secs, "blend_secs")?;
+                match anim_ik::play_rig_clip(h, &clip_name.to_str()?, weight, speed, looping, blend_secs) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "stop_rig_clip",
+        lua.create_function(|lua, (handle, clip_name, blend_out_secs): (Value, LuaString, Value)| {
+            let h = extract_anim_ik_handle(&handle)?;
+            let blend_out_secs = checked_f32(&blend_out_secs, "blend_out_secs")?;
+            match anim_ik::stop_rig_clip(h, &clip_name.to_str()?, blend_out_secs) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "set_rig_joint_override",
+        lua.create_function(
+            |lua, (handle, joint_name, rot_euler_deg, pos_offset, weight): (Value, LuaString, Value, Value, Value)| {
+                let h = extract_anim_ik_handle(&handle)?;
+                let rot_euler_deg = parse_vec3(&rot_euler_deg, "rot_euler_deg")?;
+                let pos_offset = parse_vec3(&pos_offset, "pos_offset")?;
+                let weight = checked_f32(&weight, "weight")?;
+                match anim_ik::set_rig_joint_override(h, &joint_name.to_str()?, rot_euler_deg, pos_offset, weight) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "clear_rig_joint_override",
+        lua.create_function(|lua, (handle, joint_name): (Value, LuaString)| {
+            let h = extract_anim_ik_handle(&handle)?;
+            match anim_ik::clear_rig_joint_override(h, &joint_name.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "destroy_skinned_rig",
+        lua.create_function(|lua, handle: Value| {
+            let h = extract_anim_ik_handle(&handle)?;
+            match anim_ik::destroy_skinned_rig(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "set_ik_target",
+        lua.create_function(|lua, (layer, spec): (LuaString, Table)| {
+            let subj_tbl: Table = spec.get("subject")?;
+            let kind: String = subj_tbl.get("kind")?;
+            let subject = match kind.as_str() {
+                "actor" => IkSubject::Actor(checked_u32(&subj_tbl.get::<Value>("id")?, "subject.id")?),
+                "rig" => IkSubject::Rig(extract_anim_ik_handle(&subj_tbl.get::<Value>("handle")?)?),
+                _ => return Err(Error::runtime(format!("unknown ik subject kind {kind:?}"))),
+            };
+            let solver_str: String = spec.get("solver")?;
+            let solver = parse_ik_solver(&solver_str)?;
+            let limb_str: String = spec.get("limb")?;
+            let limb = parse_ik_limb(&limb_str)?;
+            let chain_bones = parse_string_list(&spec.get::<Value>("chain_bones")?, "chain_bones")?;
+            let target_pos = parse_vec3(&spec.get::<Value>("target_pos")?, "target_pos")?;
+            let pole_vec = match spec.get::<Value>("pole_vec")? {
+                Value::Nil => None,
+                v => Some(parse_vec3(&v, "pole_vec")?),
+            };
+            let weight = match spec.get::<Value>("weight")? {
+                Value::Nil => 1.0,
+                v => checked_f32(&v, "weight")?,
+            };
+            let iterations = match spec.get::<Value>("iterations")? {
+                Value::Nil => 6,
+                v => checked_u32(&v, "iterations")?,
+            };
+            match anim_ik::set_ik_target(
+                &layer.to_str()?,
+                &IkTargetSpec {
+                    subject,
+                    solver,
+                    limb,
+                    chain_bones,
+                    target_pos,
+                    pole_vec,
+                    weight,
+                    iterations,
+                },
+            ) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "clear_ik_target",
+        lua.create_function(|lua, layer: LuaString| {
+            match anim_ik::clear_ik_target(&layer.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "clear_all_ik_targets",
+        lua.create_function(|lua, ()| match anim_ik::clear_all_ik_targets() {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+
+    aik.set(
+        "set_active_ragdoll",
+        lua.create_function(|lua, (layer, spec): (LuaString, Table)| {
+            let actor = checked_u32(&spec.get::<Value>("actor")?, "actor")?;
+            let group_str: String = spec.get("bone_group")?;
+            let bone_group = parse_ragdoll_bone_group(&group_str)?;
+            let blend_weight = checked_f32(&spec.get::<Value>("blend_weight")?, "blend_weight")?;
+            let stiffness = checked_f32(&spec.get::<Value>("stiffness")?, "stiffness")?;
+            let damping = checked_f32(&spec.get::<Value>("damping")?, "damping")?;
+            let max_angle_deg = checked_f32(&spec.get::<Value>("max_angle_deg")?, "max_angle_deg")?;
+            match anim_ik::set_active_ragdoll(
+                &layer.to_str()?,
+                ActiveRagdollSpec {
+                    actor,
+                    bone_group,
+                    blend_weight,
+                    stiffness,
+                    damping,
+                    max_angle_deg,
+                },
+            ) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    aik.set(
+        "impulse_active_ragdoll",
+        lua.create_function(
+            |lua, (actor, bone_group, impulse, duration_secs): (Value, LuaString, Value, Value)| {
+                let actor = checked_u32(&actor, "actor")?;
+                let bone_group = parse_ragdoll_bone_group(&bone_group.to_str()?)?;
+                let impulse = parse_vec3(&impulse, "impulse")?;
+                let duration_secs = checked_f32(&duration_secs, "duration_secs")?;
+                match anim_ik::impulse_active_ragdoll(actor, bone_group, impulse, duration_secs) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "clear_active_ragdoll",
+        lua.create_function(|lua, layer: LuaString| {
+            match anim_ik::clear_active_ragdoll(&layer.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
     let globals = lua.globals();
     globals.set("coop_net", coop)?;
     globals.set("world_builder", wb)?;
     globals.set("render_fx", rfx)?;
     globals.set("mod_interop", interop)?;
+    globals.set("anim_ik", aik)?;
     globals.set("events_v03", ev)?;
     Ok(())
 }

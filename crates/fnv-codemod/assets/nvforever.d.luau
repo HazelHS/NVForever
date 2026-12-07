@@ -920,3 +920,61 @@ declare mod_interop: {
     list_loaded_mods: () -> { LoadedModInfo },
     on_interop_call: (handler: ((caller_mod_id: string, fn_name: string, payload: string) -> (string | { number } | nil, string?))?) -> (),
 }
+
+--- API 0.3 Pillar 5 (anim.rig): Skinned glTF Rigs, Procedural IK & Active Ragdolls ---
+
+type AnimIkOwnedHandle = any
+
+type SkinnedRigSpec = {
+    asset_path: string,
+    pos: Vec3,
+    rot: Quat?,
+    scale: number?,
+    initial_clip: string?,
+    looping: boolean?,
+    speed: number?,
+}
+
+type IkSolver = "two-bone" | "fabrik"
+type IkLimb = "left-arm" | "right-arm" | "left-leg" | "right-leg" | "head-look" | "custom-chain"
+type IkSubject =
+    { kind: "actor", id: number }
+    | { kind: "rig", handle: AnimIkOwnedHandle }
+
+type IkTargetSpec = {
+    subject: IkSubject,
+    solver: IkSolver,
+    limb: IkLimb,
+    chain_bones: { string }?,
+    target_pos: Vec3,
+    pole_vec: Vec3?,
+    weight: number?,
+    iterations: number?,
+}
+
+type RagdollBoneGroup = "upper-body" | "head" | "left-arm" | "right-arm" | "torso" | "full-body"
+
+type ActiveRagdollSpec = {
+    actor: number,
+    bone_group: RagdollBoneGroup,
+    blend_weight: number,
+    stiffness: number,
+    damping: number,
+    max_angle_deg: number,
+}
+
+declare anim_ik: {
+    spawn_skinned_rig: (spec: SkinnedRigSpec) -> (AnimIkOwnedHandle?, HostError?),
+    set_rig_transform: (handle: AnimIkOwnedHandle, pos: Vec3, rot: Quat, scale: number) -> (boolean?, HostError?),
+    play_rig_clip: (handle: AnimIkOwnedHandle, clip_name: string, weight: number, speed: number, looping: boolean, blend_secs: number) -> (boolean?, HostError?),
+    stop_rig_clip: (handle: AnimIkOwnedHandle, clip_name: string, blend_out_secs: number) -> (boolean?, HostError?),
+    set_rig_joint_override: (handle: AnimIkOwnedHandle, joint_name: string, rot_euler_deg: Vec3, pos_offset: Vec3, weight: number) -> (boolean?, HostError?),
+    clear_rig_joint_override: (handle: AnimIkOwnedHandle, joint_name: string) -> (boolean?, HostError?),
+    destroy_skinned_rig: (handle: AnimIkOwnedHandle) -> (boolean?, HostError?),
+    set_ik_target: (layer: string, spec: IkTargetSpec) -> (boolean?, HostError?),
+    clear_ik_target: (layer: string) -> (boolean?, HostError?),
+    clear_all_ik_targets: () -> (boolean?, HostError?),
+    set_active_ragdoll: (layer: string, spec: ActiveRagdollSpec) -> (boolean?, HostError?),
+    impulse_active_ragdoll: (actor: number, bone_group: RagdollBoneGroup, impulse: Vec3, duration_secs: number) -> (boolean?, HostError?),
+    clear_active_ragdoll: (layer: string) -> (boolean?, HostError?),
+}

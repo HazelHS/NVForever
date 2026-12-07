@@ -149,6 +149,11 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Call exported functions and subscribe to topics from other code mods",
         &["mod-interop"],
     ),
+    v03(
+        "anim.rig",
+        "Load skinned glTF rigs, procedural IK targets, and active physics ragdoll blends",
+        &["anim-ik"],
+    ),
 ];
 
 /// Look up a token regardless of API version.
@@ -230,6 +235,7 @@ const V03_GATED: &[&str] = &[
     "world-builder",
     "render-fx",
     "mod-interop",
+    "anim-ik",
     "events-v03",
 ];
 
@@ -332,6 +338,7 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
             }
             _ => Some("interop.call"),
         },
+        "anim-ik" => Some("anim.rig"),
         "events-v03" => Some("events"),
         _ => None,
     }
@@ -388,9 +395,10 @@ mod tests {
                 "render.shader",
                 "interop.export",
                 "interop.call",
+                "anim.rig",
             ]
         );
-        assert_eq!(tokens(ApiVersion::V03).count(), 28);
+        assert_eq!(tokens(ApiVersion::V03).count(), 29);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();
@@ -419,6 +427,9 @@ mod tests {
         let ic_err = validate_permission(ApiVersion::V02, "interop.call").unwrap_err();
         assert!(ic_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "interop.call").unwrap();
+        let ar_err = validate_permission(ApiVersion::V02, "anim.rig").unwrap_err();
+        assert!(ar_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "anim.rig").unwrap();
         assert!(validate_permission(ApiVersion::V03, "net.http")
             .unwrap_err()
             .to_string()

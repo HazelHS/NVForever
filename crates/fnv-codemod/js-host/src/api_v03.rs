@@ -6,12 +6,13 @@ use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba};
 use nvforever_codemod::v03::{
-    coop_net, events_v03, mod_interop, render_fx, world_builder, DoorPortalSpec, EventKindV03,
-    EventV03, ExportedFnInfo, HudRttSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder, ActiveRagdollSpec,
+    AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo, HudRttSpec,
+    IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
     MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec,
-    NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec, RenderFxOwnedHandle,
-    ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState, SpawnPoint,
-    TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup, RenderCameraSpec,
+    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
+    SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
 };
 use rquickjs::{
     class::Trace, function::Opt, Array, Class, Ctx, Exception, Function, JsLifetime, Object,
@@ -37,6 +38,92 @@ pub struct JsWorldOwnedHandle {
 pub struct JsRenderFxOwnedHandle {
     #[qjs(skip_trace)]
     inner: RenderFxOwnedHandle,
+}
+
+#[derive(Clone, Copy, Trace, JsLifetime)]
+#[rquickjs::class(rename = "AnimIkOwnedHandle")]
+pub struct JsAnimIkOwnedHandle {
+    #[qjs(skip_trace)]
+    inner: AnimIkOwnedHandle,
+}
+
+fn extract_anim_ik_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<AnimIkOwnedHandle> {
+    let cls = Class::<JsAnimIkOwnedHandle>::from_value(&value)
+        .map_err(|_| Exception::throw_type(ctx, "expected an animIk handle"))?;
+    let inner = cls.borrow().inner;
+    Ok(inner)
+}
+
+fn wrap_anim_ik_handle<'js>(
+    ctx: Ctx<'js>,
+    inner: AnimIkOwnedHandle,
+) -> Result<Class<'js, JsAnimIkOwnedHandle>> {
+    Class::instance(ctx, JsAnimIkOwnedHandle { inner })
+}
+
+fn parse_ik_solver(ctx: &Ctx<'_>, name: &str) -> Result<IkSolver> {
+    match name {
+        "two-bone" => Ok(IkSolver::TwoBone),
+        "fabrik" => Ok(IkSolver::Fabrik),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown ik solver {name:?}"),
+        )),
+    }
+}
+
+fn parse_ik_limb(ctx: &Ctx<'_>, name: &str) -> Result<IkLimb> {
+    match name {
+        "left-arm" => Ok(IkLimb::LeftArm),
+        "right-arm" => Ok(IkLimb::RightArm),
+        "left-leg" => Ok(IkLimb::LeftLeg),
+        "right-leg" => Ok(IkLimb::RightLeg),
+        "head-look" => Ok(IkLimb::HeadLook),
+        "custom-chain" => Ok(IkLimb::CustomChain),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown ik limb {name:?}"),
+        )),
+    }
+}
+
+fn parse_ragdoll_bone_group(ctx: &Ctx<'_>, name: &str) -> Result<RagdollBoneGroup> {
+    match name {
+        "upper-body" => Ok(RagdollBoneGroup::UpperBody),
+        "head" => Ok(RagdollBoneGroup::Head),
+        "left-arm" => Ok(RagdollBoneGroup::LeftArm),
+        "right-arm" => Ok(RagdollBoneGroup::RightArm),
+        "torso" => Ok(RagdollBoneGroup::Torso),
+        "full-body" => Ok(RagdollBoneGroup::FullBody),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown ragdoll bone group {name:?}"),
+        )),
+    }
+}
+
+fn parse_string_array(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Vec<String>> {
+    if v.is_undefined() || v.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = v.as_array() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected array for {field}"),
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for i in 0..arr.len() {
+        let elem: Value = arr.get(i)?;
+        let Some(s) = elem.as_string() else {
+            return Err(Exception::throw_type(
+                ctx,
+                &format!("expected string element in {field}"),
+            ));
+        };
+        out.push(s.to_string()?);
+    }
+    Ok(out)
 }
 
 fn extract_render_fx_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<RenderFxOwnedHandle> {
@@ -1278,10 +1365,286 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
         })?,
     )?;
 
+    // --- Pillar 5: nvforever.animIk ---
+    let aik = Object::new(ctx.clone())?;
+
+    aik.set(
+        "spawnSkinnedRig",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let asset_path: String = spec.get("assetPath")?;
+            let pos = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("pos")?, "pos")?;
+            let rot_v: Value<'js> = spec.get("rot")?;
+            let rot = if rot_v.is_undefined() || rot_v.is_null() {
+                Quat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 1.0,
+                }
+            } else {
+                parse_quat(&ctx, &rot_v, "rot")?
+            };
+            let scale_v: Value<'js> = spec.get("scale")?;
+            let scale = if scale_v.is_undefined() || scale_v.is_null() {
+                1.0
+            } else {
+                checked_f32(&ctx, &scale_v, "scale")?
+            };
+            let initial_clip = opt_js_string(&ctx, &spec, "initialClip")?;
+            let looping_v: Value<'js> = spec.get("looping")?;
+            let looping = if looping_v.is_undefined() || looping_v.is_null() {
+                true
+            } else if let Some(b) = looping_v.as_bool() {
+                b
+            } else {
+                return Err(Exception::throw_type(&ctx, "expected boolean for looping"));
+            };
+            let speed_v: Value<'js> = spec.get("speed")?;
+            let speed = if speed_v.is_undefined() || speed_v.is_null() {
+                1.0
+            } else {
+                checked_f32(&ctx, &speed_v, "speed")?
+            };
+            let h = anim_ik::spawn_skinned_rig(&SkinnedRigSpec {
+                asset_path,
+                pos,
+                rot,
+                scale,
+                initial_clip,
+                looping,
+                speed,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_anim_ik_handle(ctx, h)
+        })?,
+    )?;
+
+    aik.set(
+        "setRigTransform",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, handle: Value<'js>, pos: Value<'js>, rot: Value<'js>, scale: Value<'js>| {
+                let h = extract_anim_ik_handle(&ctx, handle)?;
+                let pos = parse_vec3(&ctx, &pos, "pos")?;
+                let rot = parse_quat(&ctx, &rot, "rot")?;
+                let scale = checked_f32(&ctx, &scale, "scale")?;
+                anim_ik::set_rig_transform(h, pos, rot, scale).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "playRigClip",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             handle: Value<'js>,
+             clip_name: String,
+             weight: Value<'js>,
+             speed: Value<'js>,
+             looping: Value<'js>,
+             blend_secs: Value<'js>| {
+                let h = extract_anim_ik_handle(&ctx, handle)?;
+                let weight = checked_f32(&ctx, &weight, "weight")?;
+                let speed = checked_f32(&ctx, &speed, "speed")?;
+                let Some(looping) = looping.as_bool() else {
+                    return Err(Exception::throw_type(&ctx, "expected boolean for looping"));
+                };
+                let blend_secs = checked_f32(&ctx, &blend_secs, "blendSecs")?;
+                anim_ik::play_rig_clip(h, &clip_name, weight, speed, looping, blend_secs)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "stopRigClip",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, handle: Value<'js>, clip_name: String, blend_out_secs: Value<'js>| {
+                let h = extract_anim_ik_handle(&ctx, handle)?;
+                let blend_out_secs = checked_f32(&ctx, &blend_out_secs, "blendOutSecs")?;
+                anim_ik::stop_rig_clip(h, &clip_name, blend_out_secs)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "setRigJointOverride",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             handle: Value<'js>,
+             joint_name: String,
+             rot_euler_deg: Value<'js>,
+             pos_offset: Value<'js>,
+             weight: Value<'js>| {
+                let h = extract_anim_ik_handle(&ctx, handle)?;
+                let rot_euler_deg = parse_vec3(&ctx, &rot_euler_deg, "rotEulerDeg")?;
+                let pos_offset = parse_vec3(&ctx, &pos_offset, "posOffset")?;
+                let weight = checked_f32(&ctx, &weight, "weight")?;
+                anim_ik::set_rig_joint_override(h, &joint_name, rot_euler_deg, pos_offset, weight)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "clearRigJointOverride",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, handle: Value<'js>, joint_name: String| {
+                let h = extract_anim_ik_handle(&ctx, handle)?;
+                anim_ik::clear_rig_joint_override(h, &joint_name).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "destroySkinnedRig",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, handle: Value<'js>| {
+            let h = extract_anim_ik_handle(&ctx, handle)?;
+            anim_ik::destroy_skinned_rig(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    aik.set(
+        "setIkTarget",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String, spec: Object<'js>| {
+            let subj_obj: Object<'js> = spec.get("subject")?;
+            let kind: String = subj_obj.get("kind")?;
+            let subject = match kind.as_str() {
+                "actor" => IkSubject::Actor(checked_u32(
+                    &ctx,
+                    &subj_obj.get::<_, Value<'js>>("id")?,
+                    "subject.id",
+                )?),
+                "rig" => IkSubject::Rig(extract_anim_ik_handle(
+                    &ctx,
+                    subj_obj.get::<_, Value<'js>>("handle")?,
+                )?),
+                _ => {
+                    return Err(Exception::throw_range(
+                        &ctx,
+                        &format!("unknown ik subject kind {kind:?}"),
+                    ))
+                }
+            };
+            let solver_str: String = spec.get("solver")?;
+            let solver = parse_ik_solver(&ctx, &solver_str)?;
+            let limb_str: String = spec.get("limb")?;
+            let limb = parse_ik_limb(&ctx, &limb_str)?;
+            let chain_bones =
+                parse_string_array(&ctx, &spec.get::<_, Value<'js>>("chainBones")?, "chainBones")?;
+            let target_pos = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("targetPos")?, "targetPos")?;
+            let pole_v: Value<'js> = spec.get("poleVec")?;
+            let pole_vec = if pole_v.is_undefined() || pole_v.is_null() {
+                None
+            } else {
+                Some(parse_vec3(&ctx, &pole_v, "poleVec")?)
+            };
+            let weight_v: Value<'js> = spec.get("weight")?;
+            let weight = if weight_v.is_undefined() || weight_v.is_null() {
+                1.0
+            } else {
+                checked_f32(&ctx, &weight_v, "weight")?
+            };
+            let iter_v: Value<'js> = spec.get("iterations")?;
+            let iterations = if iter_v.is_undefined() || iter_v.is_null() {
+                6
+            } else {
+                checked_u32(&ctx, &iter_v, "iterations")?
+            };
+            anim_ik::set_ik_target(
+                &layer,
+                &IkTargetSpec {
+                    subject,
+                    solver,
+                    limb,
+                    chain_bones,
+                    target_pos,
+                    pole_vec,
+                    weight,
+                    iterations,
+                },
+            )
+            .map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    aik.set(
+        "clearIkTarget",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String| {
+            anim_ik::clear_ik_target(&layer).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    aik.set(
+        "clearAllIkTargets",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            anim_ik::clear_all_ik_targets().map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    aik.set(
+        "setActiveRagdoll",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String, spec: Object<'js>| {
+            let actor = checked_u32(&ctx, &spec.get::<_, Value<'js>>("actor")?, "actor")?;
+            let group_str: String = spec.get("boneGroup")?;
+            let bone_group = parse_ragdoll_bone_group(&ctx, &group_str)?;
+            let blend_weight =
+                checked_f32(&ctx, &spec.get::<_, Value<'js>>("blendWeight")?, "blendWeight")?;
+            let stiffness = checked_f32(&ctx, &spec.get::<_, Value<'js>>("stiffness")?, "stiffness")?;
+            let damping = checked_f32(&ctx, &spec.get::<_, Value<'js>>("damping")?, "damping")?;
+            let max_angle_deg =
+                checked_f32(&ctx, &spec.get::<_, Value<'js>>("maxAngleDeg")?, "maxAngleDeg")?;
+            anim_ik::set_active_ragdoll(
+                &layer,
+                ActiveRagdollSpec {
+                    actor,
+                    bone_group,
+                    blend_weight,
+                    stiffness,
+                    damping,
+                    max_angle_deg,
+                },
+            )
+            .map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    aik.set(
+        "impulseActiveRagdoll",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             actor: Value<'js>,
+             bone_group: String,
+             impulse: Value<'js>,
+             duration_secs: Value<'js>| {
+                let actor = checked_u32(&ctx, &actor, "actor")?;
+                let bone_group = parse_ragdoll_bone_group(&ctx, &bone_group)?;
+                let impulse = parse_vec3(&ctx, &impulse, "impulse")?;
+                let duration_secs = checked_f32(&ctx, &duration_secs, "durationSecs")?;
+                anim_ik::impulse_active_ragdoll(actor, bone_group, impulse, duration_secs)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    aik.set(
+        "clearActiveRagdoll",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String| {
+            anim_ik::clear_active_ragdoll(&layer).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
     nv.set("coopNet", coop)?;
     nv.set("worldBuilder", wb)?;
     nv.set("renderFx", rfx)?;
     nv.set("modInterop", interop)?;
+    nv.set("animIk", aik)?;
     nv.set("eventsV03", ev)?;
     Ok(())
 }

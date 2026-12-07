@@ -22,6 +22,10 @@ use crate::phase3c::{
     RenderCameraSpec, MATERIAL_LAYER_TARGET_PREFIX,
 };
 use crate::phase3d;
+use crate::phase3e::{
+    self, ActiveRagdollSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec, Phase3eCommand,
+    RagdollBoneGroup, SkinnedRigSpec, IK_LAYER_TARGET_PREFIX, RAGDOLL_LAYER_TARGET_PREFIX,
+};
 
 #[allow(
     ambiguous_associated_items,
@@ -80,7 +84,7 @@ mod wit_v03 {
 }
 pub(super) use wit_v03::{CodeModHostV03, CodeModHostV03Pre};
 pub(super) use wit_v03::nvforever::api0_3_0::{
-    coop_net, events_v03, mod_interop, render_fx, world_builder,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder,
 };
 
 fn invalid_arg(message: impl Into<String>) -> types::Error {
@@ -1672,5 +1676,442 @@ impl events_v03::Host for Data {
             return;
         }
         self.extensions.events_v03_mask &= !from_wit_event_kind_v03(kind).bit();
+    }
+}
+
+fn from_wit_ik_solver(s: anim_ik::IkSolver) -> IkSolver {
+    match s {
+        anim_ik::IkSolver::TwoBone => IkSolver::TwoBone,
+        anim_ik::IkSolver::Fabrik => IkSolver::Fabrik,
+    }
+}
+
+fn from_wit_ik_limb(l: anim_ik::IkLimb) -> IkLimb {
+    match l {
+        anim_ik::IkLimb::LeftArm => IkLimb::LeftArm,
+        anim_ik::IkLimb::RightArm => IkLimb::RightArm,
+        anim_ik::IkLimb::LeftLeg => IkLimb::LeftLeg,
+        anim_ik::IkLimb::RightLeg => IkLimb::RightLeg,
+        anim_ik::IkLimb::HeadLook => IkLimb::HeadLook,
+        anim_ik::IkLimb::CustomChain => IkLimb::CustomChain,
+    }
+}
+
+fn from_wit_ragdoll_group(g: anim_ik::RagdollBoneGroup) -> RagdollBoneGroup {
+    match g {
+        anim_ik::RagdollBoneGroup::UpperBody => RagdollBoneGroup::UpperBody,
+        anim_ik::RagdollBoneGroup::Head => RagdollBoneGroup::Head,
+        anim_ik::RagdollBoneGroup::LeftArm => RagdollBoneGroup::LeftArm,
+        anim_ik::RagdollBoneGroup::RightArm => RagdollBoneGroup::RightArm,
+        anim_ik::RagdollBoneGroup::Torso => RagdollBoneGroup::Torso,
+        anim_ik::RagdollBoneGroup::FullBody => RagdollBoneGroup::FullBody,
+    }
+}
+
+fn parse_rig_handle(handle: anim_ik::OwnedHandle) -> Result<HandleToken, types::Error> {
+    if handle.kind != anim_ik::AnimIkHandleKind::SkinnedRig {
+        return Err(invalid_arg("handle is not an anim-ik skinned-rig handle"));
+    }
+    HandleToken::new(handle.token).ok_or_else(|| invalid_arg("handle token cannot be 0"))
+}
+
+impl anim_ik::Host for Data {
+    fn spawn_skinned_rig(
+        &mut self,
+        spec: anim_ik::SkinnedRigSpec,
+    ) -> Result<anim_ik::OwnedHandle, types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let domain = SkinnedRigSpec {
+            asset_path: spec.asset_path,
+            pos: from_wit_vec3(spec.pos),
+            rot: from_wit_quat(spec.rot),
+            scale: spec.scale,
+            initial_clip: spec.initial_clip,
+            looping: spec.looping,
+            speed: spec.speed,
+        };
+        let validated = phase3e::validate_skinned_rig_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        let owner_count = state
+            .handles()
+            .owner_kind_len(&owner, owned_handles::HandleKind::SkinnedRig);
+        if owner_count >= phase3e::MAX_SKINNED_RIGS_PER_MOD {
+            return Err(failed(format!(
+                "skinned rig quota exceeded (max {} per mod)",
+                phase3e::MAX_SKINNED_RIGS_PER_MOD
+            )));
+        }
+        let global_count = state
+            .handles()
+            .kind_len(owned_handles::HandleKind::SkinnedRig);
+        if global_count >= phase3e::MAX_GLOBAL_SKINNED_RIGS {
+            return Err(failed(format!(
+                "global skinned rig quota exceeded (max {})",
+                phase3e::MAX_GLOBAL_SKINNED_RIGS
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(owned_handles::HandleKind::SkinnedRig, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::SpawnSkinnedRig {
+                token,
+                spec: validated,
+            },
+        );
+        Ok(anim_ik::OwnedHandle {
+            token: token.get(),
+            kind: anim_ik::AnimIkHandleKind::SkinnedRig,
+        })
+    }
+
+    fn set_rig_transform(
+        &mut self,
+        handle: anim_ik::OwnedHandle,
+        pos: types::Vec3,
+        rot: v02::vehicles::Quat,
+        scale: f32,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let token = parse_rig_handle(handle)?;
+        let pos_arr = from_wit_vec3(pos);
+        crate::phase2a::validate_vec3(pos_arr, "rig pos").map_err(invalid_arg)?;
+        let rot_arr = phase3e::validate_quat("rig rot", from_wit_quat(rot)).map_err(invalid_arg)?;
+        let scale = phase3e::validate_rig_scale(scale).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::SkinnedRig)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::SetRigTransform {
+                token,
+                pos: pos_arr,
+                rot: rot_arr,
+                scale,
+            },
+        );
+        Ok(())
+    }
+
+    fn play_rig_clip(
+        &mut self,
+        handle: anim_ik::OwnedHandle,
+        clip_name: String,
+        weight: f32,
+        speed: f32,
+        looping: bool,
+        blend_secs: f32,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let token = parse_rig_handle(handle)?;
+        let clip_name = phase3e::validate_name("clip-name", &clip_name).map_err(invalid_arg)?;
+        let weight = phase3e::validate_unit_weight("clip weight", weight).map_err(invalid_arg)?;
+        let speed = phase3e::validate_clip_speed(speed).map_err(invalid_arg)?;
+        let blend_secs =
+            phase3e::validate_blend_secs("blend-secs", blend_secs).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::SkinnedRig)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::PlayRigClip {
+                token,
+                clip_name,
+                weight,
+                speed,
+                looping,
+                blend_secs,
+            },
+        );
+        Ok(())
+    }
+
+    fn stop_rig_clip(
+        &mut self,
+        handle: anim_ik::OwnedHandle,
+        clip_name: String,
+        blend_out_secs: f32,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let token = parse_rig_handle(handle)?;
+        let clip_name = phase3e::validate_name("clip-name", &clip_name).map_err(invalid_arg)?;
+        let blend_out_secs =
+            phase3e::validate_blend_secs("blend-out-secs", blend_out_secs).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::SkinnedRig)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::StopRigClip {
+                token,
+                clip_name,
+                blend_out_secs,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_rig_joint_override(
+        &mut self,
+        handle: anim_ik::OwnedHandle,
+        joint_name: String,
+        rot_euler_deg: types::Vec3,
+        pos_offset: types::Vec3,
+        weight: f32,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let token = parse_rig_handle(handle)?;
+        let joint_name = phase3e::validate_name("joint-name", &joint_name).map_err(invalid_arg)?;
+        let rot_arr = from_wit_vec3(rot_euler_deg);
+        crate::phase2a::validate_vec3(rot_arr, "rot-euler-deg").map_err(invalid_arg)?;
+        let pos_arr = from_wit_vec3(pos_offset);
+        crate::phase2a::validate_vec3(pos_arr, "pos-offset").map_err(invalid_arg)?;
+        let weight =
+            phase3e::validate_unit_weight("joint override weight", weight).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::SkinnedRig)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::SetRigJointOverride {
+                token,
+                joint_name,
+                rot_euler_deg: rot_arr,
+                pos_offset: pos_arr,
+                weight,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_rig_joint_override(
+        &mut self,
+        handle: anim_ik::OwnedHandle,
+        joint_name: String,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let token = parse_rig_handle(handle)?;
+        let joint_name = phase3e::validate_name("joint-name", &joint_name).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::SkinnedRig)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::ClearRigJointOverride { token, joint_name },
+        );
+        Ok(())
+    }
+
+    fn destroy_skinned_rig(&mut self, handle: anim_ik::OwnedHandle) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let token = parse_rig_handle(handle)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::SkinnedRig)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3e_command(&owner, Phase3eCommand::DestroySkinnedRig { token });
+        Ok(())
+    }
+
+    fn set_ik_target(
+        &mut self,
+        layer: String,
+        spec: anim_ik::IkTargetSpec,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        let subject = match spec.subject {
+            anim_ik::IkSubject::Actor(actor_ref) => IkSubject::Actor(actor_ref),
+            anim_ik::IkSubject::Rig(rig_handle) => {
+                let token = parse_rig_handle(rig_handle)?;
+                state
+                    .handles()
+                    .get(&owner, token, owned_handles::HandleKind::SkinnedRig)
+                    .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+                IkSubject::Rig(token)
+            }
+        };
+        let domain = IkTargetSpec {
+            subject,
+            solver: from_wit_ik_solver(spec.solver),
+            limb: from_wit_ik_limb(spec.limb),
+            chain_bones: spec.chain_bones,
+            target_pos: from_wit_vec3(spec.target_pos),
+            pole_vec: spec.pole_vec.map(from_wit_vec3),
+            weight: spec.weight,
+            iterations: spec.iterations,
+        };
+        let validated = phase3e::validate_ik_target_spec(&domain).map_err(invalid_arg)?;
+        if !state.can_insert_ik_layer(&owner, &self.id, layer_name.as_str()) {
+            return Err(failed(format!(
+                "IK layer quota exceeded (max {} per mod)",
+                phase3e::MAX_IK_LAYERS_PER_MOD
+            )));
+        }
+        let scope_target = format!("{IK_LAYER_TARGET_PREFIX}.{}", layer_name.as_str());
+        state
+            .upsert_layers(
+                &owner,
+                0,
+                vec![crate::modifiers::LayerRow {
+                    target: scope_target,
+                    name: layer_name.clone(),
+                    layer: crate::modifiers::Layer {
+                        priority: 0,
+                        weight: 1.0,
+                        mode: crate::modifiers::BlendMode::Override,
+                        value: 1.0,
+                    },
+                }],
+            )
+            .map_err(scope_error)?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::SetIkTarget {
+                layer: layer_name,
+                spec: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_ik_target(&mut self, layer: String) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        let _ = state.clear_layer_prefix(&owner, IK_LAYER_TARGET_PREFIX, &layer_name);
+        state.record_phase3e_command(&owner, Phase3eCommand::ClearIkTarget { layer: layer_name });
+        Ok(())
+    }
+
+    fn clear_all_ik_targets(&mut self) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        let _ = state.clear_all_layers_prefix(&owner, IK_LAYER_TARGET_PREFIX);
+        state.record_phase3e_command(&owner, Phase3eCommand::ClearAllIkTargets);
+        Ok(())
+    }
+
+    fn set_active_ragdoll(
+        &mut self,
+        layer: String,
+        spec: anim_ik::ActiveRagdollSpec,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let domain = ActiveRagdollSpec {
+            actor: spec.actor,
+            bone_group: from_wit_ragdoll_group(spec.bone_group),
+            blend_weight: spec.blend_weight,
+            stiffness: spec.stiffness,
+            damping: spec.damping,
+            max_angle_deg: spec.max_angle_deg,
+        };
+        let validated = phase3e::validate_active_ragdoll_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        if !state.can_insert_ragdoll_layer(&owner, &self.id, layer_name.as_str()) {
+            return Err(failed(format!(
+                "active ragdoll layer quota exceeded (max {} per mod)",
+                phase3e::MAX_RAGDOLL_LAYERS_PER_MOD
+            )));
+        }
+        let scope_target = format!("{RAGDOLL_LAYER_TARGET_PREFIX}.{}", layer_name.as_str());
+        state
+            .upsert_layers(
+                &owner,
+                0,
+                vec![crate::modifiers::LayerRow {
+                    target: scope_target,
+                    name: layer_name.clone(),
+                    layer: crate::modifiers::Layer {
+                        priority: 0,
+                        weight: 1.0,
+                        mode: crate::modifiers::BlendMode::Override,
+                        value: 1.0,
+                    },
+                }],
+            )
+            .map_err(scope_error)?;
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::SetActiveRagdoll {
+                layer: layer_name,
+                spec: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn impulse_active_ragdoll(
+        &mut self,
+        actor: u32,
+        bone_group: anim_ik::RagdollBoneGroup,
+        impulse: types::Vec3,
+        duration_secs: f32,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let (clamped_impulse, duration_secs) =
+            phase3e::validate_ragdoll_impulse(actor, from_wit_vec3(impulse), duration_secs)
+                .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::ImpulseActiveRagdoll {
+                actor,
+                bone_group: from_wit_ragdoll_group(bone_group),
+                impulse: clamped_impulse,
+                duration_secs,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_active_ragdoll(&mut self, layer: String) -> Result<(), types::Error> {
+        self.v03_stage("anim-ik", "anim.rig", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        let _ = state.clear_layer_prefix(&owner, RAGDOLL_LAYER_TARGET_PREFIX, &layer_name);
+        state.record_phase3e_command(
+            &owner,
+            Phase3eCommand::ClearActiveRagdoll { layer: layer_name },
+        );
+        Ok(())
     }
 }

@@ -62,7 +62,7 @@ pub mod bindings {
 }
 
 pub use bindings::nvforever::api0_3_0::{
-    coop_net, events_v03, mod_interop, render_fx, world_builder,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder,
 };
 pub use coop_net::{
     LobbyStatus, ModSyncEntry, ModSyncStatus, NetHandleKind, OwnedHandle as NetOwnedHandle,
@@ -81,6 +81,10 @@ pub use world_builder::{
 pub use render_fx::{
     HudRttSpec, MaterialOverrideSpec, MaterialTarget, OwnedHandle as RenderFxOwnedHandle,
     PostShaderSpec, RenderCameraSpec, RenderFxHandleKind,
+};
+pub use anim_ik::{
+    ActiveRagdollSpec, AnimIkHandleKind, IkLimb, IkSolver, IkSubject, IkTargetSpec,
+    OwnedHandle as AnimIkOwnedHandle, RagdollBoneGroup, SkinnedRigSpec,
 };
 
 use crate::v02::{DamageDecision, DialogueChoiceEvent, DialogueResponse, EventV02, PreDamageEvent};

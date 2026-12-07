@@ -24,6 +24,7 @@ use crate::phase2d::{Phase2dAction, Phase2dCommand, Phase2dHost};
 use crate::phase3a::{ModRateLimiter, Phase3aAction, Phase3aCommand, Phase3aHost};
 use crate::phase3b::{Phase3bAction, Phase3bCommand, Phase3bHost};
 use crate::phase3c::{Phase3cAction, Phase3cCommand, Phase3cHost};
+use crate::phase3e::{Phase3eAction, Phase3eCommand, Phase3eHost};
 use crate::phase3d::{ExportedFnInfo, InteropRegistry, InteropTopicDelivery, InteropUndo};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -146,6 +147,10 @@ enum ScopeAction {
         owner: OwnerScope,
         command: Phase3cCommand,
     },
+    Phase3e {
+        owner: OwnerScope,
+        command: Phase3eCommand,
+    },
     InteropPublish {
         publisher_mod_id: String,
         topic: String,
@@ -174,6 +179,11 @@ struct Transaction {
     staged_removed_render_cameras: BTreeSet<HandleToken>,
     staged_material_sets: BTreeSet<String>,
     staged_material_clears: BTreeSet<String>,
+    staged_ik_sets: BTreeSet<String>,
+    staged_ik_clears: BTreeSet<String>,
+    staged_ik_cleared_all: bool,
+    staged_ragdoll_sets: BTreeSet<String>,
+    staged_ragdoll_clears: BTreeSet<String>,
 }
 
 /// Registries and adapter shared by every store of one host.
@@ -190,6 +200,7 @@ pub struct ScopeState {
     phase3a: Option<Arc<dyn Phase3aHost>>,
     phase3b: Option<Arc<dyn Phase3bHost>>,
     phase3c: Option<Arc<dyn Phase3cHost>>,
+    phase3e: Option<Arc<dyn Phase3eHost>>,
     interop: InteropRegistry,
     rate_limiter: ModRateLimiter,
     open: BTreeMap<OwnerScope, Transaction>,
@@ -217,6 +228,7 @@ impl ScopeState {
             phase3a: None,
             phase3b: None,
             phase3c: None,
+            phase3e: None,
             interop: InteropRegistry::default(),
             rate_limiter: ModRateLimiter::default(),
             open: BTreeMap::new(),
@@ -286,6 +298,10 @@ impl ScopeState {
 
     pub(super) fn set_phase3c(&mut self, host: Arc<dyn Phase3cHost>) {
         self.phase3c = Some(host);
+    }
+
+    pub(super) fn set_phase3e(&mut self, host: Arc<dyn Phase3eHost>) {
+        self.phase3e = Some(host);
     }
 
     pub(super) fn interop(&self) -> &InteropRegistry {
@@ -485,6 +501,105 @@ impl ScopeState {
         });
         let effective = committed_count.saturating_add(added).saturating_sub(removed);
         effective < crate::phase3c::MAX_MATERIAL_LAYERS_PER_MOD
+    }
+
+    pub(super) fn can_insert_ik_layer(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        layer: &str,
+    ) -> bool {
+        let tx = self.open.get(owner);
+        let cleared_all = tx.is_some_and(|t| t.staged_ik_cleared_all);
+        let committed_exists = !cleared_all
+            && self
+                .phase3e
+                .as_deref()
+                .is_some_and(|h| h.has_ik_layer(mod_id, layer));
+        let staged_set = tx.is_some_and(|t| t.staged_ik_sets.contains(layer));
+        let staged_clear = tx.is_some_and(|t| t.staged_ik_clears.contains(layer));
+        if staged_set || (committed_exists && !staged_clear) {
+            return true;
+        }
+        let committed_count = if cleared_all {
+            0
+        } else {
+            self.phase3e
+                .as_deref()
+                .map_or(0, |h| h.ik_layer_count(mod_id))
+        };
+        let added = tx.map_or(0, |t| {
+            t.staged_ik_sets
+                .iter()
+                .filter(|k| {
+                    cleared_all
+                        || self
+                            .phase3e
+                            .as_deref()
+                            .is_none_or(|h| !h.has_ik_layer(mod_id, k))
+                })
+                .count()
+        });
+        let removed = if cleared_all {
+            0
+        } else {
+            tx.map_or(0, |t| {
+                t.staged_ik_clears
+                    .iter()
+                    .filter(|k| {
+                        self.phase3e
+                            .as_deref()
+                            .is_some_and(|h| h.has_ik_layer(mod_id, k))
+                    })
+                    .count()
+            })
+        };
+        let effective = committed_count.saturating_add(added).saturating_sub(removed);
+        effective < crate::phase3e::MAX_IK_LAYERS_PER_MOD
+    }
+
+    pub(super) fn can_insert_ragdoll_layer(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        layer: &str,
+    ) -> bool {
+        let committed_exists = self
+            .phase3e
+            .as_deref()
+            .is_some_and(|h| h.has_ragdoll_layer(mod_id, layer));
+        let tx = self.open.get(owner);
+        let staged_set = tx.is_some_and(|t| t.staged_ragdoll_sets.contains(layer));
+        let staged_clear = tx.is_some_and(|t| t.staged_ragdoll_clears.contains(layer));
+        if staged_set || (committed_exists && !staged_clear) {
+            return true;
+        }
+        let committed_count = self
+            .phase3e
+            .as_deref()
+            .map_or(0, |h| h.ragdoll_layer_count(mod_id));
+        let added = tx.map_or(0, |t| {
+            t.staged_ragdoll_sets
+                .iter()
+                .filter(|k| {
+                    self.phase3e
+                        .as_deref()
+                        .is_none_or(|h| !h.has_ragdoll_layer(mod_id, k))
+                })
+                .count()
+        });
+        let removed = tx.map_or(0, |t| {
+            t.staged_ragdoll_clears
+                .iter()
+                .filter(|k| {
+                    self.phase3e
+                        .as_deref()
+                        .is_some_and(|h| h.has_ragdoll_layer(mod_id, k))
+                })
+                .count()
+        });
+        let effective = committed_count.saturating_add(added).saturating_sub(removed);
+        effective < crate::phase3e::MAX_RAGDOLL_LAYERS_PER_MOD
     }
 
     pub(super) fn has_effective_interior_cell(
@@ -733,6 +848,11 @@ impl ScopeState {
                             phase3c.apply_actions(&[Phase3cAction::Command { owner, command }]);
                         }
                     }
+                    ScopeAction::Phase3e { owner, command } => {
+                        if let Some(phase3e) = &self.phase3e {
+                            phase3e.apply_actions(&[Phase3eAction::Command { owner, command }]);
+                        }
+                    }
                     ScopeAction::InteropPublish {
                         publisher_mod_id,
                         topic,
@@ -768,7 +888,10 @@ impl ScopeState {
                             phase3b.apply_actions(&[Phase3bAction::Scope(event.clone())]);
                         }
                         if let Some(phase3c) = &self.phase3c {
-                            phase3c.apply_actions(&[Phase3cAction::Scope(event)]);
+                            phase3c.apply_actions(&[Phase3cAction::Scope(event.clone())]);
+                        }
+                        if let Some(phase3e) = &self.phase3e {
+                            phase3e.apply_actions(&[Phase3eAction::Scope(event)]);
                         }
                     }
                 }
@@ -822,6 +945,11 @@ impl ScopeState {
         }
         if let Some(phase3c) = &self.phase3c {
             for (owner, token) in phase3c.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase3e) = &self.phase3e {
+            for (owner, token) in phase3e.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -881,7 +1009,10 @@ impl ScopeState {
                     phase3b.apply_actions(&[Phase3bAction::Scope(event.clone())]);
                 }
                 if let Some(phase3c) = &self.phase3c {
-                    phase3c.apply_actions(&[Phase3cAction::Scope(event)]);
+                    phase3c.apply_actions(&[Phase3cAction::Scope(event.clone())]);
+                }
+                if let Some(phase3e) = &self.phase3e {
+                    phase3e.apply_actions(&[Phase3eAction::Scope(event)]);
                 }
             }
         }
@@ -1119,6 +1250,77 @@ impl ScopeState {
         }
     }
 
+    pub(super) fn record_phase3e_command(&mut self, owner: &OwnerScope, command: Phase3eCommand) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => {
+                match &command {
+                    Phase3eCommand::SetIkTarget { layer, .. } => {
+                        let name = layer.as_str().to_owned();
+                        transaction.staged_ik_clears.remove(&name);
+                        transaction.staged_ik_sets.insert(name);
+                    }
+                    Phase3eCommand::ClearIkTarget { layer } => {
+                        let name = layer.as_str().to_owned();
+                        transaction.staged_ik_sets.remove(&name);
+                        transaction.staged_ik_clears.insert(name);
+                    }
+                    Phase3eCommand::ClearAllIkTargets => {
+                        transaction.staged_ik_sets.clear();
+                        transaction.staged_ik_clears.clear();
+                        transaction.staged_ik_cleared_all = true;
+                    }
+                    Phase3eCommand::SetActiveRagdoll { layer, .. } => {
+                        let name = layer.as_str().to_owned();
+                        transaction.staged_ragdoll_clears.remove(&name);
+                        transaction.staged_ragdoll_sets.insert(name);
+                    }
+                    Phase3eCommand::ClearActiveRagdoll { layer } => {
+                        let name = layer.as_str().to_owned();
+                        transaction.staged_ragdoll_sets.remove(&name);
+                        transaction.staged_ragdoll_clears.insert(name);
+                    }
+                    Phase3eCommand::SpawnSkinnedRig { .. }
+                    | Phase3eCommand::SetRigTransform { .. }
+                    | Phase3eCommand::PlayRigClip { .. }
+                    | Phase3eCommand::StopRigClip { .. }
+                    | Phase3eCommand::SetRigJointOverride { .. }
+                    | Phase3eCommand::ClearRigJointOverride { .. }
+                    | Phase3eCommand::DestroySkinnedRig { .. }
+                    | Phase3eCommand::ImpulseActiveRagdoll { .. } => {}
+                }
+                transaction.actions.push(ScopeAction::Phase3e {
+                    owner: owner.clone(),
+                    command,
+                });
+            }
+            None => {
+                if let Some(phase3e) = &self.phase3e {
+                    phase3e.apply_actions(&[Phase3eAction::Command {
+                        owner: owner.clone(),
+                        command,
+                    }]);
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_all_layers_prefix(&mut self, owner: &OwnerScope, prefix: &str) -> bool {
+        let removed = self
+            .layers
+            .remove_owner_matching(owner, |t| t.starts_with(prefix));
+        if removed.is_empty() {
+            return false;
+        }
+        if let Some(transaction) = self.open.get_mut(owner) {
+            for (target, name, entry) in removed {
+                transaction
+                    .undo
+                    .push(Undo::LayerRestore(target, name, entry));
+            }
+        }
+        true
+    }
+
     /// Remove `owner`'s layer named `name` on one specific target (for subsystem
     /// `clear-*-layer` calls without disturbing same-named layers in other subsystems).
     pub(super) fn clear_layer_target(
@@ -1278,7 +1480,13 @@ impl ScopeState {
             phase3a.apply_actions(&[Phase3aAction::Scope(event.clone())]);
         }
         if let Some(phase3b) = &self.phase3b {
-            phase3b.apply_actions(&[Phase3bAction::Scope(event)]);
+            phase3b.apply_actions(&[Phase3bAction::Scope(event.clone())]);
+        }
+        if let Some(phase3c) = &self.phase3c {
+            phase3c.apply_actions(&[Phase3cAction::Scope(event.clone())]);
+        }
+        if let Some(phase3e) = &self.phase3e {
+            phase3e.apply_actions(&[Phase3eAction::Scope(event)]);
         }
         self.rate_limiter.remove_mod(&owner.mod_id);
         if owner.tier == TierKind::Gameplay {

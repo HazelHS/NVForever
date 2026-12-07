@@ -723,6 +723,19 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.3 Pillar 5 (Phase 3E) engine bridge (`anim-ik`).
+    pub fn set_phase3e_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3e::Phase3eHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3E host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3e(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -2351,6 +2364,8 @@ mod phase3c_tests;
 
 #[cfg(test)]
 mod phase3d_tests;
+#[cfg(test)]
+mod phase3e_tests;
 
 #[cfg(test)]
 mod tests;

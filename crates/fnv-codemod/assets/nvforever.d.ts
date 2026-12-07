@@ -1008,11 +1008,71 @@ declare namespace NVForever {
     ): void;
   }
 
+  // API 0.3 Pillar 5 (anim.rig): Skinned glTF Rigs, Procedural IK & Active Ragdolls
+  export interface AnimIkOwnedHandle {
+    readonly __brand: "AnimIkOwnedHandle";
+  }
+
+  export interface SkinnedRigSpec {
+    assetPath: string;
+    pos: Vec3;
+    rot?: Quat;
+    scale?: number;
+    initialClip?: string | null;
+    looping?: boolean;
+    speed?: number;
+  }
+
+  export type IkSolver = "two-bone" | "fabrik";
+  export type IkLimb = "left-arm" | "right-arm" | "left-leg" | "right-leg" | "head-look" | "custom-chain";
+  export type IkSubject =
+    | { kind: "actor"; id: number }
+    | { kind: "rig"; handle: AnimIkOwnedHandle };
+
+  export interface IkTargetSpec {
+    subject: IkSubject;
+    solver: IkSolver;
+    limb: IkLimb;
+    chainBones?: string[];
+    targetPos: Vec3;
+    poleVec?: Vec3 | null;
+    weight?: number;
+    iterations?: number;
+  }
+
+  export type RagdollBoneGroup = "upper-body" | "head" | "left-arm" | "right-arm" | "torso" | "full-body";
+
+  export interface ActiveRagdollSpec {
+    actor: number;
+    boneGroup: RagdollBoneGroup;
+    blendWeight: number;
+    stiffness: number;
+    damping: number;
+    maxAngleDeg: number;
+  }
+
+  export interface AnimIkApi {
+    spawnSkinnedRig(spec: SkinnedRigSpec): AnimIkOwnedHandle;
+    setRigTransform(handle: AnimIkOwnedHandle, pos: Vec3, rot: Quat, scale: number): void;
+    playRigClip(handle: AnimIkOwnedHandle, clipName: string, weight: number, speed: number, looping: boolean, blendSecs: number): void;
+    stopRigClip(handle: AnimIkOwnedHandle, clipName: string, blendOutSecs: number): void;
+    setRigJointOverride(handle: AnimIkOwnedHandle, jointName: string, rotEulerDeg: Vec3, posOffset: Vec3, weight: number): void;
+    clearRigJointOverride(handle: AnimIkOwnedHandle, jointName: string): void;
+    destroySkinnedRig(handle: AnimIkOwnedHandle): void;
+    setIkTarget(layer: string, spec: IkTargetSpec): void;
+    clearIkTarget(layer: string): void;
+    clearAllIkTargets(): void;
+    setActiveRagdoll(layer: string, spec: ActiveRagdollSpec): void;
+    impulseActiveRagdoll(actor: number, boneGroup: RagdollBoneGroup, impulse: Vec3, durationSecs: number): void;
+    clearActiveRagdoll(layer: string): void;
+  }
+
   export interface Api {
     readonly coopNet?: CoopNetApi;
     readonly worldBuilder?: WorldBuilderApi;
     readonly renderFx?: RenderFxApi;
     readonly modInterop?: ModInteropApi;
+    readonly animIk?: AnimIkApi;
     readonly eventsV03?: EventsV03Api;
   }
 }

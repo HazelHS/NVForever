@@ -125,7 +125,8 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             | H::NavmeshRegion
             | H::PostShader
             | H::RenderCamera
-            | H::HudRtt => {
+            | H::HudRtt
+            | H::SkinnedRig => {
                 unreachable!("API 0.3 handle is not part of API 0.2 modifier-types")
             }
         }

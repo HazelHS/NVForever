@@ -8,7 +8,9 @@
 //! dimension budgets before creating any Bevy assets.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::camera::visibility::DynamicSkinnedMeshBounds;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use nvf_play::codemod_p2a::fnv_codemod::phase2a::Rgb;
 use nvf_play::codemod_p2a::{Phase2aBridge, MAX_MOD_ASSET_BYTES};
@@ -37,6 +39,16 @@ pub const MAX_GLTF_TOTAL_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_GLTF_TEXTURE_DIM: u32 = 2048;
 /// Maximum node hierarchy nesting depth (guards against cycles / stack overflow).
 pub const MAX_GLTF_HIERARCHY_DEPTH: usize = 32;
+/// Maximum skins in a single glTF asset (Code Mods 0.3 Pillar 5).
+pub const MAX_GLTF_SKINS: usize = 16;
+/// Maximum joints per skin in a single glTF asset.
+pub const MAX_GLTF_JOINTS: usize = 128;
+/// Maximum animation clips in a single glTF asset.
+pub const MAX_GLTF_ANIMATIONS: usize = 32;
+/// Maximum cumulative animation channels across all clips in one glTF asset.
+pub const MAX_GLTF_ANIM_CHANNELS: usize = 256;
+/// Maximum cumulative keyframes across all animation channels in one glTF asset.
+pub const MAX_GLTF_KEYFRAMES: usize = 16_384;
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
 const GLB_VERSION_2: u32 = 2;
@@ -73,6 +85,10 @@ struct GltfRoot {
     buffer_views: Vec<GltfBufferView>,
     #[serde(default)]
     buffers: Vec<GltfBuffer>,
+    #[serde(default)]
+    skins: Vec<GltfSkin>,
+    #[serde(default)]
+    animations: Vec<GltfAnimation>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +103,8 @@ struct GltfNode {
     name: Option<String>,
     #[serde(default)]
     mesh: Option<usize>,
+    #[serde(default)]
+    skin: Option<usize>,
     #[serde(default)]
     children: Vec<usize>,
     #[serde(default)]
@@ -200,6 +218,52 @@ struct GltfBuffer {
     byte_length: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfSkin {
+    #[serde(default)]
+    inverse_bind_matrices: Option<usize>,
+    #[serde(default)]
+    skeleton: Option<usize>,
+    #[serde(default)]
+    joints: Vec<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfAnimation {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    channels: Vec<GltfAnimChannel>,
+    #[serde(default)]
+    samplers: Vec<GltfAnimSampler>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfAnimChannel {
+    sampler: usize,
+    target: GltfAnimTarget,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfAnimTarget {
+    #[serde(default)]
+    node: Option<usize>,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GltfAnimSampler {
+    input: usize,
+    #[serde(default)]
+    interpolation: Option<String>,
+    output: usize,
+}
+
 /// Ready-to-spawn parsed glTF primitive with its local transform relative to its
 /// parent node and decoded Bevy `Mesh` + `StandardMaterial`.
 pub struct ParsedGltfPrimitive {
@@ -210,21 +274,78 @@ pub struct ParsedGltfPrimitive {
 
 /// Flattened, validated glTF node tree ready to spawn under a root entity.
 pub struct ParsedGltfNode {
+    pub node_index: usize,
     pub name: Option<String>,
     pub transform: Transform,
+    pub skin: Option<usize>,
     pub primitives: Vec<ParsedGltfPrimitive>,
     pub children: Vec<ParsedGltfNode>,
+}
+
+/// Validated glTF skin definition.
+#[derive(Clone, Debug)]
+pub struct ParsedGltfSkin {
+    pub joints: Vec<usize>,
+    pub inverse_bind_matrices: Vec<Mat4>,
+    #[allow(dead_code)]
+    pub skeleton: Option<usize>,
+}
+
+/// glTF animation sampler interpolation mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParsedGltfInterpolation {
+    Step,
+    Linear,
+    CubicSpline,
+}
+
+/// Decoded animation channel track values.
+/// For `CubicSpline`, values are triples `[in_tangent, value, out_tangent]` per keyframe (`len == 3 * timestamps.len()`).
+#[derive(Clone, Debug)]
+pub enum ParsedGltfAnimTrack {
+    Translation(Vec<[f32; 3]>),
+    Rotation(Vec<[f32; 4]>),
+    Scale(Vec<[f32; 3]>),
+}
+
+/// Validated animation channel targeting one glTF node index.
+#[derive(Clone, Debug)]
+pub struct ParsedGltfAnimChannel {
+    pub target_node: usize,
+    pub interpolation: ParsedGltfInterpolation,
+    pub timestamps: Vec<f32>,
+    pub track: ParsedGltfAnimTrack,
+}
+
+/// Validated glTF animation clip.
+#[derive(Clone, Debug)]
+pub struct ParsedGltfAnimation {
+    pub name: String,
+    pub duration: f32,
+    pub channels: Vec<ParsedGltfAnimChannel>,
 }
 
 pub struct ParsedGltfAsset {
     pub roots: Vec<ParsedGltfNode>,
     pub images: BTreeMap<usize, Image>,
+    pub skins: Vec<ParsedGltfSkin>,
+    pub animations: Vec<ParsedGltfAnimation>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub total_vertices: usize,
     #[cfg_attr(not(test), allow(dead_code))]
     pub total_indices: usize,
     #[cfg_attr(not(test), allow(dead_code))]
     pub total_primitives: usize,
+}
+
+/// Spawned skinned/animated glTF rig metadata returned by [`spawn_parsed_gltf_skinned`].
+pub struct SpawnedGltfRig {
+    pub root: Entity,
+    pub node_entities: BTreeMap<usize, Entity>,
+    pub node_base_transforms: BTreeMap<usize, Transform>,
+    pub node_parents: BTreeMap<usize, Option<usize>>,
+    pub named_nodes: BTreeMap<String, usize>,
+    pub animations: Vec<ParsedGltfAnimation>,
 }
 
 /// Parse and validate a package-local `.glb` or `.gltf` asset using `bridge`
@@ -321,6 +442,159 @@ fn spawn_node_recursive(
     }
     for child in node.children {
         spawn_node_recursive(commands, meshes, materials, uploaded, entity, child, named);
+    }
+}
+
+/// Spawn a parsed skinned/animated glTF rig under a single root entity, wiring
+/// Bevy [`SkinnedMesh`] + [`SkinnedMeshInverseBindposes`] + [`DynamicSkinnedMeshBounds`]
+/// on every skinned primitive and returning the complete node/joint entity map
+/// and parsed animation clips for live playback and IK.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_parsed_gltf_skinned(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    inverse_bindposes: &mut Assets<SkinnedMeshInverseBindposes>,
+    asset: ParsedGltfAsset,
+    root_transform: Transform,
+    visibility: Visibility,
+) -> SpawnedGltfRig {
+    let uploaded: BTreeMap<usize, Handle<Image>> = asset
+        .images
+        .into_iter()
+        .map(|(idx, img)| (idx, images.add(img)))
+        .collect();
+    let root = commands.spawn((root_transform, visibility)).id();
+
+    let mut node_entities: BTreeMap<usize, Entity> = BTreeMap::new();
+    let mut node_base_transforms: BTreeMap<usize, Transform> = BTreeMap::new();
+    let mut node_parents: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    let mut named_nodes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut skinned_prims: Vec<(Entity, usize)> = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_rec(
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        uploaded: &BTreeMap<usize, Handle<Image>>,
+        parent_entity: Entity,
+        parent_idx: Option<usize>,
+        node: ParsedGltfNode,
+        node_entities: &mut BTreeMap<usize, Entity>,
+        node_base_transforms: &mut BTreeMap<usize, Transform>,
+        node_parents: &mut BTreeMap<usize, Option<usize>>,
+        named_nodes: &mut BTreeMap<String, usize>,
+        skinned_prims: &mut Vec<(Entity, usize)>,
+    ) {
+        let base_tf = node.transform;
+        let entity = commands
+            .spawn((base_tf, Visibility::Inherited, ChildOf(parent_entity)))
+            .id();
+        node_entities.insert(node.node_index, entity);
+        node_base_transforms.insert(node.node_index, base_tf);
+        node_parents.insert(node.node_index, parent_idx);
+        if let Some(name) = node.name {
+            if !name.is_empty() {
+                commands.entity(entity).insert(Name::new(name.clone()));
+                named_nodes.entry(name).or_insert(node.node_index);
+            }
+        }
+        for mut prim in node.primitives {
+            if let Some(img_idx) = prim.base_color_image_idx {
+                prim.material.base_color_texture = uploaded.get(&img_idx).cloned();
+            }
+            let is_skinned = prim.mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
+                && prim.mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
+            let mesh_h = meshes.add(prim.mesh);
+            let mat_h = materials.add(prim.material);
+            let prim_entity = commands
+                .spawn((
+                    Mesh3d(mesh_h),
+                    MeshMaterial3d(mat_h),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    ChildOf(entity),
+                ))
+                .id();
+            if is_skinned {
+                if let Some(skin_idx) = node.skin {
+                    skinned_prims.push((prim_entity, skin_idx));
+                }
+            }
+        }
+        for child in node.children {
+            spawn_rec(
+                commands,
+                meshes,
+                materials,
+                uploaded,
+                entity,
+                Some(node.node_index),
+                child,
+                node_entities,
+                node_base_transforms,
+                node_parents,
+                named_nodes,
+                skinned_prims,
+            );
+        }
+    }
+
+    for node in asset.roots {
+        spawn_rec(
+            commands,
+            meshes,
+            materials,
+            &uploaded,
+            root,
+            None,
+            node,
+            &mut node_entities,
+            &mut node_base_transforms,
+            &mut node_parents,
+            &mut named_nodes,
+            &mut skinned_prims,
+        );
+    }
+
+    // Attach SkinnedMesh components now that every joint node entity has been spawned.
+    let skin_handles: Vec<Option<(Handle<SkinnedMeshInverseBindposes>, Vec<Entity>)>> = asset
+        .skins
+        .iter()
+        .map(|skin| {
+            let mut joint_entities = Vec::with_capacity(skin.joints.len());
+            for &joint_node in &skin.joints {
+                let ent = *node_entities.get(&joint_node)?;
+                joint_entities.push(ent);
+            }
+            let ibp = inverse_bindposes.add(SkinnedMeshInverseBindposes::from(
+                skin.inverse_bind_matrices.clone(),
+            ));
+            Some((ibp, joint_entities))
+        })
+        .collect();
+
+    for (prim_entity, skin_idx) in skinned_prims {
+        if let Some(Some((ibp, joints))) = skin_handles.get(skin_idx) {
+            commands.entity(prim_entity).insert((
+                SkinnedMesh {
+                    inverse_bindposes: ibp.clone(),
+                    joints: joints.clone(),
+                },
+                DynamicSkinnedMeshBounds,
+            ));
+        }
+    }
+
+    SpawnedGltfRig {
+        root,
+        node_entities,
+        node_base_transforms,
+        node_parents,
+        named_nodes,
+        animations: asset.animations,
     }
 }
 
@@ -442,6 +716,8 @@ where
                 &root,
                 &buffers,
                 mesh_idx,
+                None,
+                &[],
                 parent_dir,
                 tint,
                 read_sibling,
@@ -449,8 +725,10 @@ where
                 &mut budget,
             )?;
             roots.push(ParsedGltfNode {
+                node_index: mesh_idx,
                 name: None,
                 transform: Transform::IDENTITY,
+                skin: None,
                 primitives: prims,
                 children: Vec::new(),
             });
@@ -461,6 +739,8 @@ where
         return Ok(ParsedGltfAsset {
             roots,
             images: decoded_images,
+            skins: Vec::new(),
+            animations: Vec::new(),
             total_vertices: budget.vertices,
             total_indices: budget.indices,
             total_primitives: budget.primitives,
@@ -468,6 +748,9 @@ where
     } else {
         return Err("glTF asset contains no scenes, nodes, or meshes".into());
     };
+
+    let skins = parse_gltf_skins(&root, &buffers)?;
+    let animations = parse_gltf_animations(&root, &buffers)?;
 
     let mut budget = BuildBudget::default();
     let mut decoded_images = BTreeMap::new();
@@ -477,6 +760,7 @@ where
         roots.push(build_node_recursive(
             &root,
             &buffers,
+            &skins,
             node_idx,
             0,
             parent_dir,
@@ -495,6 +779,8 @@ where
     Ok(ParsedGltfAsset {
         roots,
         images: decoded_images,
+        skins,
+        animations,
         total_vertices: budget.vertices,
         total_indices: budget.indices,
         total_primitives: budget.primitives,
@@ -634,6 +920,7 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 fn build_node_recursive<F>(
     root: &GltfRoot,
     buffers: &[Vec<u8>],
+    skins: &[ParsedGltfSkin],
     node_idx: usize,
     depth: usize,
     parent_dir: &str,
@@ -660,12 +947,20 @@ where
     }
     visited[node_idx] = true;
 
+    if let Some(skin_idx) = node.skin {
+        if skin_idx >= skins.len() {
+            return Err(format!("glTF node {node_idx} skin index {skin_idx} out of bounds"));
+        }
+    }
+
     let transform = parse_node_transform(node)?;
     let primitives = match node.mesh {
         Some(mesh_idx) => build_mesh_primitives(
             root,
             buffers,
             mesh_idx,
+            node.skin,
+            skins,
             parent_dir,
             tint,
             read_sibling,
@@ -679,6 +974,7 @@ where
         children.push(build_node_recursive(
             root,
             buffers,
+            skins,
             child_idx,
             depth + 1,
             parent_dir,
@@ -690,8 +986,10 @@ where
         )?);
     }
     Ok(ParsedGltfNode {
+        node_index: node_idx,
         name: node.name.clone(),
         transform,
+        skin: node.skin,
         primitives,
         children,
     })
@@ -753,6 +1051,8 @@ fn build_mesh_primitives<F>(
     root: &GltfRoot,
     buffers: &[Vec<u8>],
     mesh_idx: usize,
+    node_skin: Option<usize>,
+    skins: &[ParsedGltfSkin],
     parent_dir: &str,
     tint: Option<Rgb>,
     read_sibling: &F,
@@ -858,6 +1158,32 @@ where
             None => None,
         };
 
+        let joint_indices = match prim.attributes.get("JOINTS_0") {
+            Some(&j_idx) => {
+                let max_joint = node_skin
+                    .and_then(|s| skins.get(s))
+                    .map(|s| s.joints.len())
+                    .unwrap_or(MAX_GLTF_JOINTS);
+                let joints = read_joints_u16x4(root, buffers, j_idx, vert_count, max_joint)?;
+                if joints.len() != vert_count {
+                    return Err("glTF JOINTS_0 count does not match POSITION count".into());
+                }
+                Some(joints)
+            }
+            None => None,
+        };
+
+        let joint_weights = match prim.attributes.get("WEIGHTS_0") {
+            Some(&w_idx) => {
+                let weights = read_weights_f32x4(root, buffers, w_idx, vert_count)?;
+                if weights.len() != vert_count {
+                    return Err("glTF WEIGHTS_0 count does not match POSITION count".into());
+                }
+                Some(weights)
+            }
+            None => None,
+        };
+
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
@@ -869,6 +1195,24 @@ where
         }
         if let Some(c) = colors {
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, c);
+        }
+        match (joint_indices, joint_weights) {
+            (Some(j), Some(w)) => {
+                mesh.insert_attribute(
+                    Mesh::ATTRIBUTE_JOINT_INDEX,
+                    VertexAttributeValues::Uint16x4(j),
+                );
+                mesh.insert_attribute(
+                    Mesh::ATTRIBUTE_JOINT_WEIGHT,
+                    VertexAttributeValues::Float32x4(w),
+                );
+            }
+            (None, None) => {}
+            _ => {
+                return Err(
+                    "glTF primitive must define both JOINTS_0 and WEIGHTS_0 or neither".into(),
+                );
+            }
         }
         mesh.insert_indices(Indices::U32(indices));
 
@@ -1374,6 +1718,499 @@ fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 
         .collect()
 }
 
+fn parse_gltf_skins(root: &GltfRoot, buffers: &[Vec<u8>]) -> Result<Vec<ParsedGltfSkin>, String> {
+    if root.skins.len() > MAX_GLTF_SKINS {
+        return Err(format!(
+            "glTF skin count {} exceeds budget {MAX_GLTF_SKINS}",
+            root.skins.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(root.skins.len());
+    for (skin_idx, skin) in root.skins.iter().enumerate() {
+        if skin.joints.is_empty() || skin.joints.len() > MAX_GLTF_JOINTS {
+            return Err(format!(
+                "glTF skin {skin_idx} joint count {} outside 1..={MAX_GLTF_JOINTS}",
+                skin.joints.len()
+            ));
+        }
+        for &joint_node in &skin.joints {
+            if joint_node >= root.nodes.len() {
+                return Err(format!(
+                    "glTF skin {skin_idx} joint node index {joint_node} out of bounds"
+                ));
+            }
+        }
+        if let Some(skel) = skin.skeleton {
+            if skel >= root.nodes.len() {
+                return Err(format!(
+                    "glTF skin {skin_idx} skeleton node index {skel} out of bounds"
+                ));
+            }
+        }
+        let inverse_bind_matrices = match skin.inverse_bind_matrices {
+            Some(acc_idx) => {
+                let mats = read_mat4_f32(root, buffers, acc_idx, skin.joints.len())?;
+                if mats.len() != skin.joints.len() {
+                    return Err(format!(
+                        "glTF skin {skin_idx} inverseBindMatrices count {} != joints count {}",
+                        mats.len(),
+                        skin.joints.len()
+                    ));
+                }
+                mats
+            }
+            None => vec![Mat4::IDENTITY; skin.joints.len()],
+        };
+        out.push(ParsedGltfSkin {
+            joints: skin.joints.clone(),
+            inverse_bind_matrices,
+            skeleton: skin.skeleton,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_gltf_animations(
+    root: &GltfRoot,
+    buffers: &[Vec<u8>],
+) -> Result<Vec<ParsedGltfAnimation>, String> {
+    if root.animations.len() > MAX_GLTF_ANIMATIONS {
+        return Err(format!(
+            "glTF animation count {} exceeds budget {MAX_GLTF_ANIMATIONS}",
+            root.animations.len()
+        ));
+    }
+    let mut total_channels: usize = 0;
+    let mut total_keyframes: usize = 0;
+    let mut out = Vec::with_capacity(root.animations.len());
+
+    for (anim_idx, anim) in root.animations.iter().enumerate() {
+        let name = anim
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("clip_{anim_idx}"));
+        let mut channels = Vec::new();
+        let mut duration: f32 = 0.0;
+
+        for ch in &anim.channels {
+            let Some(target_node) = ch.target.node else {
+                continue;
+            };
+            if target_node >= root.nodes.len() {
+                return Err(format!(
+                    "glTF animation {name:?} target node {target_node} out of bounds"
+                ));
+            }
+            if !matches!(
+                ch.target.path.as_str(),
+                "translation" | "rotation" | "scale"
+            ) {
+                continue;
+            }
+            total_channels += 1;
+            if total_channels > MAX_GLTF_ANIM_CHANNELS {
+                return Err(format!(
+                    "glTF animation channel count exceeds budget {MAX_GLTF_ANIM_CHANNELS}"
+                ));
+            }
+            let sampler = anim.samplers.get(ch.sampler).ok_or_else(|| {
+                format!(
+                    "glTF animation {name:?} sampler index {} out of bounds",
+                    ch.sampler
+                )
+            })?;
+            let interpolation = match sampler.interpolation.as_deref().unwrap_or("LINEAR") {
+                "STEP" => ParsedGltfInterpolation::Step,
+                "LINEAR" => ParsedGltfInterpolation::Linear,
+                "CUBICSPLINE" => ParsedGltfInterpolation::CubicSpline,
+                other => {
+                    return Err(format!(
+                        "unsupported glTF animation interpolation {other:?}"
+                    ))
+                }
+            };
+            let remaining_kf = MAX_GLTF_KEYFRAMES.saturating_sub(total_keyframes);
+            let timestamps = read_scalar_f32(root, buffers, sampler.input, remaining_kf)?;
+            if timestamps.is_empty() {
+                return Err(format!("glTF animation {name:?} channel has 0 keyframes"));
+            }
+            for i in 0..timestamps.len() {
+                if timestamps[i] < 0.0 {
+                    return Err(format!(
+                        "glTF animation {name:?} has negative keyframe timestamp"
+                    ));
+                }
+                if i > 0 && timestamps[i] < timestamps[i - 1] {
+                    return Err(format!(
+                        "glTF animation {name:?} timestamps must be non-decreasing"
+                    ));
+                }
+            }
+            total_keyframes += timestamps.len();
+            if let Some(&last_t) = timestamps.last() {
+                duration = duration.max(last_t);
+            }
+            let expected_out = match interpolation {
+                ParsedGltfInterpolation::CubicSpline => timestamps
+                    .len()
+                    .checked_mul(3)
+                    .ok_or_else(|| "glTF animation keyframe count overflow".to_owned())?,
+                ParsedGltfInterpolation::Step | ParsedGltfInterpolation::Linear => timestamps.len(),
+            };
+            let track = match ch.target.path.as_str() {
+                "translation" => {
+                    let vals = read_vec3_f32(root, buffers, sampler.output, expected_out)?;
+                    if vals.len() != expected_out {
+                        return Err(format!(
+                            "glTF animation {name:?} translation output count {} != expected {expected_out}",
+                            vals.len()
+                        ));
+                    }
+                    ParsedGltfAnimTrack::Translation(vals)
+                }
+                "scale" => {
+                    let vals = read_vec3_f32(root, buffers, sampler.output, expected_out)?;
+                    if vals.len() != expected_out {
+                        return Err(format!(
+                            "glTF animation {name:?} scale output count {} != expected {expected_out}",
+                            vals.len()
+                        ));
+                    }
+                    ParsedGltfAnimTrack::Scale(vals)
+                }
+                "rotation" => {
+                    let vals = read_vec4_f32(root, buffers, sampler.output, expected_out)?;
+                    if vals.len() != expected_out {
+                        return Err(format!(
+                            "glTF animation {name:?} rotation output count {} != expected {expected_out}",
+                            vals.len()
+                        ));
+                    }
+                    ParsedGltfAnimTrack::Rotation(vals)
+                }
+                _ => unreachable!(),
+            };
+            channels.push(ParsedGltfAnimChannel {
+                target_node,
+                interpolation,
+                timestamps,
+                track,
+            });
+        }
+        out.push(ParsedGltfAnimation {
+            name,
+            duration,
+            channels,
+        });
+    }
+    Ok(out)
+}
+
+fn read_joints_u16x4(
+    root: &GltfRoot,
+    buffers: &[Vec<u8>],
+    acc_idx: usize,
+    max_count: usize,
+    max_joint_exclusive: usize,
+) -> Result<Vec<[u16; 4]>, String> {
+    let acc = root
+        .accessors
+        .get(acc_idx)
+        .ok_or_else(|| format!("glTF JOINTS_0 accessor {acc_idx} out of bounds"))?;
+    if acc.accessor_type != "VEC4" {
+        return Err(format!(
+            "glTF JOINTS_0 accessor {acc_idx}: expected VEC4, got {}",
+            acc.accessor_type
+        ));
+    }
+    let out = match acc.component_type {
+        COMP_U8 => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 4, max_count)?;
+            let mut v = Vec::with_capacity(acc.count);
+            for i in 0..acc.count {
+                let off = acc.byte_offset + i * stride;
+                let j = [
+                    u16::from(slice[off]),
+                    u16::from(slice[off + 1]),
+                    u16::from(slice[off + 2]),
+                    u16::from(slice[off + 3]),
+                ];
+                v.push(j);
+            }
+            v
+        }
+        COMP_U16 => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 8, max_count)?;
+            let mut v = Vec::with_capacity(acc.count);
+            for i in 0..acc.count {
+                let off = acc.byte_offset + i * stride;
+                let j = [
+                    u16::from_le_bytes(slice[off..off + 2].try_into().unwrap()),
+                    u16::from_le_bytes(slice[off + 2..off + 4].try_into().unwrap()),
+                    u16::from_le_bytes(slice[off + 4..off + 6].try_into().unwrap()),
+                    u16::from_le_bytes(slice[off + 6..off + 8].try_into().unwrap()),
+                ];
+                v.push(j);
+            }
+            v
+        }
+        other => {
+            return Err(format!(
+                "unsupported glTF JOINTS_0 componentType {other} (expected u8 or u16)"
+            ))
+        }
+    };
+    for joints in &out {
+        for &j in joints {
+            if usize::from(j) >= max_joint_exclusive {
+                return Err(format!(
+                    "glTF JOINTS_0 index {j} out of bounds for skin with {max_joint_exclusive} joints"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn read_weights_f32x4(
+    root: &GltfRoot,
+    buffers: &[Vec<u8>],
+    acc_idx: usize,
+    max_count: usize,
+) -> Result<Vec<[f32; 4]>, String> {
+    let acc = root
+        .accessors
+        .get(acc_idx)
+        .ok_or_else(|| format!("glTF WEIGHTS_0 accessor {acc_idx} out of bounds"))?;
+    if acc.accessor_type != "VEC4" {
+        return Err(format!(
+            "glTF WEIGHTS_0 accessor {acc_idx}: expected VEC4, got {}",
+            acc.accessor_type
+        ));
+    }
+    let raw = match acc.component_type {
+        COMP_F32 => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 16, max_count)?;
+            let mut v = Vec::with_capacity(acc.count);
+            for i in 0..acc.count {
+                let off = acc.byte_offset + i * stride;
+                let w = [
+                    f32::from_le_bytes(slice[off..off + 4].try_into().unwrap()),
+                    f32::from_le_bytes(slice[off + 4..off + 8].try_into().unwrap()),
+                    f32::from_le_bytes(slice[off + 8..off + 12].try_into().unwrap()),
+                    f32::from_le_bytes(slice[off + 12..off + 16].try_into().unwrap()),
+                ];
+                if !w.iter().all(|c| c.is_finite()) {
+                    return Err("glTF WEIGHTS_0 contains non-finite float".into());
+                }
+                v.push(w);
+            }
+            v
+        }
+        COMP_U8 => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 4, max_count)?;
+            (0..acc.count)
+                .map(|i| {
+                    let off = acc.byte_offset + i * stride;
+                    [
+                        slice[off] as f32 / 255.0,
+                        slice[off + 1] as f32 / 255.0,
+                        slice[off + 2] as f32 / 255.0,
+                        slice[off + 3] as f32 / 255.0,
+                    ]
+                })
+                .collect()
+        }
+        COMP_U16 => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 8, max_count)?;
+            (0..acc.count)
+                .map(|i| {
+                    let off = acc.byte_offset + i * stride;
+                    [
+                        u16::from_le_bytes(slice[off..off + 2].try_into().unwrap()) as f32 / 65535.0,
+                        u16::from_le_bytes(slice[off + 2..off + 4].try_into().unwrap()) as f32 / 65535.0,
+                        u16::from_le_bytes(slice[off + 4..off + 6].try_into().unwrap()) as f32 / 65535.0,
+                        u16::from_le_bytes(slice[off + 6..off + 8].try_into().unwrap()) as f32 / 65535.0,
+                    ]
+                })
+                .collect()
+        }
+        other => {
+            return Err(format!(
+                "unsupported glTF WEIGHTS_0 componentType {other} (expected f32, u8, or u16)"
+            ))
+        }
+    };
+    Ok(raw
+        .into_iter()
+        .map(|w| {
+            let clamped = [w[0].max(0.0), w[1].max(0.0), w[2].max(0.0), w[3].max(0.0)];
+            let sum = clamped[0] + clamped[1] + clamped[2] + clamped[3];
+            if sum > 1e-6 {
+                let inv = sum.recip();
+                [
+                    clamped[0] * inv,
+                    clamped[1] * inv,
+                    clamped[2] * inv,
+                    clamped[3] * inv,
+                ]
+            } else {
+                [1.0, 0.0, 0.0, 0.0]
+            }
+        })
+        .collect())
+}
+
+fn read_mat4_f32(
+    root: &GltfRoot,
+    buffers: &[Vec<u8>],
+    acc_idx: usize,
+    max_count: usize,
+) -> Result<Vec<Mat4>, String> {
+    let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 64, max_count)?;
+    if acc.accessor_type != "MAT4" || acc.component_type != COMP_F32 {
+        return Err(format!(
+            "glTF accessor {acc_idx}: expected MAT4 f32, got {} ({})",
+            acc.accessor_type, acc.component_type
+        ));
+    }
+    let mut out = Vec::with_capacity(acc.count);
+    for i in 0..acc.count {
+        let off = acc.byte_offset + i * stride;
+        let mut cols = [0.0_f32; 16];
+        for (k, slot) in cols.iter_mut().enumerate() {
+            let fo = off + k * 4;
+            let v = f32::from_le_bytes(slice[fo..fo + 4].try_into().unwrap());
+            if !v.is_finite() {
+                return Err(format!("glTF MAT4 accessor {acc_idx} contains non-finite float"));
+            }
+            *slot = v;
+        }
+        out.push(Mat4::from_cols_array(&cols));
+    }
+    Ok(out)
+}
+
+fn read_scalar_f32(
+    root: &GltfRoot,
+    buffers: &[Vec<u8>],
+    acc_idx: usize,
+    max_count: usize,
+) -> Result<Vec<f32>, String> {
+    let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 4, max_count)?;
+    if acc.accessor_type != "SCALAR" || acc.component_type != COMP_F32 {
+        return Err(format!(
+            "glTF accessor {acc_idx}: expected SCALAR f32, got {} ({})",
+            acc.accessor_type, acc.component_type
+        ));
+    }
+    let mut out = Vec::with_capacity(acc.count);
+    for i in 0..acc.count {
+        let off = acc.byte_offset + i * stride;
+        let v = f32::from_le_bytes(slice[off..off + 4].try_into().unwrap());
+        if !v.is_finite() {
+            return Err(format!("glTF SCALAR accessor {acc_idx} contains non-finite float"));
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+fn read_vec4_f32(
+    root: &GltfRoot,
+    buffers: &[Vec<u8>],
+    acc_idx: usize,
+    max_count: usize,
+) -> Result<Vec<[f32; 4]>, String> {
+    let acc = root
+        .accessors
+        .get(acc_idx)
+        .ok_or_else(|| format!("glTF VEC4 accessor {acc_idx} out of bounds"))?;
+    if acc.accessor_type != "VEC4" {
+        return Err(format!(
+            "glTF accessor {acc_idx}: expected VEC4, got {}",
+            acc.accessor_type
+        ));
+    }
+    match acc.component_type {
+        COMP_F32 => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 16, max_count)?;
+            let mut out = Vec::with_capacity(acc.count);
+            for i in 0..acc.count {
+                let off = acc.byte_offset + i * stride;
+                let v = [
+                    f32::from_le_bytes(slice[off..off + 4].try_into().unwrap()),
+                    f32::from_le_bytes(slice[off + 4..off + 8].try_into().unwrap()),
+                    f32::from_le_bytes(slice[off + 8..off + 12].try_into().unwrap()),
+                    f32::from_le_bytes(slice[off + 12..off + 16].try_into().unwrap()),
+                ];
+                if !v.iter().all(|c| c.is_finite()) {
+                    return Err(format!("glTF VEC4 accessor {acc_idx} contains non-finite float"));
+                }
+                out.push(v);
+            }
+            Ok(out)
+        }
+        COMP_I8 if acc.normalized => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 4, max_count)?;
+            Ok((0..acc.count)
+                .map(|i| {
+                    let off = acc.byte_offset + i * stride;
+                    [
+                        ((slice[off] as i8) as f32 / 127.0).max(-1.0),
+                        ((slice[off + 1] as i8) as f32 / 127.0).max(-1.0),
+                        ((slice[off + 2] as i8) as f32 / 127.0).max(-1.0),
+                        ((slice[off + 3] as i8) as f32 / 127.0).max(-1.0),
+                    ]
+                })
+                .collect())
+        }
+        COMP_U8 if acc.normalized => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 4, max_count)?;
+            Ok((0..acc.count)
+                .map(|i| {
+                    let off = acc.byte_offset + i * stride;
+                    [
+                        slice[off] as f32 / 255.0,
+                        slice[off + 1] as f32 / 255.0,
+                        slice[off + 2] as f32 / 255.0,
+                        slice[off + 3] as f32 / 255.0,
+                    ]
+                })
+                .collect())
+        }
+        COMP_I16 if acc.normalized => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 8, max_count)?;
+            Ok((0..acc.count)
+                .map(|i| {
+                    let off = acc.byte_offset + i * stride;
+                    let r = |o: usize| {
+                        (i16::from_le_bytes(slice[o..o + 2].try_into().unwrap()) as f32 / 32767.0)
+                            .max(-1.0)
+                    };
+                    [r(off), r(off + 2), r(off + 4), r(off + 6)]
+                })
+                .collect())
+        }
+        COMP_U16 if acc.normalized => {
+            let (acc, slice, stride) = accessor_layout(root, buffers, acc_idx, 8, max_count)?;
+            Ok((0..acc.count)
+                .map(|i| {
+                    let off = acc.byte_offset + i * stride;
+                    let r = |o: usize| {
+                        u16::from_le_bytes(slice[o..o + 2].try_into().unwrap()) as f32 / 65535.0
+                    };
+                    [r(off), r(off + 2), r(off + 4), r(off + 6)]
+                })
+                .collect())
+        }
+        other => Err(format!("unsupported glTF VEC4 componentType {other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1642,5 +2479,311 @@ mod tests {
         assert_eq!(parsed.images.len(), 1, "shared image must be decoded once");
         assert_eq!(parsed.roots[0].primitives[0].base_color_image_idx, Some(0));
         assert_eq!(parsed.roots[0].primitives[1].base_color_image_idx, Some(0));
+    }
+
+    fn build_skinned_animated_glb(oob_joint: bool, interp: &str) -> Vec<u8> {
+        let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let joints: [[u8; 4]; 3] = if oob_joint {
+            [[0, 0, 0, 0], [5, 0, 0, 0], [0, 0, 0, 0]]
+        } else {
+            [[0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]]
+        };
+        let weights: [[f32; 4]; 3] = [
+            [2.0, 0.0, 0.0, 0.0],
+            [0.5, 0.5, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+        ];
+        let ibms: [Mat4; 2] = [
+            Mat4::IDENTITY,
+            Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)),
+        ];
+        let times: [f32; 2] = [0.0, 1.0];
+        let rots: Vec<[f32; 4]> = if interp == "CUBICSPLINE" {
+            vec![
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.70710677, 0.0, 0.70710677],
+                [0.0, 0.0, 0.0, 0.0],
+            ]
+        } else {
+            vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.70710677, 0.0, 0.70710677]]
+        };
+
+        let mut bin = Vec::new();
+        let pos_off = bin.len();
+        for p in &positions {
+            for c in p {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let pos_len = bin.len() - pos_off;
+
+        let j_off = bin.len();
+        for j in &joints {
+            bin.extend_from_slice(j);
+        }
+        let j_len = bin.len() - j_off;
+
+        let w_off = bin.len();
+        for w in &weights {
+            for c in w {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let w_len = bin.len() - w_off;
+
+        let ibm_off = bin.len();
+        for m in &ibms {
+            for c in m.to_cols_array() {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let ibm_len = bin.len() - ibm_off;
+
+        let t_off = bin.len();
+        for t in &times {
+            bin.extend_from_slice(&t.to_le_bytes());
+        }
+        let t_len = bin.len() - t_off;
+
+        let r_off = bin.len();
+        for r in &rots {
+            for c in r {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let r_len = bin.len() - r_off;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0, 1] }],
+            "nodes": [
+                { "name": "MeshNode", "mesh": 0, "skin": 0 },
+                { "name": "RootJoint", "children": [2] },
+                { "name": "TipJoint", "translation": [0.0, 1.0, 0.0] }
+            ],
+            "skins": [{
+                "inverseBindMatrices": 3,
+                "skeleton": 1,
+                "joints": [1, 2]
+            }],
+            "meshes": [{
+                "primitives": [{
+                    "attributes": { "POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2 }
+                }]
+            }],
+            "animations": [{
+                "name": "wave",
+                "samplers": [{ "input": 4, "interpolation": interp, "output": 5 }],
+                "channels": [{ "sampler": 0, "target": { "node": 2, "path": "rotation" } }]
+            }],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5121, "count": 3, "type": "VEC4" },
+                { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4" },
+                { "bufferView": 3, "componentType": 5126, "count": 2, "type": "MAT4" },
+                { "bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR" },
+                { "bufferView": 5, "componentType": 5126, "count": rots.len(), "type": "VEC4" }
+            ],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": pos_off, "byteLength": pos_len },
+                { "buffer": 0, "byteOffset": j_off, "byteLength": j_len },
+                { "buffer": 0, "byteOffset": w_off, "byteLength": w_len },
+                { "buffer": 0, "byteOffset": ibm_off, "byteLength": ibm_len },
+                { "buffer": 0, "byteOffset": t_off, "byteLength": t_len },
+                { "buffer": 0, "byteOffset": r_off, "byteLength": r_len }
+            ],
+            "buffers": [{ "byteLength": bin.len() }]
+        });
+        let mut jb = serde_json::to_vec(&json).unwrap();
+        while !jb.len().is_multiple_of(4) {
+            jb.push(b' ');
+        }
+        let total = 12 + 8 + jb.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        glb.extend_from_slice(&GLB_VERSION_2.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&GLB_CHUNK_JSON.to_le_bytes());
+        glb.extend_from_slice(&jb);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&GLB_CHUNK_BIN.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn parses_skinned_and_animated_glb_linear_step_and_cubicspline() {
+        for (interp, expected_mode) in [
+            ("LINEAR", ParsedGltfInterpolation::Linear),
+            ("STEP", ParsedGltfInterpolation::Step),
+            ("CUBICSPLINE", ParsedGltfInterpolation::CubicSpline),
+        ] {
+            let glb = build_skinned_animated_glb(false, interp);
+            let parsed = parse_gltf_bytes(&glb, true, "assets", None, &|_, _| Err("none".into()))
+                .expect("skinned animated GLB should parse");
+            assert_eq!(parsed.skins.len(), 1);
+            assert_eq!(parsed.skins[0].joints, vec![1, 2]);
+            assert_eq!(parsed.skins[0].inverse_bind_matrices.len(), 2);
+            assert_eq!(parsed.animations.len(), 1);
+            assert_eq!(parsed.animations[0].name, "wave");
+            assert!((parsed.animations[0].duration - 1.0).abs() < 1e-5);
+            assert_eq!(parsed.animations[0].channels[0].interpolation, expected_mode);
+            let mesh = &parsed.roots[0].primitives[0].mesh;
+            assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some());
+            let Some(VertexAttributeValues::Float32x4(weights)) =
+                mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+            else {
+                panic!("expected Float32x4 joint weights");
+            };
+            // Vertex 0 had [2,0,0,0] -> re-normalized to [1,0,0,0]; vertex 2 had [0,0,0,0] -> [1,0,0,0]
+            assert!((weights[0][0] - 1.0).abs() < 1e-5);
+            assert!((weights[2][0] - 1.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn rejects_oob_joint_index_in_skinned_glb() {
+        let glb = build_skinned_animated_glb(true, "LINEAR");
+        let err = parse_gltf_bytes(&glb, true, "assets", None, &|_, _| Err("none".into()))
+            .err()
+            .expect("OOB JOINTS_0 must fail");
+        assert!(err.contains("JOINTS_0 index 5 out of bounds"), "err={err}");
+    }
+
+    #[test]
+    fn rejects_partial_skin_attributes_and_skips_unskinned_primitive_in_skinned_node() {
+        // 1. Primitive with JOINTS_0 but missing WEIGHTS_0 must be rejected.
+        let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let joints: [[u8; 4]; 3] = [[0, 0, 0, 0]; 3];
+        let mut bin = Vec::new();
+        for p in &positions {
+            for c in p {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        let j_off = bin.len();
+        for j in &joints {
+            bin.extend_from_slice(j);
+        }
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let json_partial = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0, 1] }],
+            "nodes": [
+                { "name": "MeshNode", "mesh": 0, "skin": 0 },
+                { "name": "RootJoint" }
+            ],
+            "skins": [{ "joints": [1] }],
+            "meshes": [{
+                "primitives": [{ "attributes": { "POSITION": 0, "JOINTS_0": 1 } }]
+            }],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5121, "count": 3, "type": "VEC4" }
+            ],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+                { "buffer": 0, "byteOffset": j_off, "byteLength": 12 }
+            ],
+            "buffers": [{ "byteLength": bin.len() }]
+        });
+        let make_glb = |val: serde_json::Value| {
+            let mut jb = serde_json::to_vec(&val).unwrap();
+            while !jb.len().is_multiple_of(4) {
+                jb.push(b' ');
+            }
+            let total = 12 + 8 + jb.len() + 8 + bin.len();
+            let mut glb = Vec::with_capacity(total);
+            glb.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+            glb.extend_from_slice(&GLB_VERSION_2.to_le_bytes());
+            glb.extend_from_slice(&(total as u32).to_le_bytes());
+            glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+            glb.extend_from_slice(&GLB_CHUNK_JSON.to_le_bytes());
+            glb.extend_from_slice(&jb);
+            glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            glb.extend_from_slice(&GLB_CHUNK_BIN.to_le_bytes());
+            glb.extend_from_slice(&bin);
+            glb
+        };
+        let err = parse_gltf_bytes(&make_glb(json_partial), true, "assets", None, &|_, _| {
+            Err("none".into())
+        })
+        .err()
+        .expect("partial JOINTS_0 without WEIGHTS_0 must fail");
+        assert!(err.contains("JOINTS_0 and WEIGHTS_0"), "err={err}");
+
+        // 2. Primitive with neither JOINTS_0 nor WEIGHTS_0 inside a node with skin: Some(0)
+        // must spawn WITHOUT SkinnedMesh attached.
+        let json_unskinned = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0, 1] }],
+            "nodes": [
+                { "name": "MeshNode", "mesh": 0, "skin": 0 },
+                { "name": "RootJoint" }
+            ],
+            "skins": [{ "joints": [1] }],
+            "meshes": [{
+                "primitives": [{ "attributes": { "POSITION": 0 } }]
+            }],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }
+            ],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 36 }
+            ],
+            "buffers": [{ "byteLength": bin.len() }]
+        });
+        let parsed =
+            parse_gltf_bytes(&make_glb(json_unskinned), true, "assets", None, &|_, _| {
+                Err("none".into())
+            })
+            .expect("unskinned primitive in skinned node should parse");
+
+        let mut world = World::new();
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(Assets::<SkinnedMeshInverseBindposes>::default());
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    world.resource_scope(
+                        |world, mut ibps: Mut<Assets<SkinnedMeshInverseBindposes>>| {
+                            let mut commands = world.commands();
+                            let _ = spawn_parsed_gltf_skinned(
+                                &mut commands,
+                                &mut meshes,
+                                &mut materials,
+                                &mut images,
+                                &mut ibps,
+                                parsed,
+                                Transform::IDENTITY,
+                                Visibility::Visible,
+                            );
+                        },
+                    );
+                });
+            });
+        });
+        world.flush();
+        let mesh_count = world.query::<&Mesh3d>().iter(&world).count();
+        let skinned_count = world.query::<&SkinnedMesh>().iter(&world).count();
+        assert_eq!(mesh_count, 1);
+        assert_eq!(
+            skinned_count, 0,
+            "unskinned primitive must not receive SkinnedMesh"
+        );
     }
 }

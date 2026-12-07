@@ -44,6 +44,7 @@ pub mod codemod_p2d;
 pub mod codemod_p3a;
 pub mod codemod_p3b;
 pub mod codemod_p3c;
+pub mod codemod_p3e;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
