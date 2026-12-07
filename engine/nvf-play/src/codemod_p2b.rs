@@ -2449,6 +2449,9 @@ pub const MAX_NAVMESH_WAYPOINTS: usize = 256;
 pub type NavPathProvider =
     Arc<dyn Fn([f32; 3], [f32; 3]) -> Result<Vec<[f32; 3]>, String> + Send + Sync>;
 
+/// Thread-safe terrain sculpt evaluator wired from `Phase3bBridge`.
+pub type TerrainSculptProvider = Arc<dyn Fn(f32, f32, f32) -> f32 + Send + Sync>;
+
 /// Shared lock-free-snapshot + queued-command bridge connecting `fnv_codemod::Host`
 /// to `nvf-play` (physics, input, camera, time-scale, events) and `nvforever` (animations).
 #[derive(Resource, Clone, Default)]
@@ -2456,6 +2459,7 @@ pub struct Phase2bBridge {
     queues: Arc<Mutex<Phase2bBridgeQueues>>,
     input: Arc<RwLock<InputSnapshotMirror>>,
     nav_provider: Arc<RwLock<Option<NavPathProvider>>>,
+    terrain_sculpt_provider: Arc<RwLock<Option<TerrainSculptProvider>>>,
 }
 
 impl Phase2bBridge {
@@ -2463,6 +2467,14 @@ impl Phase2bBridge {
     pub fn set_nav_path_provider(&self, provider: Option<NavPathProvider>) {
         *self
             .nav_provider
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = provider;
+    }
+
+    /// Register or clear the live Phase 3B terrain sculpt evaluator (`world-builder`).
+    pub fn set_terrain_sculpt_provider(&self, provider: Option<TerrainSculptProvider>) {
+        *self
+            .terrain_sculpt_provider
             .write()
             .unwrap_or_else(PoisonError::into_inner) = provider;
     }
@@ -2623,7 +2635,16 @@ impl Phase2bHost for Phase2bBridge {
     }
 
     fn sample_terrain_height(&self, x: f32, y: f32) -> Option<f32> {
-        with_lent_queries(|q| q.sample_terrain_height(x, y)).flatten()
+        let base_z = with_lent_queries(|q| q.sample_terrain_height(x, y)).flatten()?;
+        let provider = self
+            .terrain_sculpt_provider
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Some(match provider {
+            Some(f) => f(x, y, base_z),
+            None => base_z,
+        })
     }
 
     fn get_biome(&self, pos: [f32; 3]) -> Option<String> {

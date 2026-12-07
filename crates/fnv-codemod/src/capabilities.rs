@@ -129,6 +129,11 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Sync code-mod messages and state in co-op",
         &["coop-net"],
     ),
+    v03(
+        "world.build",
+        "Build interior cells, door portals, navmesh regions, and terrain sculpts",
+        &["world-builder"],
+    ),
 ];
 
 /// Look up a token regardless of API version.
@@ -205,7 +210,7 @@ const V02_GATED: &[&str] = &[
 ];
 
 /// Gated interfaces in `nvforever:api@0.3.0`.
-const V03_GATED: &[&str] = &["coop-net", "events-v03"];
+const V03_GATED: &[&str] = &["coop-net", "world-builder", "events-v03"];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,6 +303,7 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "dialogue-audio" => Some("dialogue.write"),
         "vehicles" => Some("vehicles.control"),
         "coop-net" => Some("net.sync"),
+        "world-builder" => Some("world.build"),
         "events-v03" => Some("events"),
         _ => None,
     }
@@ -346,8 +352,8 @@ mod tests {
         );
         assert_eq!(tokens(ApiVersion::V02).count(), 23);
         let added_v03: Vec<_> = tokens(ApiVersion::V03).skip(23).collect();
-        assert_eq!(added_v03, ["net.sync"]);
-        assert_eq!(tokens(ApiVersion::V03).count(), 24);
+        assert_eq!(added_v03, ["net.sync", "world.build"]);
+        assert_eq!(tokens(ApiVersion::V03).count(), 25);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();
@@ -364,6 +370,9 @@ mod tests {
         let v03_err = validate_permission(ApiVersion::V02, "net.sync").unwrap_err();
         assert!(v03_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "net.sync").unwrap();
+        let wb_err = validate_permission(ApiVersion::V02, "world.build").unwrap_err();
+        assert!(wb_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "world.build").unwrap();
         assert!(validate_permission(ApiVersion::V03, "net.http")
             .unwrap_err()
             .to_string()

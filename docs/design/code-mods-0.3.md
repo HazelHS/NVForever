@@ -55,3 +55,30 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
   - Reliable payload `<= 8192` B, unreliable `<= 1200` B, keys `<= 64` printable non-whitespace ASCII bytes, replicated state `<= 256` entries/mod (`<= 4096` B/value), replicated entities `<= 128`/mod (`meta <= 2048` B).
   - Per-mod token-bucket rate limiter (`<= 64` msgs/s, `<= 65_536` bytes/s) rejects floods cleanly without disconnecting vanilla co-op.
   - All mutations stage in `ScopeState` (rolling back on guest trap) and cleanly retire on `OwnerRetired` / reload / disconnect (broadcasting `ModRetired` so peers remove retired state and entities).
+
+## 3. Pillar 2 (`3B`): World Builder (`world-builder`)
+
+### Capability & Synthetic FormID Ranges
+- **Permission token:** `world.build` (requires `api = "0.3"`).
+  - Approval label: `"Build interior cells, door portals, navmesh regions, and terrain sculpts"`.
+  - Unlocks `nvforever:api/world-builder@0.3.0`.
+- **Events:** extends `nvforever:api/events-v03@0.3.0` with `portal-traversed(portal-handle, actor, dst-cell)` (gated by `events` + `api = "0.3"`).
+- **Collision-free synthetic FormID windows** (all strictly below `LAMBDA_BASE = 0xFE80_0000`, disjoint from Phase 2C `CODEMOD_RUNTIME_FORM` `0xFE7F_8000..0xFE7F_B000` with compile-time assertions):
+  - Zero-ESP interior cells: `0xFE7F_B000..0xFE7F_C000`
+  - Zero-ESP door portals: `0xFE7F_C000..0xFE7F_D000`
+  - Runtime navmesh regions: `0xFE7F_D000..0xFE7F_E000`
+  - Terrain sculpt static ground colliders: `0xFE7F_E000..0xFE7F_F000`
+
+### WIT `0.3.0` Surface (`world-builder`)
+- **Zero-ESP Interior Cells (`HandleKind::InteriorCell`, `<= 16`/mod):**
+  - `define-interior-cell(spec) -> result<owned-handle, error>`: defines a synthetic interior cell with bounds, ambient color/intensity, fog color/near/far, optional ambient audio (`&[".wav", ".ogg"]`), default spawn, optional `.glb`/`.gltf` shell (`&[".glb", ".gltf"]`), and fast-travel flag.
+  - Entering a Zero-ESP interior loads its `.glb` shell via the sandboxed `codemod_gltf` loader, installs a static Rapier floor collider before `arrive_player`, and applies its custom `CellLighting` + fog to `SkyState`.
+  - **Safe player return:** if a mod unloads or reloads (`OwnerRetired`) while the player is inside one of its Zero-ESP interior cells, `Phase3bBridge` immediately emits a `Travel` returning the player to their saved exterior position on valid ground.
+- **`[E]` Door Portals (`HandleKind::DoorPortal`, `<= 64`/mod):**
+  - `register-door-portal(spec) -> result<owned-handle, error>`: wires into `activate.rs` so targeting or approaching the portal (or its `src-ref`) shows `[E] <prompt-text>`, transitions cleanly between exterior and Zero-ESP interiors (or between interior cells), and emits `events-v03::portal-traversed`.
+  - `teleport-to-interior(cell-key, pos, yaw)` and `exit-interior()` provide scripted/test transitions.
+- **Runtime Local Navmesh Baking (`HandleKind::NavmeshRegion`, `<= 16`/mod, `<= 4096` tris/region):**
+  - `bake-navmesh-region(spec) -> result<owned-handle, error>` & `clear-navmesh-region(handle)`: combines explicit walkable `navmesh-quad` surfaces with automatic upward-facing walkable triangle extraction (`normal.z >= 0.65`) from `.glb` interior shells in bounds, builds shared-edge adjacency + same-space seam portals via `NavGraph::upsert_runtime_region`, and removes cleanly via `NavGraph::remove_runtime_region` without shifting vanilla triangle indices.
+- **Scoped Layered Terrain Sculpting (`<= 32` layers/mod):**
+  - `set-terrain-sculpt-layer(layer, spec)` (`raise | lower | flatten | smooth`, radius clamped `16..=2048`, delta clamped `-512..=512`, falloff `0..=1`, optional `splat-color`) & `clear-terrain-sculpt-layer(layer)`.
+  - Folds deterministically in ascending `(mod_id, layer)` order into `spatial.sample-terrain-height`, renders a conforming sculpted ground pad + static Rapier trimesh collider patch in exterior cells, and 100% auto-reverts on clear or `OwnerRetired` with zero permanent terrain/save corruption.

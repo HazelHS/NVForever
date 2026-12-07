@@ -119,6 +119,7 @@ impl CodeModV03 for P3aFixture {
             EventV03::PeerLeft(p) => {
                 log::write(log::Level::Info, &format!("ev3:left:{}", p.peer_id));
             }
+            EventV03::PortalTraversed(_) => {}
         }
     }
 }

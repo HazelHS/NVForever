@@ -240,13 +240,16 @@ pub struct NavGraph {
     /// triangle takes no part in paths ([`NavGraph::usable`]).
     pub cut: Vec<u16>,
     /// Triangle indices in global order per space, built with the area labels [design].
-    area_triangles: HashMap<Space, Vec<u32>>,
+    pub(crate) area_triangles: HashMap<Space, Vec<u32>>,
     /// Retired area IDs available for reuse during space-scoped rebuilds [design].
     free_areas: Vec<u32>,
     /// Spaces with any non-boundary edge crossing into a different space [design].
     cross_space_edges: HashSet<Option<Space>>,
     /// Triangle lists of each space's buckets ([`BUCKET`]-unit squares).
-    buckets: HashMap<Space, HashMap<(i32, i32), Vec<u32>>>,
+    pub(crate) buckets: HashMap<Space, HashMap<(i32, i32), Vec<u32>>>,
+    /// Existing-triangle `(tri, edge)` links patched to `EdgeKind::Portal` by each
+    /// runtime navmesh region (`form_id`), restored to `Boundary` on removal [design].
+    pub(crate) runtime_portals: HashMap<u32, Vec<(u32, usize)>>,
     pub stats: BuildStats,
 }
 
@@ -1163,14 +1166,14 @@ pub fn slope_cos([a, b, c]: [[f32; 3]; 3]) -> f32 {
 
 /// Whether a triangle's corners are usable data: finite, within [`MAX_COORD`] of the
 /// origin and within [`MAX_TRI_SPAN`] of each other on every axis.
-fn sane_corners(c: [[f32; 3]; 3]) -> bool {
+pub(crate) fn sane_corners(c: [[f32; 3]; 3]) -> bool {
     (0..3).all(|k| {
         let (lo, hi) = (c.iter().map(|q| q[k]).fold(f32::INFINITY, f32::min), c.iter().map(|q| q[k]).fold(f32::NEG_INFINITY, f32::max));
         c.iter().all(|q| q[k].is_finite() && q[k].abs() <= MAX_COORD) && hi - lo <= MAX_TRI_SPAN
     })
 }
 
-fn bucket(v: f32) -> i32 {
+pub(crate) fn bucket(v: f32) -> i32 {
     (v / BUCKET).floor() as i32
 }
 

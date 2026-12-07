@@ -658,6 +658,59 @@ impl PhysWorld {
         self.insert_ref(PreparedRef::build(self.k, pose, objects))
     }
 
+    /// Add or replace a static box collider in game-space coordinates (`remove_ref(form_id)` removes it).
+    pub fn add_static_box(&mut self, form_id: u32, center: [f32; 3], half_extents: [f32; 3]) -> bool {
+        if !center.iter().all(|v| v.is_finite())
+            || !half_extents.iter().all(|v| v.is_finite() && *v > 0.0)
+        {
+            return false;
+        }
+        self.remove_bodies(form_id);
+        let owner = Owner::Ref { form_id, object: 0, layer: crate::layers::STATIC };
+        let k = self.k;
+        let pose = Pose::from_translation(Vec3::new(center[0] * k, center[1] * k, center[2] * k));
+        let body = self.insert_body(RigidBodyBuilder::fixed().pose(pose).user_data(owner.encode()));
+        self.refs.entry(form_id).or_default().push(body);
+        self.ref_nodes.entry(form_id).or_default().push(None);
+        let shape = SharedShape::cuboid(half_extents[0] * k, half_extents[1] * k, half_extents[2] * k);
+        let collider = ColliderBuilder::new(shape).user_data(owner.encode_segment(0));
+        self.w.insert_collider(collider, Some(body));
+        self.mark_dirty(DirtyBy::Bodies);
+        true
+    }
+
+    /// Add or replace a static triangle-mesh collider in game-space coordinates (`remove_ref(form_id)` removes it).
+    pub fn add_static_trimesh(
+        &mut self,
+        form_id: u32,
+        vertices: &[[f32; 3]],
+        indices: &[[u32; 3]],
+    ) -> bool {
+        if vertices.is_empty() || indices.is_empty() {
+            return false;
+        }
+        let k = self.k;
+        let pts: Vec<Vec3> = vertices
+            .iter()
+            .map(|v| Vec3::new(v[0] * k, v[1] * k, v[2] * k))
+            .collect();
+        if !pts.iter().all(|p| p.is_finite()) {
+            return false;
+        }
+        let Ok(shape) = SharedShape::trimesh(pts, indices.to_vec()) else {
+            return false;
+        };
+        self.remove_bodies(form_id);
+        let owner = Owner::Ref { form_id, object: 0, layer: crate::layers::STATIC };
+        let body = self.insert_body(RigidBodyBuilder::fixed().user_data(owner.encode()));
+        self.refs.entry(form_id).or_default().push(body);
+        self.ref_nodes.entry(form_id).or_default().push(None);
+        let collider = ColliderBuilder::new(shape).user_data(owner.encode_segment(0));
+        self.w.insert_collider(collider, Some(body));
+        self.mark_dirty(DirtyBy::Bodies);
+        true
+    }
+
     /// Add a reference's collision converted by [`PreparedRef::new`]: the same bodies,
     /// colliders and report, in the same order, as [`PhysWorld::add_ref`] with the same
     /// pose and objects. Replaces an earlier add of the same reference's bodies; its placed

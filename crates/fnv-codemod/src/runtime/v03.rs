@@ -6,60 +6,72 @@
 
 use super::ownership::ScopeError;
 use super::{gameplay, types, v02, Data, ErrorCode};
+use crate::modifiers::LayerName;
 use crate::owned_handles::{self, HandleError, HandleToken, OwnedResource};
+use crate::phase2b1::Rgba;
 use crate::phase3a::{
     self, EventKindV03, EventV03, LobbyStatus, ModSyncStatus, PeerInfo, Phase3aCommand,
     ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
 };
+use crate::phase3b::{
+    self, DoorPortalSpec, InteriorCellSpec, NavmeshQuad, NavmeshRegionSpec, Phase3bCommand,
+    SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
+};
 
-wasmtime::component::bindgen!({
-    path: "../../schemas/codemod/wit-v03",
-    world: "code-mod-host-v03",
-    exports: { default: async },
-    with: {
-        "nvforever:api/types@0.1.0": crate::runtime::nvforever::api::types,
-        "nvforever:api/log@0.1.0": crate::runtime::nvforever::api::log,
-        "nvforever:api/game-time@0.1.0": crate::runtime::nvforever::api::game_time,
-        "nvforever:api/random@0.1.0": crate::runtime::nvforever::api::random,
-        "nvforever:api/codemod@0.1.0": crate::runtime::nvforever::api::codemod,
-        "nvforever:api/forms@0.1.0": crate::runtime::nvforever::api::forms,
-        "nvforever:api/refs@0.1.0": crate::runtime::nvforever::api::refs,
-        "nvforever:api/actors@0.1.0": crate::runtime::nvforever::api::actors,
-        "nvforever:api/inventory@0.1.0": crate::runtime::nvforever::api::inventory,
-        "nvforever:api/quests@0.1.0": crate::runtime::nvforever::api::quests,
-        "nvforever:api/globals@0.1.0": crate::runtime::nvforever::api::globals,
-        "nvforever:api/script@0.1.0": crate::runtime::nvforever::api::script,
-        "nvforever:api/storage@0.1.0": crate::runtime::nvforever::api::storage,
-        "nvforever:api/events@0.1.0": crate::runtime::nvforever::api::events,
-        "nvforever:api/hooks@0.1.0": crate::runtime::nvforever::api::hooks,
-        "nvforever:api/config@0.1.0": crate::runtime::nvforever::api::config,
-        "nvforever:api/ui@0.1.0": crate::runtime::nvforever::api::ui,
-        "nvforever:api/visual-bones@0.1.0": crate::runtime::nvforever::api::visual_bones,
-        "nvforever:api/nif-data@0.1.0": crate::runtime::nvforever::api::nif_data,
-        "nvforever:api/world-query@0.1.0": crate::runtime::nvforever::api::world_query,
-        "nvforever:api/modifier-types@0.2.0": crate::runtime::v02::nvforever::api0_2_0::modifier_types,
-        "nvforever:api/mod-scope@0.2.0": crate::runtime::v02::nvforever::api0_2_0::mod_scope,
-        "nvforever:api/weather-sky@0.2.0": crate::runtime::v02::nvforever::api0_2_0::weather_sky,
-        "nvforever:api/vfx-render@0.2.0": crate::runtime::v02::nvforever::api0_2_0::vfx_render,
-        "nvforever:api/audio-3d@0.2.0": crate::runtime::v02::nvforever::api0_2_0::audio_3d,
-        "nvforever:api/physics-movement@0.2.0": crate::runtime::v02::nvforever::api0_2_0::physics_movement,
-        "nvforever:api/input-camera@0.2.0": crate::runtime::v02::nvforever::api0_2_0::input_camera,
-        "nvforever:api/animations@0.2.0": crate::runtime::v02::nvforever::api0_2_0::animations,
-        "nvforever:api/spatial-query@0.2.0": crate::runtime::v02::nvforever::api0_2_0::spatial_query,
-        "nvforever:api/events-v02@0.2.0": crate::runtime::v02::nvforever::api0_2_0::events_v02,
-        "nvforever:api/hud-overlay@0.2.0": crate::runtime::v02::nvforever::api0_2_0::hud_overlay,
-        "nvforever:api/combat-pipeline@0.2.0": crate::runtime::v02::nvforever::api0_2_0::combat_pipeline,
-        "nvforever:api/content@0.2.0": crate::runtime::v02::nvforever::api0_2_0::content,
-        "nvforever:api/ai-patrols@0.2.0": crate::runtime::v02::nvforever::api0_2_0::ai_patrols,
-        "nvforever:api/dialogue-audio@0.2.0": crate::runtime::v02::nvforever::api0_2_0::dialogue_audio,
-        "nvforever:api/quests-world@0.2.0": crate::runtime::v02::nvforever::api0_2_0::quests_world,
-        "nvforever:api/rpg-economy@0.2.0": crate::runtime::v02::nvforever::api0_2_0::rpg_economy,
-        "nvforever:api/status-effects@0.2.0": crate::runtime::v02::nvforever::api0_2_0::status_effects,
-        "nvforever:api/vehicles@0.2.0": crate::runtime::v02::nvforever::api0_2_0::vehicles,
-    },
-});
-
-pub(super) use nvforever::api0_3_0::{coop_net, events_v03};
+#[allow(
+    ambiguous_associated_items,
+    reason = "WIT terrain-brush-kind::lower matches wasmtime::component::Lower"
+)]
+mod wit_v03 {
+    wasmtime::component::bindgen!({
+        path: "../../schemas/codemod/wit-v03",
+        world: "code-mod-host-v03",
+        exports: { default: async },
+        with: {
+            "nvforever:api/types@0.1.0": crate::runtime::nvforever::api::types,
+            "nvforever:api/log@0.1.0": crate::runtime::nvforever::api::log,
+            "nvforever:api/game-time@0.1.0": crate::runtime::nvforever::api::game_time,
+            "nvforever:api/random@0.1.0": crate::runtime::nvforever::api::random,
+            "nvforever:api/codemod@0.1.0": crate::runtime::nvforever::api::codemod,
+            "nvforever:api/forms@0.1.0": crate::runtime::nvforever::api::forms,
+            "nvforever:api/refs@0.1.0": crate::runtime::nvforever::api::refs,
+            "nvforever:api/actors@0.1.0": crate::runtime::nvforever::api::actors,
+            "nvforever:api/inventory@0.1.0": crate::runtime::nvforever::api::inventory,
+            "nvforever:api/quests@0.1.0": crate::runtime::nvforever::api::quests,
+            "nvforever:api/globals@0.1.0": crate::runtime::nvforever::api::globals,
+            "nvforever:api/script@0.1.0": crate::runtime::nvforever::api::script,
+            "nvforever:api/storage@0.1.0": crate::runtime::nvforever::api::storage,
+            "nvforever:api/events@0.1.0": crate::runtime::nvforever::api::events,
+            "nvforever:api/hooks@0.1.0": crate::runtime::nvforever::api::hooks,
+            "nvforever:api/config@0.1.0": crate::runtime::nvforever::api::config,
+            "nvforever:api/ui@0.1.0": crate::runtime::nvforever::api::ui,
+            "nvforever:api/visual-bones@0.1.0": crate::runtime::nvforever::api::visual_bones,
+            "nvforever:api/nif-data@0.1.0": crate::runtime::nvforever::api::nif_data,
+            "nvforever:api/world-query@0.1.0": crate::runtime::nvforever::api::world_query,
+            "nvforever:api/modifier-types@0.2.0": crate::runtime::v02::nvforever::api0_2_0::modifier_types,
+            "nvforever:api/mod-scope@0.2.0": crate::runtime::v02::nvforever::api0_2_0::mod_scope,
+            "nvforever:api/weather-sky@0.2.0": crate::runtime::v02::nvforever::api0_2_0::weather_sky,
+            "nvforever:api/vfx-render@0.2.0": crate::runtime::v02::nvforever::api0_2_0::vfx_render,
+            "nvforever:api/audio-3d@0.2.0": crate::runtime::v02::nvforever::api0_2_0::audio_3d,
+            "nvforever:api/physics-movement@0.2.0": crate::runtime::v02::nvforever::api0_2_0::physics_movement,
+            "nvforever:api/input-camera@0.2.0": crate::runtime::v02::nvforever::api0_2_0::input_camera,
+            "nvforever:api/animations@0.2.0": crate::runtime::v02::nvforever::api0_2_0::animations,
+            "nvforever:api/spatial-query@0.2.0": crate::runtime::v02::nvforever::api0_2_0::spatial_query,
+            "nvforever:api/events-v02@0.2.0": crate::runtime::v02::nvforever::api0_2_0::events_v02,
+            "nvforever:api/hud-overlay@0.2.0": crate::runtime::v02::nvforever::api0_2_0::hud_overlay,
+            "nvforever:api/combat-pipeline@0.2.0": crate::runtime::v02::nvforever::api0_2_0::combat_pipeline,
+            "nvforever:api/content@0.2.0": crate::runtime::v02::nvforever::api0_2_0::content,
+            "nvforever:api/ai-patrols@0.2.0": crate::runtime::v02::nvforever::api0_2_0::ai_patrols,
+            "nvforever:api/dialogue-audio@0.2.0": crate::runtime::v02::nvforever::api0_2_0::dialogue_audio,
+            "nvforever:api/quests-world@0.2.0": crate::runtime::v02::nvforever::api0_2_0::quests_world,
+            "nvforever:api/rpg-economy@0.2.0": crate::runtime::v02::nvforever::api0_2_0::rpg_economy,
+            "nvforever:api/status-effects@0.2.0": crate::runtime::v02::nvforever::api0_2_0::status_effects,
+            "nvforever:api/vehicles@0.2.0": crate::runtime::v02::nvforever::api0_2_0::vehicles,
+        },
+    });
+}
+pub(super) use wit_v03::{CodeModHostV03, CodeModHostV03Pre};
+pub(super) use wit_v03::nvforever::api0_3_0::{coop_net, events_v03, world_builder};
 
 fn invalid_arg(message: impl Into<String>) -> types::Error {
     gameplay::error(ErrorCode::InvalidArg, message.into())
@@ -230,6 +242,16 @@ pub(super) fn to_wit_event_v03(event: &EventV03) -> events_v03::EventV03 {
         EventV03::PeerLeft { peer_id } => {
             events_v03::EventV03::PeerLeft(events_v03::PeerLeftInfo { peer_id: *peer_id })
         }
+        EventV03::PortalTraversed {
+            portal_handle,
+            actor,
+            dst_cell,
+            ..
+        } => events_v03::EventV03::PortalTraversed(events_v03::PortalTraversedInfo {
+            portal_handle: *portal_handle,
+            actor: *actor,
+            dst_cell: dst_cell.clone(),
+        }),
     }
 }
 
@@ -645,6 +667,339 @@ impl coop_net::Host for Data {
     }
 }
 
+fn from_wit_rgba(c: v02::hud_overlay::Rgba) -> Rgba {
+    Rgba {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+}
+
+fn from_wit_brush_kind(b: world_builder::TerrainBrushKind) -> TerrainBrushKind {
+    match b {
+        world_builder::TerrainBrushKind::Raise => TerrainBrushKind::Raise,
+        world_builder::TerrainBrushKind::Lower => TerrainBrushKind::Lower,
+        world_builder::TerrainBrushKind::Flatten => TerrainBrushKind::Flatten,
+        world_builder::TerrainBrushKind::Smooth => TerrainBrushKind::Smooth,
+    }
+}
+
+impl world_builder::Host for Data {
+    fn define_interior_cell(
+        &mut self,
+        spec: world_builder::InteriorCellSpec,
+    ) -> Result<world_builder::OwnedHandle, types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        let domain = InteriorCellSpec {
+            cell_key: spec.cell_key,
+            name: spec.name,
+            bounds_min: from_wit_vec3(spec.bounds_min),
+            bounds_max: from_wit_vec3(spec.bounds_max),
+            ambient_color: from_wit_rgba(spec.ambient_color),
+            ambient_intensity: spec.ambient_intensity,
+            fog_color: from_wit_rgba(spec.fog_color),
+            fog_near: spec.fog_near,
+            fog_far: spec.fog_far,
+            ambient_audio: spec.ambient_audio,
+            default_spawn: SpawnPoint {
+                pos: from_wit_vec3(spec.default_spawn.pos),
+                yaw: spec.default_spawn.yaw,
+            },
+            shell_asset: spec.shell_asset,
+            allow_fast_travel: spec.allow_fast_travel,
+        };
+        let validated = phase3b::validate_interior_cell_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        if state.has_effective_interior_cell(&owner, &self.id, &validated.cell_key) {
+            return Err(invalid_arg(format!(
+                "interior cell {:?} is already defined",
+                validated.cell_key
+            )));
+        }
+        let current = state
+            .handles()
+            .owner_kind_len(&owner, owned_handles::HandleKind::InteriorCell);
+        if current >= phase3b::MAX_INTERIOR_CELLS_PER_MOD {
+            return Err(failed(format!(
+                "interior cell quota exceeded (max {} per mod)",
+                phase3b::MAX_INTERIOR_CELLS_PER_MOD
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(owned_handles::HandleKind::InteriorCell, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase3b_command(
+            &owner,
+            Phase3bCommand::DefineInteriorCell {
+                token,
+                spec: validated,
+            },
+        );
+        Ok(world_builder::OwnedHandle {
+            token: token.get(),
+            kind: world_builder::WorldHandleKind::InteriorCell,
+        })
+    }
+
+    fn register_door_portal(
+        &mut self,
+        spec: world_builder::DoorPortalSpec,
+    ) -> Result<world_builder::OwnedHandle, types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        let domain = DoorPortalSpec {
+            portal_key: spec.portal_key,
+            src_cell: spec.src_cell,
+            src_pos: from_wit_vec3(spec.src_pos),
+            src_radius: spec.src_radius,
+            src_ref: spec.src_ref,
+            dst_cell: spec.dst_cell,
+            dst_pos: from_wit_vec3(spec.dst_pos),
+            dst_yaw: spec.dst_yaw,
+            prompt_text: spec.prompt_text,
+            visual_asset: spec.visual_asset,
+        };
+        let validated = phase3b::validate_door_portal_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        if state.has_effective_door_portal(&owner, &self.id, &validated.portal_key) {
+            return Err(invalid_arg(format!(
+                "door portal {:?} is already registered",
+                validated.portal_key
+            )));
+        }
+        if let Some(ref src) = validated.src_cell {
+            if !state.has_effective_interior_cell(&owner, &self.id, src) {
+                return Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    format!("unknown src-cell {src:?}"),
+                ));
+            }
+        }
+        if let Some(ref dst) = validated.dst_cell {
+            if !state.has_effective_interior_cell(&owner, &self.id, dst) {
+                return Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    format!("unknown dst-cell {dst:?}"),
+                ));
+            }
+        }
+        let current = state
+            .handles()
+            .owner_kind_len(&owner, owned_handles::HandleKind::DoorPortal);
+        if current >= phase3b::MAX_DOOR_PORTALS_PER_MOD {
+            return Err(failed(format!(
+                "door portal quota exceeded (max {} per mod)",
+                phase3b::MAX_DOOR_PORTALS_PER_MOD
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(owned_handles::HandleKind::DoorPortal, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase3b_command(
+            &owner,
+            Phase3bCommand::RegisterDoorPortal {
+                token,
+                spec: validated,
+            },
+        );
+        Ok(world_builder::OwnedHandle {
+            token: token.get(),
+            kind: world_builder::WorldHandleKind::DoorPortal,
+        })
+    }
+
+    fn teleport_to_interior(
+        &mut self,
+        cell_key: String,
+        pos: Option<types::Vec3>,
+        yaw: Option<f32>,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        phase3b::validate_world_key("cell-key", &cell_key).map_err(invalid_arg)?;
+        let pos = match pos {
+            Some(v) => {
+                let p = from_wit_vec3(v);
+                crate::phase2a::validate_vec3(p, "pos").map_err(invalid_arg)?;
+                Some(p)
+            }
+            None => None,
+        };
+        if let Some(y) = yaw {
+            if !y.is_finite() {
+                return Err(invalid_arg("yaw must be finite"));
+            }
+        }
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        if !state.has_effective_interior_cell(&owner, &self.id, &cell_key) {
+            return Err(gameplay::error(
+                ErrorCode::NotFound,
+                format!("unknown interior cell {cell_key:?}"),
+            ));
+        }
+        state.record_phase3b_command(
+            &owner,
+            Phase3bCommand::TeleportToInterior { cell_key, pos, yaw },
+        );
+        Ok(())
+    }
+
+    fn exit_interior(&mut self) -> Result<(), types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.record_phase3b_command(&owner, Phase3bCommand::ExitInterior);
+        Ok(())
+    }
+
+    fn bake_navmesh_region(
+        &mut self,
+        spec: world_builder::NavmeshRegionSpec,
+    ) -> Result<world_builder::OwnedHandle, types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        let domain = NavmeshRegionSpec {
+            region_key: spec.region_key,
+            cell: spec.cell,
+            bounds_min: from_wit_vec3(spec.bounds_min),
+            bounds_max: from_wit_vec3(spec.bounds_max),
+            surfaces: spec
+                .surfaces
+                .into_iter()
+                .map(|q| NavmeshQuad {
+                    p0: from_wit_vec3(q.p0),
+                    p1: from_wit_vec3(q.p1),
+                    p2: from_wit_vec3(q.p2),
+                    p3: from_wit_vec3(q.p3),
+                })
+                .collect(),
+        };
+        let validated = phase3b::validate_navmesh_region_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        if state.has_effective_navmesh_region(&owner, &self.id, &validated.region_key) {
+            return Err(invalid_arg(format!(
+                "navmesh region {:?} is already baked",
+                validated.region_key
+            )));
+        }
+        if let Some(ref cell) = validated.cell {
+            if !state.has_effective_interior_cell(&owner, &self.id, cell) {
+                return Err(gameplay::error(
+                    ErrorCode::NotFound,
+                    format!("unknown interior cell {cell:?}"),
+                ));
+            }
+        }
+        let current = state
+            .handles()
+            .owner_kind_len(&owner, owned_handles::HandleKind::NavmeshRegion);
+        if current >= phase3b::MAX_NAVMESH_REGIONS_PER_MOD {
+            return Err(failed(format!(
+                "navmesh region quota exceeded (max {} per mod)",
+                phase3b::MAX_NAVMESH_REGIONS_PER_MOD
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(owned_handles::HandleKind::NavmeshRegion, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase3b_command(
+            &owner,
+            Phase3bCommand::BakeNavmeshRegion {
+                token,
+                spec: validated,
+            },
+        );
+        Ok(world_builder::OwnedHandle {
+            token: token.get(),
+            kind: world_builder::WorldHandleKind::NavmeshRegion,
+        })
+    }
+
+    fn clear_navmesh_region(
+        &mut self,
+        handle: world_builder::OwnedHandle,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        if handle.kind != world_builder::WorldHandleKind::NavmeshRegion {
+            return Err(invalid_arg(
+                "handle is not a world-builder navmesh-region handle",
+            ));
+        }
+        let token = HandleToken::new(handle.token)
+            .ok_or_else(|| invalid_arg("handle token cannot be 0"))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::NavmeshRegion)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3b_command(&owner, Phase3bCommand::ClearNavmeshRegion { token });
+        Ok(())
+    }
+
+    fn set_terrain_sculpt_layer(
+        &mut self,
+        layer: String,
+        spec: world_builder::TerrainSculptSpec,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let domain = TerrainSculptSpec {
+            brush: from_wit_brush_kind(spec.brush),
+            center: from_wit_vec3(spec.center),
+            radius: spec.radius,
+            delta_height: spec.delta_height,
+            falloff: spec.falloff,
+            splat_color: spec.splat_color.map(from_wit_rgba),
+        };
+        let validated = phase3b::validate_terrain_sculpt_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        if !state.can_insert_sculpt_layer(&owner, &self.id, layer_name.as_str()) {
+            return Err(failed(format!(
+                "terrain sculpt layer quota exceeded (max {} per mod)",
+                phase3b::MAX_TERRAIN_SCULPT_LAYERS_PER_MOD
+            )));
+        }
+        state.record_phase3b_command(
+            &owner,
+            Phase3bCommand::SetTerrainSculptLayer {
+                layer: layer_name,
+                spec: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_terrain_sculpt_layer(&mut self, layer: String) -> Result<(), types::Error> {
+        self.v03_stage("world-builder", "world.build", true)?;
+        let layer_name = LayerName::new(&layer).map_err(|e| invalid_arg(e.to_string()))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.record_phase3b_command(
+            &owner,
+            Phase3bCommand::ClearTerrainSculptLayer { layer: layer_name },
+        );
+        Ok(())
+    }
+}
+
 fn from_wit_event_kind_v03(kind: events_v03::EventKindV03) -> EventKindV03 {
     match kind {
         events_v03::EventKindV03::NetMessage => EventKindV03::NetMessage,
@@ -652,6 +1007,7 @@ fn from_wit_event_kind_v03(kind: events_v03::EventKindV03) -> EventKindV03 {
         events_v03::EventKindV03::ReplicatedEntityUpdated => EventKindV03::ReplicatedEntityUpdated,
         events_v03::EventKindV03::PeerJoined => EventKindV03::PeerJoined,
         events_v03::EventKindV03::PeerLeft => EventKindV03::PeerLeft,
+        events_v03::EventKindV03::PortalTraversed => EventKindV03::PortalTraversed,
     }
 }
 

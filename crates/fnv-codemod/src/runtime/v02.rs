@@ -119,7 +119,12 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             H::Terminal => Self::Terminal,
             H::StatusEffect => Self::StatusEffect,
             H::VehicleJoint => Self::VehicleJoint,
-            H::ReplicatedEntity => unreachable!("API 0.3 ReplicatedEntity handle is not part of API 0.2 modifier-types"),
+            H::ReplicatedEntity
+            | H::InteriorCell
+            | H::DoorPortal
+            | H::NavmeshRegion => {
+                unreachable!("API 0.3 handle is not part of API 0.2 modifier-types")
+            }
         }
     }
 }

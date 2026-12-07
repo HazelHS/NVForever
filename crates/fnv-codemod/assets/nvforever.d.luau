@@ -700,6 +700,7 @@ type EventKindV03 =
     | "replicated-entity-updated"
     | "peer-joined"
     | "peer-left"
+    | "portal-traversed"
 
 type PeerInfo = {
     peer_id: number,
@@ -763,4 +764,70 @@ declare coop_net: {
 declare events_v03: {
     subscribe: (kind: EventKindV03) -> (),
     unsubscribe: (kind: EventKindV03) -> (),
+}
+
+--- API 0.3 Pillar 2 (world.build): Zero-ESP Interiors, Door Portals, Navmesh & Terrain Sculpting ---
+
+export type WorldOwnedHandle = typeof(newproxy())
+export type TerrainBrushKind = "raise" | "lower" | "flatten" | "smooth"
+
+type SpawnPoint = { pos: Vec3, yaw: number }
+
+type InteriorCellSpec = {
+    cell_key: string,
+    name: string,
+    bounds_min: Vec3,
+    bounds_max: Vec3,
+    ambient_color: Rgba,
+    ambient_intensity: number,
+    fog_color: Rgba,
+    fog_near: number,
+    fog_far: number,
+    ambient_audio: string?,
+    default_spawn: SpawnPoint,
+    shell_asset: string?,
+    allow_fast_travel: boolean?,
+}
+
+type DoorPortalSpec = {
+    portal_key: string,
+    src_cell: string?,
+    src_pos: Vec3,
+    src_radius: number,
+    src_ref: number?,
+    dst_cell: string?,
+    dst_pos: Vec3,
+    dst_yaw: number,
+    prompt_text: string,
+    visual_asset: string?,
+}
+
+type NavmeshQuad = { p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3 }
+
+type NavmeshRegionSpec = {
+    region_key: string,
+    cell: string?,
+    bounds_min: Vec3,
+    bounds_max: Vec3,
+    surfaces: { NavmeshQuad },
+}
+
+type TerrainSculptSpec = {
+    brush: TerrainBrushKind,
+    center: Vec3,
+    radius: number,
+    delta_height: number,
+    falloff: number,
+    splat_color: Rgba?,
+}
+
+declare world_builder: {
+    define_interior_cell: (spec: InteriorCellSpec) -> (WorldOwnedHandle?, HostError?),
+    register_door_portal: (spec: DoorPortalSpec) -> (WorldOwnedHandle?, HostError?),
+    teleport_to_interior: (cell_key: string, pos: Vec3?, yaw: number?) -> (boolean?, HostError?),
+    exit_interior: () -> (boolean?, HostError?),
+    bake_navmesh_region: (spec: NavmeshRegionSpec) -> (WorldOwnedHandle?, HostError?),
+    clear_navmesh_region: (handle: WorldOwnedHandle) -> (boolean?, HostError?),
+    set_terrain_sculpt_layer: (layer: string, spec: TerrainSculptSpec) -> (boolean?, HostError?),
+    clear_terrain_sculpt_layer: (layer: string) -> (boolean?, HostError?),
 }

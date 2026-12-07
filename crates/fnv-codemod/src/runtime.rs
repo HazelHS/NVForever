@@ -669,6 +669,19 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.3 Pillar 2 (Phase 3B) engine bridge (`world-builder`).
+    pub fn set_phase3b_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3b::Phase3bHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3B host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3b(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -2028,6 +2041,8 @@ mod phase2d_tests;
 
 #[cfg(test)]
 mod phase3a_tests;
+#[cfg(test)]
+mod phase3b_tests;
 
 #[cfg(test)]
 mod tests;

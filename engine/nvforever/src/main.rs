@@ -58,6 +58,7 @@ mod codemod_vfx;
 mod codemod_vehicles;
 mod codemod_visual;
 mod codemod_weather;
+mod codemod_world_builder;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -2983,14 +2984,23 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             if has_residents {
                 app.add_systems(
                     Update,
-                    nav::clear_phase2b_nav_graph
+                    (
+                        nav::clear_phase2b_nav_graph,
+                        codemod_world_builder::sync_runtime_navmesh_regions,
+                    )
+                        .chain()
                         .after(nvf_play::PlaySet::Scripts)
                         .before(residents::drive),
                 );
             } else {
                 app.add_systems(
                     Update,
-                    nav::clear_phase2b_nav_graph.after(nvf_play::PlaySet::Scripts),
+                    (
+                        nav::clear_phase2b_nav_graph,
+                        codemod_world_builder::sync_runtime_navmesh_regions,
+                    )
+                        .chain()
+                        .after(nvf_play::PlaySet::Scripts),
                 );
             }
         }
@@ -3420,6 +3430,22 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase3a_bridge(bridge3a.clone());
         app.insert_resource(bridge3a);
+        let bridge3b = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3b::Phase3bBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3b_bridge(bridge3b.clone());
+        {
+            let b3 = bridge3b.clone();
+            if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+                b2b.set_terrain_sculpt_provider(Some(std::sync::Arc::new(move |x, y, base_z| {
+                    b3.evaluate_terrain_sculpt(x, y, base_z)
+                })));
+            }
+        }
+        app.insert_resource(bridge3b);
+        app.add_plugins(codemod_world_builder::WorldBuilderPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

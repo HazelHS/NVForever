@@ -92,6 +92,97 @@ interface coop-net {
     list-replicated-entities: func() -> list<replicated-entity-state>;
 }
 
+// Gated by `world.build` (api = "0.3").
+interface world-builder {
+    use nvforever:api/types@0.1.0.{vec3, error};
+    use nvforever:api/hud-overlay@0.2.0.{rgba};
+
+    enum world-handle-kind {
+        interior-cell,
+        door-portal,
+        navmesh-region,
+    }
+
+    record owned-handle {
+        token: u64,
+        kind: world-handle-kind,
+    }
+
+    record spawn-point {
+        pos: vec3,
+        yaw: f32,
+    }
+
+    record interior-cell-spec {
+        cell-key: string,
+        name: string,
+        bounds-min: vec3,
+        bounds-max: vec3,
+        ambient-color: rgba,
+        ambient-intensity: f32,
+        fog-color: rgba,
+        fog-near: f32,
+        fog-far: f32,
+        ambient-audio: option<string>,
+        default-spawn: spawn-point,
+        shell-asset: option<string>,
+        allow-fast-travel: bool,
+    }
+
+    record door-portal-spec {
+        portal-key: string,
+        src-cell: option<string>,
+        src-pos: vec3,
+        src-radius: f32,
+        src-ref: option<u32>,
+        dst-cell: option<string>,
+        dst-pos: vec3,
+        dst-yaw: f32,
+        prompt-text: string,
+        visual-asset: option<string>,
+    }
+
+    record navmesh-quad {
+        p0: vec3,
+        p1: vec3,
+        p2: vec3,
+        p3: vec3,
+    }
+
+    record navmesh-region-spec {
+        region-key: string,
+        cell: option<string>,
+        bounds-min: vec3,
+        bounds-max: vec3,
+        surfaces: list<navmesh-quad>,
+    }
+
+    enum terrain-brush-kind {
+        raise,
+        lower,
+        flatten,
+        smooth,
+    }
+
+    record terrain-sculpt-spec {
+        brush: terrain-brush-kind,
+        center: vec3,
+        radius: f32,
+        delta-height: f32,
+        falloff: f32,
+        splat-color: option<rgba>,
+    }
+
+    define-interior-cell: func(spec: interior-cell-spec) -> result<owned-handle, error>;
+    register-door-portal: func(spec: door-portal-spec) -> result<owned-handle, error>;
+    teleport-to-interior: func(cell-key: string, pos: option<vec3>, yaw: option<f32>) -> result<_, error>;
+    exit-interior: func() -> result<_, error>;
+    bake-navmesh-region: func(spec: navmesh-region-spec) -> result<owned-handle, error>;
+    clear-navmesh-region: func(handle: owned-handle) -> result<_, error>;
+    set-terrain-sculpt-layer: func(layer: string, spec: terrain-sculpt-spec) -> result<_, error>;
+    clear-terrain-sculpt-layer: func(layer: string) -> result<_, error>;
+}
+
 // Gated by `events` (api = "0.3").
 interface events-v03 {
     use coop-net.{peer-info, replicated-entity-state};
@@ -102,6 +193,7 @@ interface events-v03 {
         replicated-entity-updated,
         peer-joined,
         peer-left,
+        portal-traversed,
     }
 
     record net-message-info {
@@ -131,12 +223,19 @@ interface events-v03 {
         peer-id: u32,
     }
 
+    record portal-traversed-info {
+        portal-handle: u64,
+        actor: u32,
+        dst-cell: option<string>,
+    }
+
     variant event-v03 {
         net-message(net-message-info),
         replicated-state-changed(replicated-state-changed-info),
         replicated-entity-updated(replicated-entity-updated-info),
         peer-joined(peer-joined-info),
         peer-left(peer-left-info),
+        portal-traversed(portal-traversed-info),
     }
 
     subscribe-v03: func(kind: event-kind-v03);
@@ -147,12 +246,14 @@ interface events-v03 {
 world code-mod-host-v03 {
     include nvforever:api/code-mod-host-v02@0.2.0;
     import coop-net;
+    import world-builder;
     import events-v03;
 }
 
 world code-mod-v03 {
     include nvforever:api/code-mod-v02@0.2.0;
     import coop-net;
+    import world-builder;
     import events-v03;
     use events-v03.{event-v03};
     export on-event-v03: func(e: event-v03);

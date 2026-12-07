@@ -287,7 +287,7 @@ pub fn spatial_gain(distance: f32, min_dist: f32, max_dist: f32) -> f32 {
     (1.0 - (distance - min_d) / (max_d - min_d)).clamp(0.0, 1.0)
 }
 
-fn decode_asset_bytes(path: &str, bytes: Vec<u8>) -> Result<PcmSound, String> {
+pub fn decode_asset_bytes(path: &str, bytes: Vec<u8>) -> Result<PcmSound, String> {
     if path.to_ascii_lowercase().ends_with(".wav") {
         PcmSound::from_wav(&bytes)
     } else {

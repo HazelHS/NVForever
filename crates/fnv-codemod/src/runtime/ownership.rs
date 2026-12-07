@@ -22,6 +22,7 @@ use crate::phase2c::{Phase2cAction, Phase2cCommand, Phase2cHost};
 use crate::phase2c1::{Phase2c1Action, Phase2c1Command, Phase2c1Host};
 use crate::phase2d::{Phase2dAction, Phase2dCommand, Phase2dHost};
 use crate::phase3a::{ModRateLimiter, Phase3aAction, Phase3aCommand, Phase3aHost};
+use crate::phase3b::{Phase3bAction, Phase3bCommand, Phase3bHost};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -134,6 +135,10 @@ enum ScopeAction {
         owner: OwnerScope,
         command: Phase3aCommand,
     },
+    Phase3b {
+        owner: OwnerScope,
+        command: Phase3bCommand,
+    },
     Scope(ScopeEvent),
 }
 
@@ -146,6 +151,11 @@ struct Transaction {
     staged_state_sets: BTreeSet<(String, String)>,
     staged_state_deletes: BTreeSet<(String, String)>,
     staged_entities: BTreeMap<HandleToken, String>,
+    staged_interior_cells: BTreeSet<String>,
+    staged_door_portals: BTreeSet<String>,
+    staged_navmesh_regions: BTreeMap<HandleToken, String>,
+    staged_sculpt_sets: BTreeSet<String>,
+    staged_sculpt_clears: BTreeSet<String>,
 }
 
 /// Registries and adapter shared by every store of one host.
@@ -160,6 +170,7 @@ pub struct ScopeState {
     phase2c1: Option<Arc<dyn Phase2c1Host>>,
     phase2d: Option<Arc<dyn Phase2dHost>>,
     phase3a: Option<Arc<dyn Phase3aHost>>,
+    phase3b: Option<Arc<dyn Phase3bHost>>,
     rate_limiter: ModRateLimiter,
     open: BTreeMap<OwnerScope, Transaction>,
     retired: BTreeSet<OwnerScope>,
@@ -184,6 +195,7 @@ impl ScopeState {
             phase2c1: None,
             phase2d: None,
             phase3a: None,
+            phase3b: None,
             rate_limiter: ModRateLimiter::default(),
             open: BTreeMap::new(),
             retired: BTreeSet::new(),
@@ -244,6 +256,108 @@ impl ScopeState {
 
     pub(super) fn phase3a(&self) -> Option<Arc<dyn Phase3aHost>> {
         self.phase3a.clone()
+    }
+
+    pub(super) fn set_phase3b(&mut self, host: Arc<dyn Phase3bHost>) {
+        self.phase3b = Some(host);
+    }
+
+    pub(super) fn has_effective_interior_cell(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        cell_key: &str,
+    ) -> bool {
+        if self
+            .open
+            .get(owner)
+            .is_some_and(|t| t.staged_interior_cells.contains(cell_key))
+        {
+            return true;
+        }
+        self.phase3b
+            .as_deref()
+            .is_some_and(|h| h.has_interior_cell(mod_id, cell_key))
+    }
+
+    pub(super) fn has_effective_door_portal(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        portal_key: &str,
+    ) -> bool {
+        if self
+            .open
+            .get(owner)
+            .is_some_and(|t| t.staged_door_portals.contains(portal_key))
+        {
+            return true;
+        }
+        self.phase3b
+            .as_deref()
+            .is_some_and(|h| h.has_door_portal(mod_id, portal_key))
+    }
+
+    pub(super) fn has_effective_navmesh_region(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        region_key: &str,
+    ) -> bool {
+        if self
+            .open
+            .get(owner)
+            .is_some_and(|t| t.staged_navmesh_regions.values().any(|k| k == region_key))
+        {
+            return true;
+        }
+        self.phase3b
+            .as_deref()
+            .is_some_and(|h| h.has_navmesh_region(mod_id, region_key))
+    }
+
+    pub(super) fn can_insert_sculpt_layer(
+        &self,
+        owner: &OwnerScope,
+        mod_id: &str,
+        layer: &str,
+    ) -> bool {
+        let committed_exists = self
+            .phase3b
+            .as_deref()
+            .is_some_and(|h| h.has_sculpt_layer(mod_id, layer));
+        let tx = self.open.get(owner);
+        let staged_set = tx.is_some_and(|t| t.staged_sculpt_sets.contains(layer));
+        let staged_clear = tx.is_some_and(|t| t.staged_sculpt_clears.contains(layer));
+        if staged_set || (committed_exists && !staged_clear) {
+            return true;
+        }
+        let committed_count = self
+            .phase3b
+            .as_deref()
+            .map_or(0, |h| h.committed_sculpt_layer_count(mod_id));
+        let added = tx.map_or(0, |t| {
+            t.staged_sculpt_sets
+                .iter()
+                .filter(|k| {
+                    self.phase3b
+                        .as_deref()
+                        .is_none_or(|h| !h.has_sculpt_layer(mod_id, k))
+                })
+                .count()
+        });
+        let removed = tx.map_or(0, |t| {
+            t.staged_sculpt_clears
+                .iter()
+                .filter(|k| {
+                    self.phase3b
+                        .as_deref()
+                        .is_some_and(|h| h.has_sculpt_layer(mod_id, k))
+                })
+                .count()
+        });
+        let effective = committed_count.saturating_add(added).saturating_sub(removed);
+        effective < crate::phase3b::MAX_TERRAIN_SCULPT_LAYERS_PER_MOD
     }
 
     pub(super) fn check_net_rate(&mut self, mod_id: &str, bytes: usize) -> bool {
@@ -384,6 +498,11 @@ impl ScopeState {
                             phase3a.apply_actions(&[Phase3aAction::Command { owner, command }]);
                         }
                     }
+                    ScopeAction::Phase3b { owner, command } => {
+                        if let Some(phase3b) = &self.phase3b {
+                            phase3b.apply_actions(&[Phase3bAction::Command { owner, command }]);
+                        }
+                    }
                     ScopeAction::Scope(event) => {
                         self.adapter.apply(&event);
                         if let Some(phase2a) = &self.phase2a {
@@ -405,7 +524,10 @@ impl ScopeState {
                             phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
                         }
                         if let Some(phase3a) = &self.phase3a {
-                            phase3a.apply_actions(&[Phase3aAction::Scope(event)]);
+                            phase3a.apply_actions(&[Phase3aAction::Scope(event.clone())]);
+                        }
+                        if let Some(phase3b) = &self.phase3b {
+                            phase3b.apply_actions(&[Phase3bAction::Scope(event)]);
                         }
                     }
                 }
@@ -449,6 +571,11 @@ impl ScopeState {
         }
         if let Some(phase3a) = &self.phase3a {
             for (owner, token) in phase3a.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase3b) = &self.phase3b {
+            for (owner, token) in phase3b.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -501,7 +628,10 @@ impl ScopeState {
                     phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
                 }
                 if let Some(phase3a) = &self.phase3a {
-                    phase3a.apply_actions(&[Phase3aAction::Scope(event)]);
+                    phase3a.apply_actions(&[Phase3aAction::Scope(event.clone())]);
+                }
+                if let Some(phase3b) = &self.phase3b {
+                    phase3b.apply_actions(&[Phase3bAction::Scope(event)]);
                 }
             }
         }
@@ -630,6 +760,52 @@ impl ScopeState {
             None => {
                 if let Some(phase3a) = &self.phase3a {
                     phase3a.apply_actions(&[Phase3aAction::Command {
+                        owner: owner.clone(),
+                        command,
+                    }]);
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_phase3b_command(&mut self, owner: &OwnerScope, command: Phase3bCommand) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => {
+                match &command {
+                    Phase3bCommand::DefineInteriorCell { spec, .. } => {
+                        transaction.staged_interior_cells.insert(spec.cell_key.clone());
+                    }
+                    Phase3bCommand::RegisterDoorPortal { spec, .. } => {
+                        transaction.staged_door_portals.insert(spec.portal_key.clone());
+                    }
+                    Phase3bCommand::BakeNavmeshRegion { token, spec } => {
+                        transaction
+                            .staged_navmesh_regions
+                            .insert(*token, spec.region_key.clone());
+                    }
+                    Phase3bCommand::ClearNavmeshRegion { token } => {
+                        transaction.staged_navmesh_regions.remove(token);
+                    }
+                    Phase3bCommand::SetTerrainSculptLayer { layer, .. } => {
+                        let name = layer.as_str().to_owned();
+                        transaction.staged_sculpt_clears.remove(&name);
+                        transaction.staged_sculpt_sets.insert(name);
+                    }
+                    Phase3bCommand::ClearTerrainSculptLayer { layer } => {
+                        let name = layer.as_str().to_owned();
+                        transaction.staged_sculpt_sets.remove(&name);
+                        transaction.staged_sculpt_clears.insert(name);
+                    }
+                    Phase3bCommand::TeleportToInterior { .. } | Phase3bCommand::ExitInterior => {}
+                }
+                transaction.actions.push(ScopeAction::Phase3b {
+                    owner: owner.clone(),
+                    command,
+                });
+            }
+            None => {
+                if let Some(phase3b) = &self.phase3b {
+                    phase3b.apply_actions(&[Phase3bAction::Command {
                         owner: owner.clone(),
                         command,
                     }]);
@@ -779,7 +955,10 @@ impl ScopeState {
             phase2d.apply_actions(&[Phase2dAction::Scope(event.clone())]);
         }
         if let Some(phase3a) = &self.phase3a {
-            phase3a.apply_actions(&[Phase3aAction::Scope(event)]);
+            phase3a.apply_actions(&[Phase3aAction::Scope(event.clone())]);
+        }
+        if let Some(phase3b) = &self.phase3b {
+            phase3b.apply_actions(&[Phase3bAction::Scope(event)]);
         }
         self.rate_limiter.remove_mod(&owner.mod_id);
         true

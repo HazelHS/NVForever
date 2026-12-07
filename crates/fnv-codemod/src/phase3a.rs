@@ -187,15 +187,17 @@ pub enum EventKindV03 {
     ReplicatedEntityUpdated,
     PeerJoined,
     PeerLeft,
+    PortalTraversed,
 }
 
 impl EventKindV03 {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::NetMessage,
         Self::ReplicatedStateChanged,
         Self::ReplicatedEntityUpdated,
         Self::PeerJoined,
         Self::PeerLeft,
+        Self::PortalTraversed,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -205,6 +207,7 @@ impl EventKindV03 {
             Self::ReplicatedEntityUpdated => "replicated-entity-updated",
             Self::PeerJoined => "peer-joined",
             Self::PeerLeft => "peer-left",
+            Self::PortalTraversed => "portal-traversed",
         }
     }
 
@@ -219,6 +222,7 @@ impl EventKindV03 {
             Self::ReplicatedEntityUpdated => 1 << 2,
             Self::PeerJoined => 1 << 3,
             Self::PeerLeft => 1 << 4,
+            Self::PortalTraversed => 1 << 5,
         }
     }
 }
@@ -252,6 +256,12 @@ pub enum EventV03 {
     PeerLeft {
         peer_id: u32,
     },
+    PortalTraversed {
+        target_mod_id: Option<String>,
+        portal_handle: u64,
+        actor: u32,
+        dst_cell: Option<String>,
+    },
 }
 
 impl EventV03 {
@@ -262,6 +272,7 @@ impl EventV03 {
             Self::ReplicatedEntityUpdated { .. } => EventKindV03::ReplicatedEntityUpdated,
             Self::PeerJoined { .. } => EventKindV03::PeerJoined,
             Self::PeerLeft { .. } => EventKindV03::PeerLeft,
+            Self::PortalTraversed { .. } => EventKindV03::PortalTraversed,
         }
     }
 
@@ -272,6 +283,7 @@ impl EventV03 {
             Self::NetMessage { target_mod_id, .. }
             | Self::ReplicatedStateChanged { target_mod_id, .. }
             | Self::ReplicatedEntityUpdated { target_mod_id, .. } => Some(target_mod_id.as_str()),
+            Self::PortalTraversed { target_mod_id, .. } => target_mod_id.as_deref(),
             Self::PeerJoined { .. } | Self::PeerLeft { .. } => None,
         }
     }

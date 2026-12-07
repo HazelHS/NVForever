@@ -24,6 +24,7 @@ pub mod load;
 pub mod obstacles;
 pub mod path;
 pub mod record;
+pub mod runtime_patch;
 
 pub use follow::{Follower, SkipCandidate, Steer, WalkEvent, Walker};
 pub use doors::InPlaceDoor;
@@ -31,6 +32,7 @@ pub use graph::{CoverEdge, NavGraph, Space};
 pub use load::NavRecords;
 pub use path::{DoorStop, Leg, LedgeHop, Path, PathError, PathParams, Place};
 pub use record::{DoorLink, EdgeLink, NavInfoMap, NavMeshRecord, Triangle};
+pub use runtime_patch::{RuntimeNavRegion, MAX_RUNTIME_REGION_TRIS, MIN_WALKABLE_NORMAL_Z};
 
 #[cfg(test)]
 mod tests;

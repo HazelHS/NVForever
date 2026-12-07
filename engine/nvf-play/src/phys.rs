@@ -2684,6 +2684,7 @@ fn travel(
     mut player: ResMut<Player>,
     mut location: ResMut<Location>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
+    p3b: Option<Res<crate::codemod_p3b::Phase3bBridge>>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
     // Furniture holding the player lets go: the body is not on it any more (#5325).
@@ -2718,6 +2719,24 @@ fn travel(
     };
     for cell in around {
         phys.load(&ctx, cell);
+    }
+    if let Some(ref bridge3b) = p3b {
+        bridge3b.on_travel(to);
+        if let Some(int_id) = to.interior {
+            if let Some(cell) = bridge3b.interior_cell_by_form(int_id) {
+                // Ensure solid static floor slab exists before `arrive_player` snaps feet.
+                let cx = (cell.spec.bounds_min[0] + cell.spec.bounds_max[0]) * 0.5;
+                let cy = (cell.spec.bounds_min[1] + cell.spec.bounds_max[1]) * 0.5;
+                let hx = ((cell.spec.bounds_max[0] - cell.spec.bounds_min[0]) * 0.5).max(128.0);
+                let hy = ((cell.spec.bounds_max[1] - cell.spec.bounds_min[1]) * 0.5).max(128.0);
+                let floor_top = cell.spec.default_spawn.pos[2].min(t.feet[2]);
+                phys.world.add_static_box(
+                    int_id,
+                    [cx, cy, floor_top - 16.0],
+                    [hx, hy, 16.0],
+                );
+            }
+        }
     }
     let hit = phys.arrive_player(t.feet).support;
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);

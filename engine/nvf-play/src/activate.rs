@@ -252,7 +252,7 @@ pub(crate) fn reticle_target_limb(
 /// What the last target log line said: the target, its action, two flags and a talker.
 type TargetLogged = (u32, Action, bool, bool, Option<u32>);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn find_target(
     player: Option<Res<Player>>,
     mut phys: Option<ResMut<PhysState>>,
@@ -268,9 +268,11 @@ pub(crate) fn find_target(
     talk: Option<Res<crate::coop_talk::TalkGuard>>,
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
-    (mut p2b_hooks, p2c): (
+    (mut p2b_hooks, p2c, p3b, location): (
         Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>,
         Option<Res<crate::codemod_p2c::Phase2cBridge>>,
+        Option<Res<crate::codemod_p3b::Phase3bBridge>>,
+        Option<Res<crate::Location>>,
     ),
 ) {
     let Some(player) = player else { return };
@@ -304,6 +306,33 @@ pub(crate) fn find_target(
         if let Some(prompt) = bridge2c.activator_prompt(t.form_id, base_id) {
             t.name = prompt.prompt_text;
             t.action = Action::Custom(prompt.verb);
+        }
+    }
+    // Code Mods 0.3 Pillar 2 (`world-builder`): `[E]` Zero-ESP door portals.
+    if let Some(ref bridge3b) = p3b {
+        let cur_interior = location.as_deref().and_then(|l| l.interior);
+        let picked_ref = new.as_ref().map(|t| t.form_id);
+        let picked_bridge_ref = picked_ref
+            .and_then(|id| p2c.as_deref().map(|b| b.resolve_bridge_ref(id)))
+            .filter(|&b| Some(b) != picked_ref);
+        if let Some(portal) = bridge3b.find_targeted_portal(
+            cur_interior,
+            eye,
+            dir,
+            player.feet,
+            picked_ref,
+            picked_bridge_ref,
+        ) {
+            new = Some(Targeted {
+                form_id: portal.form_id,
+                name: portal.prompt_text,
+                action: Action::Custom("Open".into()),
+                distance: portal.distance,
+                source: Source::Bounds,
+                crime: false,
+                empty: false,
+                through: None,
+            });
         }
     }
     // Logged when what this pick finds changes (the reference, its action, owned, empty,
@@ -915,7 +944,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c), mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>), Local<SipPace>),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c, p3b, player, location), mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<crate::codemod_p3b::Phase3bBridge>>, Option<Res<Player>>, Option<Res<crate::Location>>), Local<SipPace>),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1046,6 +1075,29 @@ pub(crate) fn activate(
     // Another player (co-op): the interaction wheel takes E (`crate::coop_social`).
     if t.action == Action::Player {
         return;
+    }
+    // Code Mods 0.3 Pillar 2 (`world-builder`): `[E]` Zero-ESP door portal transition.
+    if let Some(ref bridge3b) = p3b {
+        if (fnv_codemod::phase3b::CODEMOD_DOOR_PORTAL_FORM_BASE
+            ..fnv_codemod::phase3b::CODEMOD_DOOR_PORTAL_FORM_END)
+            .contains(&t.form_id)
+        {
+            let loc = location.as_deref().copied().unwrap_or(crate::Location {
+                world: 0x000D_A726,
+                interior: None,
+            });
+            let (feet, heading_deg) = player
+                .as_deref()
+                .map(|p| (p.feet, p.heading.to_degrees()))
+                .unwrap_or(([0.0; 3], 0.0));
+            if let Some((dest_travel, portal_event)) =
+                bridge3b.activate_portal(t.form_id, loc, feet, heading_deg)
+            {
+                travel.write(TravelRequest(dest_travel));
+                bridge3b.push_event(portal_event);
+            }
+            return;
+        }
     }
     // Code Mods 0.2 Phase 2C: custom `[E]` activator prompts & programmatic dialogue roots.
     if let Some(ref bridge2c) = p2c {

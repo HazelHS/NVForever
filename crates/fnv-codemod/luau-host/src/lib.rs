@@ -69,6 +69,7 @@ mod bindings {
             "nvforever:api/status-effects@0.2.0": nvforever_codemod::v02::status_effects,
             "nvforever:api/vehicles@0.2.0": nvforever_codemod::v02::vehicles,
             "nvforever:api/coop-net@0.3.0": nvforever_codemod::v03::coop_net,
+            "nvforever:api/world-builder@0.3.0": nvforever_codemod::v03::world_builder,
             "nvforever:api/events-v03@0.3.0": nvforever_codemod::v03::events_v03,
         },
     });

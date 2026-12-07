@@ -4,10 +4,12 @@
 
 use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, Vec3};
-use nvforever_codemod::v02::Quat;
+use nvforever_codemod::v02::{Quat, Rgba};
 use nvforever_codemod::v03::{
-    coop_net, events_v03, EventKindV03, EventV03, LobbyStatus, ModSyncEntry, NetOwnedHandle,
-    PeerInfo, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
+    coop_net, events_v03, world_builder, DoorPortalSpec, EventKindV03, EventV03, InteriorCellSpec,
+    LobbyStatus, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo,
+    ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState, SpawnPoint,
+    TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
 };
 use rquickjs::{
     class::Trace, function::Opt, Array, Class, Ctx, Exception, Function, JsLifetime, Object,
@@ -19,6 +21,13 @@ use rquickjs::{
 pub struct JsNetOwnedHandle {
     #[qjs(skip_trace)]
     inner: NetOwnedHandle,
+}
+
+#[derive(Clone, Copy, Trace, JsLifetime)]
+#[rquickjs::class(rename = "WorldOwnedHandle")]
+pub struct JsWorldOwnedHandle {
+    #[qjs(skip_trace)]
+    inner: WorldOwnedHandle,
 }
 
 fn host_err(ctx: &Ctx<'_>, e: HostError) -> rquickjs::Error {
@@ -192,6 +201,50 @@ fn entity_state_obj<'js>(ctx: &Ctx<'js>, s: &ReplicatedEntityState) -> Result<Ob
     Ok(o)
 }
 
+fn extract_world_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<WorldOwnedHandle> {
+    let cls = Class::<JsWorldOwnedHandle>::from_value(&value)
+        .map_err(|_| Exception::throw_type(ctx, "expected a worldBuilder handle"))?;
+    let inner = cls.borrow().inner;
+    Ok(inner)
+}
+
+fn wrap_world_handle<'js>(
+    ctx: Ctx<'js>,
+    inner: WorldOwnedHandle,
+) -> Result<Class<'js, JsWorldOwnedHandle>> {
+    Class::instance(ctx, JsWorldOwnedHandle { inner })
+}
+
+fn parse_rgba(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Rgba> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| Exception::throw_type(ctx, &format!("expected rgba object for {field}")))?;
+    let r = checked_f32(ctx, &obj.get::<_, Value<'_>>("r")?, "r")?;
+    let g = checked_f32(ctx, &obj.get::<_, Value<'_>>("g")?, "g")?;
+    let b = checked_f32(ctx, &obj.get::<_, Value<'_>>("b")?, "b")?;
+    let av: Value<'_> = obj.get("a")?;
+    let a = if av.is_undefined() || av.is_null() {
+        1.0
+    } else {
+        checked_f32(ctx, &av, "a")?
+    };
+    Ok(Rgba { r, g, b, a })
+}
+
+fn opt_js_string(ctx: &Ctx<'_>, obj: &Object<'_>, key: &str) -> Result<Option<String>> {
+    let v: Value<'_> = obj.get(key)?;
+    if v.is_undefined() || v.is_null() {
+        return Ok(None);
+    }
+    let Some(s) = v.as_string() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected string or null for {key}"),
+        ));
+    };
+    Ok(Some(s.to_string()?))
+}
+
 fn parse_event_kind_v03(ctx: &Ctx<'_>, name: &str) -> Result<EventKindV03> {
     match name {
         "net-message" => Ok(EventKindV03::NetMessage),
@@ -199,6 +252,7 @@ fn parse_event_kind_v03(ctx: &Ctx<'_>, name: &str) -> Result<EventKindV03> {
         "replicated-entity-updated" => Ok(EventKindV03::ReplicatedEntityUpdated),
         "peer-joined" => Ok(EventKindV03::PeerJoined),
         "peer-left" => Ok(EventKindV03::PeerLeft),
+        "portal-traversed" => Ok(EventKindV03::PortalTraversed),
         _ => Err(Exception::throw_range(
             ctx,
             &format!("unknown eventsV03 kind {name:?}"),
@@ -241,6 +295,15 @@ pub fn event_v03_args<'js>(ctx: &Ctx<'js>, event: EventV03) -> Result<Vec<Value<
         EventV03::PeerLeft(info) => {
             o.set("kind", "peer-left")?;
             o.set("peerId", f64::from(info.peer_id))?;
+        }
+        EventV03::PortalTraversed(info) => {
+            o.set("kind", "portal-traversed")?;
+            o.set("portalHandle", info.portal_handle as f64)?;
+            o.set("actor", f64::from(info.actor))?;
+            match info.dst_cell {
+                Some(c) => o.set("dstCell", c)?,
+                None => o.set("dstCell", Value::new_null(ctx.clone()))?,
+            }
         }
     }
     Ok(vec![o.into_value()])
@@ -450,7 +513,225 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
         })?,
     )?;
 
+    let wb = Object::new(ctx.clone())?;
+
+    wb.set(
+        "defineInteriorCell",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let cell_key: String = spec.get("cellKey")?;
+            let name: String = spec.get("name")?;
+            let bounds_min = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("boundsMin")?, "boundsMin")?;
+            let bounds_max = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("boundsMax")?, "boundsMax")?;
+            let ambient_color =
+                parse_rgba(&ctx, &spec.get::<_, Value<'js>>("ambientColor")?, "ambientColor")?;
+            let ambient_intensity = checked_f32(
+                &ctx,
+                &spec.get::<_, Value<'js>>("ambientIntensity")?,
+                "ambientIntensity",
+            )?;
+            let fog_color =
+                parse_rgba(&ctx, &spec.get::<_, Value<'js>>("fogColor")?, "fogColor")?;
+            let fog_near = checked_f32(&ctx, &spec.get::<_, Value<'js>>("fogNear")?, "fogNear")?;
+            let fog_far = checked_f32(&ctx, &spec.get::<_, Value<'js>>("fogFar")?, "fogFar")?;
+            let ambient_audio = opt_js_string(&ctx, &spec, "ambientAudio")?;
+            let spawn_obj: Object<'js> = spec.get("defaultSpawn")?;
+            let default_spawn = SpawnPoint {
+                pos: parse_vec3(
+                    &ctx,
+                    &spawn_obj.get::<_, Value<'js>>("pos")?,
+                    "defaultSpawn.pos",
+                )?,
+                yaw: checked_f32(
+                    &ctx,
+                    &spawn_obj.get::<_, Value<'js>>("yaw")?,
+                    "defaultSpawn.yaw",
+                )?,
+            };
+            let shell_asset = opt_js_string(&ctx, &spec, "shellAsset")?;
+            let aft_v: Value<'js> = spec.get("allowFastTravel")?;
+            let allow_fast_travel = if aft_v.is_undefined() || aft_v.is_null() {
+                false
+            } else {
+                aft_v.as_bool().ok_or_else(|| {
+                    Exception::throw_type(&ctx, "expected boolean for allowFastTravel")
+                })?
+            };
+            let h = world_builder::define_interior_cell(&InteriorCellSpec {
+                cell_key,
+                name,
+                bounds_min,
+                bounds_max,
+                ambient_color,
+                ambient_intensity,
+                fog_color,
+                fog_near,
+                fog_far,
+                ambient_audio,
+                default_spawn,
+                shell_asset,
+                allow_fast_travel,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_world_handle(ctx, h)
+        })?,
+    )?;
+
+    wb.set(
+        "registerDoorPortal",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let portal_key: String = spec.get("portalKey")?;
+            let src_cell = opt_js_string(&ctx, &spec, "srcCell")?;
+            let src_pos = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("srcPos")?, "srcPos")?;
+            let src_radius =
+                checked_f32(&ctx, &spec.get::<_, Value<'js>>("srcRadius")?, "srcRadius")?;
+            let src_ref_v: Value<'js> = spec.get("srcRef")?;
+            let src_ref = if src_ref_v.is_undefined() || src_ref_v.is_null() {
+                None
+            } else {
+                Some(checked_u32(&ctx, &src_ref_v, "srcRef")?)
+            };
+            let dst_cell = opt_js_string(&ctx, &spec, "dstCell")?;
+            let dst_pos = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("dstPos")?, "dstPos")?;
+            let dst_yaw = checked_f32(&ctx, &spec.get::<_, Value<'js>>("dstYaw")?, "dstYaw")?;
+            let prompt_text: String = spec.get("promptText")?;
+            let visual_asset = opt_js_string(&ctx, &spec, "visualAsset")?;
+            let h = world_builder::register_door_portal(&DoorPortalSpec {
+                portal_key,
+                src_cell,
+                src_pos,
+                src_radius,
+                src_ref,
+                dst_cell,
+                dst_pos,
+                dst_yaw,
+                prompt_text,
+                visual_asset,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_world_handle(ctx, h)
+        })?,
+    )?;
+
+    wb.set(
+        "teleportToInterior",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, cell_key: String, pos_v: Opt<Value<'js>>, yaw_v: Opt<Value<'js>>| {
+                let pos = match pos_v.0 {
+                    Some(v) if !v.is_undefined() && !v.is_null() => {
+                        Some(parse_vec3(&ctx, &v, "pos")?)
+                    }
+                    _ => None,
+                };
+                let yaw = match yaw_v.0 {
+                    Some(v) if !v.is_undefined() && !v.is_null() => {
+                        Some(checked_f32(&ctx, &v, "yaw")?)
+                    }
+                    _ => None,
+                };
+                world_builder::teleport_to_interior(&cell_key, pos, yaw)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    wb.set(
+        "exitInterior",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            world_builder::exit_interior().map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    wb.set(
+        "bakeNavmeshRegion",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let region_key: String = spec.get("regionKey")?;
+            let cell = opt_js_string(&ctx, &spec, "cell")?;
+            let bounds_min = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("boundsMin")?, "boundsMin")?;
+            let bounds_max = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("boundsMax")?, "boundsMax")?;
+            let mut surfaces = Vec::new();
+            let surf_v: Value<'js> = spec.get("surfaces")?;
+            if let Some(arr) = surf_v.as_array() {
+                for i in 0..arr.len() {
+                    let q: Object<'js> = arr.get(i)?;
+                    surfaces.push(NavmeshQuad {
+                        p0: parse_vec3(&ctx, &q.get::<_, Value<'js>>("p0")?, "p0")?,
+                        p1: parse_vec3(&ctx, &q.get::<_, Value<'js>>("p1")?, "p1")?,
+                        p2: parse_vec3(&ctx, &q.get::<_, Value<'js>>("p2")?, "p2")?,
+                        p3: parse_vec3(&ctx, &q.get::<_, Value<'js>>("p3")?, "p3")?,
+                    });
+                }
+            } else if !surf_v.is_undefined() && !surf_v.is_null() {
+                return Err(Exception::throw_type(
+                    &ctx,
+                    "expected array, null, or undefined for surfaces",
+                ));
+            }
+            let h = world_builder::bake_navmesh_region(&NavmeshRegionSpec {
+                region_key,
+                cell,
+                bounds_min,
+                bounds_max,
+                surfaces,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_world_handle(ctx, h)
+        })?,
+    )?;
+
+    wb.set(
+        "clearNavmeshRegion",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, handle: Value<'js>| {
+            let h = extract_world_handle(&ctx, handle)?;
+            world_builder::clear_navmesh_region(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    wb.set(
+        "setTerrainSculptLayer",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String, spec: Object<'js>| {
+            let brush_str: String = spec.get("brush")?;
+            let brush = TerrainBrushKind::from_name(&brush_str).ok_or_else(|| {
+                Exception::throw_range(&ctx, &format!("unknown terrain brush {brush_str:?}"))
+            })?;
+            let center = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("center")?, "center")?;
+            let radius = checked_f32(&ctx, &spec.get::<_, Value<'js>>("radius")?, "radius")?;
+            let delta_height = checked_f32(
+                &ctx,
+                &spec.get::<_, Value<'js>>("deltaHeight")?,
+                "deltaHeight",
+            )?;
+            let falloff = checked_f32(&ctx, &spec.get::<_, Value<'js>>("falloff")?, "falloff")?;
+            let sc_v: Value<'js> = spec.get("splatColor")?;
+            let splat_color = if sc_v.is_undefined() || sc_v.is_null() {
+                None
+            } else {
+                Some(parse_rgba(&ctx, &sc_v, "splatColor")?)
+            };
+            world_builder::set_terrain_sculpt_layer(
+                &layer,
+                TerrainSculptSpec {
+                    brush,
+                    center,
+                    radius,
+                    delta_height,
+                    falloff,
+                    splat_color,
+                },
+            )
+            .map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    wb.set(
+        "clearTerrainSculptLayer",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String| {
+            world_builder::clear_terrain_sculpt_layer(&layer).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
     nv.set("coopNet", coop)?;
+    nv.set("worldBuilder", wb)?;
     nv.set("eventsV03", ev)?;
     Ok(())
 }

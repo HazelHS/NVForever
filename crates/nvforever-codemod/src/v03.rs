@@ -61,14 +61,19 @@ pub mod bindings {
     });
 }
 
-pub use bindings::nvforever::api0_3_0::{coop_net, events_v03};
+pub use bindings::nvforever::api0_3_0::{coop_net, events_v03, world_builder};
 pub use coop_net::{
     LobbyStatus, ModSyncEntry, ModSyncStatus, NetHandleKind, OwnedHandle as NetOwnedHandle,
     PeerInfo, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
 };
 pub use events_v03::{
-    EventKindV03, EventV03, NetMessageInfo, PeerJoinedInfo, PeerLeftInfo,
+    EventKindV03, EventV03, NetMessageInfo, PeerJoinedInfo, PeerLeftInfo, PortalTraversedInfo,
     ReplicatedEntityUpdatedInfo, ReplicatedStateChangedInfo,
+};
+pub use world_builder::{
+    DoorPortalSpec, InteriorCellSpec, NavmeshQuad, NavmeshRegionSpec,
+    OwnedHandle as WorldOwnedHandle, SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
+    WorldHandleKind,
 };
 
 use crate::v02::{DamageDecision, DialogueChoiceEvent, DialogueResponse, EventV02, PreDamageEvent};
@@ -93,6 +98,23 @@ impl ReplicatedEntityKind {
             Self::Vehicle => "vehicle",
             Self::Prop => "prop",
             Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
+impl TerrainBrushKind {
+    pub const ALL: [Self; 4] = [Self::Raise, Self::Lower, Self::Flatten, Self::Smooth];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Raise => "raise",
+            Self::Lower => "lower",
+            Self::Flatten => "flatten",
+            Self::Smooth => "smooth",
         }
     }
 

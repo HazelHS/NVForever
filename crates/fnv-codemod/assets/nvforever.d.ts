@@ -781,7 +781,8 @@ declare namespace NVForever {
     | "replicated-state-changed"
     | "replicated-entity-updated"
     | "peer-joined"
-    | "peer-left";
+    | "peer-left"
+    | "portal-traversed";
 
   export interface PeerInfo {
     peerId: number;
@@ -853,8 +854,74 @@ declare namespace NVForever {
     unsubscribe(kind: EventKindV03): void;
   }
 
+  // API 0.3 Pillar 2 (world.build): Zero-ESP Interiors, Door Portals, Navmesh & Terrain Sculpting
+  export interface WorldOwnedHandle { readonly __worldHandleBrand: unique symbol; }
+  export type TerrainBrushKind = "raise" | "lower" | "flatten" | "smooth";
+
+  export interface SpawnPoint { pos: Vec3; yaw: number; }
+
+  export interface InteriorCellSpec {
+    cellKey: string;
+    name: string;
+    boundsMin: Vec3;
+    boundsMax: Vec3;
+    ambientColor: Rgba;
+    ambientIntensity: number;
+    fogColor: Rgba;
+    fogNear: number;
+    fogFar: number;
+    ambientAudio?: string | null;
+    defaultSpawn: SpawnPoint;
+    shellAsset?: string | null;
+    allowFastTravel?: boolean;
+  }
+
+  export interface DoorPortalSpec {
+    portalKey: string;
+    srcCell?: string | null;
+    srcPos: Vec3;
+    srcRadius: number;
+    srcRef?: number | null;
+    dstCell?: string | null;
+    dstPos: Vec3;
+    dstYaw: number;
+    promptText: string;
+    visualAsset?: string | null;
+  }
+
+  export interface NavmeshQuad { p0: Vec3; p1: Vec3; p2: Vec3; p3: Vec3; }
+
+  export interface NavmeshRegionSpec {
+    regionKey: string;
+    cell?: string | null;
+    boundsMin: Vec3;
+    boundsMax: Vec3;
+    surfaces: NavmeshQuad[];
+  }
+
+  export interface TerrainSculptSpec {
+    brush: TerrainBrushKind;
+    center: Vec3;
+    radius: number;
+    deltaHeight: number;
+    falloff: number;
+    splatColor?: Rgba | null;
+  }
+
+  export interface WorldBuilderApi {
+    defineInteriorCell(spec: InteriorCellSpec): WorldOwnedHandle;
+    registerDoorPortal(spec: DoorPortalSpec): WorldOwnedHandle;
+    teleportToInterior(cellKey: string, pos?: Vec3 | null, yaw?: number | null): void;
+    exitInterior(): void;
+    bakeNavmeshRegion(spec: NavmeshRegionSpec): WorldOwnedHandle;
+    clearNavmeshRegion(handle: WorldOwnedHandle): void;
+    setTerrainSculptLayer(layer: string, spec: TerrainSculptSpec): void;
+    clearTerrainSculptLayer(layer: string): void;
+  }
+
   export interface Api {
     readonly coopNet?: CoopNetApi;
+    readonly worldBuilder?: WorldBuilderApi;
     readonly eventsV03?: EventsV03Api;
   }
 }
