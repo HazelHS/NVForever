@@ -301,6 +301,7 @@ fn spawn_node_recursive(
         .id();
     if let Some(name) = node.name {
         if !name.is_empty() {
+            commands.entity(entity).insert(Name::new(name.clone()));
             named.entry(name).or_insert((entity, base_tf));
         }
     }

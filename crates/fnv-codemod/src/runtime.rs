@@ -682,6 +682,19 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.3 Pillar 3 (Phase 3C) engine bridge (`render-fx`).
+    pub fn set_phase3c_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3c::Phase3cHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3C host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3c(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -2043,6 +2056,8 @@ mod phase2d_tests;
 mod phase3a_tests;
 #[cfg(test)]
 mod phase3b_tests;
+#[cfg(test)]
+mod phase3c_tests;
 
 #[cfg(test)]
 mod tests;

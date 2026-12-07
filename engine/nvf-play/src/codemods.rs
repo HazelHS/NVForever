@@ -163,6 +163,7 @@ pub struct Launch {
     phase2d: Option<crate::codemod_p2d::Phase2dBridge>,
     phase3a: Option<crate::codemod_p3a::Phase3aBridge>,
     phase3b: Option<crate::codemod_p3b::Phase3bBridge>,
+    phase3c: Option<crate::codemod_p3c::Phase3cBridge>,
 }
 
 impl Launch {
@@ -266,6 +267,7 @@ impl Launch {
             phase2d: None,
             phase3a: None,
             phase3b: None,
+            phase3c: None,
         };
         launch.resolve();
         Some(launch)
@@ -357,6 +359,14 @@ impl Launch {
 
     pub fn phase3b_bridge(&self) -> Option<&crate::codemod_p3b::Phase3bBridge> {
         self.phase3b.as_ref()
+    }
+
+    pub fn set_phase3c_bridge(&mut self, bridge: crate::codemod_p3c::Phase3cBridge) {
+        self.phase3c = Some(bridge);
+    }
+
+    pub fn phase3c_bridge(&self) -> Option<&crate::codemod_p3c::Phase3cBridge> {
+        self.phase3c.as_ref()
     }
 
     pub(crate) fn phase2d_bridge(&self) -> Option<&crate::codemod_p2d::Phase2dBridge> {
@@ -645,6 +655,10 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase3b {
                             host.set_phase3b_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase3c {
+                            host.set_phase3c_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

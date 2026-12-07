@@ -41,7 +41,7 @@ fn host_err(ctx: &Ctx<'_>, e: HostError) -> rquickjs::Error {
     throw_coded_error(ctx, error_code_str(e.code), &e.message)
 }
 
-fn extract_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<OwnedHandle> {
+pub(crate) fn extract_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<OwnedHandle> {
     let cls = Class::<JsOwnedHandle>::from_value(&value)
         .map_err(|_| Exception::throw_type(ctx, "expected a modScope handle"))?;
     let inner = cls.borrow().inner;

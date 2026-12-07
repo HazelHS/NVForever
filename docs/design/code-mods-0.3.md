@@ -82,3 +82,28 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
 - **Scoped Layered Terrain Sculpting (`<= 32` layers/mod):**
   - `set-terrain-sculpt-layer(layer, spec)` (`raise | lower | flatten | smooth`, radius clamped `16..=2048`, delta clamped `-512..=512`, falloff `0..=1`, optional `splat-color`) & `clear-terrain-sculpt-layer(layer)`.
   - Folds deterministically in ascending `(mod_id, layer)` order into `spatial.sample-terrain-height`, renders a conforming sculpted ground pad + static Rapier trimesh collider patch in exterior cells, and 100% auto-reverts on clear or `OwnerRetired` with zero permanent terrain/save corruption.
+
+## 4. Pillar 3 (`3C`): Render FX (`render-fx`)
+
+### Capability & Handle Isolation
+- **Permission token:** `render.shader` (requires `api = "0.3"`).
+  - Approval label: `"Add custom post-process shaders, render-to-texture cameras, and material overrides"`.
+  - Unlocks `nvforever:api/render-fx@0.3.0`.
+- **Owned handle kinds (`OwnedHandleRegistry`, `CleanupDomain::Render`):**
+  - `HandleKind::PostShader` (`<= 4`/mod, `<= 4` global)
+  - `HandleKind::RenderCamera` (`<= 4`/mod, `<= 6` global)
+  - `HandleKind::HudRtt` (`<= 4`/mod; registered with a dependency on its parent `RenderCamera` so `destroy-render-camera` cascades HUD cleanup automatically)
+  - Cross-subkind and cross-owner handle misuse is rejected deterministically; engine-side failures (such as Naga WGSL validation rejection) reclaim handles via `report_finished_handle` -> `drain_finished_handles()`.
+
+### WIT `0.3.0` Surface (`render-fx`)
+- **Naga-Validated Sandboxed WGSL Post-Process Shaders:**
+  - `register-post-shader(spec)` (`shader-key`, `wgsl-source <= 16 KiB` defining `fn mod_post(uv: vec2<f32>, scene: vec4<f32>, uniforms: ModPostUniforms) -> vec4<f32>`, `priority`, up to `32` finite `f32` `params`), `update-post-shader-uniforms(handle, params, enabled)`, `remove-post-shader(handle)`.
+  - Wrapped in an engine-owned fullscreen-triangle template (`scene_tex`, `scene_sampler`, `ModPostUniforms { time, dt, resolution, params: array<vec4<f32>, 8> }`) and statically validated via `naga::front::wgsl::parse_str`, `naga::valid::Validator::new(ValidationFlags::all(), Capabilities::empty())`, and an IR walk that strictly rejects `Statement::Loop` (preventing GPU TDR hangs), recursion, `Storage`/`WorkGroup`/`PushConstant`/`Atomic` globals/types, mod-declared `@group`/`@binding` or entry points, and excessive IR complexity (`> 8` functions, `> 512` statements, `> 2048` expressions).
+  - Runs in Bevy `Core3dSystems::PostProcess` (after tonemapping & `ImageSpaceGrade`) on the **main gameplay camera ONLY** (never recursively on RTT cameras), hot-removing pipelines and uniforms on remove/reload/retire.
+- **Secondary Render-to-Texture (RTT) Cameras:**
+  - `create-render-camera(spec)` (`camera-key`, `pos`, `rot`, `fov-deg` `15..=120`, `width`/`height` `64..=512`, `update-hz` `1..=60`), `update-render-camera(...)`, `bind-render-camera-to-hud(cam, rect)`, `bind-render-camera-to-mesh(cam, mesh-handle, part-name)`, `destroy-render-camera(handle)`.
+  - Spawns a real Bevy `Camera3d` targeting an `Rgba8UnormSrgb` `Image` (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), throttled at `update-hz`, wired live to both 2D PiP HUD frames (`CodemodHudRttRoot`) and `.glb`/`procedural:*` mesh materials (restoring original materials on unbind/destroy/retire).
+- **Layered PBR Material Overrides (`<= 32` layers/mod):**
+  - `set-material-override-layer(layer, spec)` (`target: world-ref | mesh-handle | form | global-wetness`, `roughness-scale`, `metallic-override`, `wetness`, `snow-amount`, `emissive-color`, `emissive-pulse-hz`, `hologram-dissolve`) & `clear-material-override-layer(layer)`.
+  - Prefix-scoped under `"render_fx.material"` in `ScopeState` so clearing never touches same-named layers in other subsystems.
+  - Snapshots original `StandardMaterial` fields on first override and folds active sorted layers from the unpatched baseline (never compounding across frames/re-folds), restoring exact original materials on clear or `OwnerRetired`.

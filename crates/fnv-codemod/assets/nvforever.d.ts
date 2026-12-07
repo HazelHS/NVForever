@@ -919,9 +919,71 @@ declare namespace NVForever {
     clearTerrainSculptLayer(layer: string): void;
   }
 
+  // API 0.3 Pillar 3 (render.shader): Naga-Validated Post-Process Shaders, RTT Cameras & PBR Material Overrides
+  export interface RenderFxOwnedHandle { readonly __renderFxHandleBrand: unique symbol; }
+
+  export interface PostShaderSpec {
+    shaderKey: string;
+    wgslSource: string;
+    priority?: number;
+    params?: number[];
+  }
+
+  export interface RenderCameraSpec {
+    cameraKey: string;
+    pos: Vec3;
+    rot: Quat;
+    fovDeg: number;
+    width: number;
+    height: number;
+    updateHz: number;
+  }
+
+  export interface HudRttSpec {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    borderColor?: Rgba | null;
+    borderWidth?: number;
+    zOrder?: number;
+    label?: string | null;
+  }
+
+  export type MaterialTarget =
+    | { kind: "world-ref"; id: number }
+    | { kind: "mesh-handle"; handle: OwnedHandle }
+    | { kind: "form"; id: number }
+    | { kind: "global-wetness" };
+
+  export interface MaterialOverrideSpec {
+    target: MaterialTarget;
+    roughnessScale?: number | null;
+    metallicOverride?: number | null;
+    wetness?: number | null;
+    snowAmount?: number | null;
+    emissiveColor?: Rgba | null;
+    emissivePulseHz?: number | null;
+    hologramDissolve?: number | null;
+  }
+
+  export interface RenderFxApi {
+    registerPostShader(spec: PostShaderSpec): RenderFxOwnedHandle;
+    updatePostShaderUniforms(handle: RenderFxOwnedHandle, params: number[], enabled: boolean): void;
+    removePostShader(handle: RenderFxOwnedHandle): void;
+    createRenderCamera(spec: RenderCameraSpec): RenderFxOwnedHandle;
+    updateRenderCamera(handle: RenderFxOwnedHandle, pos: Vec3, rot: Quat, fovDeg: number, enabled: boolean): void;
+    bindRenderCameraToHud(camHandle: RenderFxOwnedHandle, rect: HudRttSpec): RenderFxOwnedHandle;
+    bindRenderCameraToMesh(camHandle: RenderFxOwnedHandle, meshHandle: OwnedHandle, partName?: string | null): void;
+    destroyRenderCamera(handle: RenderFxOwnedHandle): void;
+    setMaterialOverrideLayer(layer: string, spec: MaterialOverrideSpec): void;
+    clearMaterialOverrideLayer(layer: string): void;
+  }
+
   export interface Api {
     readonly coopNet?: CoopNetApi;
     readonly worldBuilder?: WorldBuilderApi;
+    readonly renderFx?: RenderFxApi;
     readonly eventsV03?: EventsV03Api;
   }
 }

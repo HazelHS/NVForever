@@ -122,7 +122,10 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             H::ReplicatedEntity
             | H::InteriorCell
             | H::DoorPortal
-            | H::NavmeshRegion => {
+            | H::NavmeshRegion
+            | H::PostShader
+            | H::RenderCamera
+            | H::HudRtt => {
                 unreachable!("API 0.3 handle is not part of API 0.2 modifier-types")
             }
         }

@@ -831,3 +831,65 @@ declare world_builder: {
     set_terrain_sculpt_layer: (layer: string, spec: TerrainSculptSpec) -> (boolean?, HostError?),
     clear_terrain_sculpt_layer: (layer: string) -> (boolean?, HostError?),
 }
+
+--- API 0.3 Pillar 3 (render.shader): Naga-Validated Post-Process Shaders, RTT Cameras & PBR Material Overrides ---
+
+export type RenderFxOwnedHandle = typeof(newproxy())
+
+type PostShaderSpec = {
+    shader_key: string,
+    wgsl_source: string,
+    priority: number?,
+    params: { number }?,
+}
+
+type RenderCameraSpec = {
+    camera_key: string,
+    pos: Vec3,
+    rot: Quat,
+    fov_deg: number,
+    width: number,
+    height: number,
+    update_hz: number,
+}
+
+type HudRttSpec = {
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    border_color: Rgba?,
+    border_width: number?,
+    z_order: number?,
+    label: string?,
+}
+
+type MaterialTarget =
+    { kind: "world-ref", id: number }
+    | { kind: "mesh-handle", handle: OwnedHandle }
+    | { kind: "form", id: number }
+    | { kind: "global-wetness" }
+
+type MaterialOverrideSpec = {
+    target: MaterialTarget,
+    roughness_scale: number?,
+    metallic_override: number?,
+    wetness: number?,
+    snow_amount: number?,
+    emissive_color: Rgba?,
+    emissive_pulse_hz: number?,
+    hologram_dissolve: number?,
+}
+
+declare render_fx: {
+    register_post_shader: (spec: PostShaderSpec) -> (RenderFxOwnedHandle?, HostError?),
+    update_post_shader_uniforms: (handle: RenderFxOwnedHandle, params: { number }, enabled: boolean) -> (boolean?, HostError?),
+    remove_post_shader: (handle: RenderFxOwnedHandle) -> (boolean?, HostError?),
+    create_render_camera: (spec: RenderCameraSpec) -> (RenderFxOwnedHandle?, HostError?),
+    update_render_camera: (handle: RenderFxOwnedHandle, pos: Vec3, rot: Quat, fov_deg: number, enabled: boolean) -> (boolean?, HostError?),
+    bind_render_camera_to_hud: (cam_handle: RenderFxOwnedHandle, rect: HudRttSpec) -> (RenderFxOwnedHandle?, HostError?),
+    bind_render_camera_to_mesh: (cam_handle: RenderFxOwnedHandle, mesh_handle: OwnedHandle, part_name: string?) -> (boolean?, HostError?),
+    destroy_render_camera: (handle: RenderFxOwnedHandle) -> (boolean?, HostError?),
+    set_material_override_layer: (layer: string, spec: MaterialOverrideSpec) -> (boolean?, HostError?),
+    clear_material_override_layer: (layer: string) -> (boolean?, HostError?),
+}

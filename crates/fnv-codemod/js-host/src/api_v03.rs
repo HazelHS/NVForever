@@ -6,10 +6,11 @@ use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba};
 use nvforever_codemod::v03::{
-    coop_net, events_v03, world_builder, DoorPortalSpec, EventKindV03, EventV03, InteriorCellSpec,
-    LobbyStatus, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo,
-    ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState, SpawnPoint,
-    TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    coop_net, events_v03, render_fx, world_builder, DoorPortalSpec, EventKindV03, EventV03,
+    HudRttSpec, InteriorCellSpec, LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry,
+    NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec,
+    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
+    SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
 };
 use rquickjs::{
     class::Trace, function::Opt, Array, Class, Ctx, Exception, Function, JsLifetime, Object,
@@ -28,6 +29,70 @@ pub struct JsNetOwnedHandle {
 pub struct JsWorldOwnedHandle {
     #[qjs(skip_trace)]
     inner: WorldOwnedHandle,
+}
+
+#[derive(Clone, Copy, Trace, JsLifetime)]
+#[rquickjs::class(rename = "RenderFxOwnedHandle")]
+pub struct JsRenderFxOwnedHandle {
+    #[qjs(skip_trace)]
+    inner: RenderFxOwnedHandle,
+}
+
+fn extract_render_fx_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<RenderFxOwnedHandle> {
+    let cls = Class::<JsRenderFxOwnedHandle>::from_value(&value)
+        .map_err(|_| Exception::throw_type(ctx, "expected a renderFx handle"))?;
+    let inner = cls.borrow().inner;
+    Ok(inner)
+}
+
+fn wrap_render_fx_handle<'js>(
+    ctx: Ctx<'js>,
+    inner: RenderFxOwnedHandle,
+) -> Result<Class<'js, JsRenderFxOwnedHandle>> {
+    Class::instance(ctx, JsRenderFxOwnedHandle { inner })
+}
+
+fn checked_i32(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<i32> {
+    let Some(n) = v.as_number() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected integer for {field}"),
+        ));
+    };
+    if !n.is_finite() || n.fract() != 0.0 || n < f64::from(i32::MIN) || n > f64::from(i32::MAX) {
+        return Err(Exception::throw_range(
+            ctx,
+            &format!("{field} must be an i32 integer"),
+        ));
+    }
+    Ok(n as i32)
+}
+
+fn parse_f32_array(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Vec<f32>> {
+    if v.is_undefined() || v.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = v.as_array() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected array for {field}"),
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for i in 0..arr.len() {
+        let elem: Value = arr.get(i)?;
+        out.push(checked_f32(ctx, &elem, field)?);
+    }
+    Ok(out)
+}
+
+fn opt_checked_f32<'js>(ctx: &Ctx<'js>, obj: &Object<'js>, key: &str) -> Result<Option<f32>> {
+    let v: Value<'js> = obj.get(key)?;
+    if v.is_undefined() || v.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(checked_f32(ctx, &v, key)?))
+    }
 }
 
 fn host_err(ctx: &Ctx<'_>, e: HostError) -> rquickjs::Error {
@@ -730,8 +795,247 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
         })?,
     )?;
 
+    let rfx = Object::new(ctx.clone())?;
+
+    rfx.set(
+        "registerPostShader",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let shader_key: String = spec.get("shaderKey")?;
+            let wgsl_source: String = spec.get("wgslSource")?;
+            let prio_v: Value<'js> = spec.get("priority")?;
+            let priority = if prio_v.is_undefined() || prio_v.is_null() {
+                0
+            } else {
+                checked_i32(&ctx, &prio_v, "priority")?
+            };
+            let params_v: Value<'js> = spec.get("params")?;
+            let params = parse_f32_array(&ctx, &params_v, "params")?;
+            let h = render_fx::register_post_shader(&PostShaderSpec {
+                shader_key,
+                wgsl_source,
+                priority,
+                params,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_render_fx_handle(ctx, h)
+        })?,
+    )?;
+
+    rfx.set(
+        "updatePostShaderUniforms",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, handle: Value<'js>, params_v: Value<'js>, enabled: bool| {
+                let h = extract_render_fx_handle(&ctx, handle)?;
+                let params = parse_f32_array(&ctx, &params_v, "params")?;
+                render_fx::update_post_shader_uniforms(h, &params, enabled)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    rfx.set(
+        "removePostShader",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, handle: Value<'js>| {
+            let h = extract_render_fx_handle(&ctx, handle)?;
+            render_fx::remove_post_shader(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    rfx.set(
+        "createRenderCamera",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let camera_key: String = spec.get("cameraKey")?;
+            let pos = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("pos")?, "pos")?;
+            let rot = parse_quat(&ctx, &spec.get::<_, Value<'js>>("rot")?, "rot")?;
+            let fov_deg = checked_f32(&ctx, &spec.get::<_, Value<'js>>("fovDeg")?, "fovDeg")?;
+            let width = checked_u32(&ctx, &spec.get::<_, Value<'js>>("width")?, "width")?;
+            let height = checked_u32(&ctx, &spec.get::<_, Value<'js>>("height")?, "height")?;
+            let update_hz =
+                checked_f32(&ctx, &spec.get::<_, Value<'js>>("updateHz")?, "updateHz")?;
+            let h = render_fx::create_render_camera(&RenderCameraSpec {
+                camera_key,
+                pos,
+                rot,
+                fov_deg,
+                width,
+                height,
+                update_hz,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_render_fx_handle(ctx, h)
+        })?,
+    )?;
+
+    rfx.set(
+        "updateRenderCamera",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             handle: Value<'js>,
+             pos_v: Value<'js>,
+             rot_v: Value<'js>,
+             fov_v: Value<'js>,
+             enabled: bool| {
+                let h = extract_render_fx_handle(&ctx, handle)?;
+                let pos = parse_vec3(&ctx, &pos_v, "pos")?;
+                let rot = parse_quat(&ctx, &rot_v, "rot")?;
+                let fov_deg = checked_f32(&ctx, &fov_v, "fovDeg")?;
+                render_fx::update_render_camera(h, pos, rot, fov_deg, enabled)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    rfx.set(
+        "bindRenderCameraToHud",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, cam_handle: Value<'js>, rect: Object<'js>| {
+                let cam = extract_render_fx_handle(&ctx, cam_handle)?;
+                let x = checked_f32(&ctx, &rect.get::<_, Value<'js>>("x")?, "x")?;
+                let y = checked_f32(&ctx, &rect.get::<_, Value<'js>>("y")?, "y")?;
+                let w = checked_f32(&ctx, &rect.get::<_, Value<'js>>("w")?, "w")?;
+                let h = checked_f32(&ctx, &rect.get::<_, Value<'js>>("h")?, "h")?;
+                let bc_v: Value<'js> = rect.get("borderColor")?;
+                let border_color = if bc_v.is_undefined() || bc_v.is_null() {
+                    None
+                } else {
+                    Some(parse_rgba(&ctx, &bc_v, "borderColor")?)
+                };
+                let bw_v: Value<'js> = rect.get("borderWidth")?;
+                let border_width = if bw_v.is_undefined() || bw_v.is_null() {
+                    2.0
+                } else {
+                    checked_f32(&ctx, &bw_v, "borderWidth")?
+                };
+                let zo_v: Value<'js> = rect.get("zOrder")?;
+                let z_order = if zo_v.is_undefined() || zo_v.is_null() {
+                    0
+                } else {
+                    checked_i32(&ctx, &zo_v, "zOrder")?
+                };
+                let label = opt_js_string(&ctx, &rect, "label")?;
+                let hud_h = render_fx::bind_render_camera_to_hud(
+                    cam,
+                    &HudRttSpec {
+                        x,
+                        y,
+                        w,
+                        h,
+                        border_color,
+                        border_width,
+                        z_order,
+                        label,
+                    },
+                )
+                .map_err(|e| host_err(&ctx, e))?;
+                wrap_render_fx_handle(ctx, hud_h)
+            },
+        )?,
+    )?;
+
+    rfx.set(
+        "bindRenderCameraToMesh",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             cam_handle: Value<'js>,
+             mesh_handle: Value<'js>,
+             part_opt: Opt<Value<'js>>| {
+                let cam = extract_render_fx_handle(&ctx, cam_handle)?;
+                let mesh = crate::api_v02::extract_handle(&ctx, mesh_handle)?;
+                let part_name = match part_opt.0 {
+                    None => None,
+                    Some(v) if v.is_undefined() || v.is_null() => None,
+                    Some(v) => {
+                        let Some(s) = v.as_string() else {
+                            return Err(Exception::throw_type(
+                                &ctx,
+                                "expected string, null, or undefined for partName",
+                            ));
+                        };
+                        Some(s.to_string()?)
+                    }
+                };
+                render_fx::bind_render_camera_to_mesh(cam, mesh, part_name.as_deref())
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    rfx.set(
+        "destroyRenderCamera",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, handle: Value<'js>| {
+            let h = extract_render_fx_handle(&ctx, handle)?;
+            render_fx::destroy_render_camera(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    rfx.set(
+        "setMaterialOverrideLayer",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, layer: String, spec: Object<'js>| {
+                let target_obj: Object<'js> = spec.get("target")?;
+                let kind: String = target_obj.get("kind")?;
+                let target = match kind.as_str() {
+                    "world-ref" => MaterialTarget::WorldRef(checked_u32(
+                        &ctx,
+                        &target_obj.get::<_, Value<'js>>("id")?,
+                        "target.id",
+                    )?),
+                    "mesh-handle" => MaterialTarget::MeshHandle(crate::api_v02::extract_handle(
+                        &ctx,
+                        target_obj.get::<_, Value<'js>>("handle")?,
+                    )?),
+                    "form" => MaterialTarget::Form(checked_u32(
+                        &ctx,
+                        &target_obj.get::<_, Value<'js>>("id")?,
+                        "target.id",
+                    )?),
+                    "global-wetness" => MaterialTarget::GlobalWetness,
+                    _ => {
+                        return Err(Exception::throw_range(
+                            &ctx,
+                            &format!("unknown material target kind {kind:?}"),
+                        ))
+                    }
+                };
+                let em_v: Value<'js> = spec.get("emissiveColor")?;
+                let emissive_color = if em_v.is_undefined() || em_v.is_null() {
+                    None
+                } else {
+                    Some(parse_rgba(&ctx, &em_v, "emissiveColor")?)
+                };
+                render_fx::set_material_override_layer(
+                    &layer,
+                    MaterialOverrideSpec {
+                        target,
+                        roughness_scale: opt_checked_f32(&ctx, &spec, "roughnessScale")?,
+                        metallic_override: opt_checked_f32(&ctx, &spec, "metallicOverride")?,
+                        wetness: opt_checked_f32(&ctx, &spec, "wetness")?,
+                        snow_amount: opt_checked_f32(&ctx, &spec, "snowAmount")?,
+                        emissive_color,
+                        emissive_pulse_hz: opt_checked_f32(&ctx, &spec, "emissivePulseHz")?,
+                        hologram_dissolve: opt_checked_f32(&ctx, &spec, "hologramDissolve")?,
+                    },
+                )
+                .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    rfx.set(
+        "clearMaterialOverrideLayer",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String| {
+            render_fx::clear_material_override_layer(&layer).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
     nv.set("coopNet", coop)?;
     nv.set("worldBuilder", wb)?;
+    nv.set("renderFx", rfx)?;
     nv.set("eventsV03", ev)?;
     Ok(())
 }

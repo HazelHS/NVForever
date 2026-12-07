@@ -124,6 +124,10 @@ pub struct CodemodVfxState {
 }
 
 impl CodemodVfxState {
+    pub fn mesh_root_entity(&self, owner: &OwnerScope, token: HandleToken) -> Option<Entity> {
+        self.meshes.get(&(owner.clone(), token)).map(|e| e.entity)
+    }
+
     fn shadow_light_count(&self) -> usize {
         self.lights.values().filter(|l| l.casts_shadows).count()
     }

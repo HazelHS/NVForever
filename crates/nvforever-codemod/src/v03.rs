@@ -61,7 +61,7 @@ pub mod bindings {
     });
 }
 
-pub use bindings::nvforever::api0_3_0::{coop_net, events_v03, world_builder};
+pub use bindings::nvforever::api0_3_0::{coop_net, events_v03, render_fx, world_builder};
 pub use coop_net::{
     LobbyStatus, ModSyncEntry, ModSyncStatus, NetHandleKind, OwnedHandle as NetOwnedHandle,
     PeerInfo, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
@@ -74,6 +74,10 @@ pub use world_builder::{
     DoorPortalSpec, InteriorCellSpec, NavmeshQuad, NavmeshRegionSpec,
     OwnedHandle as WorldOwnedHandle, SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
     WorldHandleKind,
+};
+pub use render_fx::{
+    HudRttSpec, MaterialOverrideSpec, MaterialTarget, OwnedHandle as RenderFxOwnedHandle,
+    PostShaderSpec, RenderCameraSpec, RenderFxHandleKind,
 };
 
 use crate::v02::{DamageDecision, DialogueChoiceEvent, DialogueResponse, EventV02, PreDamageEvent};

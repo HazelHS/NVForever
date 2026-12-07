@@ -9,10 +9,11 @@ use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserDa
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba};
 use nvforever_codemod::v03::{
-    coop_net, events_v03, world_builder, DoorPortalSpec, EventKindV03, EventV03, InteriorCellSpec,
-    LobbyStatus, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo,
-    ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState, SpawnPoint,
-    TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    coop_net, events_v03, render_fx, world_builder, DoorPortalSpec, EventKindV03, EventV03,
+    HudRttSpec, InteriorCellSpec, LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry,
+    NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RenderCameraSpec,
+    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
+    SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
 };
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,62 @@ impl UserData for NetHandle {}
 struct WorldHandle(WorldOwnedHandle);
 
 impl UserData for WorldHandle {}
+
+#[derive(Clone, Copy)]
+struct RenderFxHandle(RenderFxOwnedHandle);
+
+impl UserData for RenderFxHandle {}
+
+fn wrap_render_fx_handle(lua: &Lua, h: RenderFxOwnedHandle) -> Result<MultiValue> {
+    let ud: AnyUserData = lua.create_userdata(RenderFxHandle(h))?;
+    Ok(MultiValue::from_iter([Value::UserData(ud)]))
+}
+
+fn extract_render_fx_handle(value: &Value) -> Result<RenderFxOwnedHandle> {
+    match value {
+        Value::UserData(ud) => ud
+            .borrow::<RenderFxHandle>()
+            .map(|h| h.0)
+            .map_err(|_| Error::runtime("expected a render_fx handle")),
+        _ => Err(Error::runtime("expected a render_fx handle")),
+    }
+}
+
+fn checked_i32(v: &Value, field: &str) -> Result<i32> {
+    match v {
+        Value::Integer(n) => i32::try_from(*n)
+            .map_err(|_| Error::runtime(format!("{field} must be an i32 integer"))),
+        Value::Number(n) => {
+            if !n.is_finite() || n.fract() != 0.0 || *n < f64::from(i32::MIN) || *n > f64::from(i32::MAX) {
+                return Err(Error::runtime(format!("{field} must be an i32 integer")));
+            }
+            Ok(*n as i32)
+        }
+        _ => Err(Error::runtime(format!("expected integer for {field}"))),
+    }
+}
+
+fn parse_f32_list(v: &Value, field: &str) -> Result<Vec<f32>> {
+    match v {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(t) => {
+            let mut out = Vec::new();
+            for item in t.clone().sequence_values::<Value>() {
+                let val = item?;
+                out.push(checked_f32(&val, field)?);
+            }
+            Ok(out)
+        }
+        _ => Err(Error::runtime(format!("expected array table for {field}"))),
+    }
+}
+
+fn opt_checked_f32(t: &Table, key: &str) -> Result<Option<f32>> {
+    match t.get::<Value>(key)? {
+        Value::Nil => Ok(None),
+        v => Ok(Some(checked_f32(&v, key)?)),
+    }
+}
 
 fn code(code: ErrorCode) -> &'static str {
     match code {
@@ -700,9 +757,229 @@ pub fn install(lua: &Lua) -> Result<()> {
         })?,
     )?;
 
+    let rfx = lua.create_table()?;
+
+    rfx.set(
+        "register_post_shader",
+        lua.create_function(|lua, spec: Table| {
+            let shader_key: String = spec.get("shader_key")?;
+            let wgsl_source: String = spec.get("wgsl_source")?;
+            let priority = match spec.get::<Value>("priority")? {
+                Value::Nil => 0,
+                v => checked_i32(&v, "priority")?,
+            };
+            let params = parse_f32_list(&spec.get::<Value>("params")?, "params")?;
+            match render_fx::register_post_shader(&PostShaderSpec {
+                shader_key,
+                wgsl_source,
+                priority,
+                params,
+            }) {
+                Ok(h) => wrap_render_fx_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    rfx.set(
+        "update_post_shader_uniforms",
+        lua.create_function(|lua, (handle_val, params_val, enabled): (Value, Value, bool)| {
+            let h = extract_render_fx_handle(&handle_val)?;
+            let params = parse_f32_list(&params_val, "params")?;
+            match render_fx::update_post_shader_uniforms(h, &params, enabled) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    rfx.set(
+        "remove_post_shader",
+        lua.create_function(|lua, handle_val: Value| {
+            let h = extract_render_fx_handle(&handle_val)?;
+            match render_fx::remove_post_shader(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    rfx.set(
+        "create_render_camera",
+        lua.create_function(|lua, spec: Table| {
+            let camera_key: String = spec.get("camera_key")?;
+            let pos = parse_vec3(&spec.get::<Value>("pos")?, "pos")?;
+            let rot = parse_quat(&spec.get::<Value>("rot")?, "rot")?;
+            let fov_deg = checked_f32(&spec.get::<Value>("fov_deg")?, "fov_deg")?;
+            let width = checked_u32(&spec.get::<Value>("width")?, "width")?;
+            let height = checked_u32(&spec.get::<Value>("height")?, "height")?;
+            let update_hz = checked_f32(&spec.get::<Value>("update_hz")?, "update_hz")?;
+            match render_fx::create_render_camera(&RenderCameraSpec {
+                camera_key,
+                pos,
+                rot,
+                fov_deg,
+                width,
+                height,
+                update_hz,
+            }) {
+                Ok(h) => wrap_render_fx_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    rfx.set(
+        "update_render_camera",
+        lua.create_function(
+            |lua, (handle_val, pos_v, rot_v, fov_v, enabled): (Value, Value, Value, Value, bool)| {
+                let h = extract_render_fx_handle(&handle_val)?;
+                let pos = parse_vec3(&pos_v, "pos")?;
+                let rot = parse_quat(&rot_v, "rot")?;
+                let fov_deg = checked_f32(&fov_v, "fov_deg")?;
+                match render_fx::update_render_camera(h, pos, rot, fov_deg, enabled) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+
+    rfx.set(
+        "bind_render_camera_to_hud",
+        lua.create_function(|lua, (cam_val, rect): (Value, Table)| {
+            let cam = extract_render_fx_handle(&cam_val)?;
+            let x = checked_f32(&rect.get::<Value>("x")?, "x")?;
+            let y = checked_f32(&rect.get::<Value>("y")?, "y")?;
+            let w = checked_f32(&rect.get::<Value>("w")?, "w")?;
+            let h = checked_f32(&rect.get::<Value>("h")?, "h")?;
+            let border_color = match rect.get::<Value>("border_color")? {
+                Value::Nil => None,
+                v => Some(parse_rgba(&v, "border_color")?),
+            };
+            let border_width = match rect.get::<Value>("border_width")? {
+                Value::Nil => 2.0,
+                v => checked_f32(&v, "border_width")?,
+            };
+            let z_order = match rect.get::<Value>("z_order")? {
+                Value::Nil => 0,
+                v => checked_i32(&v, "z_order")?,
+            };
+            let label = match rect.get::<Value>("label")? {
+                Value::Nil => None,
+                Value::String(s) => Some(s.to_str()?.to_owned()),
+                _ => return Err(Error::runtime("expected string or nil for label")),
+            };
+            match render_fx::bind_render_camera_to_hud(
+                cam,
+                &HudRttSpec {
+                    x,
+                    y,
+                    w,
+                    h,
+                    border_color,
+                    border_width,
+                    z_order,
+                    label,
+                },
+            ) {
+                Ok(h) => wrap_render_fx_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    rfx.set(
+        "bind_render_camera_to_mesh",
+        lua.create_function(
+            |lua, (cam_val, mesh_val, part_val): (Value, Value, Value)| {
+                let cam = extract_render_fx_handle(&cam_val)?;
+                let mesh = crate::api_v02::handle(&mesh_val)?;
+                let part_name = match part_val {
+                    Value::Nil => None,
+                    Value::String(s) => Some(s.to_str()?.to_owned()),
+                    _ => return Err(Error::runtime("expected string or nil for part_name")),
+                };
+                match render_fx::bind_render_camera_to_mesh(cam, mesh, part_name.as_deref()) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+
+    rfx.set(
+        "destroy_render_camera",
+        lua.create_function(|lua, handle_val: Value| {
+            let h = extract_render_fx_handle(&handle_val)?;
+            match render_fx::destroy_render_camera(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    rfx.set(
+        "set_material_override_layer",
+        lua.create_function(|lua, (layer, spec): (LuaString, Table)| {
+            let target_tbl: Table = spec.get("target")?;
+            let kind: String = target_tbl.get("kind")?;
+            let target = match kind.as_str() {
+                "world-ref" => MaterialTarget::WorldRef(checked_u32(
+                    &target_tbl.get::<Value>("id")?,
+                    "target.id",
+                )?),
+                "mesh-handle" => MaterialTarget::MeshHandle(crate::api_v02::handle(
+                    &target_tbl.get::<Value>("handle")?,
+                )?),
+                "form" => MaterialTarget::Form(checked_u32(
+                    &target_tbl.get::<Value>("id")?,
+                    "target.id",
+                )?),
+                "global-wetness" => MaterialTarget::GlobalWetness,
+                _ => {
+                    return Err(Error::runtime(format!(
+                        "unknown material target kind {kind:?}"
+                    )))
+                }
+            };
+            let emissive_color = match spec.get::<Value>("emissive_color")? {
+                Value::Nil => None,
+                v => Some(parse_rgba(&v, "emissive_color")?),
+            };
+            match render_fx::set_material_override_layer(
+                &layer.to_str()?,
+                MaterialOverrideSpec {
+                    target,
+                    roughness_scale: opt_checked_f32(&spec, "roughness_scale")?,
+                    metallic_override: opt_checked_f32(&spec, "metallic_override")?,
+                    wetness: opt_checked_f32(&spec, "wetness")?,
+                    snow_amount: opt_checked_f32(&spec, "snow_amount")?,
+                    emissive_color,
+                    emissive_pulse_hz: opt_checked_f32(&spec, "emissive_pulse_hz")?,
+                    hologram_dissolve: opt_checked_f32(&spec, "hologram_dissolve")?,
+                },
+            ) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    rfx.set(
+        "clear_material_override_layer",
+        lua.create_function(|lua, layer: LuaString| {
+            match render_fx::clear_material_override_layer(&layer.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
     let globals = lua.globals();
     globals.set("coop_net", coop)?;
     globals.set("world_builder", wb)?;
+    globals.set("render_fx", rfx)?;
     globals.set("events_v03", ev)?;
     Ok(())
 }

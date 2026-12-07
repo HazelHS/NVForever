@@ -134,6 +134,11 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         "Build interior cells, door portals, navmesh regions, and terrain sculpts",
         &["world-builder"],
     ),
+    v03(
+        "render.shader",
+        "Add custom post-process shaders, render-to-texture cameras, and material overrides",
+        &["render-fx"],
+    ),
 ];
 
 /// Look up a token regardless of API version.
@@ -210,7 +215,7 @@ const V02_GATED: &[&str] = &[
 ];
 
 /// Gated interfaces in `nvforever:api@0.3.0`.
-const V03_GATED: &[&str] = &["coop-net", "world-builder", "events-v03"];
+const V03_GATED: &[&str] = &["coop-net", "world-builder", "render-fx", "events-v03"];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +309,7 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "vehicles" => Some("vehicles.control"),
         "coop-net" => Some("net.sync"),
         "world-builder" => Some("world.build"),
+        "render-fx" => Some("render.shader"),
         "events-v03" => Some("events"),
         _ => None,
     }
@@ -352,8 +358,8 @@ mod tests {
         );
         assert_eq!(tokens(ApiVersion::V02).count(), 23);
         let added_v03: Vec<_> = tokens(ApiVersion::V03).skip(23).collect();
-        assert_eq!(added_v03, ["net.sync", "world.build"]);
-        assert_eq!(tokens(ApiVersion::V03).count(), 25);
+        assert_eq!(added_v03, ["net.sync", "world.build", "render.shader"]);
+        assert_eq!(tokens(ApiVersion::V03).count(), 26);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();
@@ -373,6 +379,9 @@ mod tests {
         let wb_err = validate_permission(ApiVersion::V02, "world.build").unwrap_err();
         assert!(wb_err.to_string().contains("requires api = \"0.3\""));
         validate_permission(ApiVersion::V03, "world.build").unwrap();
+        let rf_err = validate_permission(ApiVersion::V02, "render.shader").unwrap_err();
+        assert!(rf_err.to_string().contains("requires api = \"0.3\""));
+        validate_permission(ApiVersion::V03, "render.shader").unwrap();
         assert!(validate_permission(ApiVersion::V03, "net.http")
             .unwrap_err()
             .to_string()

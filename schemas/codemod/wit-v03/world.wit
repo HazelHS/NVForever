@@ -183,6 +183,84 @@ interface world-builder {
     clear-terrain-sculpt-layer: func(layer: string) -> result<_, error>;
 }
 
+// Gated by `render.shader` (api = "0.3").
+interface render-fx {
+    use nvforever:api/types@0.1.0.{vec3, error};
+    use nvforever:api/modifier-types@0.2.0.{owned-handle as mesh-owned-handle};
+    use nvforever:api/vehicles@0.2.0.{quat};
+    use nvforever:api/hud-overlay@0.2.0.{rgba};
+
+    enum render-fx-handle-kind {
+        post-shader,
+        render-camera,
+        hud-rtt,
+    }
+
+    record owned-handle {
+        token: u64,
+        kind: render-fx-handle-kind,
+    }
+
+    record post-shader-spec {
+        shader-key: string,
+        wgsl-source: string,
+        priority: s32,
+        params: list<f32>,
+    }
+
+    record render-camera-spec {
+        camera-key: string,
+        pos: vec3,
+        rot: quat,
+        fov-deg: f32,
+        width: u32,
+        height: u32,
+        update-hz: f32,
+    }
+
+    record hud-rtt-spec {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        border-color: option<rgba>,
+        border-width: f32,
+        z-order: s32,
+        label: option<string>,
+    }
+
+    variant material-target {
+        world-ref(u32),
+        mesh-handle(mesh-owned-handle),
+        form(u32),
+        global-wetness,
+    }
+
+    record material-override-spec {
+        target: material-target,
+        roughness-scale: option<f32>,
+        metallic-override: option<f32>,
+        wetness: option<f32>,
+        snow-amount: option<f32>,
+        emissive-color: option<rgba>,
+        emissive-pulse-hz: option<f32>,
+        hologram-dissolve: option<f32>,
+    }
+
+    register-post-shader: func(spec: post-shader-spec) -> result<owned-handle, error>;
+    update-post-shader-uniforms: func(handle: owned-handle, params: list<f32>, enabled: bool) -> result<_, error>;
+    remove-post-shader: func(handle: owned-handle) -> result<_, error>;
+
+    create-render-camera: func(spec: render-camera-spec) -> result<owned-handle, error>;
+    update-render-camera: func(handle: owned-handle, pos: vec3, rot: quat, fov-deg: f32, enabled: bool) -> result<_, error>;
+    bind-render-camera-to-hud: func(cam-handle: owned-handle, rect: hud-rtt-spec) -> result<owned-handle, error>;
+    bind-render-camera-to-mesh: func(cam-handle: owned-handle, mesh-handle: mesh-owned-handle, part-name: option<string>) -> result<_, error>;
+    destroy-render-camera: func(handle: owned-handle) -> result<_, error>;
+
+    set-material-override-layer: func(layer: string, spec: material-override-spec) -> result<_, error>;
+    clear-material-override-layer: func(layer: string) -> result<_, error>;
+}
+
 // Gated by `events` (api = "0.3").
 interface events-v03 {
     use coop-net.{peer-info, replicated-entity-state};
@@ -247,6 +325,7 @@ world code-mod-host-v03 {
     include nvforever:api/code-mod-host-v02@0.2.0;
     import coop-net;
     import world-builder;
+    import render-fx;
     import events-v03;
 }
 
@@ -254,6 +333,7 @@ world code-mod-v03 {
     include nvforever:api/code-mod-v02@0.2.0;
     import coop-net;
     import world-builder;
+    import render-fx;
     import events-v03;
     use events-v03.{event-v03};
     export on-event-v03: func(e: event-v03);

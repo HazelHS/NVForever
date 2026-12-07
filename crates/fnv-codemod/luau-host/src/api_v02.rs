@@ -53,7 +53,7 @@ fn text(value: &LuaString) -> Result<String> {
     Ok(s.to_owned())
 }
 
-fn handle(value: &Value) -> Result<OwnedHandle> {
+pub(crate) fn handle(value: &Value) -> Result<OwnedHandle> {
     match value {
         Value::UserData(ud) => ud
             .borrow::<Handle>()

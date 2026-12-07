@@ -67,10 +67,13 @@ pub enum HandleKind {
     InteriorCell,
     DoorPortal,
     NavmeshRegion,
+    PostShader,
+    RenderCamera,
+    HudRtt,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 36] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -104,6 +107,9 @@ impl HandleKind {
         Self::InteriorCell,
         Self::DoorPortal,
         Self::NavmeshRegion,
+        Self::PostShader,
+        Self::RenderCamera,
+        Self::HudRtt,
     ];
 
     /// WIT spelling.
@@ -142,6 +148,9 @@ impl HandleKind {
             Self::InteriorCell => "interior-cell",
             Self::DoorPortal => "door-portal",
             Self::NavmeshRegion => "navmesh-region",
+            Self::PostShader => "post-shader",
+            Self::RenderCamera => "render-camera",
+            Self::HudRtt => "hud-rtt",
         }
     }
 
@@ -153,7 +162,7 @@ impl HandleKind {
     pub const fn domain(self) -> CleanupDomain {
         match self {
             Self::Light | Self::Beam | Self::Rope | Self::ParticleEmitter | Self::Decal
-            | Self::MeshInstance => CleanupDomain::Render,
+            | Self::MeshInstance | Self::PostShader | Self::RenderCamera | Self::HudRtt => CleanupDomain::Render,
             Self::Sound => CleanupDomain::Audio,
             Self::InputBinding => CleanupDomain::Input,
             Self::Tether => CleanupDomain::Physics,
@@ -338,6 +347,13 @@ impl OwnedHandleRegistry {
                 })
                 .count()
         })
+    }
+
+    pub fn kind_len(&self, kind: HandleKind) -> usize {
+        self.by_token
+            .values()
+            .filter(|e| e.resource.kind == kind)
+            .count()
     }
 
     /// Register a resource that depends on existing handles of the same owner.
@@ -743,7 +759,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 33);
+        assert_eq!(HandleKind::ALL.len(), 36);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

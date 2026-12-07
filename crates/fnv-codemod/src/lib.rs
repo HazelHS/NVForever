@@ -16,6 +16,7 @@ pub mod phase2c1;
 pub mod phase2d;
 pub mod phase3a;
 pub mod phase3b;
+pub mod phase3c;
 mod plan;
 mod runtime;
 mod ui_files;

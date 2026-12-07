@@ -59,6 +59,7 @@ mod codemod_vehicles;
 mod codemod_visual;
 mod codemod_weather;
 mod codemod_world_builder;
+mod codemod_render_fx;
 mod view_hold;
 mod nif_attachments;
 mod extra_camera;
@@ -3446,6 +3447,14 @@ fn install_code_mods(
         }
         app.insert_resource(bridge3b);
         app.add_plugins(codemod_world_builder::WorldBuilderPlugin);
+        let bridge3c = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3c::Phase3cBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3c_bridge(bridge3c.clone());
+        app.insert_resource(bridge3c);
+        app.add_plugins(codemod_render_fx::CodemodRenderFxPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

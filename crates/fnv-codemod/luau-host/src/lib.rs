@@ -70,6 +70,7 @@ mod bindings {
             "nvforever:api/vehicles@0.2.0": nvforever_codemod::v02::vehicles,
             "nvforever:api/coop-net@0.3.0": nvforever_codemod::v03::coop_net,
             "nvforever:api/world-builder@0.3.0": nvforever_codemod::v03::world_builder,
+            "nvforever:api/render-fx@0.3.0": nvforever_codemod::v03::render_fx,
             "nvforever:api/events-v03@0.3.0": nvforever_codemod::v03::events_v03,
         },
     });
