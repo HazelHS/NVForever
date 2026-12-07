@@ -18,6 +18,11 @@ mod jip;
 mod quat;
 pub use jip::{JIP_NAMES, JIP_VERSION};
 
+/// The version NVForever reports for a supported extender plugin, matched case-insensitively.
+pub fn plugin_version(name: &str) -> Option<f64> {
+    jip::PLUGINS.iter().find(|(plugin, _)| plugin.eq_ignore_ascii_case(name)).map(|&(_, version)| version)
+}
+
 /// A script value. Numbers are kept as `f64` [observed: float variables keep
 /// 16777217, 0.1 and 3000000000.5 exactly, so they are not single precision;
 /// docs/spec-notes/scripts.md §4.1]. A reference is a load-order FormID; 0 is "none".
@@ -1143,8 +1148,12 @@ impl ExtStore {
     /// A new array no variable holds yet; it is freed at the end of the statement unless
     /// something keeps it ([`ExtStore::sweep`]).
     pub fn new_array(&mut self, kind: ArrayKind, entries: Vec<(XKey, XVal)>) -> u32 {
-        self.next += 1;
-        let id = self.next;
+        // Imported IDs can leave the cursor at the end of the nonzero range.
+        let mut id = self.next.wrapping_add(1).max(1);
+        while self.arrays.contains_key(&id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        self.next = id;
         for (_, v) in &entries {
             if let XVal::Array(c) = v {
                 if let Some(a) = self.arrays.get_mut(c) {
@@ -1161,6 +1170,22 @@ impl ExtStore {
         self.arrays.insert(id, a);
         self.fresh.push(id);
         id
+    }
+    /// Insert an array imported offline from an `.nvse` co-save while preserving its saved
+    /// array ID and advancing `next` past it so future runtime allocations never collide
+    /// (`docs/spec-notes/nvse-cosaves.md` §6 [design]).
+    pub fn insert_imported_array(&mut self, id: u32, mut array: XArray) {
+        if id == 0 {
+            return;
+        }
+        if array.kind != ArrayKind::List {
+            array.entries.sort_by(|x, y| x.0.cmp(&y.0));
+            array.entries.dedup_by(|x, y| x.0.cmp(&y.0) == std::cmp::Ordering::Equal);
+        }
+        array.renumber();
+        array.refs = array.refs.max(1);
+        self.next = self.next.max(id);
+        self.arrays.insert(id, array);
     }
     pub fn array(&self, id: u32) -> Option<&XArray> {
         self.arrays.get(&id)
@@ -3336,7 +3361,7 @@ impl Vm<'_, '_> {
             // (`jip::PLUGINS`): reported installed at the version their functions follow.
             "isplugininstalled" | "getpluginversion" => {
                 let p = text(val(self, 0)?).unwrap_or_default();
-                let found = jip::PLUGINS.iter().find(|(name, _)| name.eq_ignore_ascii_case(&p)).map(|(_, v)| *v);
+                let found = plugin_version(&p);
                 let answer = match (n, found) {
                     ("isplugininstalled", f) => f64::from(u8::from(f.is_some())),
                     (_, Some(v)) => v,

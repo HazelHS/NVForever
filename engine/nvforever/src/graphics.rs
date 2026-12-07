@@ -503,7 +503,7 @@ impl Graphics {
             (self.fine_shadows, "longer shadows"),
             (self.bloom, "bloom"),
             (self.glow, "light glow"),
-            (self.glow && !self.eye_adaptation, "no eye adaptation"),
+            ((self.glow || self.physical_pbr) && !self.eye_adaptation, "no eye adaptation"),
             (self.glow && !self.neon_glow, "no neon glow"),
             (self.sharpen, "sharpening"),
             (self.anisotropic, "16x anisotropic filtering"),
@@ -878,6 +878,11 @@ impl Plugin for GraphicsPlugin {
                     if !fsr.is_empty() {
                         info!("gpu time in FSR: {}", fsr.join(", "));
                     }
+                    // The screen-space bounce light's stages (ssgi.rs sub-spans, #5222).
+                    let ssgi: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_ssgi/").map(|part| format!("{part} {t:.3}"))).collect();
+                    if !ssgi.is_empty() {
+                        info!("gpu time in SSGI: {}", ssgi.join(", "));
+                    }
                     // The player's fixed steps over the whole period (none logged when no
                     // frame was played).
                     if let Some(line) = phys_load.take_line() {
@@ -1171,9 +1176,10 @@ fn apply(
         }
         // FSR already runs its own RCAS sharpening; do not sharpen the picture twice.
         if g.bloom || (g.sharpen && fsr.is_none()) {
-            e.insert(PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow));
+            let fx = PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow);
+            e.insert((fx, crate::post::PostEffectsBase(fx.params)));
         } else {
-            e.remove::<PostEffects>();
+            e.remove::<(PostEffects, crate::post::PostEffectsBase)>();
         }
         // The light glow: an HDR main view (values over 1 kept until the tonemapper) and
         // Bevy's energy-conserving bloom on it, its strength and the bright pass's set
@@ -1801,6 +1807,12 @@ mod tests {
         assert_eq!(off.describe(), "vanilla (no engine-level improvements)");
         // Bloom, when on, adds to the glow.
         assert!(Graphics::only(&["bloom".into()]).unwrap().describe().contains("light glow"));
+        // #5135: eye adaptation runs with the glow or under Physical lighting, so its absence
+        // is said under either.
+        let only = |keys: &[&str]| Graphics::only(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap().describe();
+        assert!(only(&["no-glow", "no-eye-adaptation", "physical-pbr"]).contains("no eye adaptation"));
+        assert!(only(&["no-eye-adaptation"]).contains("no eye adaptation"));
+        assert!(!only(&["no-glow", "no-eye-adaptation"]).contains("eye adaptation"), "it would not run anyway");
     }
 
     /// #2661: the mesh terrain blend is off in both looks, so the enhanced look leaves it
