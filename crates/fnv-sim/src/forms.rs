@@ -201,7 +201,6 @@ impl Item {
             kind,
             value,
             money: None,
-            auto_worth: None,
             weight,
             slots: None,
             projectile: None,

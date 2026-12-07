@@ -8,7 +8,8 @@ use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserDa
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
-    hud_overlay, input_camera, mod_scope, physics_movement, spatial_query, vfx_render, weather_sky,
+    hud_overlay, input_camera, mod_scope, physics_movement, quests_world, rpg_economy,
+    spatial_query, status_effects, vfx_render, weather_sky,
     ActivatorTarget, AmmoDef, ArmorDef, AxisKind, BeamAnchor, BeamSpec, BlendMode,
     CameraLayerPatch, ConsumableDef, DamageDecision, DamageKind, DecalSpec, DialogueCheck,
     DialogueChoice, DialogueChoiceEvent, DialogueResponse, DialogueTarget, EncounterSpawnerSpec,
@@ -497,6 +498,9 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_content(lua)?;
     install_ai_patrols(lua)?;
     install_dialogue_audio(lua)?;
+    install_quests_world(lua)?;
+    install_rpg_economy(lua)?;
+    install_status_effects(lua)?;
     Ok(())
 }
 
@@ -1575,6 +1579,30 @@ pub fn event_v02_args(lua: &Lua, event: EventV02) -> Result<MultiValue> {
             data.set("target", i.target)?;
             data.set("actor", i.actor)?;
             "custom-activate"
+        }
+        EventV02::TerminalChoice(i) => {
+            data.set("terminal", i.terminal as f64)?;
+            data.set("page_id", i.page_id)?;
+            data.set("choice_id", i.choice_id)?;
+            "terminal-choice"
+        }
+        EventV02::EffectTick(i) => {
+            data.set("actor", i.actor)?;
+            data.set("effect_key", i.effect_key)?;
+            data.set("magnitude", i.magnitude)?;
+            data.set("remaining_secs", i.remaining_secs)?;
+            "effect-tick"
+        }
+        EventV02::EffectEnd(i) => {
+            data.set("actor", i.actor)?;
+            data.set("effect_key", i.effect_key)?;
+            let reason = match i.reason {
+                events_v02::EffectEndReason::Expired => "expired",
+                events_v02::EffectEndReason::Cleared => "cleared",
+                events_v02::EffectEndReason::Retired => "retired",
+            };
+            data.set("reason", reason)?;
+            "effect-end"
         }
     };
     Ok(MultiValue::from_iter([
@@ -2709,4 +2737,312 @@ pub fn invoke_dialogue_choice(
             .map_err(|e| e.to_string())?
             .unwrap_or(0.0),
     })
+}
+
+// ============================================================================
+// Phase 2C.1: `quests_world`, `rpg_economy`, and `status_effects`
+// ============================================================================
+
+fn install_quests_world(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "register_quest",
+        lua.create_function(|lua, t: Table| {
+            let spec = quests_world::QuestSpec {
+                quest_key: req_str(&t, "quest_key")?,
+                title: req_str(&t, "title")?,
+                description: opt_str(&t, "description")?.unwrap_or_default(),
+                priority: u8::try_from(opt_u32(&t, "priority")?.unwrap_or(50))
+                    .map_err(|_| Error::runtime("priority must be in 0..=255"))?,
+                active: opt_bool(&t, "active")?.unwrap_or(false),
+            };
+            match quests_world::register_quest(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_quest_stage",
+        lua.create_function(
+            |lua, (quest_key, stage, log_entry): (LuaString, u32, Option<LuaString>)| {
+                let stage = u16::try_from(stage)
+                    .map_err(|_| Error::runtime("stage must be in 0..=65535"))?;
+                let log = log_entry.as_ref().map(text).transpose()?;
+                match quests_world::set_quest_stage(&text(&quest_key)?, stage, log.as_deref()) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "set_quest_objective",
+        lua.create_function(
+            |lua, (quest_key, obj_id, obj_text, target_val, state_str): (LuaString, u32, LuaString, Value, LuaString)| {
+                let target = match target_val {
+                    Value::Nil => quests_world::ObjectiveTarget::None,
+                    Value::Integer(n) => quests_world::ObjectiveTarget::RefTarget(
+                        u32::try_from(n).map_err(|_| Error::runtime("ref target out of u32 range"))?,
+                    ),
+                    Value::Number(n) => {
+                        if !n.is_finite() || n < 0.0 || n > u32::MAX as f64 || n.fract() != 0.0 {
+                            return Err(Error::runtime("ref target must be a finite integer in 0..=4294967295"));
+                        }
+                        quests_world::ObjectiveTarget::RefTarget(n as u32)
+                    }
+                    Value::Table(t) => {
+                        if let Some(r) = opt_u32(&t, "ref")? {
+                            quests_world::ObjectiveTarget::RefTarget(r)
+                        } else {
+                            let ws = req_u32(&t, "worldspace")?;
+                            let pos = parse_vec3_value(&t.get::<Value>("position")?, "position")?;
+                            quests_world::ObjectiveTarget::WorldPos((ws, pos))
+                        }
+                    }
+                    _ => return Err(Error::runtime("target must be nil, ref-id, or {worldspace, position}")),
+                };
+                let state = match text(&state_str)?.as_str() {
+                    "active" => quests_world::ObjectiveState::Active,
+                    "completed" => quests_world::ObjectiveState::Completed,
+                    "failed" => quests_world::ObjectiveState::Failed,
+                    other => return Err(Error::runtime(format!("unknown objective state {other:?}"))),
+                };
+                match quests_world::set_quest_objective(
+                    &text(&quest_key)?,
+                    obj_id,
+                    &text(&obj_text)?,
+                    target,
+                    state,
+                ) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "register_map_marker",
+        lua.create_function(|lua, t: Table| {
+            let spec = quests_world::MapMarkerSpec {
+                marker_key: req_str(&t, "marker_key")?,
+                worldspace: req_u32(&t, "worldspace")?,
+                position: parse_vec3_value(&t.get::<Value>("position")?, "position")?,
+                name: req_str(&t, "name")?,
+                icon_kind: u8::try_from(opt_u32(&t, "icon_kind")?.unwrap_or(4))
+                    .map_err(|_| Error::runtime("icon_kind must be in 0..=255"))?,
+                discovered: opt_bool(&t, "discovered")?.unwrap_or(false),
+                fast_travel_enabled: opt_bool(&t, "fast_travel_enabled")?.unwrap_or(true),
+            };
+            match quests_world::register_map_marker(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("quests_world", lib)?;
+    Ok(())
+}
+
+fn install_rpg_economy(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "define_recipe",
+        lua.create_function(|lua, t: Table| {
+            let station = match opt_str(&t, "station")?.as_deref().unwrap_or("workbench") {
+                "workbench" => rpg_economy::CraftingStation::Workbench,
+                "campfire" => rpg_economy::CraftingStation::Campfire,
+                "reloading-bench" | "reloading_bench" => rpg_economy::CraftingStation::ReloadingBench,
+                other => return Err(Error::runtime(format!("unknown crafting station {other:?}"))),
+            };
+            let mut ingredients = Vec::new();
+            let ing_tbl: Table = t.get("ingredients")?;
+            for pair in ing_tbl.sequence_values::<Table>() {
+                let row = pair?;
+                ingredients.push(rpg_economy::RecipeItem {
+                    item: req_u32(&row, "item")?,
+                    count: opt_u32(&row, "count")?.unwrap_or(1),
+                });
+            }
+            let out_tbl: Table = t.get("output")?;
+            let output = rpg_economy::RecipeItem {
+                item: req_u32(&out_tbl, "item")?,
+                count: opt_u32(&out_tbl, "count")?.unwrap_or(1),
+            };
+            let required_skill = match t.get::<Value>("required_skill")? {
+                Value::Table(st) => Some((
+                    u16::try_from(req_u32(&st, "av")?)
+                        .map_err(|_| Error::runtime("required_skill.av out of u16 range"))?,
+                    req_u32(&st, "level")?,
+                )),
+                _ => None,
+            };
+            let spec = rpg_economy::RecipeSpec {
+                recipe_key: req_str(&t, "recipe_key")?,
+                name: req_str(&t, "name")?,
+                station,
+                ingredients,
+                output,
+                required_skill,
+                required_perk: opt_u32(&t, "required_perk")?,
+            };
+            match rpg_economy::define_recipe(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "register_vendor",
+        lua.create_function(|lua, t: Table| {
+            let mut stock = Vec::new();
+            if let Value::Table(st) = t.get::<Value>("stock")? {
+                for pair in st.sequence_values::<Table>() {
+                    let row = pair?;
+                    stock.push(rpg_economy::VendorItem {
+                        item: req_u32(&row, "item")?,
+                        count: opt_u32(&row, "count")?.unwrap_or(1),
+                    });
+                }
+            }
+            let spec = rpg_economy::VendorSpec {
+                npc: req_u32(&t, "npc")?,
+                stock,
+                caps: opt_u32(&t, "caps")?.unwrap_or(500),
+                restock_hours: opt_f32(&t, "restock_hours")?.unwrap_or(72.0),
+            };
+            match rpg_economy::register_vendor(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "open_barter",
+        lua.create_function(|lua, npc: u32| match rpg_economy::open_barter(npc) {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    lib.set(
+        "define_note",
+        lua.create_function(|lua, t: Table| {
+            let spec = rpg_economy::NoteSpec {
+                note_key: req_str(&t, "note_key")?,
+                title: req_str(&t, "title")?,
+                text: opt_str(&t, "text")?.unwrap_or_default(),
+                audio_asset: opt_str(&t, "audio_asset")?,
+            };
+            match rpg_economy::define_note(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "open_terminal",
+        lua.create_function(|lua, t: Table| {
+            let mut entries = Vec::new();
+            if let Value::Table(et) = t.get::<Value>("entries")? {
+                for pair in et.sequence_values::<Table>() {
+                    let row = pair?;
+                    entries.push(rpg_economy::TerminalEntry {
+                        id: req_str(&row, "id")?,
+                        label: req_str(&row, "label")?,
+                        locked_label: opt_str(&row, "locked_label")?,
+                        enabled: opt_bool(&row, "enabled")?.unwrap_or(true),
+                    });
+                }
+            }
+            let spec = rpg_economy::TerminalSpec {
+                page_id: req_str(&t, "page_id")?,
+                title: req_str(&t, "title")?,
+                header: opt_str(&t, "header")?.unwrap_or_default(),
+                body: opt_str(&t, "body")?.unwrap_or_default(),
+                entries,
+            };
+            match rpg_economy::open_terminal(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "close_terminal",
+        lua.create_function(|lua, val: Value| {
+            let h = handle(&val)?;
+            match rpg_economy::close_terminal(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("rpg_economy", lib)?;
+    Ok(())
+}
+
+fn install_status_effects(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "define_effect",
+        lua.create_function(|lua, t: Table| {
+            let category = match opt_str(&t, "category")?.as_deref().unwrap_or("buff") {
+                "buff" => status_effects::EffectCategory::Buff,
+                "debuff" => status_effects::EffectCategory::Debuff,
+                "chem" => status_effects::EffectCategory::Chem,
+                "disease" => status_effects::EffectCategory::Disease,
+                other => return Err(Error::runtime(format!("unknown effect category {other:?}"))),
+            };
+            let mut modifiers = Vec::new();
+            if let Value::Table(mt) = t.get::<Value>("modifiers")? {
+                for pair in mt.sequence_values::<Table>() {
+                    let row = pair?;
+                    let av = u16::try_from(req_u32(&row, "av")?)
+                        .map_err(|_| Error::runtime("modifier.av out of u16 range"))?;
+                    let delta = opt_f32(&row, "delta")?.unwrap_or(0.0);
+                    modifiers.push(status_effects::EffectAvMod { av, delta });
+                }
+            }
+            let spec = status_effects::StatusEffectSpec {
+                effect_key: req_str(&t, "effect_key")?,
+                name: req_str(&t, "name")?,
+                category,
+                icon: opt_str(&t, "icon")?,
+                tint: opt_u32(&t, "tint")?,
+                modifiers,
+                tick_interval_secs: opt_f32(&t, "tick_interval_secs")?,
+            };
+            match status_effects::define_effect(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "apply_effect",
+        lua.create_function(
+            |lua, (actor, effect_key, duration_secs, magnitude): (u32, LuaString, f32, Option<f32>)| {
+                match status_effects::apply_effect(
+                    actor,
+                    &text(&effect_key)?,
+                    duration_secs,
+                    magnitude.unwrap_or(1.0),
+                ) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "clear_effect",
+        lua.create_function(|lua, (actor, effect_key): (u32, LuaString)| {
+            match status_effects::clear_effect(actor, &text(&effect_key)?) {
+                Ok(cleared) => Ok(MultiValue::from_iter([Value::Boolean(cleared)])),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("status_effects", lib)?;
+    Ok(())
 }

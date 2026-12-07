@@ -20,7 +20,7 @@ type GuestResult<T> = Result<T, types::Error>;
 #[derive(Default)]
 pub(super) struct State {
     filters: Vec<events::Filter>,
-    pub(super) events_v02_mask: u16,
+    pub(super) events_v02_mask: u32,
     pub(super) pre_damage_subscribed: bool,
     pub(super) hooks: u8,
     schema: ConfigSchema,

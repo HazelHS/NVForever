@@ -45,8 +45,8 @@ pub mod bindings {
 
 pub use bindings::nvforever::api0_2_0::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
-    hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, spatial_query,
-    vfx_render, weather_sky,
+    hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, quests_world,
+    rpg_economy, spatial_query, status_effects, vfx_render, weather_sky,
 };
 pub use modifier_types::{BlendMode, HandleKind, LayerSpec, OwnedHandle};
 pub use weather_sky::{PrecipitationKind, PrecipitationSpec, Rgb, WeatherLayerPatch, WeatherState};
@@ -59,9 +59,10 @@ pub use physics_movement::{FalloffMode, GroundState, LedgeHit, SweepHit, SwingMo
 pub use input_camera::{AxisKind, CameraLayerPatch};
 pub use spatial_query::RayHit;
 pub use events_v02::{
-    CraftInfo, CraftOutput, CrosshairTargetInfo, CustomActivateInfo, EventKindV02, EventV02,
-    FootstepInfo, HackInfo, InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo,
-    ProjectileHitInfo, RadialSelectInfo, ReloadInfo, WeaponFireInfo, WeatherTickInfo,
+    CraftInfo, CraftOutput, CrosshairTargetInfo, CustomActivateInfo, EffectEndInfo,
+    EffectEndReason, EffectTickInfo, EventKindV02, EventV02, FootstepInfo, HackInfo,
+    InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo, ProjectileHitInfo,
+    RadialSelectInfo, ReloadInfo, TerminalChoiceInfo, WeaponFireInfo, WeatherTickInfo,
 };
 pub use hud_overlay::{
     HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, RadialEntry, RadialMenuSpec, Rgba,
@@ -80,6 +81,12 @@ pub use dialogue_audio::{
     ActivatorTarget, DialogueCheck, DialogueChoice, DialogueChoiceEvent, DialogueResponse,
     DialogueTarget,
 };
+pub use quests_world::{MapMarkerSpec, ObjectiveState, ObjectiveTarget, QuestSpec};
+pub use rpg_economy::{
+    CraftingStation, NoteSpec, RecipeItem, RecipeSpec, TerminalEntry, TerminalSpec, VendorItem,
+    VendorSpec,
+};
+pub use status_effects::{EffectAvMod, EffectCategory, StatusEffectSpec};
 
 use crate::{types, CallCtx, Event, HookInput, HookOutput, Value};
 
@@ -109,7 +116,7 @@ impl BlendMode {
 
 impl HandleKind {
     /// Every owned-resource kind, in WIT declaration order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 28] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -131,6 +138,13 @@ impl HandleKind {
         Self::HudElement,
         Self::Projectile,
         Self::ActivatorPrompt,
+        Self::Quest,
+        Self::MapMarker,
+        Self::Recipe,
+        Self::Vendor,
+        Self::Note,
+        Self::Terminal,
+        Self::StatusEffect,
     ];
 
     /// The WIT spelling, also used by the Lua script host.
@@ -157,6 +171,13 @@ impl HandleKind {
             Self::HudElement => "hud-element",
             Self::Projectile => "projectile",
             Self::ActivatorPrompt => "activator-prompt",
+            Self::Quest => "quest",
+            Self::MapMarker => "map-marker",
+            Self::Recipe => "recipe",
+            Self::Vendor => "vendor",
+            Self::Note => "note",
+            Self::Terminal => "terminal",
+            Self::StatusEffect => "status-effect",
         }
     }
 
@@ -358,7 +379,7 @@ impl AxisKind {
 }
 
 impl EventKindV02 {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::WeaponFire,
         Self::ProjectileHit,
         Self::Jump,
@@ -373,6 +394,9 @@ impl EventKindV02 {
         Self::InputAction,
         Self::RadialSelect,
         Self::CustomActivate,
+        Self::TerminalChoice,
+        Self::EffectTick,
+        Self::EffectEnd,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -391,6 +415,9 @@ impl EventKindV02 {
             Self::InputAction => "input-action",
             Self::RadialSelect => "radial-select",
             Self::CustomActivate => "custom-activate",
+            Self::TerminalChoice => "terminal-choice",
+            Self::EffectTick => "effect-tick",
+            Self::EffectEnd => "effect-end",
         }
     }
 

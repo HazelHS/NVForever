@@ -55,10 +55,17 @@ pub enum HandleKind {
     HudElement,
     Projectile,
     ActivatorPrompt,
+    Quest,
+    MapMarker,
+    Recipe,
+    Vendor,
+    Note,
+    Terminal,
+    StatusEffect,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 28] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -80,6 +87,13 @@ impl HandleKind {
         Self::HudElement,
         Self::Projectile,
         Self::ActivatorPrompt,
+        Self::Quest,
+        Self::MapMarker,
+        Self::Recipe,
+        Self::Vendor,
+        Self::Note,
+        Self::Terminal,
+        Self::StatusEffect,
     ];
 
     /// WIT spelling.
@@ -106,6 +120,13 @@ impl HandleKind {
             Self::HudElement => "hud-element",
             Self::Projectile => "projectile",
             Self::ActivatorPrompt => "activator-prompt",
+            Self::Quest => "quest",
+            Self::MapMarker => "map-marker",
+            Self::Recipe => "recipe",
+            Self::Vendor => "vendor",
+            Self::Note => "note",
+            Self::Terminal => "terminal",
+            Self::StatusEffect => "status-effect",
         }
     }
 
@@ -121,14 +142,20 @@ impl HandleKind {
             Self::Sound => CleanupDomain::Audio,
             Self::InputBinding => CleanupDomain::Input,
             Self::Tether => CleanupDomain::Physics,
-            Self::RuntimeForm | Self::WorldReference | Self::LeveledListInjection => {
-                CleanupDomain::Content
-            }
+            Self::RuntimeForm
+            | Self::WorldReference
+            | Self::LeveledListInjection
+            | Self::Quest
+            | Self::MapMarker
+            | Self::Recipe
+            | Self::Vendor
+            | Self::Note
+            | Self::StatusEffect => CleanupDomain::Content,
             Self::Animation | Self::AttachedProp => CleanupDomain::Animation,
             Self::AiOrder | Self::EncounterSpawner => CleanupDomain::Ai,
             Self::DialogueTree | Self::ActivatorPrompt => CleanupDomain::Dialogue,
             Self::Vehicle => CleanupDomain::Vehicle,
-            Self::HudElement => CleanupDomain::Ui,
+            Self::HudElement | Self::Terminal => CleanupDomain::Ui,
             Self::Projectile => CleanupDomain::Combat,
         }
     }
@@ -695,7 +722,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 20);
+        assert_eq!(HandleKind::ALL.len(), 28);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

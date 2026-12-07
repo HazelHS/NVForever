@@ -622,6 +622,19 @@ impl Host {
         Ok(())
     }
 
+    /// Install the Phase 2C.1 engine bridge (`quests-world`, `rpg-economy`, `status-effects`).
+    pub fn set_phase2c1_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2c1::Phase2c1Host>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 2C.1 host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase2c1(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -1301,7 +1314,10 @@ impl Host {
         let target_mod_id = match &event {
             crate::phase2b::EventV02::InputAction { owner_mod_id, .. }
             | crate::phase2b::EventV02::RadialSelect { owner_mod_id, .. }
-            | crate::phase2b::EventV02::CustomActivate { owner_mod_id, .. } => owner_mod_id.clone(),
+            | crate::phase2b::EventV02::CustomActivate { owner_mod_id, .. }
+            | crate::phase2b::EventV02::TerminalChoice { owner_mod_id, .. }
+            | crate::phase2b::EventV02::EffectTick { owner_mod_id, .. }
+            | crate::phase2b::EventV02::EffectEnd { owner_mod_id, .. } => owner_mod_id.clone(),
             _ => None,
         };
         let wit_event = v02::to_wit_event_v02(&event);
@@ -1912,6 +1928,8 @@ mod phase2b_tests;
 mod phase2b1_tests;
 #[cfg(test)]
 mod phase2c_tests;
+#[cfg(test)]
+mod phase2c1_tests;
 
 #[cfg(test)]
 mod tests;

@@ -356,7 +356,10 @@ declare namespace NVForever {
     | "movement-tick"
     | "input-action"
     | "radial-select"
-    | "custom-activate";
+    | "custom-activate"
+    | "terminal-choice"
+    | "effect-tick"
+    | "effect-end";
 
   export interface SweepHit {
     readonly point: Vec3;
@@ -552,6 +555,9 @@ declare namespace NVForever {
     readonly ai?: AiPatrolsApi;
     readonly dialogueAudio?: DialogueAudioApi;
     readonly dialogue?: DialogueAudioApi;
+    readonly questsWorld?: QuestsWorldApi;
+    readonly rpgEconomy?: RpgEconomyApi;
+    readonly statusEffects?: StatusEffectsApi;
   }
 
   export interface Rgba { r: number; g: number; b: number; a?: number; }
@@ -690,6 +696,25 @@ declare namespace NVForever {
     openDialogue(npc: FormId, nodeId: string): void;
     registerActivatorPrompt(target: { worldRef?: FormId; baseForm?: FormId }, promptText: string, verb: string): OwnedHandle;
     sayLine(actor: FormId, text: string, audioAsset?: string | null, durationSecs?: number): void;
+  }
+  export interface QuestsWorldApi {
+    registerQuest(spec: { questKey: string; title: string; description?: string; priority?: number; active?: boolean }): OwnedHandle;
+    setQuestStage(questKey: string, stage: number, logEntry?: string | null): void;
+    setQuestObjective(questKey: string, objId: number, text: string, target: FormId | { ref?: FormId; worldspace?: FormId; position?: Vec3 } | null, state: "active" | "completed" | "failed"): void;
+    registerMapMarker(spec: { markerKey: string; worldspace: FormId; position: Vec3; name: string; iconKind?: number; discovered?: boolean; fastTravelEnabled?: boolean }): OwnedHandle;
+  }
+  export interface RpgEconomyApi {
+    defineRecipe(spec: { recipeKey: string; name: string; station: "workbench" | "campfire" | "reloading-bench"; ingredients: Array<{ item: FormId; count: number }>; output: { item: FormId; count: number }; requiredSkill?: { av: number; level: number }; requiredPerk?: FormId }): OwnedHandle;
+    registerVendor(spec: { npc: FormId; stock: Array<{ item: FormId; count: number }>; caps?: number; restockHours?: number }): OwnedHandle;
+    openBarter(npc: FormId): void;
+    defineNote(spec: { noteKey: string; title: string; text?: string; audioAsset?: string | null }): OwnedHandle;
+    openTerminal(spec: { pageId: string; title: string; header?: string; body?: string; entries: Array<{ id: string; label: string; lockedLabel?: string | null; enabled?: boolean }> }): OwnedHandle;
+    closeTerminal(handle: OwnedHandle): void;
+  }
+  export interface StatusEffectsApi {
+    defineEffect(spec: { effectKey: string; name: string; category: "buff" | "debuff" | "chem" | "disease"; icon?: string | null; tint?: number; modifiers: Array<{ av: number; delta: number }>; tickIntervalSecs?: number }): OwnedHandle;
+    applyEffect(actor: FormId, effectKey: string, durationSecs: number, magnitude?: number): void;
+    clearEffect(actor: FormId, effectKey: string): boolean;
   }
 }
 

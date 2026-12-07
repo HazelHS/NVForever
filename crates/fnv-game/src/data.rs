@@ -983,6 +983,7 @@ struct GameDataRuntimeOverlay {
     actors: HashMap<FormId, ActorDef>,
     template_base: HashMap<FormId, u32>,
     leveled_actor_injections: HashMap<FormId, Vec<(u64, FormId, u16, u16)>>,
+    recipes: HashMap<FormId, crate::crafting::RecipeDef>,
 }
 
 pub struct GameData {
@@ -2834,7 +2835,8 @@ impl GameData {
             ov.edids.retain(|_, v| *v != id);
             let active = !ov.sigs.is_empty()
                 || !ov.actors.is_empty()
-                || !ov.leveled_actor_injections.is_empty();
+                || !ov.leveled_actor_injections.is_empty()
+                || !ov.recipes.is_empty();
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }
     }
@@ -2859,9 +2861,67 @@ impl GameData {
             ov.leveled_actor_injections.retain(|_, v| !v.is_empty());
             let active = !ov.sigs.is_empty()
                 || !ov.actors.is_empty()
-                || !ov.leveled_actor_injections.is_empty();
+                || !ov.leveled_actor_injections.is_empty()
+                || !ov.recipes.is_empty();
             self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
         }
+    }
+
+    /// Insert or update a Code Mods 0.2 runtime crafting recipe (non-destructive overlay).
+    pub fn upsert_runtime_recipe(&self, id: FormId, recipe: crate::crafting::RecipeDef) {
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            ov.recipes.insert(id, recipe);
+            self.has_runtime_overlay.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Remove a Code Mods 0.2 runtime crafting recipe.
+    pub fn remove_runtime_recipe(&self, id: FormId) {
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            ov.recipes.remove(&id);
+            let active = !ov.sigs.is_empty()
+                || !ov.actors.is_empty()
+                || !ov.leveled_actor_injections.is_empty()
+                || !ov.recipes.is_empty();
+            self.has_runtime_overlay.store(active, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Look up a crafting recipe by FormID, checking vanilla recipes first and then runtime overlay.
+    pub fn recipe(&self, id: FormId) -> Option<crate::crafting::RecipeDef> {
+        if let Some(r) = self.recipes.get(&id) {
+            return Some(r.clone());
+        }
+        if !self.has_runtime_overlay.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.runtime_overlay.read().ok().and_then(|ov| ov.recipes.get(&id).cloned())
+    }
+
+    /// Return all recipes (vanilla + runtime overlay) listed under `category`.
+    pub fn recipes_in_category(&self, category: FormId) -> Vec<crate::crafting::RecipeDef> {
+        let mut out: Vec<crate::crafting::RecipeDef> = self
+            .recipes
+            .values()
+            .filter(|r| r.listed_under(category))
+            .cloned()
+            .collect();
+        if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Acquire) {
+            if let Ok(ov) = self.runtime_overlay.read() {
+                out.extend(ov.recipes.values().filter(|r| r.listed_under(category)).cloned());
+            }
+        }
+        out
+    }
+
+    /// Total number of recipes (vanilla + runtime overlay).
+    pub fn total_recipes_len(&self) -> usize {
+        let extra = if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Acquire) {
+            self.runtime_overlay.read().ok().map_or(0, |ov| ov.recipes.len())
+        } else {
+            0
+        };
+        self.recipes.len() + extra
     }
 
     /// Return any active additive leveled-actor injections for `list_id`.

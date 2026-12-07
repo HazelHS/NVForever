@@ -1677,6 +1677,10 @@ pub struct Game<'a> {
     pub data: &'a GameData,
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
     pub(crate) code_mod_runtime: Option<std::sync::Arc<dyn functions::codemod::Runtime>>,
+    /// Non-serialized Code Mods 0.2 Phase 2C.1 status-effect temporary AV deltas
+    /// folded additively into `temporary()` / `actor_value()` / `aggression_of()`
+    /// without polluting serialized `RefExtra::av_temporary`.
+    pub codemod_av_temporary: BTreeMap<(FormId, u16), f64>,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
     /// docs/spec-notes/ext-values.md), saved with the game (`GameSnapshot::ext`).
     pub ext: fnv_script::vm::ExtStore,
@@ -3340,6 +3344,7 @@ impl<'a> Game<'a> {
             data,
             code_mod_events: None,
             code_mod_runtime: None,
+            codemod_av_temporary: BTreeMap::new(),
             ext: Default::default(),
             udf: Vec::new(),
             lambdas: Vec::new(),

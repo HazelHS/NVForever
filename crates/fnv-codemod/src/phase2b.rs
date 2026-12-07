@@ -138,7 +138,7 @@ pub struct RayHit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u16)]
+#[repr(u32)]
 pub enum EventKindV02 {
     WeaponFire = 1 << 0,
     ProjectileHit = 1 << 1,
@@ -154,12 +154,22 @@ pub enum EventKindV02 {
     InputAction = 1 << 11,
     RadialSelect = 1 << 12,
     CustomActivate = 1 << 13,
+    TerminalChoice = 1 << 14,
+    EffectTick = 1 << 15,
+    EffectEnd = 1 << 16,
 }
 
 impl EventKindV02 {
-    pub const fn bit(self) -> u16 {
-        self as u16
+    pub const fn bit(self) -> u32 {
+        self as u32
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EffectEndReason {
+    Expired,
+    Cleared,
+    Retired,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -258,6 +268,28 @@ pub enum EventV02 {
         target: u32,
         actor: u32,
     },
+    TerminalChoice {
+        /// Owning mod ID for the active terminal handle.
+        owner_mod_id: Option<String>,
+        terminal: u64,
+        page_id: String,
+        choice_id: String,
+    },
+    EffectTick {
+        /// Owning mod ID for the status effect definition.
+        owner_mod_id: Option<String>,
+        actor: u32,
+        effect_key: String,
+        magnitude: f32,
+        remaining_secs: f32,
+    },
+    EffectEnd {
+        /// Owning mod ID for the status effect definition.
+        owner_mod_id: Option<String>,
+        actor: u32,
+        effect_key: String,
+        reason: EffectEndReason,
+    },
 }
 
 impl EventV02 {
@@ -277,6 +309,9 @@ impl EventV02 {
             Self::InputAction { .. } => EventKindV02::InputAction,
             Self::RadialSelect { .. } => EventKindV02::RadialSelect,
             Self::CustomActivate { .. } => EventKindV02::CustomActivate,
+            Self::TerminalChoice { .. } => EventKindV02::TerminalChoice,
+            Self::EffectTick { .. } => EventKindV02::EffectTick,
+            Self::EffectEnd { .. } => EventKindV02::EffectEnd,
         }
     }
 }

@@ -396,6 +396,9 @@ export type EventKindV02 =
     | "input-action"
     | "radial-select"
     | "custom-activate"
+    | "terminal-choice"
+    | "effect-tick"
+    | "effect-end"
 
 export type SweepHit = {
     point: Vec3,
@@ -613,3 +616,25 @@ declare dialogue_audio: {
     say_line: (actor: FormId, text: string, audio_asset: string?, duration_secs: number) -> (boolean?, HostError?),
 }
 declare dialogue: typeof(dialogue_audio)
+
+declare quests_world: {
+    register_quest: (spec: { quest_key: string, title: string, description: string?, priority: number?, active: boolean? }) -> (OwnedHandle?, HostError?),
+    set_quest_stage: (quest_key: string, stage: number, log_entry: string?) -> (boolean?, HostError?),
+    set_quest_objective: (quest_key: string, obj_id: number, text: string, target: any, state: "active" | "completed" | "failed") -> (boolean?, HostError?),
+    register_map_marker: (spec: { marker_key: string, worldspace: FormId, position: Vec3, name: string, icon_kind: number?, discovered: boolean?, fast_travel_enabled: boolean? }) -> (OwnedHandle?, HostError?),
+}
+
+declare rpg_economy: {
+    define_recipe: (spec: { recipe_key: string, name: string, station: "workbench" | "campfire" | "reloading-bench", ingredients: { { item: FormId, count: number } }, output: { item: FormId, count: number }, required_skill: { av: number, level: number }?, required_perk: FormId? }) -> (OwnedHandle?, HostError?),
+    register_vendor: (spec: { npc: FormId, stock: { { item: FormId, count: number } }, caps: number?, restock_hours: number? }) -> (OwnedHandle?, HostError?),
+    open_barter: (npc: FormId) -> (boolean?, HostError?),
+    define_note: (spec: { note_key: string, title: string, text: string?, audio_asset: string? }) -> (OwnedHandle?, HostError?),
+    open_terminal: (spec: { page_id: string, title: string, header: string?, body: string?, entries: { { id: string, label: string, locked_label: string?, enabled: boolean? } } }) -> (OwnedHandle?, HostError?),
+    close_terminal: (handle: OwnedHandle) -> (boolean?, HostError?),
+}
+
+declare status_effects: {
+    define_effect: (spec: { effect_key: string, name: string, category: "buff" | "debuff" | "chem" | "disease", icon: string?, tint: number?, modifiers: { { av: number, delta: number } }, tick_interval_secs: number? }) -> (OwnedHandle?, HostError?),
+    apply_effect: (actor: FormId, effect_key: string, duration_secs: number, magnitude: number?) -> (boolean?, HostError?),
+    clear_effect: (actor: FormId, effect_key: string) -> (boolean?, HostError?),
+}

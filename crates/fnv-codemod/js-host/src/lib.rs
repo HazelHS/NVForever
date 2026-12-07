@@ -67,6 +67,9 @@ mod bindings {
             "nvforever:api/content@0.2.0": nvforever_codemod::v02::content,
             "nvforever:api/ai-patrols@0.2.0": nvforever_codemod::v02::ai_patrols,
             "nvforever:api/dialogue-audio@0.2.0": nvforever_codemod::v02::dialogue_audio,
+            "nvforever:api/quests-world@0.2.0": nvforever_codemod::v02::quests_world,
+            "nvforever:api/rpg-economy@0.2.0": nvforever_codemod::v02::rpg_economy,
+            "nvforever:api/status-effects@0.2.0": nvforever_codemod::v02::status_effects,
         },
     });
 }

@@ -12,6 +12,7 @@ use crate::phase2a::{self, Phase2aCommand};
 use crate::phase2b::{self, Phase2bCommand, Phase2bHost};
 use crate::phase2b1::{self, Phase2b1Command, Phase2b1Host};
 use crate::phase2c::{self, Phase2cCommand, Phase2cHost};
+use crate::phase2c1::{self, Phase2c1Command};
 use std::collections::BTreeSet;
 
 wasmtime::component::bindgen!({
@@ -44,8 +45,8 @@ wasmtime::component::bindgen!({
 
 pub(super) use nvforever::api0_2_0::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
-    hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, spatial_query,
-    vfx_render, weather_sky,
+    hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, quests_world,
+    rpg_economy, spatial_query, status_effects, vfx_render, weather_sky,
 };
 
 impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
@@ -73,6 +74,13 @@ impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
             W::HudElement => Self::HudElement,
             W::Projectile => Self::Projectile,
             W::ActivatorPrompt => Self::ActivatorPrompt,
+            W::Quest => Self::Quest,
+            W::MapMarker => Self::MapMarker,
+            W::Recipe => Self::Recipe,
+            W::Vendor => Self::Vendor,
+            W::Note => Self::Note,
+            W::Terminal => Self::Terminal,
+            W::StatusEffect => Self::StatusEffect,
         }
     }
 }
@@ -102,6 +110,13 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             H::HudElement => Self::HudElement,
             H::Projectile => Self::Projectile,
             H::ActivatorPrompt => Self::ActivatorPrompt,
+            H::Quest => Self::Quest,
+            H::MapMarker => Self::MapMarker,
+            H::Recipe => Self::Recipe,
+            H::Vendor => Self::Vendor,
+            H::Note => Self::Note,
+            H::Terminal => Self::Terminal,
+            H::StatusEffect => Self::StatusEffect,
         }
     }
 }
@@ -1156,6 +1171,9 @@ fn from_wit_event_kind_v02(kind: events_v02::EventKindV02) -> phase2b::EventKind
         W::InputAction => phase2b::EventKindV02::InputAction,
         W::RadialSelect => phase2b::EventKindV02::RadialSelect,
         W::CustomActivate => phase2b::EventKindV02::CustomActivate,
+        W::TerminalChoice => phase2b::EventKindV02::TerminalChoice,
+        W::EffectTick => phase2b::EventKindV02::EffectTick,
+        W::EffectEnd => phase2b::EventKindV02::EffectEnd,
     }
 }
 
@@ -1318,6 +1336,42 @@ pub(super) fn to_wit_event_v02(event: &phase2b::EventV02) -> events_v02::EventV0
                 actor: *actor,
             })
         }
+        E::TerminalChoice {
+            terminal,
+            page_id,
+            choice_id,
+            ..
+        } => events_v02::EventV02::TerminalChoice(events_v02::TerminalChoiceInfo {
+            terminal: *terminal,
+            page_id: page_id.clone(),
+            choice_id: choice_id.clone(),
+        }),
+        E::EffectTick {
+            actor,
+            effect_key,
+            magnitude,
+            remaining_secs,
+            ..
+        } => events_v02::EventV02::EffectTick(events_v02::EffectTickInfo {
+            actor: *actor,
+            effect_key: effect_key.clone(),
+            magnitude: *magnitude,
+            remaining_secs: *remaining_secs,
+        }),
+        E::EffectEnd {
+            actor,
+            effect_key,
+            reason,
+            ..
+        } => events_v02::EventV02::EffectEnd(events_v02::EffectEndInfo {
+            actor: *actor,
+            effect_key: effect_key.clone(),
+            reason: match reason {
+                phase2b::EffectEndReason::Expired => events_v02::EffectEndReason::Expired,
+                phase2b::EffectEndReason::Cleared => events_v02::EffectEndReason::Cleared,
+                phase2b::EffectEndReason::Retired => events_v02::EffectEndReason::Retired,
+            },
+        }),
     }
 }
 
@@ -3553,5 +3607,431 @@ impl dialogue_audio::Host for Data {
             },
         );
         Ok(())
+    }
+}
+
+impl quests_world::Host for Data {
+    fn register_quest(
+        &mut self,
+        spec: quests_world::QuestSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("quests-world", "content.define", true)?;
+        let domain = phase2c1::QuestSpec {
+            quest_key: spec.quest_key,
+            title: spec.title,
+            description: spec.description,
+            priority: spec.priority,
+            active: spec.active,
+        };
+        phase2c1::validate_quest_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::Quest,
+            0,
+            64,
+            "quests-world quest",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::RegisterQuest {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn set_quest_stage(
+        &mut self,
+        quest_key: String,
+        stage: u16,
+        log_entry: Option<String>,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("quests-world", "content.define", true)?;
+        phase2c1::validate_quest_stage(&quest_key, log_entry.as_deref()).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::SetQuestStage {
+                owner: owner.clone(),
+                quest_key,
+                stage,
+                log_entry,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_quest_objective(
+        &mut self,
+        quest_key: String,
+        obj_id: u32,
+        text: String,
+        target: quests_world::ObjectiveTarget,
+        state: quests_world::ObjectiveState,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("quests-world", "content.define", true)?;
+        let domain_target = match target {
+            quests_world::ObjectiveTarget::None => phase2c1::ObjectiveTarget::None,
+            quests_world::ObjectiveTarget::WorldPos((worldspace, pos)) => {
+                phase2c1::ObjectiveTarget::WorldPos {
+                    worldspace,
+                    position: from_wit_vec3(pos),
+                }
+            }
+            quests_world::ObjectiveTarget::RefTarget(r) => phase2c1::ObjectiveTarget::RefTarget(r),
+        };
+        let domain_state = match state {
+            quests_world::ObjectiveState::Active => phase2c1::ObjectiveState::Active,
+            quests_world::ObjectiveState::Completed => phase2c1::ObjectiveState::Completed,
+            quests_world::ObjectiveState::Failed => phase2c1::ObjectiveState::Failed,
+        };
+        phase2c1::validate_quest_objective(&quest_key, &text, domain_target)
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::SetQuestObjective {
+                owner: owner.clone(),
+                quest_key,
+                obj_id,
+                text,
+                target: domain_target,
+                state: domain_state,
+            },
+        );
+        Ok(())
+    }
+
+    fn register_map_marker(
+        &mut self,
+        spec: quests_world::MapMarkerSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("quests-world", "content.define", true)?;
+        let domain = phase2c1::MapMarkerSpec {
+            marker_key: spec.marker_key,
+            worldspace: spec.worldspace,
+            position: from_wit_vec3(spec.position),
+            name: spec.name,
+            icon_kind: spec.icon_kind,
+            discovered: spec.discovered,
+            fast_travel_enabled: spec.fast_travel_enabled,
+        };
+        phase2c1::validate_map_marker_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::MapMarker,
+            0,
+            128,
+            "quests-world map-marker",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::RegisterMapMarker {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+}
+
+impl rpg_economy::Host for Data {
+    fn define_recipe(
+        &mut self,
+        spec: rpg_economy::RecipeSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("rpg-economy", "content.define", true)?;
+        let domain = phase2c1::RecipeSpec {
+            recipe_key: spec.recipe_key,
+            name: spec.name,
+            station: match spec.station {
+                rpg_economy::CraftingStation::Workbench => phase2c1::CraftingStation::Workbench,
+                rpg_economy::CraftingStation::Campfire => phase2c1::CraftingStation::Campfire,
+                rpg_economy::CraftingStation::ReloadingBench => {
+                    phase2c1::CraftingStation::ReloadingBench
+                }
+            },
+            ingredients: spec
+                .ingredients
+                .into_iter()
+                .map(|i| phase2c1::RecipeItem {
+                    item: i.item,
+                    count: i.count,
+                })
+                .collect(),
+            output: phase2c1::RecipeItem {
+                item: spec.output.item,
+                count: spec.output.count,
+            },
+            required_skill: spec.required_skill,
+            required_perk: spec.required_perk,
+        };
+        phase2c1::validate_recipe_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::Recipe,
+            0,
+            128,
+            "rpg-economy recipe",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::DefineRecipe {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn register_vendor(
+        &mut self,
+        spec: rpg_economy::VendorSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("rpg-economy", "content.define", true)?;
+        let domain = phase2c1::VendorSpec {
+            npc: spec.npc,
+            stock: spec
+                .stock
+                .into_iter()
+                .map(|i| phase2c1::VendorItem {
+                    item: i.item,
+                    count: i.count,
+                })
+                .collect(),
+            caps: spec.caps,
+            restock_hours: spec.restock_hours,
+        };
+        phase2c1::validate_vendor_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::Vendor,
+            0,
+            64,
+            "rpg-economy vendor",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::RegisterVendor {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn open_barter(&mut self, npc: u32) -> Result<(), types::Error> {
+        self.v02_stage("rpg-economy", "content.define", true)?;
+        if npc == 0 {
+            return Err(invalid_arg("open-barter npc must be non-zero".to_string()));
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::OpenBarter {
+                owner: owner.clone(),
+                npc,
+            },
+        );
+        Ok(())
+    }
+
+    fn define_note(
+        &mut self,
+        spec: rpg_economy::NoteSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("rpg-economy", "content.define", true)?;
+        let domain = phase2c1::NoteSpec {
+            note_key: spec.note_key,
+            title: spec.title,
+            text: spec.text,
+            audio_asset: spec.audio_asset,
+        };
+        phase2c1::validate_note_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::Note,
+            0,
+            128,
+            "rpg-economy note",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::DefineNote {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn open_terminal(
+        &mut self,
+        spec: rpg_economy::TerminalSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("rpg-economy", "content.define", true)?;
+        let domain = phase2c1::TerminalSpec {
+            page_id: spec.page_id,
+            title: spec.title,
+            header: spec.header,
+            body: spec.body,
+            entries: spec
+                .entries
+                .into_iter()
+                .map(|e| phase2c1::TerminalEntry {
+                    id: e.id,
+                    label: e.label,
+                    locked_label: e.locked_label,
+                    enabled: e.enabled,
+                })
+                .collect(),
+        };
+        phase2c1::validate_terminal_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::Terminal,
+            0,
+            16,
+            "rpg-economy terminal",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::OpenTerminal {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn close_terminal(&mut self, handle: modifier_types::OwnedHandle) -> Result<(), types::Error> {
+        self.v02_stage("rpg-economy", "content.define", false)?;
+        if handle.kind != modifier_types::HandleKind::Terminal {
+            return Err(invalid_arg(
+                "close-terminal requires a terminal handle".to_string(),
+            ));
+        }
+        let token = HandleToken::new(handle.token)
+            .ok_or_else(|| invalid_arg("terminal handle token must be non-zero".to_string()))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::Terminal)
+            .map_err(|e| scope_err(ScopeError::Handle(e)))?;
+        // Emit CloseTerminal BEFORE HandlesReleased so the engine sees the explicit
+        // close command before generic handle teardown.
+        state.record_phase2c1_command(
+            &owner,
+            Phase2c1Command::CloseTerminal {
+                owner: owner.clone(),
+                token,
+            },
+        );
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::Terminal)
+            .map_err(|e| scope_err(ScopeError::Handle(e)))?;
+        Ok(())
+    }
+}
+
+impl status_effects::Host for Data {
+    fn define_effect(
+        &mut self,
+        spec: status_effects::StatusEffectSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("status-effects", "content.define", true)?;
+        let domain = phase2c1::StatusEffectSpec {
+            effect_key: spec.effect_key,
+            name: spec.name,
+            category: match spec.category {
+                status_effects::EffectCategory::Buff => phase2c1::EffectCategory::Buff,
+                status_effects::EffectCategory::Debuff => phase2c1::EffectCategory::Debuff,
+                status_effects::EffectCategory::Chem => phase2c1::EffectCategory::Chem,
+                status_effects::EffectCategory::Disease => phase2c1::EffectCategory::Disease,
+            },
+            icon: spec.icon,
+            tint: spec.tint,
+            modifiers: spec
+                .modifiers
+                .into_iter()
+                .map(|m| phase2c1::EffectAvMod {
+                    av: m.av,
+                    delta: m.delta,
+                })
+                .collect(),
+            tick_interval_secs: spec.tick_interval_secs,
+        };
+        phase2c1::validate_status_effect_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::StatusEffect,
+            0,
+            64,
+            "status-effects effect",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::DefineEffect {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn apply_effect(
+        &mut self,
+        actor: u32,
+        effect_key: String,
+        duration_secs: f32,
+        magnitude: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("status-effects", "content.define", true)?;
+        phase2c1::validate_apply_effect(actor, &effect_key, duration_secs, magnitude)
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::ApplyEffect {
+                owner: owner.clone(),
+                actor,
+                effect_key,
+                duration_secs,
+                magnitude,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_effect(&mut self, actor: u32, effect_key: String) -> Result<bool, types::Error> {
+        self.v02_stage("status-effects", "content.define", false)?;
+        if actor == 0 {
+            return Err(invalid_arg("actor must be non-zero".to_string()));
+        }
+        phase2c1::validate_key(&effect_key, "effect-key").map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let existed = self
+            .scope
+            .state()
+            .phase2c1()
+            .is_some_and(|h| h.has_active_effect(&owner, actor, &effect_key));
+        self.scope.state().record_phase2c1_command(
+            &owner,
+            Phase2c1Command::ClearEffect {
+                owner: owner.clone(),
+                actor,
+                effect_key,
+            },
+        );
+        Ok(existed)
     }
 }

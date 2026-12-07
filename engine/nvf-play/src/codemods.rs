@@ -91,6 +91,23 @@ pub(crate) fn dispatch_custom_activate(
     });
 }
 
+/// Dispatch any Phase 2B/2C.1 `EventV02` to loaded API 0.2 mods.
+pub(crate) fn dispatch_event_v02(
+    rt: &mut crate::script::Runtime,
+    sim: &mut crate::sim::SimState,
+    event: fnv_codemod::phase2b::EventV02,
+) {
+    let Some(host) = rt.codemods.as_deref().and_then(|s| s.host.as_ref()).cloned() else {
+        return;
+    };
+    let Ok(mut guard) = host.try_lock() else {
+        return;
+    };
+    crate::script::with_world(rt, sim, |rt| {
+        guard.dispatch_event_v02(Some(&mut rt.game), event);
+    });
+}
+
 mod preferences;
 mod ui_xml;
 pub(crate) use preferences::display as config_value_text;
@@ -103,6 +120,7 @@ pub(crate) struct Saved {
     pub records: Records,
     pub versions: Vec<(String, String)>,
     pub runtime_forms_v1: Option<fnv_save::RuntimeFormsSection>,
+    pub codemod_world_v1: Option<fnv_save::CodemodWorldSection>,
 }
 
 /// Startup plan made using the same mounted Data and plugins as the game.
@@ -123,6 +141,7 @@ pub struct Launch {
     phase2b: Option<crate::codemod_p2b::Phase2bBridge>,
     phase2b1: Option<crate::codemod_p2b1::Phase2b1Bridge>,
     phase2c: Option<crate::codemod_p2c::Phase2cBridge>,
+    phase2c1: Option<crate::codemod_p2c1::Phase2c1Bridge>,
 }
 
 impl Launch {
@@ -222,6 +241,7 @@ impl Launch {
             phase2b: None,
             phase2b1: None,
             phase2c: None,
+            phase2c1: None,
         };
         launch.resolve();
         Some(launch)
@@ -269,6 +289,14 @@ impl Launch {
 
     pub fn set_phase2c_bridge(&mut self, bridge: crate::codemod_p2c::Phase2cBridge) {
         self.phase2c = Some(bridge);
+    }
+
+    pub fn set_phase2c1_bridge(&mut self, bridge: crate::codemod_p2c1::Phase2c1Bridge) {
+        self.phase2c1 = Some(bridge);
+    }
+
+    pub(crate) fn phase2c1_bridge(&self) -> Option<&crate::codemod_p2c1::Phase2c1Bridge> {
+        self.phase2c1.as_ref()
     }
 
     pub(crate) fn phase2c_bridge(&self) -> Option<&crate::codemod_p2c::Phase2cBridge> {
@@ -537,6 +565,10 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase2c {
                             host.set_phase2c_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase2c1 {
+                            host.set_phase2c1_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

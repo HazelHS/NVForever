@@ -1457,7 +1457,7 @@ pub fn compute_pcm_envelope(samples: &[f32], sample_rate: u32, channels: u16) ->
 /// Apply pending Phase 2C form overlays, world ref spawns/despawns, leveled-list
 /// injections, companion registrations, and `say-line` voice playback into live engine state.
 #[allow(clippy::too_many_arguments)]
-fn sync_phase2c_world(
+pub(crate) fn sync_phase2c_world(
     mut commands: Commands,
     time: Res<Time>,
     bridge: Res<Phase2cBridge>,

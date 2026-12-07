@@ -4142,13 +4142,21 @@ impl Ai {
                 let ny = pos[1] + (dy / dist_xy) * step;
                 let frac = (step / dist_xy).clamp(0.0, 1.0);
                 let nz = pos[2] + dz * frac;
-                let _ = game.world.set_actor_pose(actor, cell, [nx, ny, nz], rot[2]);
+                if let Ok(state) = game.world.get(actor) {
+                    state.cell = cell;
+                    state.pos = [nx, ny, nz];
+                    state.rot[2] = rot[2];
+                }
                 if let Some(a) = self.agents.get_mut(&actor) {
                     a.walker.feet = [nx, ny, nz];
                     a.walker.heading = rot[2];
                 }
             } else {
-                let _ = game.world.set_actor_pose(actor, cell, pos, rot[2]);
+                if let Ok(state) = game.world.get(actor) {
+                    state.cell = cell;
+                    state.pos = pos;
+                    state.rot[2] = rot[2];
+                }
                 if let Some(a) = self.agents.get_mut(&actor) {
                     a.walker.heading = rot[2];
                 }

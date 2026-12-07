@@ -19,6 +19,7 @@ use crate::phase2a::{Phase2aAction, Phase2aCommand, Phase2aHost, WeatherStateSna
 use crate::phase2b::{Phase2bAction, Phase2bCommand, Phase2bHost};
 use crate::phase2b1::{Phase2b1Action, Phase2b1Command, Phase2b1Host};
 use crate::phase2c::{Phase2cAction, Phase2cCommand, Phase2cHost};
+use crate::phase2c1::{Phase2c1Action, Phase2c1Command, Phase2c1Host};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -122,6 +123,7 @@ enum ScopeAction {
     Phase2b(Phase2bCommand),
     Phase2b1(Phase2b1Command),
     Phase2c(Phase2cCommand),
+    Phase2c1(Phase2c1Command),
     Scope(ScopeEvent),
 }
 
@@ -142,6 +144,7 @@ pub struct ScopeState {
     phase2b: Option<Arc<dyn Phase2bHost>>,
     phase2b1: Option<Arc<dyn Phase2b1Host>>,
     phase2c: Option<Arc<dyn Phase2cHost>>,
+    phase2c1: Option<Arc<dyn Phase2c1Host>>,
     open: BTreeMap<OwnerScope, Transaction>,
     retired: BTreeSet<OwnerScope>,
 }
@@ -162,6 +165,7 @@ impl ScopeState {
             phase2b: None,
             phase2b1: None,
             phase2c: None,
+            phase2c1: None,
             open: BTreeMap::new(),
             retired: BTreeSet::new(),
         }
@@ -197,6 +201,14 @@ impl ScopeState {
 
     pub(super) fn phase2c(&self) -> Option<Arc<dyn Phase2cHost>> {
         self.phase2c.clone()
+    }
+
+    pub(super) fn set_phase2c1(&mut self, host: Arc<dyn Phase2c1Host>) {
+        self.phase2c1 = Some(host);
+    }
+
+    pub(super) fn phase2c1(&self) -> Option<Arc<dyn Phase2c1Host>> {
+        self.phase2c1.clone()
     }
 
     pub(super) fn weather_state(&self) -> WeatherStateSnapshot {
@@ -248,6 +260,11 @@ impl ScopeState {
                             phase2c.apply_actions(&[Phase2cAction::Command(command)]);
                         }
                     }
+                    ScopeAction::Phase2c1(command) => {
+                        if let Some(phase2c1) = &self.phase2c1 {
+                            phase2c1.apply_actions(&[Phase2c1Action::Command(command)]);
+                        }
+                    }
                     ScopeAction::Scope(event) => {
                         self.adapter.apply(&event);
                         if let Some(phase2a) = &self.phase2a {
@@ -260,7 +277,10 @@ impl ScopeState {
                             phase2b1.apply_action(Phase2b1Action::Scope(event.clone()));
                         }
                         if let Some(phase2c) = &self.phase2c {
-                            phase2c.apply_actions(&[Phase2cAction::Scope(event)]);
+                            phase2c.apply_actions(&[Phase2cAction::Scope(event.clone())]);
+                        }
+                        if let Some(phase2c1) = &self.phase2c1 {
+                            phase2c1.apply_actions(&[Phase2c1Action::Scope(event)]);
                         }
                     }
                 }
@@ -289,6 +309,11 @@ impl ScopeState {
         }
         if let Some(phase2c) = &self.phase2c {
             for (owner, token) in phase2c.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase2c1) = &self.phase2c1 {
+            for (owner, token) in phase2c1.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -332,7 +357,10 @@ impl ScopeState {
                     phase2b1.apply_action(Phase2b1Action::Scope(event.clone()));
                 }
                 if let Some(phase2c) = &self.phase2c {
-                    phase2c.apply_actions(&[Phase2cAction::Scope(event)]);
+                    phase2c.apply_actions(&[Phase2cAction::Scope(event.clone())]);
+                }
+                if let Some(phase2c1) = &self.phase2c1 {
+                    phase2c1.apply_actions(&[Phase2c1Action::Scope(event)]);
                 }
             }
         }
@@ -377,6 +405,21 @@ impl ScopeState {
             None => {
                 if let Some(phase2c) = &self.phase2c {
                     phase2c.apply_actions(&[Phase2cAction::Command(command)]);
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_phase2c1_command(
+        &mut self,
+        owner: &OwnerScope,
+        command: Phase2c1Command,
+    ) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => transaction.actions.push(ScopeAction::Phase2c1(command)),
+            None => {
+                if let Some(phase2c1) = &self.phase2c1 {
+                    phase2c1.apply_actions(&[Phase2c1Action::Command(command)]);
                 }
             }
         }
@@ -514,7 +557,10 @@ impl ScopeState {
             phase2b1.apply_action(Phase2b1Action::Scope(event.clone()));
         }
         if let Some(phase2c) = &self.phase2c {
-            phase2c.apply_actions(&[Phase2cAction::Scope(event)]);
+            phase2c.apply_actions(&[Phase2cAction::Scope(event.clone())]);
+        }
+        if let Some(phase2c1) = &self.phase2c1 {
+            phase2c1.apply_actions(&[Phase2c1Action::Scope(event)]);
         }
         true
     }

@@ -1935,7 +1935,12 @@ fn to_p2b_hook(kind: EventKindV02) -> Option<Phase2bHook> {
         EventKindV02::CrosshairTarget => Phase2bHook::CrosshairTarget,
         EventKindV02::WeatherTick => Phase2bHook::WeatherTick,
         EventKindV02::MovementTick => Phase2bHook::MovementTick,
-        EventKindV02::InputAction | EventKindV02::RadialSelect | EventKindV02::CustomActivate => {
+        EventKindV02::InputAction
+        | EventKindV02::RadialSelect
+        | EventKindV02::CustomActivate
+        | EventKindV02::TerminalChoice
+        | EventKindV02::EffectTick
+        | EventKindV02::EffectEnd => {
             return None;
         }
     })

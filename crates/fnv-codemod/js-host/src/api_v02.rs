@@ -10,7 +10,8 @@ use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
     ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
-    hud_overlay, input_camera, mod_scope, physics_movement, spatial_query, vfx_render, weather_sky,
+    hud_overlay, input_camera, mod_scope, physics_movement, quests_world, rpg_economy,
+    spatial_query, status_effects, vfx_render, weather_sky,
     ActivatorTarget, AmmoDef, ArmorDef, AxisKind, BeamAnchor, BeamSpec, BlendMode,
     CameraLayerPatch, ConsumableDef, DamageDecision, DamageKind, DecalSpec, DialogueCheck,
     DialogueChoice, DialogueChoiceEvent, DialogueResponse, DialogueTarget, EncounterSpawnerSpec,
@@ -513,6 +514,9 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
     install_content(ctx, nv)?;
     install_ai_patrols(ctx, nv)?;
     install_dialogue_audio(ctx, nv)?;
+    install_quests_world(ctx, nv)?;
+    install_rpg_economy(ctx, nv)?;
+    install_status_effects(ctx, nv)?;
     ctx.globals().set("nvf", nv.clone())?;
     Ok(())
 }
@@ -1709,6 +1713,30 @@ pub fn event_v02_args<'js>(ctx: &Ctx<'js>, event: EventV02) -> Result<Vec<Value<
             data.set("actor", i.actor)?;
             "custom-activate"
         }
+        EventV02::TerminalChoice(i) => {
+            data.set("terminal", i.terminal as f64)?;
+            data.set("pageId", i.page_id)?;
+            data.set("choiceId", i.choice_id)?;
+            "terminal-choice"
+        }
+        EventV02::EffectTick(i) => {
+            data.set("actor", i.actor)?;
+            data.set("effectKey", i.effect_key)?;
+            data.set("magnitude", i.magnitude)?;
+            data.set("remainingSecs", i.remaining_secs)?;
+            "effect-tick"
+        }
+        EventV02::EffectEnd(i) => {
+            data.set("actor", i.actor)?;
+            data.set("effectKey", i.effect_key)?;
+            let reason = match i.reason {
+                events_v02::EffectEndReason::Expired => "expired",
+                events_v02::EffectEndReason::Cleared => "cleared",
+                events_v02::EffectEndReason::Retired => "retired",
+            };
+            data.set("reason", reason)?;
+            "effect-end"
+        }
     };
     Ok(vec![
         rquickjs::String::from_str(ctx.clone(), kind_name)?.into_value(),
@@ -2853,4 +2881,316 @@ pub fn invoke_dialogue_choice<'js>(
             .or(opt_f32(ctx, obj, "duration_secs")?)
             .unwrap_or(0.0),
     })
+}
+
+// ============================================================================
+// Phase 2C.1: `questsWorld`, `rpgEconomy`, and `statusEffects`
+// ============================================================================
+
+fn js_err(ctx: &Ctx<'_>, msg: &str) -> rquickjs::Error {
+    Exception::throw_type(ctx, msg)
+}
+
+fn js_register_quest<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let spec = quests_world::QuestSpec {
+        quest_key: opt_str(&ctx, &obj, "questKey")?
+            .or(opt_str(&ctx, &obj, "quest_key")?)
+            .ok_or_else(|| js_err(&ctx, "questKey is required"))?,
+        title: req_str(&ctx, &obj, "title")?,
+        description: opt_str(&ctx, &obj, "description")?.unwrap_or_default(),
+        priority: u8::try_from(opt_u32(&ctx, &obj, "priority")?.unwrap_or(50))
+            .map_err(|_| js_err(&ctx, "priority must be in 0..=255"))?,
+        active: opt_bool(&ctx, &obj, "active")?.unwrap_or(false),
+    };
+    let h = quests_world::register_quest(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_set_quest_objective<'js>(
+    ctx: Ctx<'js>,
+    quest_key: String,
+    obj_id: u32,
+    text: String,
+    target_val: Value<'js>,
+    state_str: String,
+) -> Result<()> {
+    let target = if target_val.is_null() || target_val.is_undefined() {
+        quests_world::ObjectiveTarget::None
+    } else if let Some(n) = target_val.as_number() {
+        if !n.is_finite() || n < 0.0 || n > u32::MAX as f64 || n.fract() != 0.0 {
+            return Err(js_err(&ctx, "ref target must be a finite integer in 0..=4294967295"));
+        }
+        quests_world::ObjectiveTarget::RefTarget(n as u32)
+    } else if let Some(obj) = target_val.as_object() {
+        if let Some(r) = opt_u32(&ctx, obj, "ref")? {
+            quests_world::ObjectiveTarget::RefTarget(r)
+        } else {
+            let ws = req_u32(&ctx, obj, "worldspace")?;
+            let pos = parse_vec3(&ctx, &obj.get::<_, Value<'js>>("position")?, "position")?;
+            quests_world::ObjectiveTarget::WorldPos((ws, pos))
+        }
+    } else {
+        return Err(js_err(&ctx, "target must be null, refId, or {worldspace, position}"));
+    };
+    let state = match state_str.as_str() {
+        "active" => quests_world::ObjectiveState::Active,
+        "completed" => quests_world::ObjectiveState::Completed,
+        "failed" => quests_world::ObjectiveState::Failed,
+        other => return Err(js_err(&ctx, &format!("unknown objective state {other:?}"))),
+    };
+    quests_world::set_quest_objective(&quest_key, obj_id, &text, target, state)
+        .map_err(|e| host_err(&ctx, e))
+}
+
+fn js_register_map_marker<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let spec = quests_world::MapMarkerSpec {
+        marker_key: opt_str(&ctx, &obj, "markerKey")?
+            .or(opt_str(&ctx, &obj, "marker_key")?)
+            .ok_or_else(|| js_err(&ctx, "markerKey is required"))?,
+        worldspace: req_u32(&ctx, &obj, "worldspace")?,
+        position: parse_vec3(&ctx, &obj.get::<_, Value<'js>>("position")?, "position")?,
+        name: req_str(&ctx, &obj, "name")?,
+        icon_kind: u8::try_from(
+            opt_u32(&ctx, &obj, "iconKind")?
+                .or(opt_u32(&ctx, &obj, "icon_kind")?)
+                .unwrap_or(4),
+        )
+        .map_err(|_| js_err(&ctx, "iconKind must be in 0..=255"))?,
+        discovered: opt_bool(&ctx, &obj, "discovered")?.unwrap_or(false),
+        fast_travel_enabled: opt_bool(&ctx, &obj, "fastTravelEnabled")?
+            .or(opt_bool(&ctx, &obj, "fast_travel_enabled")?)
+            .unwrap_or(true),
+    };
+    let h = quests_world::register_map_marker(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_quests_world<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("registerQuest", Function::new(ctx.clone(), js_register_quest)?)?;
+    lib.set(
+        "setQuestStage",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, quest_key: String, stage: u32, log_entry: Opt<Option<String>>| -> Result<()> {
+                let st = u16::try_from(stage).map_err(|_| js_err(&ctx, "stage out of u16 range"))?;
+                let log = log_entry.0.flatten();
+                quests_world::set_quest_stage(&quest_key, st, log.as_deref())
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setQuestObjective",
+        Function::new(ctx.clone(), js_set_quest_objective)?,
+    )?;
+    lib.set(
+        "registerMapMarker",
+        Function::new(ctx.clone(), js_register_map_marker)?,
+    )?;
+    nv.set("questsWorld", lib)?;
+    Ok(())
+}
+
+fn js_define_recipe<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let station = match opt_str(&ctx, &obj, "station")?.as_deref().unwrap_or("workbench") {
+        "workbench" => rpg_economy::CraftingStation::Workbench,
+        "campfire" => rpg_economy::CraftingStation::Campfire,
+        "reloading-bench" | "reloading_bench" => rpg_economy::CraftingStation::ReloadingBench,
+        other => return Err(js_err(&ctx, &format!("unknown crafting station {other:?}"))),
+    };
+    let mut ingredients = Vec::new();
+    let ing_val: Value<'js> = obj.get("ingredients")?;
+    if let Some(arr) = ing_val.into_array() {
+        for i in 0..arr.len() {
+            let row: Object<'js> = arr.get(i)?;
+            ingredients.push(rpg_economy::RecipeItem {
+                item: req_u32(&ctx, &row, "item")?,
+                count: opt_u32(&ctx, &row, "count")?.unwrap_or(1),
+            });
+        }
+    }
+    let out_obj: Object<'js> = obj.get("output")?;
+    let output = rpg_economy::RecipeItem {
+        item: req_u32(&ctx, &out_obj, "item")?,
+        count: opt_u32(&ctx, &out_obj, "count")?.unwrap_or(1),
+    };
+    let req_skill_val: Value<'js> = {
+        let v: Value<'js> = obj.get("requiredSkill")?;
+        if v.is_undefined() || v.is_null() {
+            obj.get("required_skill")?
+        } else {
+            v
+        }
+    };
+    let required_skill = if let Some(so) = req_skill_val.as_object() {
+        let av = u16::try_from(req_u32(&ctx, so, "av")?)
+            .map_err(|_| js_err(&ctx, "requiredSkill.av out of u16 range"))?;
+        Some((av, req_u32(&ctx, so, "level")?))
+    } else {
+        None
+    };
+    let spec = rpg_economy::RecipeSpec {
+        recipe_key: opt_str(&ctx, &obj, "recipeKey")?
+            .or(opt_str(&ctx, &obj, "recipe_key")?)
+            .ok_or_else(|| js_err(&ctx, "recipeKey is required"))?,
+        name: req_str(&ctx, &obj, "name")?,
+        station,
+        ingredients,
+        output,
+        required_skill,
+        required_perk: opt_u32(&ctx, &obj, "requiredPerk")?
+            .or(opt_u32(&ctx, &obj, "required_perk")?),
+    };
+    let h = rpg_economy::define_recipe(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_register_vendor<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let mut stock = Vec::new();
+    let st_val: Value<'js> = obj.get("stock")?;
+    if let Some(arr) = st_val.into_array() {
+        for i in 0..arr.len() {
+            let row: Object<'js> = arr.get(i)?;
+            stock.push(rpg_economy::VendorItem {
+                item: req_u32(&ctx, &row, "item")?,
+                count: opt_u32(&ctx, &row, "count")?.unwrap_or(1),
+            });
+        }
+    }
+    let spec = rpg_economy::VendorSpec {
+        npc: req_u32(&ctx, &obj, "npc")?,
+        stock,
+        caps: opt_u32(&ctx, &obj, "caps")?.unwrap_or(500),
+        restock_hours: opt_f32(&ctx, &obj, "restockHours")?
+            .or(opt_f32(&ctx, &obj, "restock_hours")?)
+            .unwrap_or(72.0),
+    };
+    let h = rpg_economy::register_vendor(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_define_note<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let spec = rpg_economy::NoteSpec {
+        note_key: opt_str(&ctx, &obj, "noteKey")?
+            .or(opt_str(&ctx, &obj, "note_key")?)
+            .ok_or_else(|| js_err(&ctx, "noteKey is required"))?,
+        title: req_str(&ctx, &obj, "title")?,
+        text: opt_str(&ctx, &obj, "text")?.unwrap_or_default(),
+        audio_asset: opt_str(&ctx, &obj, "audioAsset")?.or(opt_str(&ctx, &obj, "audio_asset")?),
+    };
+    let h = rpg_economy::define_note(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_open_terminal<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let mut entries = Vec::new();
+    let e_val: Value<'js> = obj.get("entries")?;
+    if let Some(arr) = e_val.into_array() {
+        for i in 0..arr.len() {
+            let row: Object<'js> = arr.get(i)?;
+            entries.push(rpg_economy::TerminalEntry {
+                id: req_str(&ctx, &row, "id")?,
+                label: req_str(&ctx, &row, "label")?,
+                locked_label: opt_str(&ctx, &row, "lockedLabel")?
+                    .or(opt_str(&ctx, &row, "locked_label")?),
+                enabled: opt_bool(&ctx, &row, "enabled")?.unwrap_or(true),
+            });
+        }
+    }
+    let spec = rpg_economy::TerminalSpec {
+        page_id: opt_str(&ctx, &obj, "pageId")?
+            .or(opt_str(&ctx, &obj, "page_id")?)
+            .ok_or_else(|| js_err(&ctx, "pageId is required"))?,
+        title: req_str(&ctx, &obj, "title")?,
+        header: opt_str(&ctx, &obj, "header")?.unwrap_or_default(),
+        body: opt_str(&ctx, &obj, "body")?.unwrap_or_default(),
+        entries,
+    };
+    let h = rpg_economy::open_terminal(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_rpg_economy<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("defineRecipe", Function::new(ctx.clone(), js_define_recipe)?)?;
+    lib.set("registerVendor", Function::new(ctx.clone(), js_register_vendor)?)?;
+    lib.set(
+        "openBarter",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, npc: u32| -> Result<()> {
+            rpg_economy::open_barter(npc).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set("defineNote", Function::new(ctx.clone(), js_define_note)?)?;
+    lib.set("openTerminal", Function::new(ctx.clone(), js_open_terminal)?)?;
+    lib.set(
+        "closeTerminal",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, handle: Value<'_>| -> Result<()> {
+            let h = extract_handle(&ctx, handle)?;
+            rpg_economy::close_terminal(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    nv.set("rpgEconomy", lib)?;
+    Ok(())
+}
+
+fn js_define_effect<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let category = match opt_str(&ctx, &obj, "category")?.as_deref().unwrap_or("buff") {
+        "buff" => status_effects::EffectCategory::Buff,
+        "debuff" => status_effects::EffectCategory::Debuff,
+        "chem" => status_effects::EffectCategory::Chem,
+        "disease" => status_effects::EffectCategory::Disease,
+        other => return Err(js_err(&ctx, &format!("unknown effect category {other:?}"))),
+    };
+    let mut modifiers = Vec::new();
+    let m_val: Value<'js> = obj.get("modifiers")?;
+    if let Some(arr) = m_val.into_array() {
+        for i in 0..arr.len() {
+            let row: Object<'js> = arr.get(i)?;
+            let av = u16::try_from(req_u32(&ctx, &row, "av")?)
+                .map_err(|_| js_err(&ctx, "modifier.av out of u16 range"))?;
+            let delta = opt_f32(&ctx, &row, "delta")?.unwrap_or(0.0);
+            modifiers.push(status_effects::EffectAvMod { av, delta });
+        }
+    }
+    let spec = status_effects::StatusEffectSpec {
+        effect_key: opt_str(&ctx, &obj, "effectKey")?
+            .or(opt_str(&ctx, &obj, "effect_key")?)
+            .ok_or_else(|| js_err(&ctx, "effectKey is required"))?,
+        name: req_str(&ctx, &obj, "name")?,
+        category,
+        icon: opt_str(&ctx, &obj, "icon")?,
+        tint: opt_u32(&ctx, &obj, "tint")?,
+        modifiers,
+        tick_interval_secs: opt_f32(&ctx, &obj, "tickIntervalSecs")?
+            .or(opt_f32(&ctx, &obj, "tick_interval_secs")?),
+    };
+    let h = status_effects::define_effect(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_status_effects<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("defineEffect", Function::new(ctx.clone(), js_define_effect)?)?;
+    lib.set(
+        "applyEffect",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, actor: u32, effect_key: String, duration_secs: f32, magnitude: Opt<f32>| -> Result<()> {
+                status_effects::apply_effect(actor, &effect_key, duration_secs, magnitude.0.unwrap_or(1.0))
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "clearEffect",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, actor: u32, effect_key: String| -> Result<bool> {
+                status_effects::clear_effect(actor, &effect_key).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    nv.set("statusEffects", lib)?;
+    Ok(())
 }

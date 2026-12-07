@@ -414,3 +414,42 @@ strictly when `api = "0.2"`:
     `activate.rs` firing `events-v02::custom-activate`, plus `say-line` wired into Bevy
     voice playback, subtitles, and 30 Hz PCM amplitude envelope jaw-motion fallback in
     `engine/nvforever/src/lips.rs`.
+
+---
+
+## 11. Phase 2C.1 Contracts: `quests-world`, `rpg-economy`, and `status-effects` [design]
+
+Phase 2C.1 adds three `content.define`-gated interfaces to `nvforever:api@0.2.0`,
+plus `terminal-choice`, `effect-tick`, and `effect-end` in `events-v02` and seven
+new `HandleKind` variants (`quest`, `map-marker`, `recipe`, `vendor`, `note`,
+`terminal`, `status-effect`), exposed identically across Rust SDK (`nvforever_codemod::v02`),
+Luau (`quests_world`, `rpg_economy`, `status_effects`), and QuickJS
+(`nvforever.questsWorld`, `nvforever.rpgEconomy`, `nvforever.statusEffects`) strictly
+when `api = "0.2"`:
+
+- **`quests-world` (`content.define`):**
+  - `register-quest`, `set-quest-stage`, `set-quest-objective`, and `register-map-marker`
+    allocate synthetic engine-local FormIDs in `[0xFE7F_0000, 0xFE7F_4000)` (disjoint from
+    plugin slots and `CODEMOD_RUNTIME_FORM_BASE`), wired directly into Pip-Boy
+    `DATA -> Quests`, `DATA -> World Map`, live fast-travel, and HUD compass objective/landmark
+    pips, with bidirectional bridge-ref resolution via `Phase2cBridge`.
+- **`rpg-economy` (`content.define`):**
+  - `define-recipe` merges Workbench / Campfire / Reloading Bench recipes additively into
+    `GameData`'s interior-mutable runtime overlay (`crafting.rs`) with automatic removal on unload.
+  - `register-vendor` & `open-barter` configure custom stock, caps, and timed restocking on
+    vanilla or runtime NPCs (reverting services and closing active barter cleanly on unload).
+  - `define-note` registers readable text / sandboxed `.wav`/`.ogg` holotape notes in Pip-Boy
+    `DATA -> Misc -> Notes`.
+  - `open-terminal` & `close-terminal` render a multi-page interactive CRT terminal UI ordered
+    explicitly `.after(terminal::draw)` (skipped when a vanilla `TerminalScreen` is open),
+    dispatching `events-v02::terminal-choice` and closing cleanly on `close-terminal`,
+    `release-handle`, or `OwnerRetired`.
+- **`status-effects` (`content.define`):**
+  - `define-effect`, `apply-effect`, and `clear-effect` display active timed buffs/debuffs in
+    Pip-Boy `STAT -> EFF`, fold non-destructive temporary actor-value deltas without compounding
+    (reverting cleanly on expiry/clear/retire), and tick in simulation time to fire
+    `events-v02::effect-tick` and `events-v02::effect-end` (`expired | cleared | retired`).
+- **`.nvfsave` `codemod_world_v1` Persistence:**
+  - Bounded, versioned optional section in `SaveBody` (`crates/fnv-save/src/lib.rs`) persisting
+    quest stages/objectives, discovered map markers, and active timed effects; entries for
+    uninstalled mods stay as inert tombstones without affecting Pip-Boy, compass, or actor AVs.

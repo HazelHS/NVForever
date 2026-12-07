@@ -29,6 +29,13 @@ interface modifier-types {
         hud-element,
         projectile,
         activator-prompt,
+        quest,
+        map-marker,
+        recipe,
+        vendor,
+        note,
+        terminal,
+        status-effect,
     }
     record owned-handle { token: u64, kind: handle-kind }
 }
@@ -367,6 +374,9 @@ interface events-v02 {
         input-action,
         radial-select,
         custom-activate,
+        terminal-choice,
+        effect-tick,
+        effect-end,
     }
 
     record weapon-fire-info {
@@ -475,6 +485,27 @@ interface events-v02 {
         actor: ref-id,
     }
 
+    record terminal-choice-info {
+        terminal: u64,
+        page-id: string,
+        choice-id: string,
+    }
+
+    record effect-tick-info {
+        actor: ref-id,
+        effect-key: string,
+        magnitude: f32,
+        remaining-secs: f32,
+    }
+
+    enum effect-end-reason { expired, cleared, retired }
+
+    record effect-end-info {
+        actor: ref-id,
+        effect-key: string,
+        reason: effect-end-reason,
+    }
+
     variant event-v02 {
         weapon-fire(weapon-fire-info),
         projectile-hit(projectile-hit-info),
@@ -490,6 +521,9 @@ interface events-v02 {
         input-action(input-action-info),
         radial-select(radial-select-info),
         custom-activate(custom-activate-info),
+        terminal-choice(terminal-choice-info),
+        effect-tick(effect-tick-info),
+        effect-end(effect-end-info),
     }
 
     subscribe: func(kind: event-kind-v02) -> result<_, error>;
@@ -895,6 +929,134 @@ interface dialogue-audio {
     say-line: func(actor: ref-id, text: string, audio-asset: option<string>, duration-secs: f32) -> result<_, error>;
 }
 
+// Gated by `content.define` (api = "0.2").
+interface quests-world {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, vec3, error};
+    use modifier-types.{owned-handle};
+
+    enum objective-state { active, completed, failed }
+
+    variant objective-target {
+        none,
+        world-pos(tuple<form-id, vec3>),
+        ref-target(ref-id),
+    }
+
+    record quest-spec {
+        quest-key: string,
+        title: string,
+        description: string,
+        priority: u8,
+        active: bool,
+    }
+
+    record map-marker-spec {
+        marker-key: string,
+        worldspace: form-id,
+        position: vec3,
+        name: string,
+        icon-kind: u8,
+        discovered: bool,
+        fast-travel-enabled: bool,
+    }
+
+    register-quest: func(spec: quest-spec) -> result<owned-handle, error>;
+    set-quest-stage: func(quest-key: string, stage: u16, log-entry: option<string>) -> result<_, error>;
+    set-quest-objective: func(quest-key: string, obj-id: u32, text: string, target: objective-target, state: objective-state) -> result<_, error>;
+    register-map-marker: func(spec: map-marker-spec) -> result<owned-handle, error>;
+}
+
+// Gated by `content.define` (api = "0.2").
+interface rpg-economy {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, error};
+    use modifier-types.{owned-handle};
+
+    enum crafting-station { workbench, campfire, reloading-bench }
+
+    record recipe-item {
+        item: form-id,
+        count: u32,
+    }
+
+    record recipe-spec {
+        recipe-key: string,
+        name: string,
+        station: crafting-station,
+        ingredients: list<recipe-item>,
+        output: recipe-item,
+        required-skill: option<tuple<u16, u32>>,
+        required-perk: option<form-id>,
+    }
+
+    record vendor-item {
+        item: form-id,
+        count: u32,
+    }
+
+    record vendor-spec {
+        npc: ref-id,
+        stock: list<vendor-item>,
+        caps: u32,
+        restock-hours: f32,
+    }
+
+    record note-spec {
+        note-key: string,
+        title: string,
+        text: string,
+        audio-asset: option<string>,
+    }
+
+    record terminal-entry {
+        id: string,
+        label: string,
+        locked-label: option<string>,
+        enabled: bool,
+    }
+
+    record terminal-spec {
+        page-id: string,
+        title: string,
+        header: string,
+        body: string,
+        entries: list<terminal-entry>,
+    }
+
+    define-recipe: func(spec: recipe-spec) -> result<owned-handle, error>;
+    register-vendor: func(spec: vendor-spec) -> result<owned-handle, error>;
+    open-barter: func(npc: ref-id) -> result<_, error>;
+    define-note: func(spec: note-spec) -> result<owned-handle, error>;
+    open-terminal: func(spec: terminal-spec) -> result<owned-handle, error>;
+    close-terminal: func(handle: owned-handle) -> result<_, error>;
+}
+
+// Gated by `content.define` (api = "0.2").
+interface status-effects {
+    use nvforever:api/types@0.1.0.{ref-id, error};
+    use modifier-types.{owned-handle};
+
+    enum effect-category { buff, debuff, chem, disease }
+
+    record effect-av-mod {
+        av: u16,
+        delta: f32,
+    }
+
+    record status-effect-spec {
+        effect-key: string,
+        name: string,
+        category: effect-category,
+        icon: option<string>,
+        tint: option<u32>,
+        modifiers: list<effect-av-mod>,
+        tick-interval-secs: option<f32>,
+    }
+
+    define-effect: func(spec: status-effect-spec) -> result<owned-handle, error>;
+    apply-effect: func(actor: ref-id, effect-key: string, duration-secs: f32, magnitude: f32) -> result<_, error>;
+    clear-effect: func(actor: ref-id, effect-key: string) -> result<bool, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v02 {
     include nvforever:api/code-mod-host@0.1.0;
@@ -913,6 +1075,9 @@ world code-mod-host-v02 {
     import content;
     import ai-patrols;
     import dialogue-audio;
+    import quests-world;
+    import rpg-economy;
+    import status-effects;
 }
 
 world code-mod-v02 {
@@ -932,6 +1097,9 @@ world code-mod-v02 {
     import content;
     import ai-patrols;
     import dialogue-audio;
+    import quests-world;
+    import rpg-economy;
+    import status-effects;
     use nvforever:api/types@0.1.0.{value};
     use nvforever:api/script@0.1.0.{call-ctx};
     use events-v02.{event-v02};

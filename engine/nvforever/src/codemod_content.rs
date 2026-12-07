@@ -73,6 +73,7 @@ pub struct CodemodContentState {
     swapped_refs: BTreeMap<u32, (FormModelSwap, Entity, Vec<Entity>)>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_model_entity(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,

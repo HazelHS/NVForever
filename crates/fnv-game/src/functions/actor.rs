@@ -253,9 +253,10 @@ pub(crate) fn sync_carry(g: &mut Game, actor: FormId, code: u16) {
     g.world.set_carry_bonus(actor, capacity - formula as f64);
 }
 
-/// The temporary modifier of an actor value (active effects).
+/// The temporary modifier of an actor value (active effects + non-serialized codemod effects).
 pub fn temporary(g: &Game, actor: FormId, code: u16) -> f64 {
     g.extra.get(&actor).and_then(|e| e.av_temporary.get(&code)).copied().unwrap_or(0.0)
+        + g.codemod_av_temporary.get(&(actor, code)).copied().unwrap_or(0.0)
 }
 
 /// Change an effect's modifier and commit its bookkeeping before notifying scripts.
