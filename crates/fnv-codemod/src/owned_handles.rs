@@ -52,10 +52,12 @@ pub enum HandleKind {
     EncounterSpawner,
     DialogueTree,
     Vehicle,
+    HudElement,
+    Projectile,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -74,6 +76,8 @@ impl HandleKind {
         Self::EncounterSpawner,
         Self::DialogueTree,
         Self::Vehicle,
+        Self::HudElement,
+        Self::Projectile,
     ];
 
     /// WIT spelling.
@@ -97,6 +101,8 @@ impl HandleKind {
             Self::EncounterSpawner => "encounter-spawner",
             Self::DialogueTree => "dialogue-tree",
             Self::Vehicle => "vehicle",
+            Self::HudElement => "hud-element",
+            Self::Projectile => "projectile",
         }
     }
 
@@ -119,6 +125,8 @@ impl HandleKind {
             Self::AiOrder | Self::EncounterSpawner => CleanupDomain::Ai,
             Self::DialogueTree => CleanupDomain::Dialogue,
             Self::Vehicle => CleanupDomain::Vehicle,
+            Self::HudElement => CleanupDomain::Ui,
+            Self::Projectile => CleanupDomain::Combat,
         }
     }
 }
@@ -141,6 +149,8 @@ pub enum CleanupDomain {
     Ai,
     Dialogue,
     Vehicle,
+    Ui,
+    Combat,
 }
 
 /// A backend registration behind a token. `backend` is private to the
@@ -264,6 +274,19 @@ impl OwnedHandleRegistry {
 
     pub fn owner_len(&self, owner: &OwnerScope) -> usize {
         self.by_owner.get(owner).map_or(0, BTreeSet::len)
+    }
+
+    pub fn owner_kind_len(&self, owner: &OwnerScope, kind: HandleKind) -> usize {
+        self.by_owner.get(owner).map_or(0, |tokens| {
+            tokens
+                .iter()
+                .filter(|t| {
+                    self.by_token
+                        .get(t)
+                        .is_some_and(|e| e.resource.kind == kind)
+                })
+                .count()
+        })
     }
 
     /// Register a resource that depends on existing handles of the same owner.
@@ -669,7 +692,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 18);
+        assert_eq!(HandleKind::ALL.len(), 20);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

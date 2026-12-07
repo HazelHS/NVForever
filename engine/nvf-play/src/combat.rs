@@ -2234,6 +2234,7 @@ impl Plugin for CombatPlugin {
             // the conversation (`fnv_game::Game::update_dialogue`). Without co-op no
             // [`RemoteHit`] is ever written, so this does nothing [design].
             .add_systems(Update, remote_hits.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
+            .add_systems(Update, apply_codemod_projectile_impacts.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(resource_exists::<Combat>))
             .add_systems(Update, (draw_marks, watch_hit_effects, leave_space_shots).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
     }
@@ -5069,11 +5070,43 @@ pub(crate) fn apply_hit(
     guard_broken: bool,
     crit: Option<(FormId, bool)>,
 ) -> Option<HitResult> {
-    let (r, hit) = hit_actor(script, sim, target, dealt, info, stats, feedback, hud, effects, guard_broken, crit, &[])?;
+    let mut reflected = Vec::new();
+    let (r, hit) = hit_actor_inner(script, sim, target, dealt, info, stats, feedback, hud, effects, guard_broken, crit, &[], true, Some(&mut reflected))?;
     if let Some(h) = hit {
         messages.write(h);
     }
+    for rh in reflected {
+        messages.write(rh);
+    }
     Some(r)
+}
+
+/// Classify a hit into a Code Mods 0.2 `combat-pipeline` `DamageKind` using weapon
+/// animation type (`0..=2` = HandToHand / 1H Melee / 2H Melee) and weapon skill
+/// (`38` = Melee Weapons, `45` = Unarmed) rather than target blocking state.
+fn classify_pre_damage_kind(
+    weapon_anim_types: &std::collections::HashMap<FormId, i64>,
+    weapon_skills: &std::collections::HashMap<FormId, i64>,
+    info: &HitInfo,
+    has_blast: bool,
+) -> fnv_codemod::phase2b1::DamageKind {
+    if info.explosion || has_blast {
+        fnv_codemod::phase2b1::DamageKind::Explosion
+    } else if info.projectile.is_some() {
+        fnv_codemod::phase2b1::DamageKind::Projectile
+    } else if let Some(w) = info.weapon {
+        let is_melee = matches!(weapon_anim_types.get(&w), Some(0..=2))
+            || matches!(weapon_skills.get(&w), Some(38 | 45));
+        if is_melee {
+            fnv_codemod::phase2b1::DamageKind::Melee
+        } else {
+            fnv_codemod::phase2b1::DamageKind::Ballistic
+        }
+    } else if info.attacker.is_some() {
+        fnv_codemod::phase2b1::DamageKind::Melee
+    } else {
+        fnv_codemod::phase2b1::DamageKind::Fall
+    }
 }
 
 /// [`apply_hit`] with an explosion's limb damage (`blast`, [`blast_limb_hits`]; empty for
@@ -5083,11 +5116,11 @@ pub(crate) fn apply_hit(
 /// caller to send once it has decided a knockdown (none for the player, whose
 /// [`PlayerHit`] is in `feedback`).
 #[allow(clippy::too_many_arguments)]
-fn hit_actor(
-    script: Option<&mut ScriptState>,
+fn hit_actor_inner(
+    mut script: Option<&mut ScriptState>,
     sim: &mut SimState,
     target: FormId,
-    dealt: f32,
+    mut dealt: f32,
     info: HitInfo,
     stats: &mut CombatStats,
     feedback: &mut HitFeedback,
@@ -5096,6 +5129,8 @@ fn hit_actor(
     guard_broken: bool,
     crit: Option<(FormId, bool)>,
     blast: &[LimbHit],
+    allow_pre_damage: bool,
+    reflected_hits: Option<&mut Vec<ActorHit>>,
 ) -> Option<(HitResult, Option<ActorHit>)> {
     let mine = info.attacker == Some(FormId::PLAYER_REF);
     // A co-op guest's ([`CombatStats::relay`]): the player's hits on others go to the
@@ -5106,6 +5141,68 @@ fn hit_actor(
                 out.push(RelayedHit { target, dealt, weapon: info.weapon, location: info.location, critical: info.critical, limb: info.limb });
             }
             return None;
+        }
+    }
+    // Code Mods 0.2 Phase 2B.1: authoritative `on-pre-damage` hook before any HP subtraction.
+    // Skipped for reflected hits (`allow_pre_damage == false`) to prevent infinite reflection loops.
+    if allow_pre_damage && dealt > 0.0 {
+        let folded = script
+            .as_deref_mut()
+            .and_then(|s| s.rt.as_mut())
+            .and_then(|rt| {
+                let damage_kind = classify_pre_damage_kind(
+                    &rt.game.data.weapon_anim_types,
+                    &rt.game.data.weapon_skills,
+                    &info,
+                    !blast.is_empty(),
+                );
+                let is_headshot = info.limb.is_some_and(|l| l.condition == fnv_game::combat::HEAD) || info.location == 1;
+                let pre_event = fnv_codemod::phase2b1::PreDamageEvent {
+                    attacker: info.attacker.map(|f| f.0),
+                    target: target.0,
+                    base_damage: dealt,
+                    weapon: info.weapon.map(|f| f.0),
+                    damage_kind,
+                    is_critical: info.critical,
+                    is_headshot,
+                    hit_pos: ref_pos(sim, target),
+                };
+                crate::codemods::run_pre_damage(rt, sim, &pre_event)
+            });
+        if let Some(folded) = folded {
+            dealt = folded.effective_damage;
+            if folded.reflect_to_attacker > 0.0 {
+                if let Some(attacker) = info.attacker.filter(|&a| a != target) {
+                    let reflect_info = HitInfo {
+                        attacker: Some(target),
+                        weapon: info.weapon,
+                        ..HitInfo::default()
+                    };
+                    if let Some((_, Some(rh))) = hit_actor_inner(
+                        script.as_deref_mut(),
+                        sim,
+                        attacker,
+                        folded.reflect_to_attacker,
+                        reflect_info,
+                        stats,
+                        feedback,
+                        hud.as_deref_mut(),
+                        &[],
+                        false,
+                        None,
+                        &[],
+                        false,
+                        None,
+                    ) {
+                        if let Some(out) = reflected_hits {
+                            out.push(rh);
+                        }
+                    }
+                }
+            }
+            if folded.cancelled {
+                return Some((HitResult { immune: true, ..HitResult::default() }, None));
+            }
         }
     }
     let rt = script.and_then(|s| s.rt.as_mut())?;
@@ -5310,6 +5407,97 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
         }
     }
     Some(r)
+}
+
+/// Apply authoritative impact & radial splash damage from Code Mods 0.2
+/// `combat-pipeline.spawn-projectile` hits.
+#[allow(clippy::too_many_arguments)]
+fn apply_codemod_projectile_impacts(
+    bridge: Option<Res<crate::codemod_p2b1::Phase2b1Bridge>>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut sim: ResMut<SimState>,
+    phys: Res<PhysState>,
+    player: Option<Res<Player>>,
+    mut stats: ResMut<CombatStats>,
+    mut feedback: ResMut<HitFeedback>,
+    mut hud: Option<ResMut<HudMessage>>,
+    mut messages: MessageWriter<ActorHit>,
+) {
+    let Some(bridge) = bridge else {
+        return;
+    };
+    let impacts = bridge.drain_projectile_impacts();
+    if impacts.is_empty() {
+        return;
+    }
+    for impact in impacts {
+        if impact.damage <= 0.0 || !impact.damage.is_finite() {
+            continue;
+        }
+        let shooter = impact.shooter.map(FormId);
+        let mut hit_targets = Vec::new();
+        if let Some(direct) = impact.direct_target {
+            let target = FormId(direct);
+            let info = HitInfo {
+                attacker: shooter,
+                projectile: Some(FormId(1)),
+                ..HitInfo::default()
+            };
+            let _ = apply_hit(
+                script.as_deref_mut(),
+                &mut sim,
+                target,
+                impact.damage,
+                info,
+                &mut stats,
+                &mut feedback,
+                hud.as_deref_mut(),
+                &mut messages,
+                &[],
+                false,
+                None,
+            );
+            hit_targets.push(target);
+        }
+        if impact.impact_radius > 0.0 {
+            let candidates = crate::codemod_p2b::actors_in_radius(
+                &sim,
+                &phys,
+                player.as_deref(),
+                impact.game_pos,
+                impact.impact_radius,
+                32,
+            );
+            for hit in candidates {
+                let target = hit.form_id;
+                if hit_targets.contains(&target) || shooter == Some(target) {
+                    continue;
+                }
+                let dist = hit.distance;
+                let falloff = (1.0 - (dist / impact.impact_radius).clamp(0.0, 1.0)).max(0.15);
+                let splash_dmg = impact.damage * falloff;
+                let info = HitInfo {
+                    attacker: shooter,
+                    explosion: true,
+                    ..HitInfo::default()
+                };
+                let _ = apply_hit(
+                    script.as_deref_mut(),
+                    &mut sim,
+                    target,
+                    splash_dmg,
+                    info,
+                    &mut stats,
+                    &mut feedback,
+                    hud.as_deref_mut(),
+                    &mut messages,
+                    &[],
+                    false,
+                    None,
+                );
+            }
+        }
+    }
 }
 
 /// Convert reach from the body to the player's actual swing distance.
@@ -7007,7 +7195,11 @@ fn fly(
             // Its limb damage, on the torso and legs (crippled-limbs.md §5): from the damage
             // after armour; `Game::blast_limbs` applies the difficulty, as `hit` does to Health.
             let limbs = blast_limb_hits(c, &parts, target, dealt, cause.and_then(|k| c.forms.weapons.get(&k.weapon)));
-            let (r, hit) = hit_actor(script.as_deref_mut(), &mut sim, target, dealt, info, &mut stats, &mut feedback, hud.as_deref_mut(), &items, false, None, &limbs).unzip();
+            let mut reflected = Vec::new();
+            let (r, hit) = hit_actor_inner(script.as_deref_mut(), &mut sim, target, dealt, info, &mut stats, &mut feedback, hud.as_deref_mut(), &items, false, None, &limbs, true, Some(&mut reflected)).unzip();
+            for rh in reflected {
+                messages.write(rh);
+            }
             let mut hit = hit.flatten();
             if r.as_ref().is_none_or(|r| !r.immune) {
                 wear_armor(c, &mut sim, &mut stats, target, Zone::All, b.damage);
@@ -9956,6 +10148,67 @@ mod tests {
             assert_eq!(app.world().resource::<CombatStats>().power_attacks, 1);
             assert_eq!(app.world().resource::<WeaponAnim>().swing.as_deref(), Some("counter"));
             assert_eq!(app.world().resource::<Combat>().player_blocked_at, None);
+        }
+
+        #[test]
+        fn classify_pre_damage_kind_distinguishes_melee_unarmed_and_ballistic() {
+            use fnv_codemod::phase2b1::DamageKind;
+            let mut anim_types = std::collections::HashMap::new();
+            let mut skills = std::collections::HashMap::new();
+            let sword = FormId(0x1001);
+            let fist_weapon = FormId(0x1002);
+            let rifle = FormId(0x1003);
+            anim_types.insert(sword, 1); // 1H Melee
+            skills.insert(fist_weapon, 45); // Unarmed
+            anim_types.insert(rifle, 5); // 2H Automatic
+
+            // Unblocked melee weapon must still classify as Melee, never Ballistic.
+            let melee_info = HitInfo {
+                attacker: Some(FormId::PLAYER_REF),
+                weapon: Some(sword),
+                blocking: false,
+                ..HitInfo::default()
+            };
+            assert_eq!(
+                classify_pre_damage_kind(&anim_types, &skills, &melee_info, false),
+                DamageKind::Melee
+            );
+
+            // Unarmed weapon skill (45) classifies as Melee.
+            let unarmed_info = HitInfo {
+                attacker: Some(FormId::PLAYER_REF),
+                weapon: Some(fist_weapon),
+                blocking: false,
+                ..HitInfo::default()
+            };
+            assert_eq!(
+                classify_pre_damage_kind(&anim_types, &skills, &unarmed_info, false),
+                DamageKind::Melee
+            );
+
+            // Ranged rifle classifies as Ballistic even if target was blocking.
+            let rifle_info = HitInfo {
+                attacker: Some(FormId::PLAYER_REF),
+                weapon: Some(rifle),
+                blocking: true,
+                ..HitInfo::default()
+            };
+            assert_eq!(
+                classify_pre_damage_kind(&anim_types, &skills, &rifle_info, false),
+                DamageKind::Ballistic
+            );
+
+            // Explosion overrides weapon type.
+            let blast_info = HitInfo {
+                attacker: Some(FormId::PLAYER_REF),
+                weapon: Some(rifle),
+                explosion: true,
+                ..HitInfo::default()
+            };
+            assert_eq!(
+                classify_pre_damage_kind(&anim_types, &skills, &blast_info, false),
+                DamageKind::Explosion
+            );
         }
     }
 }

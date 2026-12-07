@@ -10,6 +10,7 @@ use crate::modifiers::{BlendMode, Layer, LayerName, LayerRow, ModifierError};
 use crate::owned_handles::{self, HandleError, HandleToken, OwnedResource};
 use crate::phase2a::{self, Phase2aCommand};
 use crate::phase2b::{self, Phase2bCommand, Phase2bHost};
+use crate::phase2b1::{self, Phase2b1Command, Phase2b1Host};
 use std::collections::BTreeSet;
 
 wasmtime::component::bindgen!({
@@ -41,8 +42,8 @@ wasmtime::component::bindgen!({
 });
 
 pub(super) use nvforever::api0_2_0::{
-    animations, audio_3d, events_v02, input_camera, mod_scope, modifier_types, physics_movement,
-    spatial_query, vfx_render, weather_sky,
+    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
+    modifier_types, physics_movement, spatial_query, vfx_render, weather_sky,
 };
 
 impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
@@ -67,6 +68,8 @@ impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
             W::EncounterSpawner => Self::EncounterSpawner,
             W::DialogueTree => Self::DialogueTree,
             W::Vehicle => Self::Vehicle,
+            W::HudElement => Self::HudElement,
+            W::Projectile => Self::Projectile,
         }
     }
 }
@@ -93,6 +96,8 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             H::EncounterSpawner => Self::EncounterSpawner,
             H::DialogueTree => Self::DialogueTree,
             H::Vehicle => Self::Vehicle,
+            H::HudElement => Self::HudElement,
+            H::Projectile => Self::Projectile,
         }
     }
 }
@@ -1145,6 +1150,7 @@ fn from_wit_event_kind_v02(kind: events_v02::EventKindV02) -> phase2b::EventKind
         W::WeatherTick => phase2b::EventKindV02::WeatherTick,
         W::MovementTick => phase2b::EventKindV02::MovementTick,
         W::InputAction => phase2b::EventKindV02::InputAction,
+        W::RadialSelect => phase2b::EventKindV02::RadialSelect,
     }
 }
 
@@ -1295,6 +1301,12 @@ pub(super) fn to_wit_event_v02(event: &phase2b::EventV02) -> events_v02::EventV0
                 pressed: *pressed,
             })
         }
+        E::RadialSelect {
+            handle, entry_id, ..
+        } => events_v02::EventV02::RadialSelect(events_v02::RadialSelectInfo {
+            handle: *handle,
+            entry_id: entry_id.clone(),
+        }),
     }
 }
 
@@ -2178,5 +2190,444 @@ impl events_v02::Host for Data {
             },
         );
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2B.1 — `hud-overlay` (`ui.overlay`) & `combat-pipeline` (`combat.write`)
+// ---------------------------------------------------------------------------
+
+const HUD_SUBKIND_RECT: u64 = 1;
+const HUD_SUBKIND_BAR: u64 = 2;
+const HUD_SUBKIND_TEXT: u64 = 3;
+const HUD_SUBKIND_ICON: u64 = 4;
+const HUD_SUBKIND_RADIAL: u64 = 5;
+
+fn from_wit_rgba(c: hud_overlay::Rgba) -> phase2b1::Rgba {
+    phase2b1::Rgba::new(c.r, c.g, c.b, c.a)
+}
+
+fn from_wit_text_align(a: hud_overlay::TextAlign) -> phase2b1::TextAlign {
+    match a {
+        hud_overlay::TextAlign::Left => phase2b1::TextAlign::Left,
+        hud_overlay::TextAlign::Center => phase2b1::TextAlign::Center,
+        hud_overlay::TextAlign::Right => phase2b1::TextAlign::Right,
+    }
+}
+
+fn from_wit_hud_rect(spec: hud_overlay::HudRectSpec) -> phase2b1::HudRectSpec {
+    phase2b1::HudRectSpec {
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        fill: from_wit_rgba(spec.fill),
+        border_width: spec.border_width,
+        border_color: from_wit_rgba(spec.border_color),
+        z_order: spec.z_order,
+        ttl_secs: spec.ttl_secs,
+    }
+}
+
+fn from_wit_hud_bar(spec: hud_overlay::HudBarSpec) -> phase2b1::HudBarSpec {
+    phase2b1::HudBarSpec {
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        value: spec.value,
+        fill: from_wit_rgba(spec.fill),
+        bg: from_wit_rgba(spec.bg),
+        border_color: from_wit_rgba(spec.border_color),
+        label: spec.label,
+        z_order: spec.z_order,
+        ttl_secs: spec.ttl_secs,
+    }
+}
+
+fn from_wit_hud_text(spec: hud_overlay::HudTextSpec) -> phase2b1::HudTextSpec {
+    phase2b1::HudTextSpec {
+        x: spec.x,
+        y: spec.y,
+        text: spec.text,
+        font_size: spec.font_size,
+        color: from_wit_rgba(spec.color),
+        align: from_wit_text_align(spec.align),
+        shadow: spec.shadow,
+        z_order: spec.z_order,
+        ttl_secs: spec.ttl_secs,
+    }
+}
+
+fn from_wit_hud_icon(spec: hud_overlay::HudIconSpec) -> phase2b1::HudIconSpec {
+    phase2b1::HudIconSpec {
+        asset: spec.asset,
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        tint: from_wit_rgba(spec.tint),
+        z_order: spec.z_order,
+        ttl_secs: spec.ttl_secs,
+    }
+}
+
+fn from_wit_radial_menu(spec: hud_overlay::RadialMenuSpec) -> phase2b1::RadialMenuSpec {
+    phase2b1::RadialMenuSpec {
+        center_x: spec.center_x,
+        center_y: spec.center_y,
+        inner_radius: spec.inner_radius,
+        outer_radius: spec.outer_radius,
+        entries: spec
+            .entries
+            .into_iter()
+            .map(|e| phase2b1::RadialEntry {
+                id: e.id,
+                label: e.label,
+                icon: e.icon,
+                color: from_wit_rgba(e.color),
+            })
+            .collect(),
+        z_order: spec.z_order,
+    }
+}
+
+pub(super) fn to_wit_pre_damage_event(
+    event: &phase2b1::PreDamageEvent,
+) -> combat_pipeline::PreDamageEvent {
+    let damage_kind = match event.damage_kind {
+        phase2b1::DamageKind::Ballistic => combat_pipeline::DamageKind::Ballistic,
+        phase2b1::DamageKind::Melee => combat_pipeline::DamageKind::Melee,
+        phase2b1::DamageKind::Explosion => combat_pipeline::DamageKind::Explosion,
+        phase2b1::DamageKind::Projectile => combat_pipeline::DamageKind::Projectile,
+        phase2b1::DamageKind::Fall => combat_pipeline::DamageKind::Fall,
+        phase2b1::DamageKind::Trap => combat_pipeline::DamageKind::Trap,
+        phase2b1::DamageKind::Other => combat_pipeline::DamageKind::Other,
+    };
+    combat_pipeline::PreDamageEvent {
+        attacker: event.attacker,
+        target: event.target,
+        base_damage: event.base_damage,
+        weapon: event.weapon,
+        damage_kind,
+        is_critical: event.is_critical,
+        is_headshot: event.is_headshot,
+        hit_pos: event.hit_pos.map(to_wit_vec3),
+    }
+}
+
+pub(super) fn from_wit_damage_decision(
+    d: combat_pipeline::DamageDecision,
+) -> phase2b1::DamageDecision {
+    phase2b1::DamageDecision {
+        scale: d.scale,
+        flat_delta: d.flat_delta,
+        cancel: d.cancel,
+        reflect_to_attacker: d.reflect_to_attacker,
+    }
+}
+
+impl Data {
+    fn phase2b1_host(&self) -> Option<std::sync::Arc<dyn Phase2b1Host>> {
+        self.scope.state().phase2b1()
+    }
+
+    fn mint_bounded_handle(
+        &self,
+        kind: owned_handles::HandleKind,
+        subkind: u64,
+        max_per_mod: usize,
+        label: &str,
+    ) -> Result<(HandleToken, modifier_types::OwnedHandle), types::Error> {
+        {
+            let state = self.scope.state();
+            if state.handles().owner_kind_len(&self.scope.owner, kind) >= max_per_mod {
+                return Err(gameplay::error(
+                    ErrorCode::Failed,
+                    format!("{label} per-mod quota ({max_per_mod}) exceeded"),
+                ));
+            }
+        }
+        self.mint_handle_with_subkind(kind, subkind)
+    }
+}
+
+impl hud_overlay::Host for Data {
+    fn world_to_screen(&mut self, pos: types::Vec3) -> Option<hud_overlay::ScreenPoint> {
+        if self.v02_stage("hud-overlay", "ui.overlay", false).is_err() {
+            return None;
+        }
+        let pos = from_wit_vec3(pos);
+        if phase2a::validate_vec3(pos, "pos").is_err() {
+            return None;
+        }
+        self.phase2b1_host()
+            .and_then(|h| h.world_to_screen(pos))
+            .map(|p| hud_overlay::ScreenPoint {
+                x: p.x,
+                y: p.y,
+                depth: p.depth,
+                on_screen: p.on_screen,
+            })
+    }
+
+    fn draw_rect(
+        &mut self,
+        spec: hud_overlay::HudRectSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec = phase2b1::validate_hud_rect_spec(&from_wit_hud_rect(spec))
+            .map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_RECT,
+            phase2b1::MAX_HUD_ELEMENTS_PER_MOD,
+            "hud-overlay",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::DrawRect {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn update_rect(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        spec: hud_overlay::HudRectSpec,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec = phase2b1::validate_hud_rect_spec(&from_wit_hud_rect(spec))
+            .map_err(invalid_arg)?;
+        let token = self.check_handle_with_subkind(
+            handle,
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_RECT,
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::UpdateRect {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(())
+    }
+
+    fn draw_bar(
+        &mut self,
+        spec: hud_overlay::HudBarSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec =
+            phase2b1::validate_hud_bar_spec(&from_wit_hud_bar(spec)).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_BAR,
+            phase2b1::MAX_HUD_ELEMENTS_PER_MOD,
+            "hud-overlay",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::DrawBar {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn update_bar(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        spec: hud_overlay::HudBarSpec,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec =
+            phase2b1::validate_hud_bar_spec(&from_wit_hud_bar(spec)).map_err(invalid_arg)?;
+        let token = self.check_handle_with_subkind(
+            handle,
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_BAR,
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::UpdateBar {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(())
+    }
+
+    fn draw_text(
+        &mut self,
+        spec: hud_overlay::HudTextSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec = phase2b1::validate_hud_text_spec(&from_wit_hud_text(spec))
+            .map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_TEXT,
+            phase2b1::MAX_HUD_ELEMENTS_PER_MOD,
+            "hud-overlay",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::DrawText {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn update_text(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        spec: hud_overlay::HudTextSpec,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec = phase2b1::validate_hud_text_spec(&from_wit_hud_text(spec))
+            .map_err(invalid_arg)?;
+        let token = self.check_handle_with_subkind(
+            handle,
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_TEXT,
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::UpdateText {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(())
+    }
+
+    fn draw_icon(
+        &mut self,
+        spec: hud_overlay::HudIconSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec = phase2b1::validate_hud_icon_spec(&from_wit_hud_icon(spec))
+            .map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_ICON,
+            phase2b1::MAX_HUD_ELEMENTS_PER_MOD,
+            "hud-overlay",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::DrawIcon {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn draw_radial_menu(
+        &mut self,
+        spec: hud_overlay::RadialMenuSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("hud-overlay", "ui.overlay", true)?;
+        let spec = phase2b1::validate_radial_menu_spec(&from_wit_radial_menu(spec))
+            .map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::HudElement,
+            HUD_SUBKIND_RADIAL,
+            phase2b1::MAX_HUD_ELEMENTS_PER_MOD,
+            "hud-overlay",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::DrawRadialMenu {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(out_handle)
+    }
+}
+
+impl combat_pipeline::Host for Data {
+    fn subscribe_pre_damage(&mut self) -> Result<(), types::Error> {
+        self.v02_stage("combat-pipeline", "combat.write", true)?;
+        self.extensions.pre_damage_subscribed = true;
+        Ok(())
+    }
+
+    fn unsubscribe_pre_damage(&mut self) -> Result<(), types::Error> {
+        self.v02_stage("combat-pipeline", "combat.write", false)?;
+        self.extensions.pre_damage_subscribed = false;
+        Ok(())
+    }
+
+    fn spawn_projectile(
+        &mut self,
+        spec: combat_pipeline::ProjectileSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("combat-pipeline", "combat.write", true)?;
+        let domain = phase2b1::ProjectileSpec {
+            visual: match spec.visual {
+                combat_pipeline::ProjectileVisual::Form(id) => {
+                    phase2b1::ProjectileVisual::Form(id)
+                }
+                combat_pipeline::ProjectileVisual::Asset(path) => {
+                    phase2b1::ProjectileVisual::Asset(path)
+                }
+            },
+            origin: from_wit_vec3(spec.origin),
+            direction: from_wit_vec3(spec.direction),
+            speed: spec.speed,
+            gravity_scale: spec.gravity_scale,
+            homing_target: spec.homing_target,
+            homing_turn_rate: spec.homing_turn_rate,
+            max_bounces: spec.max_bounces,
+            damage: spec.damage,
+            shooter: spec.shooter,
+            impact_radius: spec.impact_radius,
+            impact_color: from_wit_rgba(spec.impact_color),
+            lifetime_secs: spec.lifetime_secs,
+        };
+        let spec = phase2b1::validate_projectile_spec(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::Projectile,
+            0,
+            phase2b1::MAX_PROJECTILES_PER_MOD,
+            "combat-pipeline projectile",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b1_command(
+            &owner,
+            Phase2b1Command::SpawnProjectile {
+                owner: owner.clone(),
+                token,
+                spec,
+            },
+        );
+        Ok(out_handle)
     }
 }

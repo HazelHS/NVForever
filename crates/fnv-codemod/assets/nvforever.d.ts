@@ -354,7 +354,8 @@ declare namespace NVForever {
     | "crosshair-target"
     | "weather-tick"
     | "movement-tick"
-    | "input-action";
+    | "input-action"
+    | "radial-select";
 
   export interface SweepHit {
     readonly point: Vec3;
@@ -543,15 +544,87 @@ declare namespace NVForever {
     readonly anim?: AnimApi;
     readonly spatial?: SpatialApi;
     readonly eventsV02?: EventsV02Api;
+    readonly hudOverlay?: HudOverlayApi;
+    readonly combat?: CombatPipelineApi;
+  }
+
+  export interface Rgba { r: number; g: number; b: number; a?: number; }
+  export type TextAlign = "left" | "center" | "right";
+  export interface ScreenPoint {
+    readonly x: number;
+    readonly y: number;
+    readonly depth: number;
+    readonly onScreen: boolean;
+  }
+  export interface HudRectSpec {
+    x: number; y: number; w: number; h: number;
+    fill?: Rgba; borderWidth?: number; borderColor?: Rgba; zOrder?: number; ttlSecs?: number;
+  }
+  export interface HudBarSpec {
+    x: number; y: number; w: number; h: number; value: number;
+    fill?: Rgba; bg?: Rgba; borderColor?: Rgba; label?: string; zOrder?: number; ttlSecs?: number;
+  }
+  export interface HudTextSpec {
+    x: number; y: number; text: string; fontSize?: number; color?: Rgba;
+    align?: TextAlign; shadow?: boolean; zOrder?: number; ttlSecs?: number;
+  }
+  export interface HudIconSpec {
+    asset: string; x: number; y: number; w: number; h: number;
+    tint?: Rgba; zOrder?: number; ttlSecs?: number;
+  }
+  export interface RadialEntry { id: string; label: string; icon?: string; color?: Rgba; }
+  export interface RadialMenuSpec {
+    centerX?: number; centerY?: number; innerRadius?: number; outerRadius?: number;
+    entries: RadialEntry[]; zOrder?: number;
+  }
+  export type DamageKind = "ballistic" | "melee" | "explosion" | "projectile" | "fall" | "trap" | "other";
+  export interface PreDamageEvent {
+    readonly attacker?: FormId;
+    readonly target: FormId;
+    readonly baseDamage: number;
+    readonly weapon?: FormId;
+    readonly damageKind: DamageKind;
+    readonly isCritical: boolean;
+    readonly isHeadshot: boolean;
+    readonly hitPos?: Vec3;
+  }
+  export interface DamageDecision {
+    scale?: number; flatDelta?: number; cancel?: boolean; reflectToAttacker?: number;
+  }
+  export interface ProjectileSpec {
+    visual: FormId | string | { asset: string } | { form: FormId };
+    origin: Vec3; direction: Vec3; speed?: number; gravityScale?: number;
+    homingTarget?: FormId; homingTurnRate?: number; maxBounces?: number;
+    damage?: number; shooter?: FormId; impactRadius?: number; impactColor?: Rgba;
+    lifetimeSecs?: number;
+  }
+  export interface HudOverlayApi {
+    worldToScreen(pos: Vec3): ScreenPoint | null;
+    drawRect(spec: HudRectSpec): OwnedHandle;
+    updateRect(handle: OwnedHandle, spec: HudRectSpec): void;
+    drawBar(spec: HudBarSpec): OwnedHandle;
+    updateBar(handle: OwnedHandle, spec: HudBarSpec): void;
+    drawText(spec: HudTextSpec): OwnedHandle;
+    updateText(handle: OwnedHandle, spec: HudTextSpec): void;
+    drawIcon(spec: HudIconSpec): OwnedHandle;
+    drawRadialMenu(spec: RadialMenuSpec): OwnedHandle;
+  }
+  export interface CombatPipelineApi {
+    subscribePreDamage(): void;
+    unsubscribePreDamage(): void;
+    onPreDamage(cb: (event: PreDamageEvent) => DamageDecision | void): void;
+    spawnProjectile(spec: ProjectileSpec): OwnedHandle;
   }
 }
 
 declare const nvforever: NVForever.Api;
+declare const nvf: NVForever.Api;
 
 // Optional lifecycle callbacks implemented by the mod script on globalThis:
 declare function onInit(): void;
 declare function onEvent(kind: NVForever.EventKind, data: Record<string, unknown>): void;
 declare function onEventV02(kind: NVForever.EventKindV02, data: Record<string, unknown>): void;
+declare function onPreDamage(event: NVForever.PreDamageEvent): NVForever.DamageDecision | void;
 declare function onCall(
   id: number,
   args: NVForever.ScriptValue[],

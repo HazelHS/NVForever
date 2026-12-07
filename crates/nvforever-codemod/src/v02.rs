@@ -44,8 +44,8 @@ pub mod bindings {
 }
 
 pub use bindings::nvforever::api0_2_0::{
-    animations, audio_3d, events_v02, input_camera, mod_scope, modifier_types, physics_movement,
-    spatial_query, vfx_render, weather_sky,
+    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
+    modifier_types, physics_movement, spatial_query, vfx_render, weather_sky,
 };
 pub use modifier_types::{BlendMode, HandleKind, LayerSpec, OwnedHandle};
 pub use weather_sky::{PrecipitationKind, PrecipitationSpec, Rgb, WeatherLayerPatch, WeatherState};
@@ -59,8 +59,15 @@ pub use input_camera::{AxisKind, CameraLayerPatch};
 pub use spatial_query::RayHit;
 pub use events_v02::{
     CraftInfo, CraftOutput, CrosshairTargetInfo, EventKindV02, EventV02, FootstepInfo, HackInfo,
-    InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo, ProjectileHitInfo, ReloadInfo,
-    WeaponFireInfo, WeatherTickInfo,
+    InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo, ProjectileHitInfo, RadialSelectInfo,
+    ReloadInfo, WeaponFireInfo, WeatherTickInfo,
+};
+pub use hud_overlay::{
+    HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, RadialEntry, RadialMenuSpec, Rgba,
+    ScreenPoint, TextAlign,
+};
+pub use combat_pipeline::{
+    DamageDecision, DamageKind, PreDamageEvent, ProjectileSpec, ProjectileVisual,
 };
 
 use crate::{types, CallCtx, Event, HookInput, HookOutput, Value};
@@ -91,7 +98,7 @@ impl BlendMode {
 
 impl HandleKind {
     /// Every owned-resource kind, in WIT declaration order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -110,6 +117,8 @@ impl HandleKind {
         Self::EncounterSpawner,
         Self::DialogueTree,
         Self::Vehicle,
+        Self::HudElement,
+        Self::Projectile,
     ];
 
     /// The WIT spelling, also used by the Lua script host.
@@ -133,6 +142,8 @@ impl HandleKind {
             Self::EncounterSpawner => "encounter-spawner",
             Self::DialogueTree => "dialogue-tree",
             Self::Vehicle => "vehicle",
+            Self::HudElement => "hud-element",
+            Self::Projectile => "projectile",
         }
     }
 
@@ -334,7 +345,7 @@ impl AxisKind {
 }
 
 impl EventKindV02 {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::WeaponFire,
         Self::ProjectileHit,
         Self::Jump,
@@ -347,6 +358,7 @@ impl EventKindV02 {
         Self::WeatherTick,
         Self::MovementTick,
         Self::InputAction,
+        Self::RadialSelect,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -363,6 +375,7 @@ impl EventKindV02 {
             Self::WeatherTick => "weather-tick",
             Self::MovementTick => "movement-tick",
             Self::InputAction => "input-action",
+            Self::RadialSelect => "radial-select",
         }
     }
 
@@ -391,6 +404,15 @@ pub trait CodeModV02 {
     fn on_event(_event: Event) {}
 
     fn on_event_v02(_event: EventV02) {}
+
+    fn on_pre_damage(_event: PreDamageEvent) -> DamageDecision {
+        DamageDecision {
+            scale: 1.0,
+            flat_delta: 0.0,
+            cancel: false,
+            reflect_to_attacker: 0.0,
+        }
+    }
 
     fn call_function(_id: u32, _args: &[Value], _ctx: &CallCtx) -> Result<Value, String> {
         Ok(Value::None)
@@ -424,6 +446,11 @@ macro_rules! export_codemod_v02 {
             }
             fn on_event_v02(event: $crate::v02::EventV02) {
                 <$guest as $crate::v02::CodeModV02>::on_event_v02(event);
+            }
+            fn on_pre_damage(
+                event: $crate::v02::PreDamageEvent,
+            ) -> $crate::v02::DamageDecision {
+                <$guest as $crate::v02::CodeModV02>::on_pre_damage(event)
             }
             fn call_function(
                 id: u32,
@@ -459,7 +486,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_in_wit_order() {
-        assert_eq!(HandleKind::ALL.len(), 18);
+        assert_eq!(HandleKind::ALL.len(), 20);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
         }

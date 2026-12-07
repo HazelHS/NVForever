@@ -7,12 +7,14 @@
 use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserData, Value};
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
-    animations, audio_3d, events_v02, input_camera, mod_scope, physics_movement, spatial_query,
-    vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec, BlendMode, CameraLayerPatch,
-    DecalSpec, EventKindV02, EventV02, FalloffMode, HandleKind, LayerSpec, LightKind, LightSpec,
-    MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec, PostProcessPatch,
-    PrecipitationKind, PrecipitationSpec, Rgb, SoundSource, SwingMode, VfxAnchor,
-    WeatherLayerPatch,
+    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
+    physics_movement, spatial_query, vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec,
+    BlendMode, CameraLayerPatch, DamageDecision, DamageKind, DecalSpec, EventKindV02, EventV02,
+    FalloffMode, HandleKind, HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, LayerSpec,
+    LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec,
+    PostProcessPatch, PreDamageEvent, PrecipitationKind, PrecipitationSpec, ProjectileSpec,
+    ProjectileVisual, RadialEntry, RadialMenuSpec, Rgb, Rgba, SoundSource, SwingMode, TextAlign,
+    VfxAnchor, WeatherLayerPatch,
 };
 
 /// Opaque handle userdata. Scripts can only pass it back to host APIs.
@@ -486,6 +488,8 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_anim(lua)?;
     install_spatial(lua)?;
     install_events_v02(lua)?;
+    install_hud_overlay(lua)?;
+    install_combat_pipeline(lua)?;
     Ok(())
 }
 
@@ -1555,9 +1559,459 @@ pub fn event_v02_args(lua: &Lua, event: EventV02) -> Result<MultiValue> {
             data.set("pressed", i.pressed)?;
             "input-action"
         }
+        EventV02::RadialSelect(i) => {
+            data.set("handle", i.handle as f64)?;
+            data.set("entry_id", i.entry_id)?;
+            "radial-select"
+        }
     };
     Ok(MultiValue::from_iter([
         Value::String(lua.create_string(kind_name)?),
         Value::Table(data),
     ]))
+}
+
+fn parse_rgba_value(v: &Value, field: &str) -> Result<Rgba> {
+    let t = match v {
+        Value::Table(t) => t,
+        _ => return Err(Error::runtime(format!("{field} must be an rgba table"))),
+    };
+    let r = if let Ok(v) = t.get::<Value>("r") {
+        if !v.is_nil() {
+            num(&v, "r")?
+        } else {
+            num(&t.get::<Value>(1)?, "r")?
+        }
+    } else {
+        num(&t.get::<Value>(1)?, "r")?
+    };
+    let g = if let Ok(v) = t.get::<Value>("g") {
+        if !v.is_nil() {
+            num(&v, "g")?
+        } else {
+            num(&t.get::<Value>(2)?, "g")?
+        }
+    } else {
+        num(&t.get::<Value>(2)?, "g")?
+    };
+    let b = if let Ok(v) = t.get::<Value>("b") {
+        if !v.is_nil() {
+            num(&v, "b")?
+        } else {
+            num(&t.get::<Value>(3)?, "b")?
+        }
+    } else {
+        num(&t.get::<Value>(3)?, "b")?
+    };
+    let a = if let Ok(v) = t.get::<Value>("a") {
+        if !v.is_nil() {
+            num(&v, "a")?
+        } else if let Ok(v4) = t.get::<Value>(4) {
+            if !v4.is_nil() {
+                num(&v4, "a")?
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    Ok(Rgba { r, g, b, a })
+}
+
+fn opt_rgba(t: &Table, key: &str) -> Result<Option<Rgba>> {
+    match t.get::<Value>(key)? {
+        Value::Nil => Ok(None),
+        v => Ok(Some(parse_rgba_value(&v, key)?)),
+    }
+}
+
+fn parse_text_align(s: Option<String>) -> Result<TextAlign> {
+    match s.as_deref().unwrap_or("left") {
+        "left" => Ok(TextAlign::Left),
+        "center" => Ok(TextAlign::Center),
+        "right" => Ok(TextAlign::Right),
+        other => Err(Error::runtime(format!("unknown text align {other:?}"))),
+    }
+}
+
+fn parse_hud_rect_spec(t: &Table) -> Result<HudRectSpec> {
+    Ok(HudRectSpec {
+        x: req_f32(t, "x")?,
+        y: req_f32(t, "y")?,
+        w: req_f32(t, "w")?,
+        h: req_f32(t, "h")?,
+        fill: opt_rgba(t, "fill")?.unwrap_or(Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.6,
+        }),
+        border_width: opt_f32(t, "border_width")?.unwrap_or(0.0),
+        border_color: opt_rgba(t, "border_color")?.unwrap_or(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.0,
+        }),
+        z_order: opt_i32(t, "z_order")?.unwrap_or(0),
+        ttl_secs: opt_f32(t, "ttl_secs")?,
+    })
+}
+
+fn parse_hud_bar_spec(t: &Table) -> Result<HudBarSpec> {
+    Ok(HudBarSpec {
+        x: req_f32(t, "x")?,
+        y: req_f32(t, "y")?,
+        w: req_f32(t, "w")?,
+        h: req_f32(t, "h")?,
+        value: req_f32(t, "value")?,
+        fill: opt_rgba(t, "fill")?.unwrap_or(Rgba {
+            r: 0.2,
+            g: 0.85,
+            b: 0.35,
+            a: 1.0,
+        }),
+        bg: opt_rgba(t, "bg")?.unwrap_or(Rgba {
+            r: 0.05,
+            g: 0.05,
+            b: 0.05,
+            a: 0.75,
+        }),
+        border_color: opt_rgba(t, "border_color")?.unwrap_or(Rgba {
+            r: 1.0,
+            g: 0.8,
+            b: 0.3,
+            a: 0.9,
+        }),
+        label: opt_str(t, "label")?,
+        z_order: opt_i32(t, "z_order")?.unwrap_or(0),
+        ttl_secs: opt_f32(t, "ttl_secs")?,
+    })
+}
+
+fn parse_hud_text_spec(t: &Table) -> Result<HudTextSpec> {
+    Ok(HudTextSpec {
+        x: req_f32(t, "x")?,
+        y: req_f32(t, "y")?,
+        text: req_str(t, "text")?,
+        font_size: opt_f32(t, "font_size")?.unwrap_or(18.0),
+        color: opt_rgba(t, "color")?.unwrap_or(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        }),
+        align: parse_text_align(opt_str(t, "align")?)?,
+        shadow: opt_bool(t, "shadow")?.unwrap_or(true),
+        z_order: opt_i32(t, "z_order")?.unwrap_or(0),
+        ttl_secs: opt_f32(t, "ttl_secs")?,
+    })
+}
+
+fn parse_hud_icon_spec(t: &Table) -> Result<HudIconSpec> {
+    Ok(HudIconSpec {
+        asset: req_str(t, "asset")?,
+        x: req_f32(t, "x")?,
+        y: req_f32(t, "y")?,
+        w: req_f32(t, "w")?,
+        h: req_f32(t, "h")?,
+        tint: opt_rgba(t, "tint")?.unwrap_or(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        }),
+        z_order: opt_i32(t, "z_order")?.unwrap_or(0),
+        ttl_secs: opt_f32(t, "ttl_secs")?,
+    })
+}
+
+fn parse_radial_menu_spec(t: &Table) -> Result<RadialMenuSpec> {
+    let entries_tbl: Table = t.get("entries")?;
+    let mut entries = Vec::new();
+    for pair in entries_tbl.sequence_values::<Table>() {
+        let et = pair?;
+        entries.push(RadialEntry {
+            id: req_str(&et, "id")?,
+            label: req_str(&et, "label")?,
+            icon: opt_str(&et, "icon")?,
+            color: opt_rgba(&et, "color")?.unwrap_or(Rgba {
+                r: 0.15,
+                g: 0.2,
+                b: 0.28,
+                a: 0.85,
+            }),
+        });
+    }
+    Ok(RadialMenuSpec {
+        center_x: opt_f32(t, "center_x")?.unwrap_or(0.5),
+        center_y: opt_f32(t, "center_y")?.unwrap_or(0.5),
+        inner_radius: opt_f32(t, "inner_radius")?.unwrap_or(0.06),
+        outer_radius: opt_f32(t, "outer_radius")?.unwrap_or(0.22),
+        entries,
+        z_order: opt_i32(t, "z_order")?.unwrap_or(10),
+    })
+}
+
+fn parse_projectile_spec(t: &Table) -> Result<ProjectileSpec> {
+    let visual = match t.get::<Value>("visual")? {
+        Value::Integer(id) if id > 0 => ProjectileVisual::Form(id as u32),
+        Value::Number(id) if id.is_finite() && id >= 1.0 && id <= u32::MAX as f64 => {
+            ProjectileVisual::Form(id as u32)
+        }
+        Value::String(s) => ProjectileVisual::Asset(text(&s)?),
+        Value::Table(vt) => {
+            if let Some(asset) = opt_str(&vt, "asset")? {
+                ProjectileVisual::Asset(asset)
+            } else if let Some(form) = opt_u32(&vt, "form")? {
+                ProjectileVisual::Form(form)
+            } else {
+                return Err(Error::runtime("visual table must specify asset or form"));
+            }
+        }
+        _ => return Err(Error::runtime("visual must be a form id, asset string, or table")),
+    };
+    Ok(ProjectileSpec {
+        visual,
+        origin: parse_vec3_value(&t.get::<Value>("origin")?, "origin")?,
+        direction: parse_vec3_value(&t.get::<Value>("direction")?, "direction")?,
+        speed: opt_f32(t, "speed")?.unwrap_or(1200.0),
+        gravity_scale: opt_f32(t, "gravity_scale")?.unwrap_or(0.0),
+        homing_target: opt_u32(t, "homing_target")?,
+        homing_turn_rate: opt_f32(t, "homing_turn_rate")?.unwrap_or(0.0),
+        max_bounces: opt_u32(t, "max_bounces")?.unwrap_or(0).min(u8::MAX as u32) as u8,
+        damage: opt_f32(t, "damage")?.unwrap_or(25.0),
+        shooter: opt_u32(t, "shooter")?,
+        impact_radius: opt_f32(t, "impact_radius")?.unwrap_or(0.0),
+        impact_color: opt_rgba(t, "impact_color")?.unwrap_or(Rgba {
+            r: 1.0,
+            g: 0.65,
+            b: 0.15,
+            a: 1.0,
+        }),
+        lifetime_secs: opt_f32(t, "lifetime_secs")?.unwrap_or(5.0),
+    })
+}
+
+fn ensure_nvf_table(lua: &Lua) -> Result<Table> {
+    let globals = lua.globals();
+    if let Ok(Value::Table(t)) = globals.get::<Value>("nvf") {
+        return Ok(t);
+    }
+    let t = lua.create_table()?;
+    globals.set("nvf", t.clone())?;
+    Ok(t)
+}
+
+fn install_hud_overlay(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "world_to_screen",
+        lua.create_function(|lua, pos: Value| {
+            let p = parse_vec3_value(&pos, "pos")?;
+            match hud_overlay::world_to_screen(p) {
+                Some(sp) => {
+                    let t = lua.create_table()?;
+                    t.set("x", sp.x)?;
+                    t.set("y", sp.y)?;
+                    t.set("depth", sp.depth)?;
+                    t.set("on_screen", sp.on_screen)?;
+                    Ok(Value::Table(t))
+                }
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    lib.set(
+        "draw_rect",
+        lua.create_function(|lua, spec: Table| {
+            match hud_overlay::draw_rect(parse_hud_rect_spec(&spec)?) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "update_rect",
+        lua.create_function(|lua, (h, spec): (Value, Table)| {
+            match hud_overlay::update_rect(handle(&h)?, parse_hud_rect_spec(&spec)?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "draw_bar",
+        lua.create_function(|lua, spec: Table| {
+            match hud_overlay::draw_bar(&parse_hud_bar_spec(&spec)?) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "update_bar",
+        lua.create_function(|lua, (h, spec): (Value, Table)| {
+            match hud_overlay::update_bar(handle(&h)?, &parse_hud_bar_spec(&spec)?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "draw_text",
+        lua.create_function(|lua, spec: Table| {
+            match hud_overlay::draw_text(&parse_hud_text_spec(&spec)?) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "update_text",
+        lua.create_function(|lua, (h, spec): (Value, Table)| {
+            match hud_overlay::update_text(handle(&h)?, &parse_hud_text_spec(&spec)?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "draw_icon",
+        lua.create_function(|lua, spec: Table| {
+            match hud_overlay::draw_icon(&parse_hud_icon_spec(&spec)?) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "draw_radial_menu",
+        lua.create_function(|lua, spec: Table| {
+            match hud_overlay::draw_radial_menu(&parse_radial_menu_spec(&spec)?) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("hud_overlay", lib.clone())?;
+    ensure_nvf_table(lua)?.set("hud_overlay", lib)?;
+    Ok(())
+}
+
+fn install_combat_pipeline(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "subscribe_pre_damage",
+        lua.create_function(|lua, ()| match combat_pipeline::subscribe_pre_damage() {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    lib.set(
+        "unsubscribe_pre_damage",
+        lua.create_function(|lua, ()| match combat_pipeline::unsubscribe_pre_damage() {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    lib.set(
+        "on_pre_damage",
+        lua.create_function(|lua, func: mlua::Function| {
+            match combat_pipeline::subscribe_pre_damage() {
+                Ok(()) => {
+                    lua.set_named_registry_value("__nvf_pre_damage_cb", func)?;
+                    multi_ok_unit()
+                }
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "spawn_projectile",
+        lua.create_function(|lua, spec: Table| {
+            match combat_pipeline::spawn_projectile(&parse_projectile_spec(&spec)?) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("combat", lib.clone())?;
+    ensure_nvf_table(lua)?.set("combat", lib)?;
+    Ok(())
+}
+
+pub fn invoke_pre_damage(lua: &Lua, event: PreDamageEvent) -> std::result::Result<DamageDecision, String> {
+    let func: Option<mlua::Function> = lua
+        .named_registry_value::<mlua::Function>("__nvf_pre_damage_cb")
+        .ok()
+        .or_else(|| {
+            lua.globals()
+                .get::<Value>("on_pre_damage")
+                .ok()
+                .and_then(|v| match v {
+                    Value::Function(f) => Some(f),
+                    _ => None,
+                })
+        });
+    let Some(func) = func else {
+        return Ok(DamageDecision {
+            scale: 1.0,
+            flat_delta: 0.0,
+            cancel: false,
+            reflect_to_attacker: 0.0,
+        });
+    };
+    let ev = lua.create_table().map_err(|e| e.to_string())?;
+    if let Some(a) = event.attacker {
+        ev.set("attacker", a).map_err(|e| e.to_string())?;
+    }
+    ev.set("target", event.target).map_err(|e| e.to_string())?;
+    ev.set("base_damage", event.base_damage)
+        .map_err(|e| e.to_string())?;
+    if let Some(w) = event.weapon {
+        ev.set("weapon", w).map_err(|e| e.to_string())?;
+    }
+    let kind_s = match event.damage_kind {
+        DamageKind::Ballistic => "ballistic",
+        DamageKind::Melee => "melee",
+        DamageKind::Explosion => "explosion",
+        DamageKind::Projectile => "projectile",
+        DamageKind::Fall => "fall",
+        DamageKind::Trap => "trap",
+        DamageKind::Other => "other",
+    };
+    ev.set("damage_kind", kind_s).map_err(|e| e.to_string())?;
+    ev.set("is_critical", event.is_critical)
+        .map_err(|e| e.to_string())?;
+    ev.set("is_headshot", event.is_headshot)
+        .map_err(|e| e.to_string())?;
+    if let Some(p) = event.hit_pos {
+        ev.set("hit_pos", vec3_table(lua, p).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    }
+    let res: Value = func.call(ev).map_err(|e| e.to_string())?;
+    let Value::Table(t) = res else {
+        return Ok(DamageDecision {
+            scale: 1.0,
+            flat_delta: 0.0,
+            cancel: false,
+            reflect_to_attacker: 0.0,
+        });
+    };
+    Ok(DamageDecision {
+        scale: opt_f32(&t, "scale").map_err(|e| e.to_string())?.unwrap_or(1.0),
+        flat_delta: opt_f32(&t, "flat_delta")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0.0),
+        cancel: opt_bool(&t, "cancel")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false),
+        reflect_to_attacker: opt_f32(&t, "reflect_to_attacker")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0.0),
+    })
 }

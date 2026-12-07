@@ -2079,13 +2079,13 @@ fn step_npcs_alone(
 }
 
 fn record_p2b_step(
-    mut p2b: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
+    p2b: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
     actor: FormId,
     dt: f32,
     c: &fnv_phys::Character,
     step: &fnv_phys::CharacterStep,
 ) {
-    let Some(q) = p2b.as_deref_mut() else { return };
+    let Some(q) = p2b else { return };
     if step.jump_started && q.wants(crate::codemod_p2b::Phase2bHook::Jump) {
         q.push(crate::codemod_p2b::Phase2bEvent::Jump { actor, feet: step.feet });
     }

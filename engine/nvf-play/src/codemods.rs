@@ -39,6 +39,22 @@ pub(crate) fn hook(
     }
 }
 
+/// Run Phase 2B.1 `on-pre-damage` across all subscribed API 0.2 mods in
+/// deterministic load order. Returns `None` when no mod subscribes or when
+/// called re-entrantly (leaving vanilla damage untouched).
+pub(crate) fn run_pre_damage(
+    rt: &mut crate::script::Runtime,
+    sim: &mut crate::sim::SimState,
+    event: &fnv_codemod::phase2b1::PreDamageEvent,
+) -> Option<fnv_codemod::phase2b1::FoldedDamageDecision> {
+    let host = rt.codemods.as_ref().and_then(|s| s.host.clone())?;
+    let mut guard = host.try_lock().ok()?;
+    if !guard.has_pre_damage_subscribers() {
+        return None;
+    }
+    crate::script::with_world(rt, sim, |rt| guard.run_pre_damage(Some(&mut rt.game), event))
+}
+
 mod preferences;
 mod ui_xml;
 pub(crate) use preferences::display as config_value_text;
@@ -68,6 +84,7 @@ pub struct Launch {
     visual: Option<Arc<dyn host_api::VisualHost>>,
     phase2a: Option<crate::codemod_p2a::Phase2aBridge>,
     phase2b: Option<crate::codemod_p2b::Phase2bBridge>,
+    phase2b1: Option<crate::codemod_p2b1::Phase2b1Bridge>,
 }
 
 impl Launch {
@@ -165,6 +182,7 @@ impl Launch {
             visual: None,
             phase2a: None,
             phase2b: None,
+            phase2b1: None,
         };
         launch.resolve();
         Some(launch)
@@ -202,6 +220,12 @@ impl Launch {
     /// `spatial-query`, `events-v02`) bridge before the play session starts.
     pub fn set_phase2b_bridge(&mut self, bridge: crate::codemod_p2b::Phase2bBridge) {
         self.phase2b = Some(bridge);
+    }
+
+    /// Attach the shared Phase 2B.1 (`hud-overlay`, `combat-pipeline`) bridge
+    /// before the play session starts.
+    pub fn set_phase2b1_bridge(&mut self, bridge: crate::codemod_p2b1::Phase2b1Bridge) {
+        self.phase2b1 = Some(bridge);
     }
 
     fn resolve(&mut self) {
@@ -454,6 +478,10 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase2b {
                             host.set_phase2b_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase2b1 {
+                            host.set_phase2b1_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

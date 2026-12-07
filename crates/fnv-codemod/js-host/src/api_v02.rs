@@ -9,12 +9,14 @@
 use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
-    animations, audio_3d, events_v02, input_camera, mod_scope, physics_movement, spatial_query,
-    vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec, BlendMode, CameraLayerPatch,
-    DecalSpec, EventKindV02, EventV02, FalloffMode, HandleKind, LayerSpec, LightKind, LightSpec,
-    MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec, PostProcessPatch,
-    PrecipitationKind, PrecipitationSpec, Rgb, SoundSource, SwingMode, VfxAnchor,
-    WeatherLayerPatch,
+    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
+    physics_movement, spatial_query, vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec,
+    BlendMode, CameraLayerPatch, DamageDecision, DamageKind, DecalSpec, EventKindV02, EventV02,
+    FalloffMode, HandleKind, HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, LayerSpec,
+    LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec,
+    PostProcessPatch, PreDamageEvent, PrecipitationKind, PrecipitationSpec, ProjectileSpec,
+    ProjectileVisual, RadialEntry, RadialMenuSpec, Rgb, Rgba, SoundSource, SwingMode, TextAlign,
+    VfxAnchor, WeatherLayerPatch,
 };
 use rquickjs::{
     class::Trace,
@@ -502,6 +504,9 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
     install_anim(ctx, nv)?;
     install_spatial(ctx, nv)?;
     install_events_v02(ctx, nv)?;
+    install_hud_overlay(ctx, nv)?;
+    install_combat_pipeline(ctx, nv)?;
+    ctx.globals().set("nvf", nv.clone())?;
     Ok(())
 }
 
@@ -1687,9 +1692,457 @@ pub fn event_v02_args<'js>(ctx: &Ctx<'js>, event: EventV02) -> Result<Vec<Value<
             data.set("pressed", i.pressed)?;
             "input-action"
         }
+        EventV02::RadialSelect(i) => {
+            data.set("handle", i.handle as f64)?;
+            data.set("entryId", i.entry_id)?;
+            "radial-select"
+        }
     };
     Ok(vec![
         rquickjs::String::from_str(ctx.clone(), kind_name)?.into_value(),
         data.into_value(),
     ])
+}
+
+fn parse_rgba_val(ctx: &Ctx<'_>, v: Value<'_>, field: &str) -> Result<Rgba> {
+    if let Some(arr) = v.as_array() {
+        let r = val_f32(ctx, &arr.get::<Value<'_>>(0)?, "r")?;
+        let g = val_f32(ctx, &arr.get::<Value<'_>>(1)?, "g")?;
+        let b = val_f32(ctx, &arr.get::<Value<'_>>(2)?, "b")?;
+        let a = if arr.len() >= 4 {
+            val_f32(ctx, &arr.get::<Value<'_>>(3)?, "a")?
+        } else {
+            1.0
+        };
+        return Ok(Rgba { r, g, b, a });
+    }
+    if let Some(obj) = v.as_object() {
+        let r = req_f32(ctx, obj, "r")?;
+        let g = req_f32(ctx, obj, "g")?;
+        let b = req_f32(ctx, obj, "b")?;
+        let a = opt_f32(ctx, obj, "a")?.unwrap_or(1.0);
+        return Ok(Rgba { r, g, b, a });
+    }
+    Err(Exception::throw_type(
+        ctx,
+        &format!("{field} must be an rgba object or [r,g,b,a] array"),
+    ))
+}
+
+fn opt_rgba(ctx: &Ctx<'_>, obj: &Object<'_>, key: &str) -> Result<Option<Rgba>> {
+    let v: Value<'_> = obj.get(key)?;
+    if v.is_undefined() || v.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(parse_rgba_val(ctx, v, key)?))
+}
+
+fn parse_text_align(ctx: &Ctx<'_>, s: Option<String>) -> Result<TextAlign> {
+    match s.as_deref().unwrap_or("left") {
+        "left" => Ok(TextAlign::Left),
+        "center" => Ok(TextAlign::Center),
+        "right" => Ok(TextAlign::Right),
+        other => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown text align {other:?}"),
+        )),
+    }
+}
+
+fn parse_hud_rect_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<HudRectSpec> {
+    Ok(HudRectSpec {
+        x: req_f32(ctx, obj, "x")?,
+        y: req_f32(ctx, obj, "y")?,
+        w: req_f32(ctx, obj, "w")?,
+        h: req_f32(ctx, obj, "h")?,
+        fill: opt_rgba(ctx, obj, "fill")?.unwrap_or(Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.6,
+        }),
+        border_width: opt_f32(ctx, obj, "borderWidth")?
+            .or(opt_f32(ctx, obj, "border_width")?)
+            .unwrap_or(0.0),
+        border_color: opt_rgba(ctx, obj, "borderColor")?
+            .or(opt_rgba(ctx, obj, "border_color")?)
+            .unwrap_or(Rgba {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.0,
+            }),
+        z_order: opt_i32(ctx, obj, "zOrder")?
+            .or(opt_i32(ctx, obj, "z_order")?)
+            .unwrap_or(0),
+        ttl_secs: opt_f32(ctx, obj, "ttlSecs")?.or(opt_f32(ctx, obj, "ttl_secs")?),
+    })
+}
+
+fn parse_hud_bar_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<HudBarSpec> {
+    Ok(HudBarSpec {
+        x: req_f32(ctx, obj, "x")?,
+        y: req_f32(ctx, obj, "y")?,
+        w: req_f32(ctx, obj, "w")?,
+        h: req_f32(ctx, obj, "h")?,
+        value: req_f32(ctx, obj, "value")?,
+        fill: opt_rgba(ctx, obj, "fill")?.unwrap_or(Rgba {
+            r: 0.2,
+            g: 0.85,
+            b: 0.35,
+            a: 1.0,
+        }),
+        bg: opt_rgba(ctx, obj, "bg")?.unwrap_or(Rgba {
+            r: 0.05,
+            g: 0.05,
+            b: 0.05,
+            a: 0.75,
+        }),
+        border_color: opt_rgba(ctx, obj, "borderColor")?
+            .or(opt_rgba(ctx, obj, "border_color")?)
+            .unwrap_or(Rgba {
+                r: 1.0,
+                g: 0.8,
+                b: 0.3,
+                a: 0.9,
+            }),
+        label: opt_str(ctx, obj, "label")?,
+        z_order: opt_i32(ctx, obj, "zOrder")?
+            .or(opt_i32(ctx, obj, "z_order")?)
+            .unwrap_or(0),
+        ttl_secs: opt_f32(ctx, obj, "ttlSecs")?.or(opt_f32(ctx, obj, "ttl_secs")?),
+    })
+}
+
+fn parse_hud_text_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<HudTextSpec> {
+    Ok(HudTextSpec {
+        x: req_f32(ctx, obj, "x")?,
+        y: req_f32(ctx, obj, "y")?,
+        text: req_str(ctx, obj, "text")?,
+        font_size: opt_f32(ctx, obj, "fontSize")?
+            .or(opt_f32(ctx, obj, "font_size")?)
+            .unwrap_or(18.0),
+        color: opt_rgba(ctx, obj, "color")?.unwrap_or(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        }),
+        align: parse_text_align(ctx, opt_str(ctx, obj, "align")?)?,
+        shadow: opt_bool(ctx, obj, "shadow")?.unwrap_or(true),
+        z_order: opt_i32(ctx, obj, "zOrder")?
+            .or(opt_i32(ctx, obj, "z_order")?)
+            .unwrap_or(0),
+        ttl_secs: opt_f32(ctx, obj, "ttlSecs")?.or(opt_f32(ctx, obj, "ttl_secs")?),
+    })
+}
+
+fn parse_hud_icon_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<HudIconSpec> {
+    Ok(HudIconSpec {
+        asset: req_str(ctx, obj, "asset")?,
+        x: req_f32(ctx, obj, "x")?,
+        y: req_f32(ctx, obj, "y")?,
+        w: req_f32(ctx, obj, "w")?,
+        h: req_f32(ctx, obj, "h")?,
+        tint: opt_rgba(ctx, obj, "tint")?.unwrap_or(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        }),
+        z_order: opt_i32(ctx, obj, "zOrder")?
+            .or(opt_i32(ctx, obj, "z_order")?)
+            .unwrap_or(0),
+        ttl_secs: opt_f32(ctx, obj, "ttlSecs")?.or(opt_f32(ctx, obj, "ttl_secs")?),
+    })
+}
+
+fn parse_radial_menu_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<RadialMenuSpec> {
+    let arr: Array<'_> = obj.get("entries")?;
+    let mut entries = Vec::with_capacity(arr.len());
+    for i in 0..arr.len() {
+        let eo: Object<'_> = arr.get(i)?;
+        entries.push(RadialEntry {
+            id: req_str(ctx, &eo, "id")?,
+            label: req_str(ctx, &eo, "label")?,
+            icon: opt_str(ctx, &eo, "icon")?,
+            color: opt_rgba(ctx, &eo, "color")?.unwrap_or(Rgba {
+                r: 0.15,
+                g: 0.2,
+                b: 0.28,
+                a: 0.85,
+            }),
+        });
+    }
+    Ok(RadialMenuSpec {
+        center_x: opt_f32(ctx, obj, "centerX")?
+            .or(opt_f32(ctx, obj, "center_x")?)
+            .unwrap_or(0.5),
+        center_y: opt_f32(ctx, obj, "centerY")?
+            .or(opt_f32(ctx, obj, "center_y")?)
+            .unwrap_or(0.5),
+        inner_radius: opt_f32(ctx, obj, "innerRadius")?
+            .or(opt_f32(ctx, obj, "inner_radius")?)
+            .unwrap_or(0.06),
+        outer_radius: opt_f32(ctx, obj, "outerRadius")?
+            .or(opt_f32(ctx, obj, "outer_radius")?)
+            .unwrap_or(0.22),
+        entries,
+        z_order: opt_i32(ctx, obj, "zOrder")?
+            .or(opt_i32(ctx, obj, "z_order")?)
+            .unwrap_or(10),
+    })
+}
+
+fn parse_projectile_spec(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<ProjectileSpec> {
+    let v: Value<'_> = obj.get("visual")?;
+    let visual = if let Some(s) = v.as_string() {
+        ProjectileVisual::Asset(s.to_string()?)
+    } else if let Some(n) = v.as_number() {
+        if !n.is_finite() || n < 1.0 || n > u32::MAX as f64 {
+            return Err(Exception::throw_range(ctx, "invalid projectile form id"));
+        }
+        ProjectileVisual::Form(n as u32)
+    } else if let Some(vo) = v.as_object() {
+        if let Some(asset) = opt_str(ctx, vo, "asset")? {
+            ProjectileVisual::Asset(asset)
+        } else if let Some(form) = opt_u32(ctx, vo, "form")? {
+            ProjectileVisual::Form(form)
+        } else {
+            return Err(Exception::throw_type(
+                ctx,
+                "visual object must specify asset or form",
+            ));
+        }
+    } else {
+        return Err(Exception::throw_type(
+            ctx,
+            "visual must be a form id, asset string, or object",
+        ));
+    };
+    Ok(ProjectileSpec {
+        visual,
+        origin: parse_vec3_val(ctx, obj.get("origin")?, "origin")?,
+        direction: parse_vec3_val(ctx, obj.get("direction")?, "direction")?,
+        speed: opt_f32(ctx, obj, "speed")?.unwrap_or(1200.0),
+        gravity_scale: opt_f32(ctx, obj, "gravityScale")?
+            .or(opt_f32(ctx, obj, "gravity_scale")?)
+            .unwrap_or(0.0),
+        homing_target: opt_u32(ctx, obj, "homingTarget")?
+            .or(opt_u32(ctx, obj, "homing_target")?),
+        homing_turn_rate: opt_f32(ctx, obj, "homingTurnRate")?
+            .or(opt_f32(ctx, obj, "homing_turn_rate")?)
+            .unwrap_or(0.0),
+        max_bounces: opt_u32(ctx, obj, "maxBounces")?
+            .or(opt_u32(ctx, obj, "max_bounces")?)
+            .unwrap_or(0)
+            .min(u8::MAX as u32) as u8,
+        damage: opt_f32(ctx, obj, "damage")?.unwrap_or(25.0),
+        shooter: opt_u32(ctx, obj, "shooter")?,
+        impact_radius: opt_f32(ctx, obj, "impactRadius")?
+            .or(opt_f32(ctx, obj, "impact_radius")?)
+            .unwrap_or(0.0),
+        impact_color: opt_rgba(ctx, obj, "impactColor")?
+            .or(opt_rgba(ctx, obj, "impact_color")?)
+            .unwrap_or(Rgba {
+                r: 1.0,
+                g: 0.65,
+                b: 0.15,
+                a: 1.0,
+            }),
+        lifetime_secs: opt_f32(ctx, obj, "lifetimeSecs")?
+            .or(opt_f32(ctx, obj, "lifetime_secs")?)
+            .unwrap_or(5.0),
+    })
+}
+
+fn js_world_to_screen<'js>(ctx: Ctx<'js>, pos: Value<'js>) -> Result<Value<'js>> {
+    let p = parse_vec3_val(&ctx, pos, "pos")?;
+    match hud_overlay::world_to_screen(p) {
+        Some(sp) => {
+            let obj = Object::new(ctx.clone())?;
+            obj.set("x", sp.x)?;
+            obj.set("y", sp.y)?;
+            obj.set("depth", sp.depth)?;
+            obj.set("onScreen", sp.on_screen)?;
+            Ok(obj.into_value())
+        }
+        None => Ok(Value::new_null(ctx)),
+    }
+}
+
+fn js_on_pre_damage<'js>(ctx: Ctx<'js>, cb: Value<'js>) -> Result<()> {
+    if !cb.is_function() {
+        return Err(Exception::throw_type(&ctx, "onPreDamage expects a function"));
+    }
+    combat_pipeline::subscribe_pre_damage().map_err(|e| host_err(&ctx, e))?;
+    ctx.globals().set("onPreDamage", cb)?;
+    Ok(())
+}
+
+fn js_draw_rect<'js>(ctx: Ctx<'js>, spec: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let s = parse_hud_rect_spec(&ctx, &spec)?;
+    let h = hud_overlay::draw_rect(s).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_draw_bar<'js>(ctx: Ctx<'js>, spec: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let s = parse_hud_bar_spec(&ctx, &spec)?;
+    let h = hud_overlay::draw_bar(&s).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_draw_text<'js>(ctx: Ctx<'js>, spec: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let s = parse_hud_text_spec(&ctx, &spec)?;
+    let h = hud_overlay::draw_text(&s).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_draw_icon<'js>(ctx: Ctx<'js>, spec: Object<'js>) -> Result<Class<'js, JsOwnedHandle>> {
+    let s = parse_hud_icon_spec(&ctx, &spec)?;
+    let h = hud_overlay::draw_icon(&s).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_draw_radial_menu<'js>(
+    ctx: Ctx<'js>,
+    spec: Object<'js>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let s = parse_radial_menu_spec(&ctx, &spec)?;
+    let h = hud_overlay::draw_radial_menu(&s).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_spawn_projectile<'js>(
+    ctx: Ctx<'js>,
+    spec: Object<'js>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let s = parse_projectile_spec(&ctx, &spec)?;
+    let h = combat_pipeline::spawn_projectile(&s).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_hud_overlay<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set(
+        "worldToScreen",
+        Function::new(ctx.clone(), js_world_to_screen)?,
+    )?;
+    lib.set("drawRect", Function::new(ctx.clone(), js_draw_rect)?)?;
+    lib.set(
+        "updateRect",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, h: Value<'_>, spec: Object<'_>| -> Result<()> {
+                let handle = extract_handle(&ctx, h)?;
+                let s = parse_hud_rect_spec(&ctx, &spec)?;
+                hud_overlay::update_rect(handle, s).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set("drawBar", Function::new(ctx.clone(), js_draw_bar)?)?;
+    lib.set(
+        "updateBar",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, h: Value<'_>, spec: Object<'_>| -> Result<()> {
+                let handle = extract_handle(&ctx, h)?;
+                let s = parse_hud_bar_spec(&ctx, &spec)?;
+                hud_overlay::update_bar(handle, &s).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set("drawText", Function::new(ctx.clone(), js_draw_text)?)?;
+    lib.set(
+        "updateText",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, h: Value<'_>, spec: Object<'_>| -> Result<()> {
+                let handle = extract_handle(&ctx, h)?;
+                let s = parse_hud_text_spec(&ctx, &spec)?;
+                hud_overlay::update_text(handle, &s).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set("drawIcon", Function::new(ctx.clone(), js_draw_icon)?)?;
+    lib.set(
+        "drawRadialMenu",
+        Function::new(ctx.clone(), js_draw_radial_menu)?,
+    )?;
+    nv.set("hudOverlay", lib)?;
+    Ok(())
+}
+
+fn install_combat_pipeline<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set(
+        "subscribePreDamage",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>| -> Result<()> {
+            combat_pipeline::subscribe_pre_damage().map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "unsubscribePreDamage",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>| -> Result<()> {
+            combat_pipeline::unsubscribe_pre_damage().map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set("onPreDamage", Function::new(ctx.clone(), js_on_pre_damage)?)?;
+    lib.set(
+        "spawnProjectile",
+        Function::new(ctx.clone(), js_spawn_projectile)?,
+    )?;
+    nv.set("combat", lib)?;
+    Ok(())
+}
+
+pub fn invoke_pre_damage<'js>(ctx: &Ctx<'js>, event: PreDamageEvent) -> Result<DamageDecision> {
+    let pass = DamageDecision {
+        scale: 1.0,
+        flat_delta: 0.0,
+        cancel: false,
+        reflect_to_attacker: 0.0,
+    };
+    let cb: Value<'js> = ctx.globals().get("onPreDamage")?;
+    let Some(func) = cb.as_function() else {
+        return Ok(pass);
+    };
+    let ev = Object::new(ctx.clone())?;
+    if let Some(a) = event.attacker {
+        ev.set("attacker", a)?;
+    }
+    ev.set("target", event.target)?;
+    ev.set("baseDamage", event.base_damage)?;
+    if let Some(w) = event.weapon {
+        ev.set("weapon", w)?;
+    }
+    let kind_s = match event.damage_kind {
+        DamageKind::Ballistic => "ballistic",
+        DamageKind::Melee => "melee",
+        DamageKind::Explosion => "explosion",
+        DamageKind::Projectile => "projectile",
+        DamageKind::Fall => "fall",
+        DamageKind::Trap => "trap",
+        DamageKind::Other => "other",
+    };
+    ev.set("damageKind", kind_s)?;
+    ev.set("isCritical", event.is_critical)?;
+    ev.set("isHeadshot", event.is_headshot)?;
+    if let Some(p) = event.hit_pos {
+        ev.set("hitPos", vec3_obj(ctx, p)?)?;
+    }
+    let res: Value<'js> = func.call((ev,))?;
+    let Some(obj) = res.as_object() else {
+        return Ok(pass);
+    };
+    Ok(DamageDecision {
+        scale: opt_f32(ctx, obj, "scale")?.unwrap_or(1.0),
+        flat_delta: opt_f32(ctx, obj, "flatDelta")?
+            .or(opt_f32(ctx, obj, "flat_delta")?)
+            .unwrap_or(0.0),
+        cancel: opt_bool(ctx, obj, "cancel")?.unwrap_or(false),
+        reflect_to_attacker: opt_f32(ctx, obj, "reflectToAttacker")?
+            .or(opt_f32(ctx, obj, "reflect_to_attacker")?)
+            .unwrap_or(0.0),
+    })
 }

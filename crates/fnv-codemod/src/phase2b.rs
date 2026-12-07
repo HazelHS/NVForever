@@ -152,6 +152,7 @@ pub enum EventKindV02 {
     WeatherTick = 1 << 9,
     MovementTick = 1 << 10,
     InputAction = 1 << 11,
+    RadialSelect = 1 << 12,
 }
 
 impl EventKindV02 {
@@ -244,6 +245,12 @@ pub enum EventV02 {
         name: String,
         pressed: bool,
     },
+    RadialSelect {
+        /// Owning mod ID for the radial menu handle.
+        owner_mod_id: Option<String>,
+        handle: u64,
+        entry_id: String,
+    },
 }
 
 impl EventV02 {
@@ -261,6 +268,7 @@ impl EventV02 {
             Self::WeatherTick { .. } => EventKindV02::WeatherTick,
             Self::MovementTick { .. } => EventKindV02::MovementTick,
             Self::InputAction { .. } => EventKindV02::InputAction,
+            Self::RadialSelect { .. } => EventKindV02::RadialSelect,
         }
     }
 }

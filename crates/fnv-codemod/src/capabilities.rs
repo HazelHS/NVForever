@@ -97,6 +97,12 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         &["input-camera"],
     ),
     v02("anim.play", "Play animations", &["animations"]),
+    v02("ui.overlay", "Draw 2D HUD overlays", &["hud-overlay"]),
+    v02(
+        "combat.write",
+        "Modify combat damage and spawn projectiles",
+        &["combat-pipeline"],
+    ),
     v02("content.define", "Add items, actors and world objects", &[]),
     v02("ai.control", "Direct actors and companions", &[]),
     v02("dialogue.write", "Add dialogue", &[]),
@@ -165,6 +171,8 @@ const V02_GATED: &[&str] = &[
     "animations",
     "spatial-query",
     "events-v02",
+    "hud-overlay",
+    "combat-pipeline",
 ];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
@@ -242,6 +250,8 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "animations" => Some("anim.play"),
         "spatial-query" => Some("game.read"),
         "events-v02" => Some("events"),
+        "hud-overlay" => Some("ui.overlay"),
+        "combat-pipeline" => Some("combat.write"),
         _ => None,
     }
 }
@@ -279,13 +289,15 @@ mod tests {
                 "physics.write",
                 "input.bind",
                 "anim.play",
+                "ui.overlay",
+                "combat.write",
                 "content.define",
                 "ai.control",
                 "dialogue.write",
                 "vehicles.control",
             ]
         );
-        assert_eq!(tokens(ApiVersion::V02).count(), 21);
+        assert_eq!(tokens(ApiVersion::V02).count(), 23);
         let mut unique: Vec<_> = CAPABILITIES.iter().map(|c| c.token).collect();
         unique.sort_unstable();
         unique.dedup();

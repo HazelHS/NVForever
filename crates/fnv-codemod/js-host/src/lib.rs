@@ -62,6 +62,8 @@ mod bindings {
             "nvforever:api/animations@0.2.0": nvforever_codemod::v02::animations,
             "nvforever:api/spatial-query@0.2.0": nvforever_codemod::v02::spatial_query,
             "nvforever:api/events-v02@0.2.0": nvforever_codemod::v02::events_v02,
+            "nvforever:api/hud-overlay@0.2.0": nvforever_codemod::v02::hud_overlay,
+            "nvforever:api/combat-pipeline@0.2.0": nvforever_codemod::v02::combat_pipeline,
         },
     });
 }
@@ -72,6 +74,7 @@ const LIFECYCLE_EXPORTS: &[&str] = &[
     "onInit",
     "onEvent",
     "onEventV02",
+    "onPreDamage",
     "onCall",
     "onHook",
     "onConfigChanged",
@@ -240,7 +243,7 @@ impl ScriptHost {
                             let globals = ctx.globals();
                             let is_v02 = nvforever_codemod::codemod::api_version() == "0.2";
                             for &cb in LIFECYCLE_EXPORTS {
-                                if (cb == "onShutdown" || cb == "onEventV02") && !is_v02 {
+                                if (cb == "onShutdown" || cb == "onEventV02" || cb == "onPreDamage") && !is_v02 {
                                     continue;
                                 }
                                 if let Ok(val) = ns.get::<_, JsValue>(cb) {
@@ -333,6 +336,33 @@ impl Guest for GuestHost {
                     |_, _| Ok(()),
                 )
             }));
+        }
+    }
+
+    fn on_pre_damage(
+        event: nvforever_codemod::v02::PreDamageEvent,
+    ) -> nvforever_codemod::v02::DamageDecision {
+        let pass = nvforever_codemod::v02::DamageDecision {
+            scale: 1.0,
+            flat_delta: 0.0,
+            cancel: false,
+            reflect_to_attacker: 0.0,
+        };
+        if nvforever_codemod::codemod::api_version() != "0.2" {
+            return pass;
+        }
+        match with_host(|host| {
+            host.context.with(|ctx| {
+                api_v02::invoke_pre_damage(&ctx, event)
+                    .catch(&ctx)
+                    .map_err(format_caught)
+            })
+        }) {
+            Ok(decision) => decision,
+            Err(error) => {
+                log_error(Err(error));
+                pass
+            }
         }
     }
 

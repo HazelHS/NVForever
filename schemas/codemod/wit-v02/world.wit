@@ -26,6 +26,8 @@ interface modifier-types {
         encounter-spawner,
         dialogue-tree,
         vehicle,
+        hud-element,
+        projectile,
     }
     record owned-handle { token: u64, kind: handle-kind }
 }
@@ -362,6 +364,7 @@ interface events-v02 {
         weather-tick,
         movement-tick,
         input-action,
+        radial-select,
     }
 
     record weapon-fire-info {
@@ -460,6 +463,11 @@ interface events-v02 {
         pressed: bool,
     }
 
+    record radial-select-info {
+        handle: u64,
+        entry-id: string,
+    }
+
     variant event-v02 {
         weapon-fire(weapon-fire-info),
         projectile-hit(projectile-hit-info),
@@ -473,10 +481,163 @@ interface events-v02 {
         weather-tick(weather-tick-info),
         movement-tick(movement-tick-info),
         input-action(input-action-info),
+        radial-select(radial-select-info),
     }
 
     subscribe: func(kind: event-kind-v02) -> result<_, error>;
     unsubscribe: func(kind: event-kind-v02) -> result<_, error>;
+}
+
+// Gated by `ui.overlay` (api = "0.2").
+interface hud-overlay {
+    use nvforever:api/types@0.1.0.{vec3, error};
+    use modifier-types.{owned-handle};
+
+    record rgba { r: f32, g: f32, b: f32, a: f32 }
+
+    record screen-point {
+        x: f32,
+        y: f32,
+        depth: f32,
+        on-screen: bool,
+    }
+
+    enum text-align { left, center, right }
+
+    record hud-rect-spec {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: rgba,
+        border-width: f32,
+        border-color: rgba,
+        z-order: s32,
+        ttl-secs: option<f32>,
+    }
+
+    record hud-bar-spec {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        value: f32,
+        fill: rgba,
+        bg: rgba,
+        border-color: rgba,
+        label: option<string>,
+        z-order: s32,
+        ttl-secs: option<f32>,
+    }
+
+    record hud-text-spec {
+        x: f32,
+        y: f32,
+        text: string,
+        font-size: f32,
+        color: rgba,
+        align: text-align,
+        shadow: bool,
+        z-order: s32,
+        ttl-secs: option<f32>,
+    }
+
+    record hud-icon-spec {
+        asset: string,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        tint: rgba,
+        z-order: s32,
+        ttl-secs: option<f32>,
+    }
+
+    record radial-entry {
+        id: string,
+        label: string,
+        icon: option<string>,
+        color: rgba,
+    }
+
+    record radial-menu-spec {
+        center-x: f32,
+        center-y: f32,
+        inner-radius: f32,
+        outer-radius: f32,
+        entries: list<radial-entry>,
+        z-order: s32,
+    }
+
+    world-to-screen: func(pos: vec3) -> option<screen-point>;
+    draw-rect: func(spec: hud-rect-spec) -> result<owned-handle, error>;
+    update-rect: func(handle: owned-handle, spec: hud-rect-spec) -> result<_, error>;
+    draw-bar: func(spec: hud-bar-spec) -> result<owned-handle, error>;
+    update-bar: func(handle: owned-handle, spec: hud-bar-spec) -> result<_, error>;
+    draw-text: func(spec: hud-text-spec) -> result<owned-handle, error>;
+    update-text: func(handle: owned-handle, spec: hud-text-spec) -> result<_, error>;
+    draw-icon: func(spec: hud-icon-spec) -> result<owned-handle, error>;
+    draw-radial-menu: func(spec: radial-menu-spec) -> result<owned-handle, error>;
+}
+
+// Gated by `combat.write` (api = "0.2").
+interface combat-pipeline {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, vec3, error};
+    use modifier-types.{owned-handle};
+    use hud-overlay.{rgba};
+
+    enum damage-kind {
+        ballistic,
+        melee,
+        explosion,
+        projectile,
+        fall,
+        trap,
+        other,
+    }
+
+    record pre-damage-event {
+        attacker: option<ref-id>,
+        target: ref-id,
+        base-damage: f32,
+        weapon: option<form-id>,
+        damage-kind: damage-kind,
+        is-critical: bool,
+        is-headshot: bool,
+        hit-pos: option<vec3>,
+    }
+
+    record damage-decision {
+        scale: f32,
+        flat-delta: f32,
+        cancel: bool,
+        reflect-to-attacker: f32,
+    }
+
+    variant projectile-visual {
+        form(form-id),
+        asset(string),
+    }
+
+    record projectile-spec {
+        visual: projectile-visual,
+        origin: vec3,
+        direction: vec3,
+        speed: f32,
+        gravity-scale: f32,
+        homing-target: option<ref-id>,
+        homing-turn-rate: f32,
+        max-bounces: u8,
+        damage: f32,
+        shooter: option<ref-id>,
+        impact-radius: f32,
+        impact-color: rgba,
+        lifetime-secs: f32,
+    }
+
+    subscribe-pre-damage: func() -> result<_, error>;
+    unsubscribe-pre-damage: func() -> result<_, error>;
+    spawn-projectile: func(spec: projectile-spec) -> result<owned-handle, error>;
 }
 
 // Host link surface. Optional exports are resolved separately.
@@ -492,6 +653,8 @@ world code-mod-host-v02 {
     import animations;
     import spatial-query;
     import events-v02;
+    import hud-overlay;
+    import combat-pipeline;
 }
 
 world code-mod-v02 {
@@ -506,9 +669,13 @@ world code-mod-v02 {
     import animations;
     import spatial-query;
     import events-v02;
+    import hud-overlay;
+    import combat-pipeline;
     use nvforever:api/types@0.1.0.{value};
     use nvforever:api/script@0.1.0.{call-ctx};
     use events-v02.{event-v02};
+    use combat-pipeline.{pre-damage-event, damage-decision};
     export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;
     export on-event-v02: func(e: event-v02);
+    export on-pre-damage: func(e: pre-damage-event) -> damage-decision;
 }

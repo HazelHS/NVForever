@@ -595,6 +595,20 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.2 Phase 2B.1 (`hud-overlay`, `combat-pipeline`) engine
+    /// bridge before loading any guest instances.
+    pub fn set_phase2b1_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2b1::Phase2b1Host>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "attach the Phase 2B.1 host before loading code mods"
+        );
+        ownership::lock(&self.scope).set_phase2b1(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -1147,6 +1161,10 @@ impl Host {
             .get_func(&mut store, "on-event-v02")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_pre_damage = instance
+            .get_func(&mut store, "on-pre-damage")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_hook = instance
             .get_func(&mut store, "on-hook")
             .map(|f| f.typed(&store))
@@ -1207,6 +1225,7 @@ impl Host {
             call_function,
             on_event,
             on_event_v02,
+            on_pre_damage,
             on_hook,
             on_config,
             game_loaded,
@@ -1262,7 +1281,8 @@ impl Host {
         }
         let kind_bit = event.kind().bit();
         let target_mod_id = match &event {
-            crate::phase2b::EventV02::InputAction { owner_mod_id, .. } => owner_mod_id.clone(),
+            crate::phase2b::EventV02::InputAction { owner_mod_id, .. }
+            | crate::phase2b::EventV02::RadialSelect { owner_mod_id, .. } => owner_mod_id.clone(),
             _ => None,
         };
         let wit_event = v02::to_wit_event_v02(&event);
@@ -1295,7 +1315,8 @@ impl Host {
     }
 
     /// Drain queued Phase 2B events from the attached [`crate::phase2b::Phase2bHost`]
-    /// and deliver each to subscribed API 0.2 mods.
+    /// and radial-select events from [`crate::phase2b1::Phase2b1Host`] and deliver
+    /// each to subscribed API 0.2 mods.
     pub fn drain_phase2b_events(&mut self, mut game: Option<&mut Game<'_>>) {
         let events = ownership::lock(&self.scope)
             .phase2b()
@@ -1304,6 +1325,79 @@ impl Host {
         for event in events {
             self.dispatch_event_v02(game.as_deref_mut(), event);
         }
+        let radial_events = ownership::lock(&self.scope)
+            .phase2b1()
+            .map(|host| host.drain_radial_events())
+            .unwrap_or_default();
+        for (owner_mod_id, handle, entry_id) in radial_events {
+            self.dispatch_event_v02(
+                game.as_deref_mut(),
+                crate::phase2b::EventV02::RadialSelect {
+                    owner_mod_id: Some(owner_mod_id),
+                    handle,
+                    entry_id,
+                },
+            );
+        }
+    }
+
+    /// Whether any loaded API 0.2 mod is currently subscribed to `on-pre-damage`.
+    pub fn has_pre_damage_subscribers(&self) -> bool {
+        self.mods.iter().any(|m| {
+            m.gameplay.as_ref().is_some_and(|tier| {
+                tier.on_pre_damage.is_some()
+                    && tier.store.data().api >= ApiVersion::V02
+                    && tier.store.data().permissions.contains("combat.write")
+                    && tier.store.data().extensions.pre_damage_subscribed
+            })
+        })
+    }
+
+    /// Run `on-pre-damage` across all subscribed API 0.2 mods in deterministic
+    /// ascending mod load order and fold their decisions.
+    ///
+    /// Returns `None` when zero mods subscribe or when called re-entrantly (e.g.
+    /// from reflected damage or nested combat calls), leaving vanilla damage
+    /// completely untouched.
+    pub fn run_pre_damage(
+        &mut self,
+        mut game: Option<&mut Game<'_>>,
+        event: &crate::phase2b1::PreDamageEvent,
+    ) -> Option<crate::phase2b1::FoldedDamageDecision> {
+        if !self.call_stack.is_empty() || !self.has_pre_damage_subscribers() {
+            return None;
+        }
+        let wit_event = v02::to_wit_pre_damage_event(event);
+        let mut decisions = Vec::new();
+        for index in 0..self.mods.len() {
+            let Some(tier) = self.mods[index].gameplay.as_ref() else {
+                continue;
+            };
+            if tier.on_pre_damage.is_none() {
+                continue;
+            }
+            let data = tier.store.data();
+            if data.api < ApiVersion::V02
+                || !data.permissions.contains("combat.write")
+                || !data.extensions.pre_damage_subscribed
+            {
+                continue;
+            }
+            if let Ok((bridge::GuestOutput::PreDamage(decision), _)) = self.run_gameplay(
+                index,
+                game.as_deref_mut(),
+                GuestCall::PreDamage(wit_event),
+            ) {
+                decisions.push(v02::from_wit_damage_decision(decision));
+            }
+        }
+        if decisions.is_empty() {
+            return None;
+        }
+        Some(crate::phase2b1::fold_damage_decisions(
+            event.base_damage,
+            decisions,
+        ))
     }
 
     pub fn gameplay_frame(&mut self, game: &mut Game<'_>) {
@@ -1681,6 +1775,12 @@ struct Tier {
     on_visual_tick: Option<TypedFunc<(f32,), ()>>,
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
     on_event_v02: Option<TypedFunc<(v02::events_v02::EventV02,), ()>>,
+    on_pre_damage: Option<
+        TypedFunc<
+            (v02::combat_pipeline::PreDamageEvent,),
+            (v02::combat_pipeline::DamageDecision,),
+        >,
+    >,
     on_hook: Option<extensions::HookFunc>,
     on_config: Option<TypedFunc<(String,), ()>>,
     call_function:
@@ -1746,6 +1846,8 @@ mod phase2a_tests;
 
 #[cfg(test)]
 mod phase2b_tests;
+#[cfg(test)]
+mod phase2b1_tests;
 
 #[cfg(test)]
 mod tests;

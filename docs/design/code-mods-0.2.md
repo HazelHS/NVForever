@@ -333,3 +333,37 @@ across the Rust SDK (`nvforever_codemod::v02`), Luau (`physics`, `input`, `camer
     with Phase 2A commands and `ScopeEvent`s. Traps roll back staged mutations; unload,
     reload, shutdown, save-load, and cell travel retire all owned handles, layers, tethers,
     grabs, animations, props, dynamic actions, and event subscriptions cleanly.
+
+---
+
+## 9. Phase 2B.1 Contracts: `hud-overlay` and `combat-pipeline` [design]
+
+Phase 2B.1 adds two capability-gated interfaces to `nvforever:api@0.2.0` (`hud-overlay` under
+`ui.overlay`, and `combat-pipeline` under `combat.write`), plus `radial-select` in `events-v02`,
+exposed identically across Rust SDK (`nvforever_codemod::v02`), Luau (`hud_overlay`/`combat`
+and `nvf.hud_overlay`/`nvf.combat`), and QuickJS (`nvforever.hudOverlay`/`nvforever.combat`
+and `nvf.*`):
+
+- **`hud-overlay` (`ui.overlay`):**
+  - Renders a Bevy 2D UI overlay canvas in normalized `0.0..=1.0` screen coordinates (top-left
+    origin `(0, 0)` -> bottom-right `(1, 1)`), scaling cleanly across `1280×720`, `1080p`, and
+    ultrawide viewports while honoring `HudView.shown` (pause/menus/screenshots).
+  - `world-to-screen(pos)` projects Fallout Z-up world coordinates via the live main gameplay
+    camera's view-projection snapshot updated after `TransformSystems::Propagate`.
+  - Retained/TTL primitives (`draw-rect`/`update-rect`, `draw-bar`/`update-bar`,
+    `draw-text`/`update-text`, `draw-icon` for confined `assets/...` `.png`/`.dds` up to
+    `2048×2048` with a 64 MiB decoded cache budget, and `draw-radial-menu` for `2..=12`
+    interactive wedges firing `events-v02::radial-select`) are bounded at `128` active handles
+    per mod and retired automatically on TTL expiry, failed icon decode, `release-handle`,
+    reload, or unload.
+- **`combat-pipeline` (`combat.write`):**
+  - `on-pre-damage(event) -> damage-decision` runs at the authoritative pre-HP-subtraction
+    boundary (`engine/nvf-play/src/combat.rs` `hit_actor`) with a zero-overhead fast path when
+    unsubscribed. Decisions (`scale` in `[0, 10]`, `flat-delta` in `[-10000, 10000]`, `cancel`,
+    `reflect-to-attacker` in `[0, 10000]`) fold deterministically in ascending mod load order.
+    Reflected damage executes with `allow_pre_damage = false` so reflection never loops.
+  - `spawn-projectile(spec)` spawns up to `64` active projectiles per mod using vanilla `PROJ`
+    FormIDs or confined `.glb`/`.gltf`/`procedural:*` meshes, stepped against `PhysWorld`
+    ray sweeps with gravity, bounce reflection (`max-bounces <= 16`), homing steering, impact
+    damage + radial splash (honoring `on-pre-damage`), brief impact VFX flash, and handle
+    reclamation on hit, expiry, or unload.

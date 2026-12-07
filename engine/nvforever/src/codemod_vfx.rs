@@ -327,7 +327,7 @@ fn game_transform_to_bevy(tf: MeshTransform) -> Transform {
     }
 }
 
-fn procedural_mesh(asset: &str) -> Option<Mesh> {
+pub(crate) fn procedural_mesh(asset: &str) -> Option<Mesh> {
     match asset {
         "procedural:box" => Some(Mesh::from(Cuboid::new(32.0, 32.0, 32.0))),
         "procedural:sphere" => Some(Mesh::from(Sphere::new(16.0))),
@@ -337,7 +337,7 @@ fn procedural_mesh(asset: &str) -> Option<Mesh> {
     }
 }
 
-fn decode_mod_texture_bytes(path: &str, bytes: &[u8]) -> Option<Image> {
+pub(crate) fn decode_mod_texture_bytes(path: &str, bytes: &[u8]) -> Option<Image> {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".dds") {
         let dds = fnv_dds::Dds::parse(bytes).ok()?;

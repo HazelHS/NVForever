@@ -51,6 +51,8 @@ mod camera_overlay;
 mod nif_mirror;
 mod codemod_anim;
 mod codemod_gltf;
+mod codemod_hud;
+mod codemod_projectiles;
 mod codemod_vfx;
 mod codemod_visual;
 mod codemod_weather;
@@ -2556,6 +2558,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(args.clone())
     .init_resource::<codemod_weather::CodemodWeather>()
     .init_resource::<codemod_vfx::CodemodVfxState>()
+    .init_resource::<codemod_hud::CodemodHudState>()
+    .init_resource::<codemod_projectiles::CodemodProjectileState>()
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
     .add_systems(
@@ -2571,8 +2575,20 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .before(imagespace::update_grade),
     )
     .add_systems(
+        Update,
+        (
+            codemod_hud::drive_codemod_hud,
+            codemod_projectiles::drive_codemod_projectiles,
+        )
+            .after(nvf_play::PlaySet::Scripts),
+    )
+    .add_systems(
         PostUpdate,
-        codemod_vfx::update_ropes_post_propagate.after(bevy::transform::TransformSystems::Propagate),
+        (
+            codemod_vfx::update_ropes_post_propagate,
+            codemod_hud::publish_camera_projection,
+        )
+            .after(bevy::transform::TransformSystems::Propagate),
     )
     .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
@@ -3363,6 +3379,13 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase2b_bridge(bridge2b.clone());
         app.insert_resource(bridge2b);
+        let bridge2b1 = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2b1::Phase2b1Bridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2b1_bridge(bridge2b1.clone());
+        app.insert_resource(bridge2b1);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

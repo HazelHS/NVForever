@@ -394,6 +394,7 @@ export type EventKindV02 =
     | "weather-tick"
     | "movement-tick"
     | "input-action"
+    | "radial-select"
 
 export type SweepHit = {
     point: Vec3,
@@ -487,4 +488,68 @@ declare spatial: {
 declare events_v02: {
     subscribe: (kind: EventKindV02) -> (boolean?, HostError?),
     unsubscribe: (kind: EventKindV02) -> (boolean?, HostError?),
+}
+
+export type Rgba = { r: number, g: number, b: number, a: number? }
+export type TextAlign = "left" | "center" | "right"
+export type ScreenPoint = { x: number, y: number, depth: number, on_screen: boolean }
+export type HudRectSpec = {
+    x: number, y: number, w: number, h: number,
+    fill: Rgba?, border_width: number?, border_color: Rgba?, z_order: number?, ttl_secs: number?,
+}
+export type HudBarSpec = {
+    x: number, y: number, w: number, h: number, value: number,
+    fill: Rgba?, bg: Rgba?, border_color: Rgba?, label: string?, z_order: number?, ttl_secs: number?,
+}
+export type HudTextSpec = {
+    x: number, y: number, text: string, font_size: number?, color: Rgba?,
+    align: TextAlign?, shadow: boolean?, z_order: number?, ttl_secs: number?,
+}
+export type HudIconSpec = {
+    asset: string, x: number, y: number, w: number, h: number,
+    tint: Rgba?, z_order: number?, ttl_secs: number?,
+}
+export type RadialEntry = { id: string, label: string, icon: string?, color: Rgba? }
+export type RadialMenuSpec = {
+    center_x: number?, center_y: number?, inner_radius: number?, outer_radius: number?,
+    entries: { RadialEntry }, z_order: number?,
+}
+export type DamageKind = "ballistic" | "melee" | "explosion" | "projectile" | "fall" | "trap" | "other"
+export type PreDamageEvent = {
+    attacker: FormId?, target: FormId, base_damage: number, weapon: FormId?,
+    damage_kind: DamageKind, is_critical: boolean, is_headshot: boolean, hit_pos: Vec3?,
+}
+export type DamageDecision = {
+    scale: number?, flat_delta: number?, cancel: boolean?, reflect_to_attacker: number?,
+}
+export type ProjectileSpec = {
+    visual: FormId | string | { asset: string } | { form: FormId },
+    origin: Vec3, direction: Vec3, speed: number?, gravity_scale: number?,
+    homing_target: FormId?, homing_turn_rate: number?, max_bounces: number?,
+    damage: number?, shooter: FormId?, impact_radius: number?, impact_color: Rgba?,
+    lifetime_secs: number?,
+}
+
+declare hud_overlay: {
+    world_to_screen: (pos: Vec3) -> ScreenPoint?,
+    draw_rect: (spec: HudRectSpec) -> (OwnedHandle?, HostError?),
+    update_rect: (handle: OwnedHandle, spec: HudRectSpec) -> (boolean?, HostError?),
+    draw_bar: (spec: HudBarSpec) -> (OwnedHandle?, HostError?),
+    update_bar: (handle: OwnedHandle, spec: HudBarSpec) -> (boolean?, HostError?),
+    draw_text: (spec: HudTextSpec) -> (OwnedHandle?, HostError?),
+    update_text: (handle: OwnedHandle, spec: HudTextSpec) -> (boolean?, HostError?),
+    draw_icon: (spec: HudIconSpec) -> (OwnedHandle?, HostError?),
+    draw_radial_menu: (spec: RadialMenuSpec) -> (OwnedHandle?, HostError?),
+}
+
+declare combat: {
+    subscribe_pre_damage: () -> (boolean?, HostError?),
+    unsubscribe_pre_damage: () -> (boolean?, HostError?),
+    on_pre_damage: (cb: (event: PreDamageEvent) -> DamageDecision?) -> (boolean?, HostError?),
+    spawn_projectile: (spec: ProjectileSpec) -> (OwnedHandle?, HostError?),
+}
+
+declare nvf: {
+    hud_overlay: typeof(hud_overlay),
+    combat: typeof(combat),
 }

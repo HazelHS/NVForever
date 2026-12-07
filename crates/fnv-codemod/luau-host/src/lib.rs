@@ -58,6 +58,8 @@ mod bindings {
             "nvforever:api/animations@0.2.0": nvforever_codemod::v02::animations,
             "nvforever:api/spatial-query@0.2.0": nvforever_codemod::v02::spatial_query,
             "nvforever:api/events-v02@0.2.0": nvforever_codemod::v02::events_v02,
+            "nvforever:api/hud-overlay@0.2.0": nvforever_codemod::v02::hud_overlay,
+            "nvforever:api/combat-pipeline@0.2.0": nvforever_codemod::v02::combat_pipeline,
         },
     });
 }
@@ -176,6 +178,27 @@ impl Guest for GuestHost {
                     |_, _| Ok(()),
                 )
             }));
+        }
+    }
+
+    fn on_pre_damage(
+        event: nvforever_codemod::v02::PreDamageEvent,
+    ) -> nvforever_codemod::v02::DamageDecision {
+        let pass = nvforever_codemod::v02::DamageDecision {
+            scale: 1.0,
+            flat_delta: 0.0,
+            cancel: false,
+            reflect_to_attacker: 0.0,
+        };
+        if nvforever_codemod::codemod::api_version() != "0.2" {
+            return pass;
+        }
+        match with_host(|host| api_v02::invoke_pre_damage(&host.lua, event)) {
+            Ok(decision) => decision,
+            Err(error) => {
+                log_error(Err(error));
+                pass
+            }
         }
     }
 

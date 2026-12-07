@@ -65,7 +65,7 @@ fn manifest_api_version_gates_capability_tokens() {
     ))
     .unwrap();
     assert_eq!(v02.api_version().unwrap(), ApiVersion::V02);
-    assert_eq!(v02.permissions.len(), 21);
+    assert_eq!(v02.permissions.len(), 23);
     assert_eq!(v02.api, "0.2");
 
     for api in ["0.3", "1.0", "0.2.0", ""] {
