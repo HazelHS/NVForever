@@ -5335,7 +5335,7 @@ fn melee(
     (parts, limbs): (Res<ActorParts>, Res<PlayerLimbs>),
     (sfx, mut sounds, mut impacts, mut loops): (Option<Res<Sfx>>, MessageWriter<PlaySound>, MessageWriter<ImpactFx>, MessageWriter<LoopSound>),
     (mut vats, mut dm, mut knocks): (Option<ResMut<crate::vats_mode::VatsMode>>, ResMut<crate::dismember::Dismemberment>, MessageWriter<Knockback>),
-    tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    (tweaks, mut p2b_hooks): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let dt = time.delta_secs();
@@ -5538,6 +5538,24 @@ fn melee(
         // A blow that lands wears the weapon, once however many it strikes (§17); the
         // blow itself is dealt at the condition the weapon had.
         let weapon_condition = item_condition(&sim, FormId::PLAYER_REF, id);
+        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::ProjectileHit)) {
+            for (actor, h) in hits.iter().map(|(a, h)| (Some(*a), h)).chain(struck_world.iter().map(|h| (None, h))) {
+                if h.part == Some(WEAPON_PART) {
+                    continue;
+                }
+                q.push(crate::codemod_p2b::Phase2bEvent::ProjectileHit {
+                    shooter: FormId::PLAYER_REF,
+                    weapon: id,
+                    projectile: None,
+                    hit_actor: actor.map(|a| FormId(a as u32)),
+                    hit_object: h.object.map(|o| FormId(o as u32)),
+                    point: h.point,
+                    normal: h.normal,
+                    material: h.material,
+                    melee_ray: true,
+                });
+            }
+        }
         // The blow's impacts, as a shot's (the owner's playtest list 5 item 24): blood on
         // the actors struck, dust or sparks on the world, with their sounds.
         if let Some(s) = sfx.as_deref() {
@@ -6324,7 +6342,7 @@ fn fly(
     anim: Res<WeaponAnim>,
     sfx: Option<Res<Sfx>>,
     mut effects: ShotEffects,
-    (mut dm, mut snap): (ResMut<crate::dismember::Dismemberment>, Option<ResMut<crate::bullet_snap::BulletSnap>>),
+    (mut dm, mut snap, mut p2b_hooks): (ResMut<crate::dismember::Dismemberment>, Option<ResMut<crate::bullet_snap::BulletSnap>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let dt = time.delta_secs();
@@ -7212,6 +7230,19 @@ fn fly(
         });
         // The reference struck: the player's, not the shots' sentinel for it.
         let struck = p.actor.map(actor_ref);
+        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::ProjectileHit)) {
+            q.push(crate::codemod_p2b::Phase2bEvent::ProjectileHit {
+                shooter,
+                weapon: id,
+                projectile: p.rref,
+                hit_actor: struck.map(FormId),
+                hit_object: p.object.map(|o| FormId(o as u32)),
+                point: p.point,
+                normal: p.normal,
+                material: p.material,
+                melee_ray: false,
+            });
+        }
         // The impact the weapon's data set names for what was hit: an actor's is its
         // base's Impact Material Type (NPC_ / CREA `NAM4`), organic without one
         // [design]; anything else's its collision material (docs/spec-notes/audio.md §11).

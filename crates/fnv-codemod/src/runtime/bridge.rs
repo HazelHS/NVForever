@@ -168,6 +168,7 @@ pub(super) enum GuestCall<'a> {
     Tick,
     Config(&'a str),
     Event(events::Event),
+    EventV02(super::v02::events_v02::EventV02),
     Hook(hooks::Hook, Vec<u8>),
     Shutdown,
     Function {
@@ -207,6 +208,11 @@ impl GuestCall<'_> {
             }
             Self::Event(event) => {
                 if let Some(f) = tier.on_event {
+                    f.call_async(&mut tier.store, (event,)).await?;
+                }
+            }
+            Self::EventV02(event) => {
+                if let Some(f) = tier.on_event_v02 {
                     f.call_async(&mut tier.store, (event,)).await?;
                 }
             }

@@ -20,6 +20,7 @@ type GuestResult<T> = Result<T, types::Error>;
 #[derive(Default)]
 pub(super) struct State {
     filters: Vec<events::Filter>,
+    pub(super) events_v02_mask: u16,
     pub(super) hooks: u8,
     schema: ConfigSchema,
     values: BTreeMap<String, ConfigValue>,

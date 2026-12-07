@@ -751,7 +751,7 @@ pub fn read_input(
     mut control: ResMut<PlayerControl>,
     mut intent: ResMut<MoveIntent>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
-    driven: Option<Res<ViewDriven>>,
+    (driven, cam_layers): (Option<Res<ViewDriven>>, Option<Res<crate::codemod_p2b::CameraLayerState>>),
     (held_sneak, touch_switch, touch_move, tweaks): MovementContext<'_>,
 ) {
     // All early-return paths publish neutral Jump, including a loading/arm cover.
@@ -760,7 +760,7 @@ pub fn read_input(
         *intent = MoveIntent::default();
         return;
     }
-    if driven.is_some_and(|d| d.0) {
+    if driven.is_some_and(|d| d.0) || cam_layers.as_deref().is_some_and(|c| c.locks_player_movement()) {
         // An animation has the view: the player stays where it plays it.
         control.auto_move = false;
         *intent = MoveIntent::default();
@@ -1618,7 +1618,7 @@ fn step(
     mut status: ResMut<Status>,
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
-    (mut seat, mut landed): (ResMut<crate::furniture::PlayerSeat>, MessageWriter<crate::rumble::Landed>),
+    (mut seat, mut landed, mut p2b_hooks): (ResMut<crate::furniture::PlayerSeat>, MessageWriter<crate::rumble::Landed>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold): StepSettings,
@@ -1906,7 +1906,11 @@ fn step(
             let agility = stat_pace.as_deref().map_or(1.0, |p| p.1);
             c.params.jump_height = base.jump_height * t.crippled_leg_jump.powi(legs) * speed * agility;
         }
+        if p2b_hooks.as_deref().is_some_and(|q| q.wants(crate::codemod_p2b::Phase2bHook::MovementTick) || q.wants(crate::codemod_p2b::Phase2bHook::Footstep)) {
+            c.set_track_ground_info(true);
+        }
         let s = p.world.move_character(c, CharacterInput { velocity: go, jump: intent.jump && i == 0, vertical: vz, view });
+        record_p2b_step(p2b_hooks.as_deref_mut(), FormId::PLAYER_REF, dt, c, &s);
         if inertia.ground() {
             // A landing lands into the inertia, not the game's landing speed profile; a
             // hard one takes speed out of it (Landing weight).
@@ -1946,7 +1950,7 @@ fn step(
             }
         }
         drop(move_span);
-        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, dt);
+        move_npcs(&mut p.world, &mut p.npcs, walking, falls.as_deref_mut(), &mut fell, p2b_hooks.as_deref_mut(), dt);
         {
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
@@ -1987,6 +1991,7 @@ fn move_npcs(
     walking: Vec<[f32; 2]>,
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
+    mut p2b_hooks: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
     dt: f32,
 ) {
     let plan_span = info_span!("phys::npc_plan").entered();
@@ -2008,6 +2013,7 @@ fn move_npcs(
     let _apply = info_span!("phys::npc_apply").entered();
     for ((id, b, _), (was_footing, s, push)) in moving.into_iter().zip(plans) {
         world.apply_move(&b.ch, push);
+        record_p2b_step(p2b_hooks.as_deref_mut(), FormId(id), dt, &b.ch, &s);
         let (f, from) = (b.ch.feet, b.prev_feet);
         b.lift.step(f[2] - from[2], (f[0] - from[0]).hypot(f[1] - from[1]), was_footing && crate::phys::step_lift::footing(&b.ch), dt);
         if let Some(height) = falls.as_deref_mut().and_then(|f| f.step(id, b.prev_feet[2], &s)) {
@@ -2068,8 +2074,33 @@ fn step_npcs_alone(
         all.truncate(placed);
         b.list = all;
     }
-    move_npcs(world, npcs, walking, falls, fell, dt);
+    move_npcs(world, npcs, walking, falls, fell, None, dt);
     listed
+}
+
+fn record_p2b_step(
+    mut p2b: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
+    actor: FormId,
+    dt: f32,
+    c: &fnv_phys::Character,
+    step: &fnv_phys::CharacterStep,
+) {
+    let Some(q) = p2b.as_deref_mut() else { return };
+    if step.jump_started && q.wants(crate::codemod_p2b::Phase2bHook::Jump) {
+        q.push(crate::codemod_p2b::Phase2bEvent::Jump { actor, feet: step.feet });
+    }
+    if q.wants(crate::codemod_p2b::Phase2bHook::MovementTick) {
+        q.push(crate::codemod_p2b::Phase2bEvent::MovementTick {
+            actor,
+            dt,
+            feet: step.feet,
+            velocity: c.get_velocity(),
+            grounded: step.grounded,
+            swimming: step.swimming,
+            sliding: step.sliding,
+            wall_normal: c.ground_info().wall_contact_normal,
+        });
+    }
 }
 
 /// Feet, cell, heading and pitch last written to the simulation.

@@ -339,6 +339,117 @@ declare namespace NVForever {
     stopSound(handle: OwnedHandle): void;
   }
 
+  export type SwingMode = "spring" | "pendulum";
+  export type FalloffMode = "linear" | "quadratic";
+  export type AxisKind = "move-x" | "move-y" | "look-x" | "look-y";
+  export type EventKindV02 =
+    | "weapon-fire"
+    | "projectile-hit"
+    | "jump"
+    | "reload"
+    | "footstep"
+    | "craft"
+    | "lockpick"
+    | "hack"
+    | "crosshair-target"
+    | "weather-tick"
+    | "movement-tick"
+    | "input-action";
+
+  export interface SweepHit {
+    readonly point: Vec3;
+    readonly normal: Vec3;
+    readonly distance: number;
+    readonly hitRef?: FormId;
+    readonly material?: string;
+  }
+
+  export interface LedgeHit {
+    readonly targetPoint: Vec3;
+    readonly surfaceNormal: Vec3;
+    readonly ledgeHeight: number;
+  }
+
+  export interface GroundInfo {
+    readonly grounded: boolean;
+    readonly slopeAngleDeg: number;
+    readonly groundDistance: number;
+    readonly surfaceMaterial?: string;
+    readonly wallContactNormal?: Vec3;
+  }
+
+  export interface CameraLayerPatch {
+    localOffset?: Vec3;
+    worldTarget?: Vec3;
+    overridePos?: Vec3;
+    lookAt?: Vec3;
+    lockPlayerMovement?: boolean;
+    fovOffset?: number;
+    fovMultiplier?: number;
+    rollDeg?: number;
+    traumaShake?: number;
+    orbitDistance?: number;
+    pitchMinDeg?: number;
+    pitchMaxDeg?: number;
+  }
+
+  export interface PhysicsApi {
+    getVelocity(r: FormId): Vec3;
+    setVelocity(r: FormId, vel: Vec3): void;
+    addImpulse(r: FormId, impulse: Vec3): void;
+    setGravityScale(spec: LayerSpec, r: FormId, scale: number): void;
+    setAirControl(spec: LayerSpec, scale: number): void;
+    setSpeedMultiplier(spec: LayerSpec, r: FormId, scale: number): void;
+    setFrictionScale(spec: LayerSpec, r: FormId, scale: number): void;
+    setAirDrag(spec: LayerSpec, r: FormId, drag: number, glideLift: number): void;
+    setTimeScale(spec: LayerSpec, worldScale: number, playerScale: number): void;
+    sweepCapsule(from: Vec3, to: Vec3, radius: number, height: number): SweepHit | undefined;
+    findLedge(origin: Vec3, forward: Vec3, maxHeight: number, maxReach: number): LedgeHit | undefined;
+    groundInfo(r: FormId): GroundInfo;
+    attachTether(r: FormId, anchorPos: Vec3, restLength: number, stiffness: number, damping: number, mode?: SwingMode): OwnedHandle;
+    updateTether(handle: OwnedHandle, anchorPos: Vec3, restLength: number): void;
+    detachTether(handle: OwnedHandle): void;
+    applyRadialImpulse(origin: Vec3, radius: number, force: number, falloff?: FalloffMode, upwardLift?: number, affectActors?: boolean): number;
+    setRagdoll(r: FormId, enabled: boolean): void;
+    grabRef(r: FormId, holdPoint: Vec3, stiffness: number, damping: number): OwnedHandle;
+    updateGrab(handle: OwnedHandle, holdPoint: Vec3): void;
+    releaseGrab(handle: OwnedHandle, throwImpulse?: Vec3 | null): void;
+  }
+
+  export interface InputApi {
+    registerAction(name: string, defaultBind: string): OwnedHandle;
+    isPressed(name: string): boolean;
+    justPressed(name: string): boolean;
+    justReleased(name: string): boolean;
+    axis(kind: AxisKind): number;
+    consumeControl(controlName: string): void;
+  }
+
+  export interface CameraApi {
+    setLayer(spec: LayerSpec, patch: CameraLayerPatch): void;
+    clearLayer(name: string): boolean;
+  }
+
+  export interface AnimApi {
+    play(r: FormId, assetOrKf: string, layer?: number, blendIn?: number, speed?: number, loop?: boolean): OwnedHandle;
+    stop(handle: OwnedHandle, blendOut?: number): void;
+    attachPropToBone(r: FormId, boneName: string, meshAsset: string, localTransform: Transform): OwnedHandle;
+  }
+
+  export interface SpatialApi {
+    actorsInRadius(pos: Vec3, radius: number, maxCount?: number): FormId[];
+    refsInRadius(pos: Vec3, radius: number, formTypes?: readonly string[] | null, maxCount?: number): FormId[];
+    findNavmeshPath(from: Vec3, to: Vec3): Vec3[];
+    sampleTerrainHeight(x: number, y: number): number | undefined;
+    getBiome(pos: Vec3): string | undefined;
+    raycast(from: Vec3, to: Vec3): SweepHit | undefined;
+  }
+
+  export interface EventsV02Api {
+    subscribe(kind: EventKindV02): void;
+    unsubscribe(kind: EventKindV02): void;
+  }
+
   export interface Api {
     readonly log: {
       trace(message: string): void;
@@ -426,6 +537,12 @@ declare namespace NVForever {
     readonly weather?: WeatherApi;
     readonly vfx?: VfxApi;
     readonly audio?: AudioApi;
+    readonly physics?: PhysicsApi;
+    readonly input?: InputApi;
+    readonly camera?: CameraApi;
+    readonly anim?: AnimApi;
+    readonly spatial?: SpatialApi;
+    readonly eventsV02?: EventsV02Api;
   }
 }
 
@@ -434,6 +551,7 @@ declare const nvforever: NVForever.Api;
 // Optional lifecycle callbacks implemented by the mod script on globalThis:
 declare function onInit(): void;
 declare function onEvent(kind: NVForever.EventKind, data: Record<string, unknown>): void;
+declare function onEventV02(kind: NVForever.EventKindV02, data: Record<string, unknown>): void;
 declare function onCall(
   id: number,
   args: NVForever.ScriptValue[],

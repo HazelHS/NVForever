@@ -2902,10 +2902,13 @@ impl Core {
     /// `apply_door_locks`).
     fn switch_navmeshes(&mut self, game: &mut Game, nav: &mut NavState) {
         use crate::profile::{ai_count, AiCount};
+        let Some(graph) = nav.graph_mut() else {
+            return;
+        };
         ai_count(AiCount::NavPolls, 1);
         ai_count(AiCount::SwitchesPolled, game.nav_switches.navmeshes.len());
         let span = info_span!("ai::nav_switches").entered();
-        let switched = self.ai.apply_navmesh_switches(game, &mut nav.graph);
+        let switched = self.ai.apply_navmesh_switches(game, graph);
         drop(span);
         if let Some(replanned) = switched {
             ai_count(AiCount::SwitchesChanged, 1);
@@ -2917,7 +2920,7 @@ impl Core {
         // (`fnv_ai::Ai::apply_door_locks`).
         crate::profile::ai_lock_serial(game.world.lock_serial());
         let span = info_span!("ai::door_locks").entered();
-        let locks = self.ai.apply_door_locks(game, &mut nav.graph);
+        let locks = self.ai.apply_door_locks(game, graph);
         drop(span);
         if let Some(again) = locks {
             ai_count(AiCount::LocksChanged, 1);
@@ -2927,11 +2930,11 @@ impl Core {
         // Doors enabled or disabled since open or close their ways: load doors (issue
         // #2566) and doors that open in place (#2405) (`fnv_ai::Ai::apply_door_presence`).
         let span = info_span!("ai::door_presence").entered();
-        let doors = self.ai.apply_door_presence(game, &mut nav.graph);
+        let doors = self.ai.apply_door_presence(game, graph);
         drop(span);
         if let Some(again) = doors {
             let who: Vec<String> = again.iter().map(|a| format!("{:08X}", a.0)).collect();
-            info!("nav: doors enabled or disabled; {} not in the world now; {} actors choose their package again [{}]", nav.graph.disabled_doors.len(), again.len(), who.join(", "));
+            info!("nav: doors enabled or disabled; {} not in the world now; {} actors choose their package again [{}]", graph.disabled_doors.len(), again.len(), who.join(", "));
         }
         // A door that opens in place that closed someone's way has opened (#2405,
         // `fnv_ai::Ai::apply_doors_opened`): the packages set aside come back.
@@ -2941,14 +2944,14 @@ impl Core {
         }
         // Obstacles enabled or disabled since cut or free the navmesh under them
         // (`fnv_ai::Ai::apply_obstacles`, docs/spec-notes/navmesh.md §7).
-        ai_count(AiCount::ObstaclesPolled, nav.graph.obstacles.len());
+        ai_count(AiCount::ObstaclesPolled, graph.obstacles.len());
         let span = info_span!("ai::obstacles").entered();
-        let obstacles = self.ai.apply_obstacles(game, &mut nav.graph);
+        let obstacles = self.ai.apply_obstacles(game, graph);
         drop(span);
         if let Some((changed, again)) = obstacles {
             ai_count(AiCount::ObstaclesChanged, 1);
-            let which: Vec<String> = changed.iter().map(|r| format!("{r:08X} {}", if nav.graph.obstacles.get(r).is_some_and(|o| o.enabled) { "on" } else { "off" })).collect();
-            info!("nav: obstacles switched [{}]; {} triangles cut now; {} actors plan their way again", which.join(", "), nav.graph.cut_triangles(), again.len());
+            let which: Vec<String> = changed.iter().map(|r| format!("{r:08X} {}", if graph.obstacles.get(r).is_some_and(|o| o.enabled) { "on" } else { "off" })).collect();
+            info!("nav: obstacles switched [{}]; {} triangles cut now; {} actors plan their way again", which.join(", "), graph.cut_triangles(), again.len());
         }
     }
 

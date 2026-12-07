@@ -268,12 +268,13 @@ pub(crate) fn find_target(
     talk: Option<Res<crate::coop_talk::TalkGuard>>,
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
+    mut p2b_hooks: Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>,
 ) {
     let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
-        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref()};
+        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),p2b_hooks:p2b_hooks.as_deref_mut()};
     let (new, note)=picker.at(eye,dir,true);
     if let Some(touch)=touch.as_deref_mut() {
         if let Some(point)=touch.point() {
@@ -329,6 +330,7 @@ struct TargetPicker<'a,'w,'s>{
     talkers:&'a mut HashMap<u32,(bool,f64)>,parts:Option<&'a crate::hitvol::ActorParts>,
     combat:Option<&'a crate::combat::Combat>,
     talk:Option<&'a crate::coop_talk::TalkGuard>,
+    p2b_hooks: Option<&'a mut crate::codemod_p2b::Phase2bEventQueue>,
 }
 impl TargetPicker<'_,'_,'_>{
     fn at(&mut self,eye:[f32;3],dir:[f32;3],publish_crosshair:bool)->(Option<Targeted>, Option<String>){
@@ -424,6 +426,9 @@ impl TargetPicker<'_,'_,'_>{
         });
         rt.game.set_crosshair_ref_with_item_figures(now, figures.as_ref());
         rt.game.senses.crosshair_far = far_ref.map(FormId);
+        if let Some(q) = self.p2b_hooks.as_deref_mut() {
+            q.record_crosshair_change(now);
+        }
     }
     // Beds an actor lies on among the candidates, and who (`pick::to_occupant`, #3231):
     // the bed markers are IDs 1 to 9 (`fnv_game::functions::furniture`). Looked up only

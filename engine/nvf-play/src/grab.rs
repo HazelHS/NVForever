@@ -253,6 +253,9 @@ fn find_candidate(phys: &mut PhysState, sim: &SimState, eye: [f32; 3], dir: [f32
     if !sim.present(id) {
         return Err(format!("{id:08X}, not in the world"));
     }
+    if phys.world.is_ref_mod_grabbed(id) {
+        return Err(format!("{id:08X}, held by a code mod"));
+    }
     if phys.world.grip_mass(on, hit.point).is_none() {
         return Err(format!("{id:08X} at {:.0}, no loose body", hit.distance));
     }

@@ -59,14 +59,22 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v01(
         "game.read",
         "Read game data",
-        &["forms", "refs", "actors", "inventory", "quests", "globals"],
+        &[
+            "forms",
+            "refs",
+            "actors",
+            "inventory",
+            "quests",
+            "globals",
+            "spatial-query",
+        ],
     ),
     v01(
         "game.write",
         "Change the game world",
         &["refs", "actors", "inventory", "quests", "globals", "script"],
     ),
-    v01("events", "Receive game events", &["events"]),
+    v01("events", "Receive game events", &["events", "events-v02"]),
     v01("script.functions", "Add script functions", &["script"]),
     v01("hooks", "Adjust game calculations", &["hooks"]),
     v01("save", "Store data in saves", &["storage"]),
@@ -78,9 +86,17 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v02("weather.write", "Change weather and sky", &["weather-sky"]),
     v02("vfx.draw", "Draw lights and effects", &["vfx-render"]),
     v02("audio.play", "Play sounds and music", &["audio-3d"]),
-    v02("physics.write", "Change movement and physics", &[]),
-    v02("input.bind", "Add controls and camera changes", &[]),
-    v02("anim.play", "Play animations", &[]),
+    v02(
+        "physics.write",
+        "Change movement and physics",
+        &["physics-movement"],
+    ),
+    v02(
+        "input.bind",
+        "Add controls and camera changes",
+        &["input-camera"],
+    ),
+    v02("anim.play", "Play animations", &["animations"]),
     v02("content.define", "Add items, actors and world objects", &[]),
     v02("ai.control", "Direct actors and companions", &[]),
     v02("dialogue.write", "Add dialogue", &[]),
@@ -140,7 +156,16 @@ const V01_GATED: &[&str] = &[
 const V02_UNGATED: &[&str] = &["modifier-types", "mod-scope"];
 
 /// Gated interfaces in `nvforever:api@0.2.0`.
-const V02_GATED: &[&str] = &["weather-sky", "vfx-render", "audio-3d"];
+const V02_GATED: &[&str] = &[
+    "weather-sky",
+    "vfx-render",
+    "audio-3d",
+    "physics-movement",
+    "input-camera",
+    "animations",
+    "spatial-query",
+    "events-v02",
+];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +237,11 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "weather-sky" => Some("weather.write"),
         "vfx-render" => Some("vfx.draw"),
         "audio-3d" => Some("audio.play"),
+        "physics-movement" => Some("physics.write"),
+        "input-camera" => Some("input.bind"),
+        "animations" => Some("anim.play"),
+        "spatial-query" => Some("game.read"),
+        "events-v02" => Some("events"),
         _ => None,
     }
 }
@@ -296,7 +326,7 @@ mod tests {
             );
             assert!(import_rule(ApiVersion::V01, (0, 2), interface).is_err());
             let token = import_permission(interface, None).unwrap();
-            assert_eq!(capability(token).unwrap().since, ApiVersion::V02);
+            assert!(capability(token).unwrap().since <= ApiVersion::V02);
             assert!(capability(token).unwrap().interfaces.contains(interface));
         }
         assert!(import_rule(ApiVersion::V02, (0, 2), "forms").is_err());

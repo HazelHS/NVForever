@@ -583,6 +583,18 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.2 Phase 2B (`physics-movement`, `input-camera`,
+    /// `animations`, `spatial-query`, `events-v02`) engine bridge before loading
+    /// any guest instances.
+    pub fn set_phase2b_host(&mut self, adapter: Arc<dyn crate::phase2b::Phase2bHost>) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "attach the Phase 2B host before loading code mods"
+        );
+        ownership::lock(&self.scope).set_phase2b(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -1131,6 +1143,10 @@ impl Host {
             .get_func(&mut store, "on-event")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_event_v02 = instance
+            .get_func(&mut store, "on-event-v02")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_hook = instance
             .get_func(&mut store, "on-hook")
             .map(|f| f.typed(&store))
@@ -1190,6 +1206,7 @@ impl Host {
             on_visual_tick,
             call_function,
             on_event,
+            on_event_v02,
             on_hook,
             on_config,
             game_loaded,
@@ -1234,6 +1251,61 @@ impl Host {
     }
 
     /// Deliver the gameplay tick after the VM has finished its frame.
+    /// Deliver one Phase 2B (`events-v02`) event to subscribed API 0.2 mods.
+    pub fn dispatch_event_v02(
+        &mut self,
+        game: Option<&mut Game<'_>>,
+        event: crate::phase2b::EventV02,
+    ) {
+        if !self.call_stack.is_empty() {
+            return;
+        }
+        let kind_bit = event.kind().bit();
+        let target_mod_id = match &event {
+            crate::phase2b::EventV02::InputAction { owner_mod_id, .. } => owner_mod_id.clone(),
+            _ => None,
+        };
+        let wit_event = v02::to_wit_event_v02(&event);
+        let mut game = game;
+        for index in 0..self.mods.len() {
+            let Some(tier) = self.mods[index].gameplay.as_ref() else {
+                continue;
+            };
+            if tier.on_event_v02.is_none() {
+                continue;
+            }
+            let data = tier.store.data();
+            if data.api < ApiVersion::V02 || !data.permissions.contains("events") {
+                continue;
+            }
+            if let Some(ref owner_mod) = target_mod_id {
+                if &data.id != owner_mod {
+                    continue;
+                }
+            }
+            if (data.extensions.events_v02_mask & kind_bit) == 0 {
+                continue;
+            }
+            let _ = self.run_gameplay(
+                index,
+                game.as_deref_mut(),
+                GuestCall::EventV02(wit_event.clone()),
+            );
+        }
+    }
+
+    /// Drain queued Phase 2B events from the attached [`crate::phase2b::Phase2bHost`]
+    /// and deliver each to subscribed API 0.2 mods.
+    pub fn drain_phase2b_events(&mut self, mut game: Option<&mut Game<'_>>) {
+        let events = ownership::lock(&self.scope)
+            .phase2b()
+            .map(|host| host.drain_events())
+            .unwrap_or_default();
+        for event in events {
+            self.dispatch_event_v02(game.as_deref_mut(), event);
+        }
+    }
+
     pub fn gameplay_frame(&mut self, game: &mut Game<'_>) {
         self.run_stage(game, || GuestCall::Tick);
     }
@@ -1608,6 +1680,7 @@ struct Tier {
     bindings: CodeModHost,
     on_visual_tick: Option<TypedFunc<(f32,), ()>>,
     on_event: Option<TypedFunc<(nvforever::api::events::Event,), ()>>,
+    on_event_v02: Option<TypedFunc<(v02::events_v02::EventV02,), ()>>,
     on_hook: Option<extensions::HookFunc>,
     on_config: Option<TypedFunc<(String,), ()>>,
     call_function:
@@ -1670,6 +1743,9 @@ mod v02_tests;
 
 #[cfg(test)]
 mod phase2a_tests;
+
+#[cfg(test)]
+mod phase2b_tests;
 
 #[cfg(test)]
 mod tests;

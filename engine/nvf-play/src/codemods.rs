@@ -67,6 +67,7 @@ pub struct Launch {
     schemas: BTreeMap<String, fnv_codemod::ConfigSchema>,
     visual: Option<Arc<dyn host_api::VisualHost>>,
     phase2a: Option<crate::codemod_p2a::Phase2aBridge>,
+    phase2b: Option<crate::codemod_p2b::Phase2bBridge>,
 }
 
 impl Launch {
@@ -163,6 +164,7 @@ impl Launch {
             schemas,
             visual: None,
             phase2a: None,
+            phase2b: None,
         };
         launch.resolve();
         Some(launch)
@@ -194,6 +196,12 @@ impl Launch {
             bridge.register_package_root(id.clone(), package.folder().to_path_buf());
         }
         self.phase2a = Some(bridge);
+    }
+
+    /// Attach the shared Phase 2B (`physics-movement`, `input-camera`, `animations`,
+    /// `spatial-query`, `events-v02`) bridge before the play session starts.
+    pub fn set_phase2b_bridge(&mut self, bridge: crate::codemod_p2b::Phase2bBridge) {
+        self.phase2b = Some(bridge);
     }
 
     fn resolve(&mut self) {
@@ -442,6 +450,10 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase2a {
                             host.set_phase2a_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase2b {
+                            host.set_phase2b_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

@@ -53,6 +53,11 @@ mod bindings {
             "nvforever:api/weather-sky@0.2.0": nvforever_codemod::v02::weather_sky,
             "nvforever:api/vfx-render@0.2.0": nvforever_codemod::v02::vfx_render,
             "nvforever:api/audio-3d@0.2.0": nvforever_codemod::v02::audio_3d,
+            "nvforever:api/physics-movement@0.2.0": nvforever_codemod::v02::physics_movement,
+            "nvforever:api/input-camera@0.2.0": nvforever_codemod::v02::input_camera,
+            "nvforever:api/animations@0.2.0": nvforever_codemod::v02::animations,
+            "nvforever:api/spatial-query@0.2.0": nvforever_codemod::v02::spatial_query,
+            "nvforever:api/events-v02@0.2.0": nvforever_codemod::v02::events_v02,
         },
     });
 }
@@ -160,6 +165,18 @@ impl Guest for GuestHost {
         log_error(with_host(|host| {
             host.callback("on_event", |lua| payload::event(lua, event), |_, _| Ok(()))
         }));
+    }
+
+    fn on_event_v02(event: nvforever_codemod::v02::EventV02) {
+        if nvforever_codemod::codemod::api_version() == "0.2" {
+            log_error(with_host(|host| {
+                host.callback(
+                    "on_event_v02",
+                    |lua| api_v02::event_v02_args(lua, event),
+                    |_, _| Ok(()),
+                )
+            }));
+        }
     }
 
     fn call_function(id: u32, args: Vec<Value>, ctx: CallCtx) -> Result<Value, String> {

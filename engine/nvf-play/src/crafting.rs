@@ -531,7 +531,7 @@ fn keys(
     mut moved: MessageReader<bevy::window::CursorMoved>,
     mut asked: MessageReader<RecipeInput>,
     mut commands: Commands,
-    (mut normal,preferences):(crate::menu::normal_services::Commits,crate::maintenance_touch::Requests),
+    (mut normal,preferences,mut p2b_hooks):(crate::menu::normal_services::Commits,crate::maintenance_touch::Requests,Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
 ) {
     let keys = keys.snapshot();
     let asked: Vec<RecipeInput> = asked.read().copied().collect();
@@ -623,7 +623,7 @@ fn keys(
             open.quantity = None;
             let chosen = v.rows.get(open.selected.min(v.rows.len().saturating_sub(1))).map(|r| r.recipe);
             if let Some(recipe) = chosen.and_then(|f| rt.game.data.recipes.get(&f)) {
-                make_recipe(rt, &mut sim, recipe, to as u32, &mut sounds, corner.as_deref_mut());
+                make_recipe(rt, &mut sim, recipe, to as u32, &mut sounds, corner.as_deref_mut(), p2b_hooks.as_deref_mut());
                 follow_made(rt, &mut sim, open, recipe.form);
                 if normal_confirmed {open.pointer_pick=false;}
             }
@@ -741,7 +741,7 @@ fn keys(
             sounds.write(UiSound { menu: UiMenu::Recipe, event: UiEvent::Opened });
             return;
         }
-        make_recipe(rt, &mut sim, recipe, 1, &mut sounds, corner.as_deref_mut());
+        make_recipe(rt, &mut sim, recipe, 1, &mut sounds, corner.as_deref_mut(), p2b_hooks.as_deref_mut());
         follow_made(rt, &mut sim, open, recipe.form);
         // What the player has changed: draw it again.
         open.drawn = None;
@@ -761,7 +761,15 @@ fn follow_made(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &mut O
 
 /// Make `recipe` `times` times: the ingredients go, the outputs come, an "added" line
 /// each in the corner (module notes).
-fn make_recipe(rt: &mut crate::script::Runtime, sim: &mut SimState, recipe: &RecipeDef, times: u32, sounds: &mut MessageWriter<UiSound>, corner: Option<&mut crate::corner_messages::CornerMessages>) {
+fn make_recipe(
+    rt: &mut crate::script::Runtime,
+    sim: &mut SimState,
+    recipe: &RecipeDef,
+    times: u32,
+    sounds: &mut MessageWriter<UiSound>,
+    corner: Option<&mut crate::corner_messages::CornerMessages>,
+    p2b_hooks: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
+) {
     let forms = sim.forms;
     let made = crate::script::with_world(rt, sim, |rt| {
         let skill = recipe.skill.map_or(0.0, |(av, _)| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, av));
@@ -819,6 +827,13 @@ fn make_recipe(rt: &mut crate::script::Runtime, sim: &mut SimState, recipe: &Rec
                     rt.game.item_crafted(i, i64::from(k));
                 }
             });
+            if let Some(q) = p2b_hooks.filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Craft)) {
+                q.push(crate::codemod_p2b::Phase2bEvent::Craft {
+                    recipe: recipe.form,
+                    outputs: added.clone(),
+                    times,
+                });
+            }
             let what = added.iter().map(|(i, k)| format!("{k} x {}", crate::menu::model::display_name(forms, *i))).collect::<Vec<_>>().join(", ");
             if times > 1 {
                 info!("recipe menu: made {times} x {:?} ({what})", recipe.name);
@@ -1408,7 +1423,7 @@ mod tests {
         let recipe_for_sys = recipe.clone();
         app.add_systems(Update, move |mut script: ResMut<ScriptState>, mut sim: ResMut<SimState>, mut sounds: MessageWriter<UiSound>| {
             let rt = script.rt.as_mut().unwrap();
-            make_recipe(rt, &mut sim, &recipe_for_sys, 2, &mut sounds, None);
+            make_recipe(rt, &mut sim, &recipe_for_sys, 2, &mut sounds, None, None);
         });
         app.update();
 

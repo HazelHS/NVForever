@@ -231,6 +231,254 @@ interface audio-3d {
     stop-sound: func(handle: owned-handle) -> result<_, error>;
 }
 
+// Gated by `physics.write` (api = "0.2").
+interface physics-movement {
+    use nvforever:api/types@0.1.0.{ref-id, vec3, error};
+    use modifier-types.{layer-spec, owned-handle};
+
+    enum swing-mode { spring, pendulum }
+    enum falloff-mode { linear, quadratic }
+
+    record sweep-hit {
+        point: vec3,
+        normal: vec3,
+        distance: f32,
+        hit-ref: option<ref-id>,
+        material: option<string>,
+    }
+
+    record ledge-hit {
+        target-point: vec3,
+        surface-normal: vec3,
+        ledge-height: f32,
+    }
+
+    record ground-state {
+        grounded: bool,
+        slope-angle-deg: f32,
+        ground-distance: f32,
+        surface-material: option<string>,
+        wall-contact-normal: option<vec3>,
+    }
+
+    get-velocity: func(r: ref-id) -> result<vec3, error>;
+    set-velocity: func(r: ref-id, vel: vec3) -> result<_, error>;
+    add-impulse: func(r: ref-id, impulse: vec3) -> result<_, error>;
+    set-gravity-scale: func(spec: layer-spec, r: ref-id, scale: f32) -> result<_, error>;
+    set-air-control: func(spec: layer-spec, scale: f32) -> result<_, error>;
+    set-speed-multiplier: func(spec: layer-spec, r: ref-id, scale: f32) -> result<_, error>;
+    set-friction-scale: func(spec: layer-spec, r: ref-id, scale: f32) -> result<_, error>;
+    set-air-drag: func(spec: layer-spec, r: ref-id, drag: f32, glide-lift: f32) -> result<_, error>;
+    set-time-scale: func(spec: layer-spec, world-scale: f32, player-scale: f32) -> result<_, error>;
+    sweep-capsule: func(%from: vec3, to: vec3, radius: f32, height: f32) -> result<option<sweep-hit>, error>;
+    find-ledge: func(origin: vec3, forward: vec3, max-height: f32, max-reach: f32) -> result<option<ledge-hit>, error>;
+    ground-info: func(r: ref-id) -> result<ground-state, error>;
+    attach-tether: func(r: ref-id, anchor-pos: vec3, rest-length: f32, stiffness: f32, damping: f32, mode: swing-mode) -> result<owned-handle, error>;
+    update-tether: func(handle: owned-handle, anchor-pos: vec3, rest-length: f32) -> result<_, error>;
+    detach-tether: func(handle: owned-handle) -> result<_, error>;
+    apply-radial-impulse: func(origin: vec3, radius: f32, force: f32, falloff: falloff-mode, upward-lift: f32, affect-actors: bool) -> result<u32, error>;
+    set-ragdoll: func(r: ref-id, enabled: bool) -> result<_, error>;
+    grab-ref: func(r: ref-id, hold-point: vec3, stiffness: f32, damping: f32) -> result<owned-handle, error>;
+    update-grab: func(handle: owned-handle, hold-point: vec3) -> result<_, error>;
+    release-grab: func(handle: owned-handle, throw-impulse: option<vec3>) -> result<_, error>;
+}
+
+// Gated by `input.bind` (api = "0.2").
+interface input-camera {
+    use nvforever:api/types@0.1.0.{vec3, error};
+    use modifier-types.{layer-spec, owned-handle};
+
+    enum axis-kind { move-x, move-y, look-x, look-y }
+
+    record camera-layer-patch {
+        local-offset: option<vec3>,
+        world-target: option<vec3>,
+        override-pos: option<vec3>,
+        look-at: option<vec3>,
+        lock-player-movement: option<bool>,
+        fov-offset: option<f32>,
+        fov-multiplier: option<f32>,
+        roll-deg: option<f32>,
+        trauma-shake: option<f32>,
+        orbit-distance: option<f32>,
+        pitch-min-deg: option<f32>,
+        pitch-max-deg: option<f32>,
+    }
+
+    register-action: func(name: string, default-bind: string) -> result<owned-handle, error>;
+    is-pressed: func(name: string) -> bool;
+    just-pressed: func(name: string) -> bool;
+    just-released: func(name: string) -> bool;
+    axis: func(kind: axis-kind) -> f32;
+    consume-control: func(control-name: string) -> result<_, error>;
+    set-camera-layer: func(spec: layer-spec, patch: camera-layer-patch) -> result<_, error>;
+    clear-camera-layer: func(name: string) -> result<bool, error>;
+}
+
+// Gated by `anim.play` (api = "0.2").
+interface animations {
+    use nvforever:api/types@0.1.0.{ref-id, transform, error};
+    use modifier-types.{owned-handle};
+
+    play-anim: func(r: ref-id, asset-or-kf: string, layer: u8, blend-in: f32, speed: f32, loop-anim: bool) -> result<owned-handle, error>;
+    stop-anim: func(handle: owned-handle, blend-out: f32) -> result<_, error>;
+    attach-prop-to-bone: func(r: ref-id, bone-name: string, mesh-asset: string, local-transform: transform) -> result<owned-handle, error>;
+}
+
+// Gated by `game.read` (api = "0.2").
+interface spatial-query {
+    use nvforever:api/types@0.1.0.{ref-id, vec3, error};
+
+    record ray-hit {
+        point: vec3,
+        normal: vec3,
+        distance: f32,
+        hit-ref: option<ref-id>,
+        material: option<string>,
+    }
+
+    actors-in-radius: func(pos: vec3, radius: f32, max-count: u32) -> result<list<ref-id>, error>;
+    refs-in-radius: func(pos: vec3, radius: f32, form-types: list<string>, max-count: u32) -> result<list<ref-id>, error>;
+    find-navmesh-path: func(%from: vec3, to: vec3) -> result<list<vec3>, error>;
+    sample-terrain-height: func(x: f32, y: f32) -> option<f32>;
+    get-biome: func(pos: vec3) -> option<string>;
+    raycast: func(%from: vec3, to: vec3) -> result<option<ray-hit>, error>;
+}
+
+// Gated by `events` (api = "0.2").
+interface events-v02 {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, vec3, error};
+
+    enum event-kind-v02 {
+        weapon-fire,
+        projectile-hit,
+        jump,
+        reload,
+        footstep,
+        craft,
+        lockpick,
+        hack,
+        crosshair-target,
+        weather-tick,
+        movement-tick,
+        input-action,
+    }
+
+    record weapon-fire-info {
+        shooter: ref-id,
+        weapon: form-id,
+        projectile: form-id,
+        mods: u32,
+        origin: option<vec3>,
+        dir: option<vec3>,
+    }
+
+    record projectile-hit-info {
+        shooter: ref-id,
+        weapon: form-id,
+        projectile: option<form-id>,
+        hit-actor: option<ref-id>,
+        hit-object: option<ref-id>,
+        point: vec3,
+        normal: vec3,
+        material: option<u32>,
+        melee-ray: bool,
+    }
+
+    record jump-info {
+        actor: ref-id,
+        feet: vec3,
+    }
+
+    record reload-info {
+        actor: ref-id,
+        weapon: form-id,
+        is-jam: bool,
+    }
+
+    record footstep-info {
+        actor: ref-id,
+        feet: vec3,
+        left: bool,
+        surface-material: option<u32>,
+        running: bool,
+    }
+
+    record craft-output {
+        item: form-id,
+        count: u32,
+    }
+
+    record craft-info {
+        recipe: form-id,
+        outputs: list<craft-output>,
+        times: u32,
+    }
+
+    record lockpick-info {
+        target: ref-id,
+        owner: option<ref-id>,
+        forced: bool,
+        success: bool,
+        pin-broke: bool,
+    }
+
+    record hack-info {
+        target: ref-id,
+        granted: bool,
+        locked-out: bool,
+        guesses: u32,
+    }
+
+    record crosshair-target-info {
+        previous: option<ref-id>,
+        current: option<ref-id>,
+    }
+
+    record weather-tick-info {
+        worldspace: form-id,
+        weather: form-id,
+        outgoing-weather: option<form-id>,
+        fade: f32,
+        game-hour: f32,
+        quantized-step: u64,
+    }
+
+    record movement-tick-info {
+        actor: ref-id,
+        dt: f32,
+        feet: vec3,
+        velocity: vec3,
+        grounded: bool,
+        swimming: bool,
+        sliding: bool,
+        wall-normal: option<vec3>,
+    }
+
+    record input-action-info {
+        name: string,
+        pressed: bool,
+    }
+
+    variant event-v02 {
+        weapon-fire(weapon-fire-info),
+        projectile-hit(projectile-hit-info),
+        jump(jump-info),
+        reload(reload-info),
+        footstep(footstep-info),
+        craft(craft-info),
+        lockpick(lockpick-info),
+        hack(hack-info),
+        crosshair-target(crosshair-target-info),
+        weather-tick(weather-tick-info),
+        movement-tick(movement-tick-info),
+        input-action(input-action-info),
+    }
+
+    subscribe: func(kind: event-kind-v02) -> result<_, error>;
+    unsubscribe: func(kind: event-kind-v02) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v02 {
     include nvforever:api/code-mod-host@0.1.0;
@@ -239,6 +487,11 @@ world code-mod-host-v02 {
     import weather-sky;
     import vfx-render;
     import audio-3d;
+    import physics-movement;
+    import input-camera;
+    import animations;
+    import spatial-query;
+    import events-v02;
 }
 
 world code-mod-v02 {
@@ -248,7 +501,14 @@ world code-mod-v02 {
     import weather-sky;
     import vfx-render;
     import audio-3d;
+    import physics-movement;
+    import input-camera;
+    import animations;
+    import spatial-query;
+    import events-v02;
     use nvforever:api/types@0.1.0.{value};
     use nvforever:api/script@0.1.0.{call-ctx};
+    use events-v02.{event-v02};
     export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;
+    export on-event-v02: func(e: event-v02);
 }

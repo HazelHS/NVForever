@@ -45,6 +45,7 @@ pub mod grab;
 pub mod hull;
 mod islands;
 pub mod layers;
+pub mod movement_mod;
 pub mod placed;
 pub mod primitive;
 pub mod quarantine;
@@ -64,6 +65,11 @@ pub use convert::ConvertError;
 pub use drawn::DRAWN_JUMP;
 pub use grab::{Grip, GripOn, HoldParams};
 pub use layers::LayerSet;
+pub use movement_mod::{
+    BlendOp, CapsuleSweepHit, CharacterModifiers, GroundInfo, LedgeHit, ModGrabError, ModGrabSpec,
+    ModLayer, ModLayerKey, RadialFalloff, RadialImpulseReport, ScalarLayers, TetherError,
+    TetherMode, TetherSpec, TetherState,
+};
 pub use ragdoll::{ContactTally, RagdollContacts, RagdollReport, RagdollStart};
 pub use placed::{ref_collision, ref_collision_with, ModelCollision, RefCollision, RefCollisionOptions};
 pub use quarantine::{QuarantineReport, Remedy};

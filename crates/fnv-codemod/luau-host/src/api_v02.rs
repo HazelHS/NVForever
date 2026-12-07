@@ -7,10 +7,12 @@
 use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserData, Value};
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
-    audio_3d, mod_scope, vfx_render, weather_sky, BeamAnchor, BeamSpec, BlendMode, DecalSpec,
-    HandleKind, LayerSpec, LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle,
-    ParticleEmitterSpec, PostProcessPatch, PrecipitationKind, PrecipitationSpec, Rgb, SoundSource,
-    VfxAnchor, WeatherLayerPatch,
+    animations, audio_3d, events_v02, input_camera, mod_scope, physics_movement, spatial_query,
+    vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec, BlendMode, CameraLayerPatch,
+    DecalSpec, EventKindV02, EventV02, FalloffMode, HandleKind, LayerSpec, LightKind, LightSpec,
+    MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec, PostProcessPatch,
+    PrecipitationKind, PrecipitationSpec, Rgb, SoundSource, SwingMode, VfxAnchor,
+    WeatherLayerPatch,
 };
 
 /// Opaque handle userdata. Scripts can only pass it back to host APIs.
@@ -478,6 +480,12 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_weather(lua)?;
     install_vfx(lua)?;
     install_audio(lua)?;
+    install_physics(lua)?;
+    install_input(lua)?;
+    install_camera(lua)?;
+    install_anim(lua)?;
+    install_spatial(lua)?;
+    install_events_v02(lua)?;
     Ok(())
 }
 
@@ -839,4 +847,717 @@ fn install_audio(lua: &Lua) -> Result<()> {
     )?;
     lua.globals().set("audio", lib)?;
     Ok(())
+}
+
+fn vec3_table(lua: &Lua, v: Vec3) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("x", v.x)?;
+    t.set("y", v.y)?;
+    t.set("z", v.z)?;
+    Ok(t)
+}
+
+fn parse_camera_patch(t: &Table) -> Result<CameraLayerPatch> {
+    Ok(CameraLayerPatch {
+        local_offset: opt_vec3(t, "local_offset")?,
+        world_target: opt_vec3(t, "world_target")?,
+        override_pos: opt_vec3(t, "override_pos")?,
+        look_at: opt_vec3(t, "look_at")?,
+        lock_player_movement: opt_bool(t, "lock_player_movement")?,
+        fov_offset: opt_f32(t, "fov_offset")?,
+        fov_multiplier: opt_f32(t, "fov_multiplier")?,
+        roll_deg: opt_f32(t, "roll_deg")?,
+        trauma_shake: opt_f32(t, "trauma_shake")?,
+        orbit_distance: opt_f32(t, "orbit_distance")?,
+        pitch_min_deg: opt_f32(t, "pitch_min_deg")?,
+        pitch_max_deg: opt_f32(t, "pitch_max_deg")?,
+    })
+}
+
+fn install_physics(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "get_velocity",
+        lua.create_function(|lua, r: u32| match physics_movement::get_velocity(r) {
+            Ok(v) => Ok(MultiValue::from_iter([Value::Table(vec3_table(lua, v)?)])),
+            Err(error) => multi_err(lua, error),
+        })?,
+    )?;
+    lib.set(
+        "set_velocity",
+        lua.create_function(|lua, (r, v): (u32, Value)| {
+            let vel = parse_vec3_value(&v, "vel")?;
+            match physics_movement::set_velocity(r, vel) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "add_impulse",
+        lua.create_function(|lua, (r, v): (u32, Value)| {
+            let imp = parse_vec3_value(&v, "impulse")?;
+            match physics_movement::add_impulse(r, imp) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_gravity_scale",
+        lua.create_function(|lua, (spec_tbl, r, scale): (Table, u32, f32)| {
+            let spec = parse_layer_spec(&spec_tbl)?;
+            match physics_movement::set_gravity_scale(&spec, r, scale) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_air_control",
+        lua.create_function(|lua, (spec_tbl, scale): (Table, f32)| {
+            let spec = parse_layer_spec(&spec_tbl)?;
+            match physics_movement::set_air_control(&spec, scale) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_speed_multiplier",
+        lua.create_function(|lua, (spec_tbl, r, scale): (Table, u32, f32)| {
+            let spec = parse_layer_spec(&spec_tbl)?;
+            match physics_movement::set_speed_multiplier(&spec, r, scale) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_friction_scale",
+        lua.create_function(|lua, (spec_tbl, r, scale): (Table, u32, f32)| {
+            let spec = parse_layer_spec(&spec_tbl)?;
+            match physics_movement::set_friction_scale(&spec, r, scale) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_air_drag",
+        lua.create_function(
+            |lua, (spec_tbl, r, drag, glide_lift): (Table, u32, f32, f32)| {
+                let spec = parse_layer_spec(&spec_tbl)?;
+                match physics_movement::set_air_drag(&spec, r, drag, glide_lift) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "set_time_scale",
+        lua.create_function(
+            |lua, (spec_tbl, world_scale, player_scale): (Table, f32, f32)| {
+                let spec = parse_layer_spec(&spec_tbl)?;
+                match physics_movement::set_time_scale(&spec, world_scale, player_scale) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "sweep_capsule",
+        lua.create_function(
+            |lua, (from_v, to_v, radius, height): (Value, Value, f32, f32)| {
+                let from = parse_vec3_value(&from_v, "from")?;
+                let to = parse_vec3_value(&to_v, "to")?;
+                match physics_movement::sweep_capsule(from, to, radius, height) {
+                    Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+                    Ok(Some(h)) => {
+                        let out = lua.create_table()?;
+                        out.set("point", vec3_table(lua, h.point)?)?;
+                        out.set("normal", vec3_table(lua, h.normal)?)?;
+                        out.set("distance", h.distance)?;
+                        if let Some(id) = h.hit_ref {
+                            out.set("hit_ref", id)?;
+                        }
+                        if let Some(mat) = h.material {
+                            out.set("material", mat)?;
+                        }
+                        Ok(MultiValue::from_iter([Value::Table(out)]))
+                    }
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "find_ledge",
+        lua.create_function(
+            |lua, (origin_v, fwd_v, max_height, max_reach): (Value, Value, f32, f32)| {
+                let origin = parse_vec3_value(&origin_v, "origin")?;
+                let forward = parse_vec3_value(&fwd_v, "forward")?;
+                match physics_movement::find_ledge(origin, forward, max_height, max_reach) {
+                    Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+                    Ok(Some(h)) => {
+                        let out = lua.create_table()?;
+                        out.set("target_point", vec3_table(lua, h.target_point)?)?;
+                        out.set("surface_normal", vec3_table(lua, h.surface_normal)?)?;
+                        out.set("ledge_height", h.ledge_height)?;
+                        Ok(MultiValue::from_iter([Value::Table(out)]))
+                    }
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "ground_info",
+        lua.create_function(|lua, r: u32| match physics_movement::ground_info(r) {
+            Ok(info) => {
+                let out = lua.create_table()?;
+                out.set("grounded", info.grounded)?;
+                out.set("slope_angle_deg", info.slope_angle_deg)?;
+                out.set("ground_distance", info.ground_distance)?;
+                if let Some(mat) = info.surface_material {
+                    out.set("surface_material", mat)?;
+                }
+                if let Some(wn) = info.wall_contact_normal {
+                    out.set("wall_contact_normal", vec3_table(lua, wn)?)?;
+                }
+                Ok(MultiValue::from_iter([Value::Table(out)]))
+            }
+            Err(error) => multi_err(lua, error),
+        })?,
+    )?;
+    lib.set(
+        "attach_tether",
+        lua.create_function(
+            |lua,
+             (r, anchor_v, rest_length, stiffness, damping, mode_s): (
+                u32,
+                Value,
+                f32,
+                f32,
+                f32,
+                Option<LuaString>,
+            )| {
+                let anchor = parse_vec3_value(&anchor_v, "anchor_pos")?;
+                let mode = match mode_s {
+                    None => SwingMode::Pendulum,
+                    Some(s) => {
+                        let m = text(&s)?;
+                        SwingMode::from_name(&m)
+                            .ok_or_else(|| Error::runtime(format!("unknown swing mode {m:?}")))?
+                    }
+                };
+                match physics_movement::attach_tether(
+                    r,
+                    anchor,
+                    rest_length,
+                    stiffness,
+                    damping,
+                    mode,
+                ) {
+                    Ok(h) => wrap_handle(lua, h),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "update_tether",
+        lua.create_function(|lua, (h_val, anchor_v, rest_length): (Value, Value, f32)| {
+            let h = handle(&h_val)?;
+            let anchor = parse_vec3_value(&anchor_v, "anchor_pos")?;
+            match physics_movement::update_tether(h, anchor, rest_length) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "detach_tether",
+        lua.create_function(|lua, h_val: Value| match physics_movement::detach_tether(handle(&h_val)?) {
+            Ok(()) => multi_ok_unit(),
+            Err(error) => multi_err(lua, error),
+        })?,
+    )?;
+    lib.set(
+        "apply_radial_impulse",
+        lua.create_function(
+            |lua,
+             (origin_v, radius, force, falloff_s, upward_lift, affect_actors): (
+                Value,
+                f32,
+                f32,
+                Option<LuaString>,
+                Option<f32>,
+                Option<bool>,
+            )| {
+                let origin = parse_vec3_value(&origin_v, "origin")?;
+                let falloff = match falloff_s {
+                    None => FalloffMode::Linear,
+                    Some(s) => {
+                        let m = text(&s)?;
+                        FalloffMode::from_name(&m)
+                            .ok_or_else(|| Error::runtime(format!("unknown falloff mode {m:?}")))?
+                    }
+                };
+                match physics_movement::apply_radial_impulse(
+                    origin,
+                    radius,
+                    force,
+                    falloff,
+                    upward_lift.unwrap_or(0.0),
+                    affect_actors.unwrap_or(false),
+                ) {
+                    Ok(count) => Ok(MultiValue::from_iter([Value::Integer(count as i32)])),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "set_ragdoll",
+        lua.create_function(|lua, (r, enabled): (u32, bool)| {
+            match physics_movement::set_ragdoll(r, enabled) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "grab_ref",
+        lua.create_function(
+            |lua, (r, hold_v, stiffness, damping): (u32, Value, f32, f32)| {
+                let hold = parse_vec3_value(&hold_v, "hold_point")?;
+                match physics_movement::grab_ref(r, hold, stiffness, damping) {
+                    Ok(h) => wrap_handle(lua, h),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "update_grab",
+        lua.create_function(|lua, (h_val, hold_v): (Value, Value)| {
+            let h = handle(&h_val)?;
+            let hold = parse_vec3_value(&hold_v, "hold_point")?;
+            match physics_movement::update_grab(h, hold) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "release_grab",
+        lua.create_function(|lua, (h_val, throw_v): (Value, Value)| {
+            let h = handle(&h_val)?;
+            let throw = match throw_v {
+                Value::Nil => None,
+                v => Some(parse_vec3_value(&v, "throw_impulse")?),
+            };
+            match physics_movement::release_grab(h, throw) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lua.globals().set("physics", lib)?;
+    Ok(())
+}
+
+fn install_input(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "register_action",
+        lua.create_function(|lua, (name, bind): (LuaString, LuaString)| {
+            match input_camera::register_action(&text(&name)?, &text(&bind)?) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "is_pressed",
+        lua.create_function(|_, name: LuaString| Ok(input_camera::is_pressed(&text(&name)?)))?,
+    )?;
+    lib.set(
+        "just_pressed",
+        lua.create_function(|_, name: LuaString| Ok(input_camera::just_pressed(&text(&name)?)))?,
+    )?;
+    lib.set(
+        "just_released",
+        lua.create_function(|_, name: LuaString| Ok(input_camera::just_released(&text(&name)?)))?,
+    )?;
+    lib.set(
+        "axis",
+        lua.create_function(|_, kind_s: LuaString| {
+            let k = text(&kind_s)?;
+            let kind = AxisKind::from_name(&k)
+                .ok_or_else(|| Error::runtime(format!("unknown axis kind {k:?}")))?;
+            Ok(input_camera::axis(kind))
+        })?,
+    )?;
+    lib.set(
+        "consume_control",
+        lua.create_function(|lua, name: LuaString| {
+            match input_camera::consume_control(&text(&name)?) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lua.globals().set("input", lib)?;
+    Ok(())
+}
+
+fn install_camera(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "set_layer",
+        lua.create_function(|lua, (spec_tbl, patch_tbl): (Table, Table)| {
+            let spec = parse_layer_spec(&spec_tbl)?;
+            let patch = parse_camera_patch(&patch_tbl)?;
+            match input_camera::set_camera_layer(&spec, patch) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "clear_layer",
+        lua.create_function(|lua, name: LuaString| {
+            match input_camera::clear_camera_layer(&text(&name)?) {
+                Ok(changed) => Ok(MultiValue::from_iter([Value::Boolean(changed)])),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lua.globals().set("camera", lib)?;
+    Ok(())
+}
+
+fn install_anim(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "play",
+        lua.create_function(
+            |lua,
+             (r, asset, layer, blend_in, speed, loop_anim): (
+                u32,
+                LuaString,
+                Option<u8>,
+                Option<f32>,
+                Option<f32>,
+                Option<bool>,
+            )| {
+                match animations::play_anim(
+                    r,
+                    &text(&asset)?,
+                    layer.unwrap_or(0),
+                    blend_in.unwrap_or(0.15),
+                    speed.unwrap_or(1.0),
+                    loop_anim.unwrap_or(false),
+                ) {
+                    Ok(h) => wrap_handle(lua, h),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "stop",
+        lua.create_function(|lua, (h_val, blend_out): (Value, Option<f32>)| {
+            let h = handle(&h_val)?;
+            match animations::stop_anim(h, blend_out.unwrap_or(0.15)) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "attach_prop_to_bone",
+        lua.create_function(
+            |lua, (r, bone, mesh_asset, tf_tbl): (u32, LuaString, LuaString, Table)| {
+                let tf = parse_transform(&tf_tbl)?;
+                match animations::attach_prop_to_bone(r, &text(&bone)?, &text(&mesh_asset)?, tf) {
+                    Ok(h) => wrap_handle(lua, h),
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lua.globals().set("anim", lib)?;
+    Ok(())
+}
+
+fn install_spatial(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "actors_in_radius",
+        lua.create_function(|lua, (pos_v, radius, max_count): (Value, f32, Option<u32>)| {
+            let pos = parse_vec3_value(&pos_v, "pos")?;
+            match spatial_query::actors_in_radius(pos, radius, max_count.unwrap_or(64)) {
+                Ok(ids) => {
+                    let out = lua.create_table()?;
+                    for (i, id) in ids.into_iter().enumerate() {
+                        out.set(i + 1, id)?;
+                    }
+                    Ok(MultiValue::from_iter([Value::Table(out)]))
+                }
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "refs_in_radius",
+        lua.create_function(
+            |lua, (pos_v, radius, types_v, max_count): (Value, f32, Value, Option<u32>)| {
+                let pos = parse_vec3_value(&pos_v, "pos")?;
+                let mut form_types = Vec::new();
+                if let Value::Table(tbl) = types_v {
+                    for pair in tbl.sequence_values::<LuaString>() {
+                        form_types.push(text(&pair?)?);
+                    }
+                } else if !types_v.is_nil() {
+                    return Err(Error::runtime("expected table of form type strings or nil"));
+                }
+                match spatial_query::refs_in_radius(
+                    pos,
+                    radius,
+                    &form_types,
+                    max_count.unwrap_or(64),
+                ) {
+                    Ok(ids) => {
+                        let out = lua.create_table()?;
+                        for (i, id) in ids.into_iter().enumerate() {
+                            out.set(i + 1, id)?;
+                        }
+                        Ok(MultiValue::from_iter([Value::Table(out)]))
+                    }
+                    Err(error) => multi_err(lua, error),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "find_navmesh_path",
+        lua.create_function(|lua, (from_v, to_v): (Value, Value)| {
+            let from = parse_vec3_value(&from_v, "from")?;
+            let to = parse_vec3_value(&to_v, "to")?;
+            match spatial_query::find_navmesh_path(from, to) {
+                Ok(pts) => {
+                    let out = lua.create_table()?;
+                    for (i, pt) in pts.into_iter().enumerate() {
+                        out.set(i + 1, vec3_table(lua, pt)?)?;
+                    }
+                    Ok(MultiValue::from_iter([Value::Table(out)]))
+                }
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "sample_terrain_height",
+        lua.create_function(|_, (x, y): (f32, f32)| Ok(spatial_query::sample_terrain_height(x, y)))?,
+    )?;
+    lib.set(
+        "get_biome",
+        lua.create_function(|_, pos_v: Value| {
+            let pos = parse_vec3_value(&pos_v, "pos")?;
+            Ok(spatial_query::get_biome(pos))
+        })?,
+    )?;
+    lib.set(
+        "raycast",
+        lua.create_function(|lua, (from_v, to_v): (Value, Value)| {
+            let from = parse_vec3_value(&from_v, "from")?;
+            let to = parse_vec3_value(&to_v, "to")?;
+            match spatial_query::raycast(from, to) {
+                Ok(None) => Ok(MultiValue::from_iter([Value::Nil])),
+                Ok(Some(h)) => {
+                    let out = lua.create_table()?;
+                    out.set("point", vec3_table(lua, h.point)?)?;
+                    out.set("normal", vec3_table(lua, h.normal)?)?;
+                    out.set("distance", h.distance)?;
+                    if let Some(id) = h.hit_ref {
+                        out.set("hit_ref", id)?;
+                    }
+                    if let Some(mat) = h.material {
+                        out.set("material", mat)?;
+                    }
+                    Ok(MultiValue::from_iter([Value::Table(out)]))
+                }
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lua.globals().set("spatial", lib)?;
+    Ok(())
+}
+
+fn install_events_v02(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "subscribe",
+        lua.create_function(|lua, kind_s: LuaString| {
+            let k = text(&kind_s)?;
+            let kind = EventKindV02::from_name(&k)
+                .ok_or_else(|| Error::runtime(format!("unknown events_v02 kind {k:?}")))?;
+            match events_v02::subscribe(kind) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lib.set(
+        "unsubscribe",
+        lua.create_function(|lua, kind_s: LuaString| {
+            let k = text(&kind_s)?;
+            let kind = EventKindV02::from_name(&k)
+                .ok_or_else(|| Error::runtime(format!("unknown events_v02 kind {k:?}")))?;
+            match events_v02::unsubscribe(kind) {
+                Ok(()) => multi_ok_unit(),
+                Err(error) => multi_err(lua, error),
+            }
+        })?,
+    )?;
+    lua.globals().set("events_v02", lib)?;
+    Ok(())
+}
+
+pub fn event_v02_args(lua: &Lua, event: EventV02) -> Result<MultiValue> {
+    let data = lua.create_table()?;
+    let kind_name = match event {
+        EventV02::WeaponFire(i) => {
+            data.set("shooter", i.shooter)?;
+            data.set("weapon", i.weapon)?;
+            data.set("projectile", i.projectile)?;
+            data.set("mods", i.mods)?;
+            if let Some(o) = i.origin {
+                data.set("origin", vec3_table(lua, o)?)?;
+            }
+            if let Some(d) = i.dir {
+                data.set("dir", vec3_table(lua, d)?)?;
+            }
+            "weapon-fire"
+        }
+        EventV02::ProjectileHit(i) => {
+            data.set("shooter", i.shooter)?;
+            data.set("weapon", i.weapon)?;
+            if let Some(p) = i.projectile {
+                data.set("projectile", p)?;
+            }
+            if let Some(a) = i.hit_actor {
+                data.set("hit_actor", a)?;
+            }
+            if let Some(o) = i.hit_object {
+                data.set("hit_object", o)?;
+            }
+            data.set("point", vec3_table(lua, i.point)?)?;
+            data.set("normal", vec3_table(lua, i.normal)?)?;
+            if let Some(m) = i.material {
+                data.set("material", m)?;
+            }
+            data.set("melee_ray", i.melee_ray)?;
+            "projectile-hit"
+        }
+        EventV02::Jump(i) => {
+            data.set("actor", i.actor)?;
+            data.set("feet", vec3_table(lua, i.feet)?)?;
+            "jump"
+        }
+        EventV02::Reload(i) => {
+            data.set("actor", i.actor)?;
+            data.set("weapon", i.weapon)?;
+            data.set("is_jam", i.is_jam)?;
+            "reload"
+        }
+        EventV02::Footstep(i) => {
+            data.set("actor", i.actor)?;
+            data.set("feet", vec3_table(lua, i.feet)?)?;
+            data.set("left", i.left)?;
+            if let Some(m) = i.surface_material {
+                data.set("surface_material", m)?;
+            }
+            data.set("running", i.running)?;
+            "footstep"
+        }
+        EventV02::Craft(i) => {
+            data.set("recipe", i.recipe)?;
+            let outs = lua.create_table()?;
+            for (idx, o) in i.outputs.into_iter().enumerate() {
+                let row = lua.create_table()?;
+                row.set("item", o.item)?;
+                row.set("count", o.count)?;
+                outs.set(idx + 1, row)?;
+            }
+            data.set("outputs", outs)?;
+            data.set("times", i.times)?;
+            "craft"
+        }
+        EventV02::Lockpick(i) => {
+            data.set("target", i.target)?;
+            if let Some(o) = i.owner {
+                data.set("owner", o)?;
+            }
+            data.set("forced", i.forced)?;
+            data.set("success", i.success)?;
+            data.set("pin_broke", i.pin_broke)?;
+            "lockpick"
+        }
+        EventV02::Hack(i) => {
+            data.set("target", i.target)?;
+            data.set("granted", i.granted)?;
+            data.set("locked_out", i.locked_out)?;
+            data.set("guesses", i.guesses)?;
+            "hack"
+        }
+        EventV02::CrosshairTarget(i) => {
+            if let Some(p) = i.previous {
+                data.set("previous", p)?;
+            }
+            if let Some(c) = i.current {
+                data.set("current", c)?;
+            }
+            "crosshair-target"
+        }
+        EventV02::WeatherTick(i) => {
+            data.set("worldspace", i.worldspace)?;
+            data.set("weather", i.weather)?;
+            if let Some(o) = i.outgoing_weather {
+                data.set("outgoing_weather", o)?;
+            }
+            data.set("fade", i.fade)?;
+            data.set("game_hour", i.game_hour)?;
+            data.set("quantized_step", i.quantized_step as f64)?;
+            "weather-tick"
+        }
+        EventV02::MovementTick(i) => {
+            data.set("actor", i.actor)?;
+            data.set("dt", i.dt)?;
+            data.set("feet", vec3_table(lua, i.feet)?)?;
+            data.set("velocity", vec3_table(lua, i.velocity)?)?;
+            data.set("grounded", i.grounded)?;
+            data.set("swimming", i.swimming)?;
+            data.set("sliding", i.sliding)?;
+            if let Some(wn) = i.wall_normal {
+                data.set("wall_normal", vec3_table(lua, wn)?)?;
+            }
+            "movement-tick"
+        }
+        EventV02::InputAction(i) => {
+            data.set("name", i.name)?;
+            data.set("pressed", i.pressed)?;
+            "input-action"
+        }
+    };
+    Ok(MultiValue::from_iter([
+        Value::String(lua.create_string(kind_name)?),
+        Value::Table(data),
+    ]))
 }

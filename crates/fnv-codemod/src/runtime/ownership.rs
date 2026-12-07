@@ -16,6 +16,7 @@ use crate::owned_handles::{
     HandleError, HandleKind, HandleToken, OwnedEntry, OwnedHandleRegistry, OwnedResource,
 };
 use crate::phase2a::{Phase2aAction, Phase2aCommand, Phase2aHost, WeatherStateSnapshot};
+use crate::phase2b::{Phase2bAction, Phase2bCommand, Phase2bHost};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -114,12 +115,18 @@ enum Undo {
     HandleRemove(HandleToken),
 }
 
+enum ScopeAction {
+    Phase2a(Phase2aCommand),
+    Phase2b(Phase2bCommand),
+    Scope(ScopeEvent),
+}
+
 /// Changes staged by one guest call. Commit publishes the events; rollback
 /// restores the registries and drops the events.
 #[derive(Default)]
 struct Transaction {
     undo: Vec<Undo>,
-    actions: Vec<Phase2aAction>,
+    actions: Vec<ScopeAction>,
 }
 
 /// Registries and adapter shared by every store of one host.
@@ -128,6 +135,7 @@ pub struct ScopeState {
     handles: OwnedHandleRegistry,
     adapter: Box<dyn ScopeAdapter>,
     phase2a: Option<Arc<dyn Phase2aHost>>,
+    phase2b: Option<Arc<dyn Phase2bHost>>,
     open: BTreeMap<OwnerScope, Transaction>,
     retired: BTreeSet<OwnerScope>,
 }
@@ -145,6 +153,7 @@ impl ScopeState {
             handles: OwnedHandleRegistry::default(),
             adapter,
             phase2a: None,
+            phase2b: None,
             open: BTreeMap::new(),
             retired: BTreeSet::new(),
         }
@@ -156,6 +165,14 @@ impl ScopeState {
 
     pub(super) fn set_phase2a(&mut self, host: Arc<dyn Phase2aHost>) {
         self.phase2a = Some(host);
+    }
+
+    pub(super) fn set_phase2b(&mut self, host: Arc<dyn Phase2bHost>) {
+        self.phase2b = Some(host);
+    }
+
+    pub(super) fn phase2b(&self) -> Option<Arc<dyn Phase2bHost>> {
+        self.phase2b.clone()
     }
 
     pub(super) fn weather_state(&self) -> WeatherStateSnapshot {
@@ -186,26 +203,44 @@ impl ScopeState {
     pub(super) fn commit(&mut self, owner: &OwnerScope) {
         if let Some(transaction) = self.open.remove(owner) {
             for action in transaction.actions {
-                if let Phase2aAction::Scope(ref event) = action {
-                    self.adapter.apply(event);
-                }
-                if let Some(phase2a) = &self.phase2a {
-                    phase2a.apply_action(action);
+                match action {
+                    ScopeAction::Phase2a(command) => {
+                        if let Some(phase2a) = &self.phase2a {
+                            phase2a.apply_action(Phase2aAction::Command(command));
+                        }
+                    }
+                    ScopeAction::Phase2b(command) => {
+                        if let Some(phase2b) = &self.phase2b {
+                            phase2b.apply_action(Phase2bAction::Command(command));
+                        }
+                    }
+                    ScopeAction::Scope(event) => {
+                        self.adapter.apply(&event);
+                        if let Some(phase2a) = &self.phase2a {
+                            phase2a.apply_action(Phase2aAction::Scope(event.clone()));
+                        }
+                        if let Some(phase2b) = &self.phase2b {
+                            phase2b.apply_action(Phase2bAction::Scope(event));
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// Reclaim transient handles that the engine adapter reported as finished
-    /// (e.g. completed one-shot sounds or expired timed decals).
+    /// Reclaim transient handles that the engine adapters reported as finished
+    /// (e.g. completed one-shot sounds, expired timed decals, non-looping anims, released grabs).
     pub(super) fn drain_finished_phase2a_handles(&mut self) -> usize {
-        let finished = match &self.phase2a {
-            Some(phase2a) => phase2a.drain_finished_handles(),
-            None => return 0,
-        };
         let mut released_count = 0;
-        for (owner, token) in finished {
-            released_count += self.handles.release_any(&owner, token).len();
+        if let Some(phase2a) = &self.phase2a {
+            for (owner, token) in phase2a.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase2b) = &self.phase2b {
+            for (owner, token) in phase2b.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
         }
         released_count
     }
@@ -233,12 +268,15 @@ impl ScopeState {
         match self.open.get_mut(owner) {
             Some(transaction) => {
                 transaction.undo.extend(undo);
-                transaction.actions.push(Phase2aAction::Scope(event));
+                transaction.actions.push(ScopeAction::Scope(event));
             }
             None => {
                 self.adapter.apply(&event);
                 if let Some(phase2a) = &self.phase2a {
-                    phase2a.apply_action(Phase2aAction::Scope(event));
+                    phase2a.apply_action(Phase2aAction::Scope(event.clone()));
+                }
+                if let Some(phase2b) = &self.phase2b {
+                    phase2b.apply_action(Phase2bAction::Scope(event));
                 }
             }
         }
@@ -246,10 +284,21 @@ impl ScopeState {
 
     pub(super) fn record_command(&mut self, owner: &OwnerScope, command: Phase2aCommand) {
         match self.open.get_mut(owner) {
-            Some(transaction) => transaction.actions.push(Phase2aAction::Command(command)),
+            Some(transaction) => transaction.actions.push(ScopeAction::Phase2a(command)),
             None => {
                 if let Some(phase2a) = &self.phase2a {
                     phase2a.apply_action(Phase2aAction::Command(command));
+                }
+            }
+        }
+    }
+
+    pub(super) fn record_phase2b_command(&mut self, owner: &OwnerScope, command: Phase2bCommand) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => transaction.actions.push(ScopeAction::Phase2b(command)),
+            None => {
+                if let Some(phase2b) = &self.phase2b {
+                    phase2b.apply_action(Phase2bAction::Command(command));
                 }
             }
         }
@@ -354,7 +403,10 @@ impl ScopeState {
         };
         self.adapter.apply(&event);
         if let Some(phase2a) = &self.phase2a {
-            phase2a.apply_action(Phase2aAction::Scope(event));
+            phase2a.apply_action(Phase2aAction::Scope(event.clone()));
+        }
+        if let Some(phase2b) = &self.phase2b {
+            phase2b.apply_action(Phase2bAction::Scope(event));
         }
         true
     }

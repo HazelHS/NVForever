@@ -9,6 +9,7 @@ use super::{gameplay, types, Data, ErrorCode};
 use crate::modifiers::{BlendMode, Layer, LayerName, LayerRow, ModifierError};
 use crate::owned_handles::{self, HandleError, HandleToken, OwnedResource};
 use crate::phase2a::{self, Phase2aCommand};
+use crate::phase2b::{self, Phase2bCommand, Phase2bHost};
 use std::collections::BTreeSet;
 
 wasmtime::component::bindgen!({
@@ -40,7 +41,8 @@ wasmtime::component::bindgen!({
 });
 
 pub(super) use nvforever::api0_2_0::{
-    audio_3d, mod_scope, modifier_types, vfx_render, weather_sky,
+    animations, audio_3d, events_v02, input_camera, mod_scope, modifier_types, physics_movement,
+    spatial_query, vfx_render, weather_sky,
 };
 
 impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
@@ -393,6 +395,56 @@ impl Data {
 
     fn load_ordinal(&self) -> u32 {
         u32::try_from(self.mod_index).unwrap_or(u32::MAX)
+    }
+
+    fn mint_handle_with_subkind(
+        &self,
+        kind: owned_handles::HandleKind,
+        subkind: u64,
+    ) -> Result<(HandleToken, modifier_types::OwnedHandle), types::Error> {
+        let mut state = self.scope.state();
+        let token = state
+            .insert_handle(
+                &self.scope.owner,
+                OwnedResource::new(kind, subkind),
+                BTreeSet::new(),
+            )
+            .map_err(scope_err)?;
+        Ok((
+            token,
+            modifier_types::OwnedHandle {
+                token: token.get(),
+                kind: kind.into(),
+            },
+        ))
+    }
+
+    fn check_handle_with_subkind(
+        &self,
+        handle: modifier_types::OwnedHandle,
+        expected: owned_handles::HandleKind,
+        subkind: u64,
+    ) -> Result<HandleToken, types::Error> {
+        let actual = owned_handles::HandleKind::from(handle.kind);
+        let not_found = || {
+            gameplay::error(
+                ErrorCode::NotFound,
+                format!("{actual} handle {} is not owned by this mod", handle.token),
+            )
+        };
+        if actual != expected {
+            return Err(not_found());
+        }
+        let token = HandleToken::new(handle.token).ok_or_else(not_found)?;
+        let state = self.scope.state();
+        let entry = state
+            .handles()
+            .get(&self.scope.owner, token, expected)
+            .map_err(|_| not_found())?;
+        if entry.resource.backend != subkind {
+            return Err(not_found());
+        }
+        Ok(token)
     }
 
     fn mint_handle(
@@ -1028,6 +1080,1101 @@ impl audio_3d::Host for Data {
             Phase2aCommand::StopSound {
                 owner: owner.clone(),
                 token,
+            },
+        );
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2B (`physics-movement`, `input-camera`, `animations`, `spatial-query`, `events-v02`)
+// ---------------------------------------------------------------------------
+
+fn from_wit_swing_mode(mode: physics_movement::SwingMode) -> phase2b::SwingMode {
+    match mode {
+        physics_movement::SwingMode::Spring => phase2b::SwingMode::Spring,
+        physics_movement::SwingMode::Pendulum => phase2b::SwingMode::Pendulum,
+    }
+}
+
+fn from_wit_falloff_mode(mode: physics_movement::FalloffMode) -> phase2b::FalloffMode {
+    match mode {
+        physics_movement::FalloffMode::Linear => phase2b::FalloffMode::Linear,
+        physics_movement::FalloffMode::Quadratic => phase2b::FalloffMode::Quadratic,
+    }
+}
+
+fn from_wit_axis_kind(kind: input_camera::AxisKind) -> phase2b::AxisKind {
+    match kind {
+        input_camera::AxisKind::MoveX => phase2b::AxisKind::MoveX,
+        input_camera::AxisKind::MoveY => phase2b::AxisKind::MoveY,
+        input_camera::AxisKind::LookX => phase2b::AxisKind::LookX,
+        input_camera::AxisKind::LookY => phase2b::AxisKind::LookY,
+    }
+}
+
+fn from_wit_camera_patch(patch: input_camera::CameraLayerPatch) -> phase2b::CameraLayerPatch {
+    phase2b::CameraLayerPatch {
+        local_offset: patch.local_offset.map(from_wit_vec3),
+        world_target: patch.world_target.map(from_wit_vec3),
+        override_pos: patch.override_pos.map(from_wit_vec3),
+        look_at: patch.look_at.map(from_wit_vec3),
+        lock_player_movement: patch.lock_player_movement,
+        fov_offset: patch.fov_offset,
+        fov_multiplier: patch.fov_multiplier,
+        roll_deg: patch.roll_deg,
+        trauma_shake: patch.trauma_shake,
+        orbit_distance: patch.orbit_distance,
+        pitch_min_deg: patch.pitch_min_deg,
+        pitch_max_deg: patch.pitch_max_deg,
+    }
+}
+
+fn from_wit_event_kind_v02(kind: events_v02::EventKindV02) -> phase2b::EventKindV02 {
+    use events_v02::EventKindV02 as W;
+    match kind {
+        W::WeaponFire => phase2b::EventKindV02::WeaponFire,
+        W::ProjectileHit => phase2b::EventKindV02::ProjectileHit,
+        W::Jump => phase2b::EventKindV02::Jump,
+        W::Reload => phase2b::EventKindV02::Reload,
+        W::Footstep => phase2b::EventKindV02::Footstep,
+        W::Craft => phase2b::EventKindV02::Craft,
+        W::Lockpick => phase2b::EventKindV02::Lockpick,
+        W::Hack => phase2b::EventKindV02::Hack,
+        W::CrosshairTarget => phase2b::EventKindV02::CrosshairTarget,
+        W::WeatherTick => phase2b::EventKindV02::WeatherTick,
+        W::MovementTick => phase2b::EventKindV02::MovementTick,
+        W::InputAction => phase2b::EventKindV02::InputAction,
+    }
+}
+
+pub(super) fn to_wit_event_v02(event: &phase2b::EventV02) -> events_v02::EventV02 {
+    use phase2b::EventV02 as E;
+    match event {
+        E::WeaponFire {
+            shooter,
+            weapon,
+            projectile,
+            mods,
+            origin,
+            dir,
+        } => events_v02::EventV02::WeaponFire(events_v02::WeaponFireInfo {
+            shooter: *shooter,
+            weapon: *weapon,
+            projectile: *projectile,
+            mods: *mods,
+            origin: origin.map(to_wit_vec3),
+            dir: dir.map(to_wit_vec3),
+        }),
+        E::ProjectileHit {
+            shooter,
+            weapon,
+            projectile,
+            hit_actor,
+            hit_object,
+            point,
+            normal,
+            material,
+            melee_ray,
+        } => events_v02::EventV02::ProjectileHit(events_v02::ProjectileHitInfo {
+            shooter: *shooter,
+            weapon: *weapon,
+            projectile: *projectile,
+            hit_actor: *hit_actor,
+            hit_object: *hit_object,
+            point: to_wit_vec3(*point),
+            normal: to_wit_vec3(*normal),
+            material: *material,
+            melee_ray: *melee_ray,
+        }),
+        E::Jump { actor, feet } => events_v02::EventV02::Jump(events_v02::JumpInfo {
+            actor: *actor,
+            feet: to_wit_vec3(*feet),
+        }),
+        E::Reload {
+            actor,
+            weapon,
+            is_jam,
+        } => events_v02::EventV02::Reload(events_v02::ReloadInfo {
+            actor: *actor,
+            weapon: *weapon,
+            is_jam: *is_jam,
+        }),
+        E::Footstep {
+            actor,
+            feet,
+            left,
+            surface_material,
+            running,
+        } => events_v02::EventV02::Footstep(events_v02::FootstepInfo {
+            actor: *actor,
+            feet: to_wit_vec3(*feet),
+            left: *left,
+            surface_material: *surface_material,
+            running: *running,
+        }),
+        E::Craft {
+            recipe,
+            outputs,
+            times,
+        } => events_v02::EventV02::Craft(events_v02::CraftInfo {
+            recipe: *recipe,
+            outputs: outputs
+                .iter()
+                .map(|&(item, count)| events_v02::CraftOutput { item, count })
+                .collect(),
+            times: *times,
+        }),
+        E::Lockpick {
+            target,
+            owner,
+            forced,
+            success,
+            pin_broke,
+        } => events_v02::EventV02::Lockpick(events_v02::LockpickInfo {
+            target: *target,
+            owner: *owner,
+            forced: *forced,
+            success: *success,
+            pin_broke: *pin_broke,
+        }),
+        E::Hack {
+            target,
+            granted,
+            locked_out,
+            guesses,
+        } => events_v02::EventV02::Hack(events_v02::HackInfo {
+            target: *target,
+            granted: *granted,
+            locked_out: *locked_out,
+            guesses: *guesses,
+        }),
+        E::CrosshairTarget { previous, current } => {
+            events_v02::EventV02::CrosshairTarget(events_v02::CrosshairTargetInfo {
+                previous: *previous,
+                current: *current,
+            })
+        }
+        E::WeatherTick {
+            worldspace,
+            weather,
+            outgoing_weather,
+            fade,
+            game_hour,
+            quantized_step,
+        } => events_v02::EventV02::WeatherTick(events_v02::WeatherTickInfo {
+            worldspace: *worldspace,
+            weather: *weather,
+            outgoing_weather: *outgoing_weather,
+            fade: *fade,
+            game_hour: *game_hour,
+            quantized_step: *quantized_step,
+        }),
+        E::MovementTick {
+            actor,
+            dt,
+            feet,
+            velocity,
+            grounded,
+            swimming,
+            sliding,
+            wall_normal,
+        } => events_v02::EventV02::MovementTick(events_v02::MovementTickInfo {
+            actor: *actor,
+            dt: *dt,
+            feet: to_wit_vec3(*feet),
+            velocity: to_wit_vec3(*velocity),
+            grounded: *grounded,
+            swimming: *swimming,
+            sliding: *sliding,
+            wall_normal: wall_normal.map(to_wit_vec3),
+        }),
+        E::InputAction { name, pressed, .. } => {
+            events_v02::EventV02::InputAction(events_v02::InputActionInfo {
+                name: name.clone(),
+                pressed: *pressed,
+            })
+        }
+    }
+}
+
+fn p2b_host_err(msg: String) -> types::Error {
+    gameplay::error(ErrorCode::Failed, msg)
+}
+
+impl Data {
+    fn phase2b_host(&self) -> Option<std::sync::Arc<dyn Phase2bHost>> {
+        self.scope.state().phase2b()
+    }
+}
+
+impl physics_movement::Host for Data {
+    fn get_velocity(&mut self, r: u32) -> Result<types::Vec3, types::Error> {
+        self.v02_stage("physics-movement", "physics.write", false)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(to_wit_vec3([0.0; 3]));
+        };
+        host.get_velocity(r)
+            .map(to_wit_vec3)
+            .map_err(p2b_host_err)
+    }
+
+    fn set_velocity(&mut self, r: u32, vel: types::Vec3) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        let velocity = from_wit_vec3(vel);
+        phase2b::validate_velocity(velocity, "vel").map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetVelocity {
+                owner: owner.clone(),
+                target: r,
+                velocity,
+            },
+        );
+        Ok(())
+    }
+
+    fn add_impulse(&mut self, r: u32, impulse: types::Vec3) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        let impulse = from_wit_vec3(impulse);
+        phase2b::validate_velocity(impulse, "impulse").map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::AddImpulse {
+                owner: owner.clone(),
+                target: r,
+                impulse,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_gravity_scale(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        r: u32,
+        scale: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let meta = from_wit_layer_spec(spec)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        phase2a::validate_range(
+            scale,
+            phase2b::MIN_GRAVITY_SCALE,
+            phase2b::MAX_GRAVITY_SCALE,
+            "scale",
+        )
+        .map_err(invalid_arg)?;
+        self.upsert_layer_sentinel(phase2b::TARGET_GRAVITY_SCALE_LAYER, &meta)?;
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetGravityScale {
+                owner: owner.clone(),
+                load_ordinal,
+                spec: meta,
+                target: r,
+                scale,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_air_control(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        scale: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let meta = from_wit_layer_spec(spec)?;
+        phase2a::validate_range(
+            scale,
+            phase2b::MIN_AIR_CONTROL_SCALE,
+            phase2b::MAX_AIR_CONTROL_SCALE,
+            "scale",
+        )
+        .map_err(invalid_arg)?;
+        self.upsert_layer_sentinel(phase2b::TARGET_AIR_CONTROL_LAYER, &meta)?;
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetAirControl {
+                owner: owner.clone(),
+                load_ordinal,
+                spec: meta,
+                scale,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_speed_multiplier(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        r: u32,
+        scale: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let meta = from_wit_layer_spec(spec)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        phase2a::validate_range(
+            scale,
+            phase2b::MIN_SPEED_MULT,
+            phase2b::MAX_SPEED_MULT,
+            "scale",
+        )
+        .map_err(invalid_arg)?;
+        self.upsert_layer_sentinel(phase2b::TARGET_SPEED_MULT_LAYER, &meta)?;
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetSpeedMultiplier {
+                owner: owner.clone(),
+                load_ordinal,
+                spec: meta,
+                target: r,
+                scale,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_friction_scale(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        r: u32,
+        scale: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let meta = from_wit_layer_spec(spec)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        phase2a::validate_range(
+            scale,
+            phase2b::MIN_FRICTION_SCALE,
+            phase2b::MAX_FRICTION_SCALE,
+            "scale",
+        )
+        .map_err(invalid_arg)?;
+        self.upsert_layer_sentinel(phase2b::TARGET_FRICTION_SCALE_LAYER, &meta)?;
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetFrictionScale {
+                owner: owner.clone(),
+                load_ordinal,
+                spec: meta,
+                target: r,
+                scale,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_air_drag(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        r: u32,
+        drag: f32,
+        glide_lift: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let meta = from_wit_layer_spec(spec)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        phase2a::validate_range(drag, phase2b::MIN_AIR_DRAG, phase2b::MAX_AIR_DRAG, "drag")
+            .map_err(invalid_arg)?;
+        phase2a::validate_range(
+            glide_lift,
+            phase2b::MIN_GLIDE_LIFT,
+            phase2b::MAX_GLIDE_LIFT,
+            "glide-lift",
+        )
+        .map_err(invalid_arg)?;
+        self.upsert_layer_sentinel(phase2b::TARGET_AIR_DRAG_LAYER, &meta)?;
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetAirDrag {
+                owner: owner.clone(),
+                load_ordinal,
+                spec: meta,
+                target: r,
+                drag,
+                glide_lift,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_time_scale(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        world_scale: f32,
+        player_scale: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let meta = from_wit_layer_spec(spec)?;
+        phase2a::validate_range(
+            world_scale,
+            phase2b::MIN_TIME_SCALE,
+            phase2b::MAX_TIME_SCALE,
+            "world-scale",
+        )
+        .map_err(invalid_arg)?;
+        phase2a::validate_range(
+            player_scale,
+            phase2b::MIN_TIME_SCALE,
+            phase2b::MAX_TIME_SCALE,
+            "player-scale",
+        )
+        .map_err(invalid_arg)?;
+        self.upsert_layer_sentinel(phase2b::TARGET_TIME_SCALE_LAYER, &meta)?;
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetTimeScale {
+                owner: owner.clone(),
+                load_ordinal,
+                spec: meta,
+                world_scale,
+                player_scale,
+            },
+        );
+        Ok(())
+    }
+
+    fn sweep_capsule(
+        &mut self,
+        from: types::Vec3,
+        to: types::Vec3,
+        radius: f32,
+        height: f32,
+    ) -> Result<Option<physics_movement::SweepHit>, types::Error> {
+        self.v02_stage("physics-movement", "physics.write", false)?;
+        let from = from_wit_vec3(from);
+        let to = from_wit_vec3(to);
+        phase2b::validate_sweep_capsule(from, to, radius, height).map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(None);
+        };
+        let hit = host
+            .sweep_capsule(from, to, radius, height)
+            .map_err(p2b_host_err)?;
+        Ok(hit.map(|h| physics_movement::SweepHit {
+            point: to_wit_vec3(h.point),
+            normal: to_wit_vec3(h.normal),
+            distance: h.distance,
+            hit_ref: h.hit_ref,
+            material: h.material,
+        }))
+    }
+
+    fn find_ledge(
+        &mut self,
+        origin: types::Vec3,
+        forward: types::Vec3,
+        max_height: f32,
+        max_reach: f32,
+    ) -> Result<Option<physics_movement::LedgeHit>, types::Error> {
+        self.v02_stage("physics-movement", "physics.write", false)?;
+        let origin = from_wit_vec3(origin);
+        let forward = from_wit_vec3(forward);
+        phase2b::validate_find_ledge(origin, forward, max_height, max_reach)
+            .map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(None);
+        };
+        let hit = host
+            .find_ledge(origin, forward, max_height, max_reach)
+            .map_err(p2b_host_err)?;
+        Ok(hit.map(|h| physics_movement::LedgeHit {
+            target_point: to_wit_vec3(h.target_point),
+            surface_normal: to_wit_vec3(h.surface_normal),
+            ledge_height: h.ledge_height,
+        }))
+    }
+
+    fn ground_info(&mut self, r: u32) -> Result<physics_movement::GroundState, types::Error> {
+        self.v02_stage("physics-movement", "physics.write", false)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        let info = match self.phase2b_host() {
+            Some(host) => host.ground_info(r).map_err(p2b_host_err)?,
+            None => phase2b::GroundInfo::default(),
+        };
+        Ok(physics_movement::GroundState {
+            grounded: info.grounded,
+            slope_angle_deg: info.slope_angle_deg,
+            ground_distance: info.ground_distance,
+            surface_material: info.surface_material,
+            wall_contact_normal: info.wall_contact_normal.map(to_wit_vec3),
+        })
+    }
+
+    fn attach_tether(
+        &mut self,
+        r: u32,
+        anchor_pos: types::Vec3,
+        rest_length: f32,
+        stiffness: f32,
+        damping: f32,
+        mode: physics_movement::SwingMode,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        let anchor_pos = from_wit_vec3(anchor_pos);
+        phase2b::validate_tether_params(anchor_pos, rest_length, stiffness, damping)
+            .map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_handle(owned_handles::HandleKind::Tether)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::AttachTether {
+                owner: owner.clone(),
+                token,
+                target: r,
+                anchor_pos,
+                rest_length,
+                stiffness,
+                damping,
+                mode: from_wit_swing_mode(mode),
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn update_tether(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        anchor_pos: types::Vec3,
+        rest_length: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let anchor_pos = from_wit_vec3(anchor_pos);
+        phase2a::validate_vec3(anchor_pos, "anchor-pos").map_err(invalid_arg)?;
+        phase2a::validate_positive_max(rest_length, phase2b::MAX_TETHER_LENGTH, "rest-length")
+            .map_err(invalid_arg)?;
+        let token = self.check_handle_with_subkind(handle, owned_handles::HandleKind::Tether, 0)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::UpdateTether {
+                owner: owner.clone(),
+                token,
+                anchor_pos,
+                rest_length,
+            },
+        );
+        Ok(())
+    }
+
+    fn detach_tether(&mut self, handle: modifier_types::OwnedHandle) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", false)?;
+        let token = self.check_handle_with_subkind(handle, owned_handles::HandleKind::Tether, 0)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::Tether)
+            .map_err(|_| gameplay::error(ErrorCode::NotFound, format!("tether handle {} is not owned by this mod", handle.token)))?;
+        state.record_phase2b_command(
+            &owner,
+            Phase2bCommand::DetachTether {
+                owner: owner.clone(),
+                token,
+            },
+        );
+        Ok(())
+    }
+
+    fn apply_radial_impulse(
+        &mut self,
+        origin: types::Vec3,
+        radius: f32,
+        force: f32,
+        falloff: physics_movement::FalloffMode,
+        upward_lift: f32,
+        affect_actors: bool,
+    ) -> Result<u32, types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let origin = from_wit_vec3(origin);
+        phase2b::validate_radial_impulse(origin, radius, force, upward_lift)
+            .map_err(invalid_arg)?;
+        let count = self
+            .phase2b_host()
+            .map_or(0, |h| h.estimate_radial_impulse_count(origin, radius, affect_actors));
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::ApplyRadialImpulse {
+                owner: owner.clone(),
+                origin,
+                radius,
+                force,
+                falloff: from_wit_falloff_mode(falloff),
+                upward_lift,
+                affect_actors,
+            },
+        );
+        Ok(count)
+    }
+
+    fn set_ragdoll(&mut self, r: u32, enabled: bool) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetRagdoll {
+                owner: owner.clone(),
+                target: r,
+                enabled,
+            },
+        );
+        Ok(())
+    }
+
+    fn grab_ref(
+        &mut self,
+        r: u32,
+        hold_point: types::Vec3,
+        stiffness: f32,
+        damping: f32,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        phase2b::validate_ref_id(r, "target").map_err(invalid_arg)?;
+        let hold_point = from_wit_vec3(hold_point);
+        phase2b::validate_grab_params(hold_point, stiffness, damping).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_handle_with_subkind(owned_handles::HandleKind::Tether, 1)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::GrabRef {
+                owner: owner.clone(),
+                token,
+                target: r,
+                hold_point,
+                stiffness,
+                damping,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn update_grab(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        hold_point: types::Vec3,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", true)?;
+        let hold_point = from_wit_vec3(hold_point);
+        phase2a::validate_vec3(hold_point, "hold-point").map_err(invalid_arg)?;
+        let token = self.check_handle_with_subkind(handle, owned_handles::HandleKind::Tether, 1)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::UpdateGrab {
+                owner: owner.clone(),
+                token,
+                hold_point,
+            },
+        );
+        Ok(())
+    }
+
+    fn release_grab(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        throw_impulse: Option<types::Vec3>,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("physics-movement", "physics.write", false)?;
+        let throw_impulse = throw_impulse.map(from_wit_vec3);
+        if let Some(imp) = throw_impulse {
+            phase2b::validate_velocity(imp, "throw-impulse").map_err(invalid_arg)?;
+        }
+        let token = self.check_handle_with_subkind(handle, owned_handles::HandleKind::Tether, 1)?;
+        let owner = self.scope.owner.clone();
+        let not_found = || {
+            gameplay::error(
+                ErrorCode::NotFound,
+                format!("grab handle {} is not owned by this mod", handle.token),
+            )
+        };
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::Tether)
+            .map_err(|_| not_found())?;
+        // Emit ReleaseGrab BEFORE HandlesReleased so the engine applies `throw_impulse`
+        // before generic handle teardown removes the grab entry.
+        state.record_phase2b_command(
+            &owner,
+            Phase2bCommand::ReleaseGrab {
+                owner: owner.clone(),
+                token,
+                throw_impulse,
+            },
+        );
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::Tether)
+            .map_err(|_| not_found())?;
+        Ok(())
+    }
+}
+
+impl input_camera::Host for Data {
+    fn register_action(
+        &mut self,
+        name: String,
+        default_bind: String,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("input-camera", "input.bind", true)?;
+        phase2b::validate_action_name(&name).map_err(invalid_arg)?;
+        phase2b::validate_bind_name(&default_bind).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_handle(owned_handles::HandleKind::InputBinding)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::RegisterAction {
+                owner: owner.clone(),
+                token,
+                name,
+                default_bind,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn is_pressed(&mut self, name: String) -> bool {
+        if self.v02_stage("input-camera", "input.bind", false).is_err()
+            || phase2b::validate_action_name(&name).is_err()
+        {
+            return false;
+        }
+        let owner = self.scope.owner.clone();
+        self.phase2b_host()
+            .is_some_and(|h| h.is_action_pressed(&owner, &name))
+    }
+
+    fn just_pressed(&mut self, name: String) -> bool {
+        if self.v02_stage("input-camera", "input.bind", false).is_err()
+            || phase2b::validate_action_name(&name).is_err()
+        {
+            return false;
+        }
+        let owner = self.scope.owner.clone();
+        self.phase2b_host()
+            .is_some_and(|h| h.just_pressed(&owner, &name))
+    }
+
+    fn just_released(&mut self, name: String) -> bool {
+        if self.v02_stage("input-camera", "input.bind", false).is_err()
+            || phase2b::validate_action_name(&name).is_err()
+        {
+            return false;
+        }
+        let owner = self.scope.owner.clone();
+        self.phase2b_host()
+            .is_some_and(|h| h.just_released(&owner, &name))
+    }
+
+    fn axis(&mut self, kind: input_camera::AxisKind) -> f32 {
+        if self.v02_stage("input-camera", "input.bind", false).is_err() {
+            return 0.0;
+        }
+        let kind = from_wit_axis_kind(kind);
+        self.phase2b_host().map_or(0.0, |h| h.axis(kind))
+    }
+
+    fn consume_control(&mut self, control_name: String) -> Result<(), types::Error> {
+        self.v02_stage("input-camera", "input.bind", true)?;
+        phase2b::validate_control_name(&control_name).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::ConsumeControl {
+                owner: owner.clone(),
+                control_name,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_camera_layer(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        patch: input_camera::CameraLayerPatch,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("input-camera", "input.bind", true)?;
+        let meta = from_wit_layer_spec(spec)?;
+        let patch = from_wit_camera_patch(patch);
+        phase2b::validate_camera_patch(&patch).map_err(invalid_arg)?;
+        self.upsert_layer_sentinel(phase2b::TARGET_CAMERA_LAYER, &meta)?;
+        let owner = self.scope.owner.clone();
+        let load_ordinal = self.load_ordinal();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SetCameraLayer {
+                owner: owner.clone(),
+                load_ordinal,
+                spec: meta,
+                patch: Box::new(patch),
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_camera_layer(&mut self, name: String) -> Result<bool, types::Error> {
+        self.v02_stage("input-camera", "input.bind", false)?;
+        let name = LayerName::new(&name)
+            .map_err(|e| gameplay::error(ErrorCode::InvalidArg, e.to_string()))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        let removed = state.clear_layer_target(&owner, phase2b::TARGET_CAMERA_LAYER, &name);
+        if removed {
+            state.record_phase2b_command(
+                &owner,
+                Phase2bCommand::ClearCameraLayer {
+                    owner: owner.clone(),
+                    name,
+                },
+            );
+        }
+        Ok(removed)
+    }
+}
+
+impl animations::Host for Data {
+    fn play_anim(
+        &mut self,
+        r: u32,
+        asset_or_kf: String,
+        layer: u8,
+        blend_in: f32,
+        speed: f32,
+        loop_anim: bool,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("animations", "anim.play", true)?;
+        phase2b::validate_play_anim(r, &asset_or_kf, blend_in, speed).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_handle(owned_handles::HandleKind::Animation)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::PlayAnim {
+                owner: owner.clone(),
+                token,
+                target: r,
+                asset_or_kf,
+                layer,
+                blend_in,
+                speed,
+                loop_anim,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn stop_anim(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        blend_out: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("animations", "anim.play", false)?;
+        phase2a::validate_range(blend_out, 0.0, phase2b::MAX_ANIM_BLEND_SECS, "blend-out")
+            .map_err(invalid_arg)?;
+        let kind = owned_handles::HandleKind::from(handle.kind);
+        let not_found = || {
+            gameplay::error(
+                ErrorCode::NotFound,
+                format!("{kind} handle {} is not owned by this mod", handle.token),
+            )
+        };
+        if kind != owned_handles::HandleKind::Animation {
+            return Err(not_found());
+        }
+        let token = HandleToken::new(handle.token).ok_or_else(not_found)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::Animation)
+            .map_err(|_| not_found())?;
+        // Emit StopAnim BEFORE HandlesReleased so the engine starts `blend_out`
+        // before generic handle teardown detaches the handle.
+        state.record_phase2b_command(
+            &owner,
+            Phase2bCommand::StopAnim {
+                owner: owner.clone(),
+                token,
+                blend_out,
+            },
+        );
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::Animation)
+            .map_err(|_| not_found())?;
+        Ok(())
+    }
+
+    fn attach_prop_to_bone(
+        &mut self,
+        r: u32,
+        bone_name: String,
+        mesh_asset: String,
+        local_transform: types::Transform,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("animations", "anim.play", true)?;
+        let local_transform = from_wit_transform(local_transform);
+        phase2b::validate_attach_prop(r, &bone_name, &mesh_asset, local_transform)
+            .map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_handle(owned_handles::HandleKind::AttachedProp)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::AttachPropToBone {
+                owner: owner.clone(),
+                token,
+                target: r,
+                bone_name,
+                mesh_asset,
+                local_transform,
+            },
+        );
+        Ok(out_handle)
+    }
+}
+
+impl spatial_query::Host for Data {
+    fn actors_in_radius(
+        &mut self,
+        pos: types::Vec3,
+        radius: f32,
+        max_count: u32,
+    ) -> Result<Vec<u32>, types::Error> {
+        self.v02_stage("spatial-query", "game.read", false)?;
+        let pos = from_wit_vec3(pos);
+        phase2b::validate_spatial_radius(pos, radius, max_count).map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(Vec::new());
+        };
+        host.actors_in_radius(pos, radius, max_count)
+            .map_err(p2b_host_err)
+    }
+
+    fn refs_in_radius(
+        &mut self,
+        pos: types::Vec3,
+        radius: f32,
+        form_types: Vec<String>,
+        max_count: u32,
+    ) -> Result<Vec<u32>, types::Error> {
+        self.v02_stage("spatial-query", "game.read", false)?;
+        let pos = from_wit_vec3(pos);
+        phase2b::validate_spatial_radius(pos, radius, max_count).map_err(invalid_arg)?;
+        let parsed_types = phase2b::validate_form_types(&form_types).map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(Vec::new());
+        };
+        host.refs_in_radius(pos, radius, &parsed_types, max_count)
+            .map_err(p2b_host_err)
+    }
+
+    fn find_navmesh_path(
+        &mut self,
+        from: types::Vec3,
+        to: types::Vec3,
+    ) -> Result<Vec<types::Vec3>, types::Error> {
+        self.v02_stage("spatial-query", "game.read", false)?;
+        let from = from_wit_vec3(from);
+        let to = from_wit_vec3(to);
+        phase2a::validate_vec3(from, "from").map_err(invalid_arg)?;
+        phase2a::validate_vec3(to, "to").map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(Vec::new());
+        };
+        host.find_navmesh_path(from, to)
+            .map(|pts| pts.into_iter().map(to_wit_vec3).collect())
+            .map_err(p2b_host_err)
+    }
+
+    fn sample_terrain_height(&mut self, x: f32, y: f32) -> Option<f32> {
+        if self.v02_stage("spatial-query", "game.read", false).is_err()
+            || !x.is_finite()
+            || !y.is_finite()
+        {
+            return None;
+        }
+        self.phase2b_host()
+            .and_then(|h| h.sample_terrain_height(x, y))
+    }
+
+    fn get_biome(&mut self, pos: types::Vec3) -> Option<String> {
+        if self.v02_stage("spatial-query", "game.read", false).is_err() {
+            return None;
+        }
+        let pos = from_wit_vec3(pos);
+        if phase2a::validate_vec3(pos, "pos").is_err() {
+            return None;
+        }
+        self.phase2b_host().and_then(|h| h.get_biome(pos))
+    }
+
+    fn raycast(
+        &mut self,
+        from: types::Vec3,
+        to: types::Vec3,
+    ) -> Result<Option<spatial_query::RayHit>, types::Error> {
+        self.v02_stage("spatial-query", "game.read", false)?;
+        let from = from_wit_vec3(from);
+        let to = from_wit_vec3(to);
+        phase2b::validate_ray_segment(from, to).map_err(invalid_arg)?;
+        let Some(host) = self.phase2b_host() else {
+            return Ok(None);
+        };
+        let hit = host.raycast(from, to).map_err(p2b_host_err)?;
+        Ok(hit.map(|h| spatial_query::RayHit {
+            point: to_wit_vec3(h.point),
+            normal: to_wit_vec3(h.normal),
+            distance: h.distance,
+            hit_ref: h.hit_ref,
+            material: h.material,
+        }))
+    }
+}
+
+impl events_v02::Host for Data {
+    fn subscribe(&mut self, kind: events_v02::EventKindV02) -> Result<(), types::Error> {
+        self.v02_stage("events-v02", "events", true)?;
+        let k = from_wit_event_kind_v02(kind);
+        self.extensions.events_v02_mask |= k.bit();
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::SubscribeEventV02 {
+                owner: owner.clone(),
+                kind: k,
+            },
+        );
+        Ok(())
+    }
+
+    fn unsubscribe(&mut self, kind: events_v02::EventKindV02) -> Result<(), types::Error> {
+        self.v02_stage("events-v02", "events", false)?;
+        let k = from_wit_event_kind_v02(kind);
+        self.extensions.events_v02_mask &= !k.bit();
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2b_command(
+            &owner,
+            Phase2bCommand::UnsubscribeEventV02 {
+                owner: owner.clone(),
+                kind: k,
             },
         );
         Ok(())

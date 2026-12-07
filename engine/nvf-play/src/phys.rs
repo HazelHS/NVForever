@@ -193,6 +193,8 @@ pub struct PhysState {
     models: Arc<ModelCache>,
     /// Cells being prepared on the loader thread.
     loader: loader::Loader,
+    /// Layered per-ref gravity scale overrides for rigid refs (Code Mods 0.2 Phase 2B).
+    ref_gravity_layers: BTreeMap<u32, fnv_phys::ScalarLayers>,
     /// Test aid: prepares cells instead of the plugins and archives.
     #[cfg(test)]
     fake: Option<fn(&Job) -> Prepared>,
@@ -278,6 +280,7 @@ impl Default for PhysState {
             held: HashMap::new(),
             models: Arc::default(),
             loader: loader::Loader::default(),
+            ref_gravity_layers: BTreeMap::new(),
             #[cfg(test)]
             fake: None,
         }
@@ -1081,6 +1084,404 @@ impl PhysState {
         self.ray([at[0], at[1], at[2] + up], [0.0, 0.0, -1.0], up + down, filter)
     }
 
+    // --- Code Mods 0.2 Phase 2B physics-movement bridge ---
+
+    fn codemod_character_mut(&mut self, ref_id: u32) -> Option<&mut Character> {
+        if ref_id == fnv_sim::FormId::PLAYER_REF.0 {
+            self.player.as_mut()
+        } else {
+            self.npcs.get_mut(&ref_id).map(|n| &mut n.ch)
+        }
+    }
+
+    fn codemod_character(&self, ref_id: u32) -> Option<&Character> {
+        if ref_id == fnv_sim::FormId::PLAYER_REF.0 {
+            self.player.as_ref()
+        } else {
+            self.npcs.get(&ref_id).map(|n| &n.ch)
+        }
+    }
+
+    /// Read authoritative 3D velocity (game units/s) for a character (player/NPC) or rigid ref.
+    pub fn codemod_get_velocity(&self, ref_id: u32) -> Option<[f32; 3]> {
+        if let Some(c) = self.codemod_character(ref_id) {
+            return Some(c.get_velocity());
+        }
+        self.world.ref_velocity(ref_id)
+    }
+
+    /// Set 3D velocity (game units/s) for a character or rigid ref. Rejects non-finite vectors.
+    pub fn codemod_set_velocity(&mut self, ref_id: u32, vel: [f32; 3]) -> bool {
+        if let Some(c) = self.codemod_character_mut(ref_id) {
+            return c.set_velocity(vel);
+        }
+        self.world.set_ref_velocity_vec(ref_id, vel) > 0
+    }
+
+    /// Add 3D velocity impulse (game units/s) to a character or rigid ref. Rejects non-finite vectors.
+    pub fn codemod_add_impulse(&mut self, ref_id: u32, impulse: [f32; 3]) -> bool {
+        if let Some(c) = self.codemod_character_mut(ref_id) {
+            return c.add_impulse(impulse);
+        }
+        self.world.add_ref_impulse_vec(ref_id, impulse, 2000.0).is_some()
+    }
+
+    /// Set an owner-keyed gravity scale layer on a character or dynamic rigid ref.
+    #[allow(clippy::too_many_arguments)]
+    pub fn codemod_set_gravity_scale(
+        &mut self,
+        owner: &str,
+        layer_name: &str,
+        ref_id: u32,
+        priority: i32,
+        load_ordinal: u32,
+        weight: f32,
+        mode: fnv_phys::BlendOp,
+        scale: f32,
+    ) -> bool {
+        let key = fnv_phys::ModLayerKey::new(owner, layer_name);
+        let layer = fnv_phys::ModLayer { priority, load_ordinal, weight, mode, value: scale };
+        if let Some(c) = self.codemod_character_mut(ref_id) {
+            return c.modifiers.gravity_scale.set(key, layer);
+        }
+        let entry = self.ref_gravity_layers.entry(ref_id).or_default();
+        if !entry.set(key, layer) {
+            return false;
+        }
+        let eff = entry.fold(1.0, fnv_phys::movement_mod::MIN_GRAVITY_SCALE, fnv_phys::movement_mod::MAX_GRAVITY_SCALE);
+        self.world.set_ref_gravity_scale(ref_id, eff) > 0
+    }
+
+    /// Set an owner-keyed air-control scale layer on a character.
+    #[allow(clippy::too_many_arguments)]
+    pub fn codemod_set_air_control(
+        &mut self,
+        owner: &str,
+        layer_name: &str,
+        ref_id: u32,
+        priority: i32,
+        load_ordinal: u32,
+        weight: f32,
+        mode: fnv_phys::BlendOp,
+        scale: f32,
+    ) -> bool {
+        let Some(c) = self.codemod_character_mut(ref_id) else {
+            return false;
+        };
+        c.modifiers.air_control_scale.set(
+            fnv_phys::ModLayerKey::new(owner, layer_name),
+            fnv_phys::ModLayer { priority, load_ordinal, weight, mode, value: scale },
+        )
+    }
+
+    /// Set an owner-keyed speed multiplier layer on a character.
+    #[allow(clippy::too_many_arguments)]
+    pub fn codemod_set_speed_multiplier(
+        &mut self,
+        owner: &str,
+        layer_name: &str,
+        ref_id: u32,
+        priority: i32,
+        load_ordinal: u32,
+        weight: f32,
+        mode: fnv_phys::BlendOp,
+        scale: f32,
+    ) -> bool {
+        let Some(c) = self.codemod_character_mut(ref_id) else {
+            return false;
+        };
+        c.modifiers.speed_multiplier.set(
+            fnv_phys::ModLayerKey::new(owner, layer_name),
+            fnv_phys::ModLayer { priority, load_ordinal, weight, mode, value: scale },
+        )
+    }
+
+    /// Enable or disable per-substep `ground_info` material/wall tracking on character `ref_id`.
+    pub fn codemod_set_track_ground_info(&mut self, ref_id: u32, enabled: bool) -> bool {
+        let Some(c) = self.codemod_character_mut(ref_id) else {
+            return false;
+        };
+        c.set_track_ground_info(enabled);
+        true
+    }
+
+    /// Read ground slope, material, support owner, ground distance, and wall-contact normal.
+    pub fn codemod_ground_info(&self, ref_id: u32) -> Option<fnv_phys::GroundInfo> {
+        self.codemod_character(ref_id).map(Character::ground_info)
+    }
+
+    /// Safely toggle live actor ragdoll state, requiring a loaded actor body in `self.npcs`.
+    pub fn codemod_set_ragdoll(
+        &self,
+        sim: &SimState,
+        game: &mut fnv_game::Game<'_>,
+        target_ref: fnv_sim::FormId,
+        enabled: bool,
+    ) -> Result<bool, crate::codemod_p2b::RagdollError> {
+        crate::codemod_p2b::set_ragdoll(sim, self, game, target_ref, enabled)
+    }
+
+    /// Sweep a vertical capsule from feet `from` to feet `to` with optional excluded actor/ref.
+    pub fn codemod_sweep_capsule(
+        &mut self,
+        from: [f32; 3],
+        to: [f32; 3],
+        radius: f32,
+        height: f32,
+        exclude_ref: Option<u32>,
+    ) -> Option<fnv_phys::CapsuleSweepHit> {
+        let mut filter = Filter {
+            exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()),
+            ..Default::default()
+        };
+        if let Some(rid) = exclude_ref {
+            if rid == fnv_sim::FormId::PLAYER_REF.0 {
+                if let Some(c) = &self.player {
+                    filter.exclude.push(c.key());
+                }
+            } else if let Some(npc) = self.npcs.get(&rid) {
+                filter.exclude.push(npc.ch.key());
+            } else {
+                filter.exclude.push(fnv_phys::Key::Ref(rid));
+            }
+        }
+        self.world.queries_no_hitvol().sweep_capsule(from, to, radius, height, &filter)
+    }
+
+    /// Run the 4-stage parkour ledge probe for character `ref_id`.
+    pub fn codemod_find_ledge(
+        &mut self,
+        ref_id: u32,
+        forward: [f32; 2],
+        max_height: f32,
+        max_reach: f32,
+    ) -> Option<fnv_phys::LedgeHit> {
+        let c = self.codemod_character(ref_id)?.clone();
+        self.world.find_ledge(&c, forward, max_height, max_reach, None)
+    }
+
+    /// Attach a pendulum/spring tether owned by `owner` to character `ref_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn codemod_attach_tether(
+        &mut self,
+        owner: &str,
+        ref_id: u32,
+        anchor_pos: [f32; 3],
+        rest_length: f32,
+        stiffness: f32,
+        damping: f32,
+        mode: fnv_phys::TetherMode,
+    ) -> Result<(), fnv_phys::TetherError> {
+        let Some(c) = self.codemod_character_mut(ref_id) else {
+            return Err(fnv_phys::TetherError::InvalidBounds);
+        };
+        let attach_h = c.params.height * fnv_phys::movement_mod::DEFAULT_TETHER_ATTACH_RATIO;
+        let spec = fnv_phys::TetherSpec::new(owner, anchor_pos, rest_length, stiffness, damping, mode, attach_h)?;
+        c.attach_tether(spec)
+    }
+
+    /// Update an existing tether owned by `owner` on character `ref_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn codemod_update_tether(
+        &mut self,
+        owner: &str,
+        ref_id: u32,
+        anchor_pos: [f32; 3],
+        rest_length: f32,
+        stiffness: f32,
+        damping: f32,
+        mode: fnv_phys::TetherMode,
+    ) -> Result<bool, fnv_phys::TetherError> {
+        let Some(c) = self.codemod_character_mut(ref_id) else {
+            return Ok(false);
+        };
+        c.update_tether(owner, anchor_pos, rest_length, stiffness, damping, mode)
+    }
+
+    /// Detach a tether owned by `owner` on character `ref_id`.
+    pub fn codemod_detach_tether(&mut self, owner: &str, ref_id: u32) -> bool {
+        self.codemod_character_mut(ref_id)
+            .is_some_and(|c| c.detach_tether_for_owner(owner))
+    }
+
+    /// Read live tether state (including committed VFX endpoints) for character `ref_id`.
+    pub fn codemod_tether_state(&self, ref_id: u32) -> Option<&fnv_phys::TetherState> {
+        self.codemod_character(ref_id).and_then(Character::tether_state)
+    }
+
+    /// Set an owner-keyed ground friction scale layer (`0.0..=10.0`) on a character.
+    #[allow(clippy::too_many_arguments)]
+    pub fn codemod_set_friction_scale(
+        &mut self,
+        owner: &str,
+        layer_name: &str,
+        ref_id: u32,
+        priority: i32,
+        load_ordinal: u32,
+        weight: f32,
+        mode: fnv_phys::BlendOp,
+        scale: f32,
+    ) -> bool {
+        let Some(c) = self.codemod_character_mut(ref_id) else {
+            return false;
+        };
+        c.modifiers.friction_scale.set(
+            fnv_phys::ModLayerKey::new(owner, layer_name),
+            fnv_phys::ModLayer { priority, load_ordinal, weight, mode, value: scale },
+        )
+    }
+
+    /// Set owner-keyed aerodynamic air drag (`0.0..=10.0`) and glide lift (`0.0..=2.0`) layers on a character.
+    #[allow(clippy::too_many_arguments)]
+    pub fn codemod_set_air_drag(
+        &mut self,
+        owner: &str,
+        layer_name: &str,
+        ref_id: u32,
+        priority: i32,
+        load_ordinal: u32,
+        weight: f32,
+        mode: fnv_phys::BlendOp,
+        drag: f32,
+        glide_lift: f32,
+    ) -> bool {
+        let Some(c) = self.codemod_character_mut(ref_id) else {
+            return false;
+        };
+        let key = fnv_phys::ModLayerKey::new(owner, layer_name);
+        let ok_drag = c.modifiers.air_drag.set(
+            key.clone(),
+            fnv_phys::ModLayer { priority, load_ordinal, weight, mode, value: drag },
+        );
+        let ok_lift = c.modifiers.glide_lift.set(
+            key,
+            fnv_phys::ModLayer { priority, load_ordinal, weight, mode, value: glide_lift },
+        );
+        ok_drag && ok_lift
+    }
+
+    /// Apply a bounded radial shockwave impulse to rigid refs and optionally all live characters.
+    pub fn codemod_apply_radial_impulse(
+        &mut self,
+        origin: [f32; 3],
+        radius: f32,
+        force: f32,
+        falloff: fnv_phys::RadialFalloff,
+        upward_lift: f32,
+        affect_actors: bool,
+    ) -> fnv_phys::RadialImpulseReport {
+        if !affect_actors {
+            return self.world.apply_radial_impulse(origin, radius, force, falloff, upward_lift, None);
+        }
+        let mut chars: Vec<&mut Character> = Vec::with_capacity(self.npcs.len() + usize::from(self.player.is_some()));
+        if let Some(p) = self.player.as_mut() {
+            chars.push(p);
+        }
+        for npc in self.npcs.values_mut() {
+            chars.push(&mut npc.ch);
+        }
+        self.world.apply_radial_impulse(origin, radius, force, falloff, upward_lift, Some(&mut chars))
+    }
+
+    /// Grab a dynamic rigid ref with an owner-scoped spring-damped hold.
+    pub fn codemod_grab_ref(
+        &mut self,
+        owner: &str,
+        target_ref: u32,
+        hold_point: [f32; 3],
+        stiffness: f32,
+        damping: f32,
+    ) -> Result<u64, fnv_phys::ModGrabError> {
+        self.world.grab_ref(owner, target_ref, hold_point, stiffness, damping)
+    }
+
+    /// Update the hold point of an existing owner-scoped spring-damped grab.
+    pub fn codemod_update_grab(
+        &mut self,
+        owner: &str,
+        handle: u64,
+        hold_point: [f32; 3],
+    ) -> Result<bool, fnv_phys::ModGrabError> {
+        self.world.update_grab(owner, handle, hold_point)
+    }
+
+    /// Release an owner-scoped spring-damped grab with an optional bounded throw velocity impulse.
+    pub fn codemod_release_grab(
+        &mut self,
+        owner: &str,
+        handle: u64,
+        throw_impulse: Option<[f32; 3]>,
+    ) -> bool {
+        self.world.release_grab(owner, handle, throw_impulse)
+    }
+
+    /// Whether `handle` is still an active code-mod spring-damped grab in the physics world.
+    pub fn codemod_has_grab(&self, handle: u64) -> bool {
+        self.world.has_mod_grab(handle)
+    }
+
+    /// Clear a named `(owner, name)` modifier layer across the player, loaded NPCs,
+    /// and rigid-ref gravity overrides, restoring effective gravity scales immediately.
+    pub fn codemod_clear_layer(&mut self, owner: &str, name: &str) -> usize {
+        let mut removed = 0;
+        if let Some(c) = self.player.as_mut() {
+            if c.modifiers.clear_layer(owner, name) {
+                removed += 1;
+            }
+        }
+        for npc in self.npcs.values_mut() {
+            if npc.ch.modifiers.clear_layer(owner, name) {
+                removed += 1;
+            }
+        }
+        let mut emptied = Vec::new();
+        for (&fid, layers) in &mut self.ref_gravity_layers {
+            if layers.clear_layer(owner, name) {
+                removed += 1;
+                let eff = layers.fold(
+                    1.0,
+                    fnv_phys::movement_mod::MIN_GRAVITY_SCALE,
+                    fnv_phys::movement_mod::MAX_GRAVITY_SCALE,
+                );
+                self.world.set_ref_gravity_scale(fid, eff);
+                if layers.is_empty() {
+                    emptied.push(fid);
+                }
+            }
+        }
+        for fid in emptied {
+            self.ref_gravity_layers.remove(&fid);
+        }
+        removed
+    }
+
+    /// Retire every movement modifier layer, tether, spring-damped grab, and rigid-ref gravity override owned by `owner`.
+    pub fn codemod_retire_owner(&mut self, owner: &str) -> usize {
+        let mut removed = self.world.retire_grab_owner(owner);
+        if let Some(c) = self.player.as_mut() {
+            removed += c.retire_owner(owner);
+        }
+        for npc in self.npcs.values_mut() {
+            removed += npc.ch.retire_owner(owner);
+        }
+        let mut emptied = Vec::new();
+        for (&fid, layers) in &mut self.ref_gravity_layers {
+            let n = layers.retire_owner(owner);
+            if n > 0 {
+                removed += n;
+                let eff = layers.fold(1.0, fnv_phys::movement_mod::MIN_GRAVITY_SCALE, fnv_phys::movement_mod::MAX_GRAVITY_SCALE);
+                self.world.set_ref_gravity_scale(fid, eff);
+                if layers.is_empty() {
+                    emptied.push(fid);
+                }
+            }
+        }
+        for fid in emptied {
+            self.ref_gravity_layers.remove(&fid);
+        }
+        removed
+    }
+
     /// What preparing a cell reads.
     fn job(&self, d: &PlayData, cell: PhysCell) -> Job {
         let (record, persistent) = match cell {
@@ -1356,6 +1757,7 @@ impl PhysState {
             self.repose_pending.remove(&r);
             if self.ref_cell.get(&r) == Some(&cell) {
                 self.ref_cell.remove(&r);
+                self.ref_gravity_layers.remove(&r);
                 self.bump_ref_cell_or_created();
             }
         }
@@ -1626,6 +2028,9 @@ impl PhysState {
             c.refs.retain(|&r| r != id);
         }
         self.ref_cell.remove(&id);
+        if to.is_none() {
+            self.ref_gravity_layers.remove(&id);
+        }
         if let Some(c) = to.and_then(|t| self.cells.get_mut(&t).map(|c| (t, c))) {
             c.1.refs.push(id);
             self.ref_cell.insert(id, c.0);
@@ -2319,6 +2724,10 @@ fn travel(
     player.feet = feet;
     player.placed = Some(feet);
     phys.travel_serial = phys.travel_serial.wrapping_add(1);
+    if let Some(c) = phys.player.as_mut() {
+        c.detach_tether();
+    }
+    phys.world.clear_mod_grabs();
     player.heading = t.heading_deg.to_radians();
     if let Some(p) = t.pitch_deg {
         player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);

@@ -57,6 +57,11 @@ mod bindings {
             "nvforever:api/weather-sky@0.2.0": nvforever_codemod::v02::weather_sky,
             "nvforever:api/vfx-render@0.2.0": nvforever_codemod::v02::vfx_render,
             "nvforever:api/audio-3d@0.2.0": nvforever_codemod::v02::audio_3d,
+            "nvforever:api/physics-movement@0.2.0": nvforever_codemod::v02::physics_movement,
+            "nvforever:api/input-camera@0.2.0": nvforever_codemod::v02::input_camera,
+            "nvforever:api/animations@0.2.0": nvforever_codemod::v02::animations,
+            "nvforever:api/spatial-query@0.2.0": nvforever_codemod::v02::spatial_query,
+            "nvforever:api/events-v02@0.2.0": nvforever_codemod::v02::events_v02,
         },
     });
 }
@@ -66,6 +71,7 @@ use bindings::{CallCtx, Event, Guest, Hook, Value};
 const LIFECYCLE_EXPORTS: &[&str] = &[
     "onInit",
     "onEvent",
+    "onEventV02",
     "onCall",
     "onHook",
     "onConfigChanged",
@@ -234,7 +240,7 @@ impl ScriptHost {
                             let globals = ctx.globals();
                             let is_v02 = nvforever_codemod::codemod::api_version() == "0.2";
                             for &cb in LIFECYCLE_EXPORTS {
-                                if cb == "onShutdown" && !is_v02 {
+                                if (cb == "onShutdown" || cb == "onEventV02") && !is_v02 {
                                     continue;
                                 }
                                 if let Ok(val) = ns.get::<_, JsValue>(cb) {
@@ -316,6 +322,18 @@ impl Guest for GuestHost {
         log_error(with_host(|host| {
             host.callback("onEvent", |ctx| payload::event(ctx, event), |_, _| Ok(()))
         }));
+    }
+
+    fn on_event_v02(event: nvforever_codemod::v02::EventV02) {
+        if nvforever_codemod::codemod::api_version() == "0.2" {
+            log_error(with_host(|host| {
+                host.callback(
+                    "onEventV02",
+                    |ctx| api_v02::event_v02_args(ctx, event),
+                    |_, _| Ok(()),
+                )
+            }));
+        }
     }
 
     fn call_function(id: u32, args: Vec<Value>, ctx: CallCtx) -> Result<Value, String> {

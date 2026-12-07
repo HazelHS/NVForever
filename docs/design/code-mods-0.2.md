@@ -275,3 +275,61 @@ Luau (`weather`, `vfx`, `audio`), and QuickJS (`nvforever.weather`, `nvforever.v
   - Disabling, reloading (`codemod reload <id>`), trapping, or exiting a session drains
     every active Phase 2A layer, light, beam/rope, particle emitter, decal, cached texture
     or decoded PCM asset, mesh instance, sound, and music layer cleanly.
+
+---
+
+## 8. Phase 2B Contracts: `physics-movement`, `input-camera`, `animations`, `spatial-query`, and `events-v02` [design]
+
+Phase 2B adds five capability-gated interfaces to `nvforever:api@0.2.0`, exposed identically
+across the Rust SDK (`nvforever_codemod::v02`), Luau (`physics`, `input`, `camera`, `anim`,
+`spatial`, `events_v02` + `on_event_v02`), and QuickJS (`nvforever.physics`, `nvforever.input`,
+`nvforever.camera`, `nvforever.anim`, `nvforever.spatial`, `nvforever.eventsV02` +
+`onEventV02`) strictly when `api = "0.2"`:
+
+- **`physics-movement` (`physics.write`):**
+  - Authoritative velocity & impulses (`get-velocity`, `set-velocity`, `add-impulse`) clamped
+    in `f64` to `MAX_CHAR_SPEED = 5000.0` u/s so repeated finite impulses never overflow to
+    `Inf`/`NaN` in Rapier.
+  - Scoped layered movement/physics modifiers (`set-gravity-scale`, `set-air-control`,
+    `set-speed-multiplier`, `set-friction-scale`, `set-air-drag`, `set-time-scale` clamped to
+    `0.05..=4.0`) with empty-layer fast paths leaving vanilla movement and `sgtm`/Turbo/VATS
+    untouched.
+  - Bounded spatial probes (`sweep-capsule` radius `<= 500`, height `<= 2000`, length
+    `<= 1e5`; `find-ledge` max-height/reach `<= 1000`) and gated `ground-info`.
+  - Owned `tether` handles (`attach-tether` in `spring` or `pendulum` mode, `update-tether`,
+    `detach-tether`), `apply-radial-impulse` (`linear`/`quadratic` falloff), guarded
+    `set-ragdoll` (requires a loaded live NPC body in `PhysState::npcs`), and owned `grab`
+    handles (`grab-ref`, `update-grab`, `release-grab`) coordinated with vanilla Grab so they
+    never fight over the same body.
+- **`input-camera` (`input.bind`):**
+  - Dynamic namespaced action registry (`register-action`, `is-pressed`, `just-pressed`,
+    `just-released`, `axis`) sitting beside vanilla `Bindings` without stealing vanilla binds,
+    preserving user rebind overrides across reload, and emitting synthetic `Released` edges on
+    pause/menu/focus loss or owner retirement.
+  - Per-frame vanilla control intercept (`consume-control`) cleared after `PlaySet::Activation`
+    before `PlaySet::Scripts` and on `OnExit(PlayState::Playing)`.
+  - Scoped layered camera modifiers (`set-camera-layer`, `clear-camera-layer`) covering orbit
+    distance, pitch clamps, collision-aware local/world offsets, full pose takeover
+    (`override-pos`, `look-at`, `lock-player-movement`), cosmetic roll (`±45°`), decaying
+    trauma shake, and FOV offset/multiplier with `PreUpdate` base restoration.
+- **`animations` (`anim.play`):**
+  - Owned `.kf` clip playback (`play-anim`, `stop-anim`) publishing via
+    `BlendPlayer::script_layers` in `BoneOverrideSystems::BeforeRecord` using `Arc::ptr_eq`
+    identity tracking so vanilla `ActivateAnim` layers are preserved.
+  - Owned bone-attached props (`attach-prop-to-bone`) with rig-swap rebinding and owner
+    auto-despawn.
+- **`spatial-query` (`game.read`):**
+  - Deterministic batch queries (`actors-in-radius`, `refs-in-radius` up to `256` results
+    sorted by `(distance, FormId)`), `find-navmesh-path` (`NavGraph::find_path`),
+    `sample-terrain-height` (`Surface::height_at`), `get-biome` (`region_at` + `RegionDef`),
+    and gameplay-tier `raycast`.
+- **`events-v02` (`events`):**
+  - Subscription-gated delivery via optional export `on-event-v02(e: event-v02)` for the 11
+    gameplay hooks (`weapon-fire`, `projectile-hit`, `jump`, `reload`, `footstep`, `craft`,
+    `lockpick`, `hack`, `crosshair-target`, `weather-tick`, `movement-tick`) plus
+    `input-action`, with zero overhead when unsubscribed.
+- **Atomicity and Retirement:**
+  - Phase 2B commands share the single chronologically ordered `ScopeState` transaction stream
+    with Phase 2A commands and `ScopeEvent`s. Traps roll back staged mutations; unload,
+    reload, shutdown, save-load, and cell travel retire all owned handles, layers, tethers,
+    grabs, animations, props, dynamic actions, and event subscriptions cleanly.

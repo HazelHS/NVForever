@@ -9,6 +9,7 @@ mod manifest;
 pub mod modifiers;
 pub mod owned_handles;
 pub mod phase2a;
+pub mod phase2b;
 mod plan;
 mod runtime;
 mod ui_files;

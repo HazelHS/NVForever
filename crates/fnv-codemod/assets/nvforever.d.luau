@@ -377,3 +377,114 @@ declare audio: {
     clear_music_layer: (name: string) -> (boolean?, HostError?),
     stop_sound: (handle: OwnedHandle) -> (boolean?, HostError?),
 }
+
+export type SwingMode = "spring" | "pendulum"
+export type FalloffMode = "linear" | "quadratic"
+export type AxisKind = "move-x" | "move-y" | "look-x" | "look-y"
+export type EventKindV02 =
+    | "weapon-fire"
+    | "projectile-hit"
+    | "jump"
+    | "reload"
+    | "footstep"
+    | "craft"
+    | "lockpick"
+    | "hack"
+    | "crosshair-target"
+    | "weather-tick"
+    | "movement-tick"
+    | "input-action"
+
+export type SweepHit = {
+    point: Vec3,
+    normal: Vec3,
+    distance: number,
+    hit_ref: FormId?,
+    material: string?,
+}
+
+export type LedgeHit = {
+    target_point: Vec3,
+    surface_normal: Vec3,
+    ledge_height: number,
+}
+
+export type GroundInfo = {
+    grounded: boolean,
+    slope_angle_deg: number,
+    ground_distance: number,
+    surface_material: string?,
+    wall_contact_normal: Vec3?,
+}
+
+export type CameraLayerPatch = {
+    local_offset: Vec3?,
+    world_target: Vec3?,
+    override_pos: Vec3?,
+    look_at: Vec3?,
+    lock_player_movement: boolean?,
+    fov_offset: number?,
+    fov_multiplier: number?,
+    roll_deg: number?,
+    trauma_shake: number?,
+    orbit_distance: number?,
+    pitch_min_deg: number?,
+    pitch_max_deg: number?,
+}
+
+declare physics: {
+    get_velocity: (r: FormId) -> (Vec3?, HostError?),
+    set_velocity: (r: FormId, vel: Vec3) -> (boolean?, HostError?),
+    add_impulse: (r: FormId, impulse: Vec3) -> (boolean?, HostError?),
+    set_gravity_scale: (spec: LayerSpec, r: FormId, scale: number) -> (boolean?, HostError?),
+    set_air_control: (spec: LayerSpec, scale: number) -> (boolean?, HostError?),
+    set_speed_multiplier: (spec: LayerSpec, r: FormId, scale: number) -> (boolean?, HostError?),
+    set_friction_scale: (spec: LayerSpec, r: FormId, scale: number) -> (boolean?, HostError?),
+    set_air_drag: (spec: LayerSpec, r: FormId, drag: number, glide_lift: number) -> (boolean?, HostError?),
+    set_time_scale: (spec: LayerSpec, world_scale: number, player_scale: number) -> (boolean?, HostError?),
+    sweep_capsule: (from: Vec3, to: Vec3, radius: number, height: number) -> (SweepHit?, HostError?),
+    find_ledge: (origin: Vec3, forward: Vec3, max_height: number, max_reach: number) -> (LedgeHit?, HostError?),
+    ground_info: (r: FormId) -> (GroundInfo?, HostError?),
+    attach_tether: (r: FormId, anchor_pos: Vec3, rest_length: number, stiffness: number, damping: number, mode: SwingMode?) -> (OwnedHandle?, HostError?),
+    update_tether: (handle: OwnedHandle, anchor_pos: Vec3, rest_length: number) -> (boolean?, HostError?),
+    detach_tether: (handle: OwnedHandle) -> (boolean?, HostError?),
+    apply_radial_impulse: (origin: Vec3, radius: number, force: number, falloff: FalloffMode?, upward_lift: number?, affect_actors: boolean?) -> (number?, HostError?),
+    set_ragdoll: (r: FormId, enabled: boolean) -> (boolean?, HostError?),
+    grab_ref: (r: FormId, hold_point: Vec3, stiffness: number, damping: number) -> (OwnedHandle?, HostError?),
+    update_grab: (handle: OwnedHandle, hold_point: Vec3) -> (boolean?, HostError?),
+    release_grab: (handle: OwnedHandle, throw_impulse: Vec3?) -> (boolean?, HostError?),
+}
+
+declare input: {
+    register_action: (name: string, default_bind: string) -> (OwnedHandle?, HostError?),
+    is_pressed: (name: string) -> boolean,
+    just_pressed: (name: string) -> boolean,
+    just_released: (name: string) -> boolean,
+    axis: (kind: AxisKind) -> number,
+    consume_control: (control_name: string) -> (boolean?, HostError?),
+}
+
+declare camera: {
+    set_layer: (spec: LayerSpec, patch: CameraLayerPatch) -> (boolean?, HostError?),
+    clear_layer: (name: string) -> (boolean?, HostError?),
+}
+
+declare anim: {
+    play: (r: FormId, asset_or_kf: string, layer: number?, blend_in: number?, speed: number?, loop_anim: boolean?) -> (OwnedHandle?, HostError?),
+    stop: (handle: OwnedHandle, blend_out: number?) -> (boolean?, HostError?),
+    attach_prop_to_bone: (r: FormId, bone_name: string, mesh_asset: string, local_transform: Transform) -> (OwnedHandle?, HostError?),
+}
+
+declare spatial: {
+    actors_in_radius: (pos: Vec3, radius: number, max_count: number?) -> ({ FormId }?, HostError?),
+    refs_in_radius: (pos: Vec3, radius: number, form_types: { string }?, max_count: number?) -> ({ FormId }?, HostError?),
+    find_navmesh_path: (from: Vec3, to: Vec3) -> ({ Vec3 }?, HostError?),
+    sample_terrain_height: (x: number, y: number) -> number?,
+    get_biome: (pos: Vec3) -> string?,
+    raycast: (from: Vec3, to: Vec3) -> (SweepHit?, HostError?),
+}
+
+declare events_v02: {
+    subscribe: (kind: EventKindV02) -> (boolean?, HostError?),
+    unsubscribe: (kind: EventKindV02) -> (boolean?, HostError?),
+}

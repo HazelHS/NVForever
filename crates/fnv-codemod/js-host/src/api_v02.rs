@@ -9,15 +9,17 @@
 use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
-    audio_3d, mod_scope, vfx_render, weather_sky, BeamAnchor, BeamSpec, BlendMode, DecalSpec,
-    HandleKind, LayerSpec, LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle,
-    ParticleEmitterSpec, PostProcessPatch, PrecipitationKind, PrecipitationSpec, Rgb, SoundSource,
-    VfxAnchor, WeatherLayerPatch,
+    animations, audio_3d, events_v02, input_camera, mod_scope, physics_movement, spatial_query,
+    vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec, BlendMode, CameraLayerPatch,
+    DecalSpec, EventKindV02, EventV02, FalloffMode, HandleKind, LayerSpec, LightKind, LightSpec,
+    MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec, PostProcessPatch,
+    PrecipitationKind, PrecipitationSpec, Rgb, SoundSource, SwingMode, VfxAnchor,
+    WeatherLayerPatch,
 };
 use rquickjs::{
     class::Trace,
     function::{Opt, Rest},
-    Class, Ctx, Exception, Function, JsLifetime, Object, Result, Value,
+    Array, Class, Ctx, Exception, Function, JsLifetime, Object, Result, Value,
 };
 
 /// Opaque handle class wrapper. Plain JS objects are rejected by handle-taking calls.
@@ -494,6 +496,12 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
     install_weather(ctx, nv)?;
     install_vfx(ctx, nv)?;
     install_audio(ctx, nv)?;
+    install_physics(ctx, nv)?;
+    install_input(ctx, nv)?;
+    install_camera(ctx, nv)?;
+    install_anim(ctx, nv)?;
+    install_spatial(ctx, nv)?;
+    install_events_v02(ctx, nv)?;
     Ok(())
 }
 
@@ -863,4 +871,825 @@ fn install_audio<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
     )?;
     nv.set("audio", lib)?;
     Ok(())
+}
+
+fn parse_vec3_value(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Vec3> {
+    parse_vec3_val(ctx, v.clone(), field)
+}
+
+fn vec3_obj<'js>(ctx: &Ctx<'js>, v: Vec3) -> Result<Object<'js>> {
+    let o = Object::new(ctx.clone())?;
+    o.set("x", v.x)?;
+    o.set("y", v.y)?;
+    o.set("z", v.z)?;
+    Ok(o)
+}
+
+fn opt_vec3_any(ctx: &Ctx<'_>, obj: &Object<'_>, camel: &str, snake: &str) -> Result<Option<Vec3>> {
+    if let Some(v) = opt_vec3(ctx, obj, camel)? {
+        return Ok(Some(v));
+    }
+    opt_vec3(ctx, obj, snake)
+}
+
+fn opt_f32_any(ctx: &Ctx<'_>, obj: &Object<'_>, camel: &str, snake: &str) -> Result<Option<f32>> {
+    if let Some(v) = opt_f32(ctx, obj, camel)? {
+        return Ok(Some(v));
+    }
+    opt_f32(ctx, obj, snake)
+}
+
+fn opt_bool_any(ctx: &Ctx<'_>, obj: &Object<'_>, camel: &str, snake: &str) -> Result<Option<bool>> {
+    if let Some(v) = opt_bool(ctx, obj, camel)? {
+        return Ok(Some(v));
+    }
+    opt_bool(ctx, obj, snake)
+}
+
+fn parse_camera_patch(ctx: &Ctx<'_>, obj: &Object<'_>) -> Result<CameraLayerPatch> {
+    Ok(CameraLayerPatch {
+        local_offset: opt_vec3_any(ctx, obj, "localOffset", "local_offset")?,
+        world_target: opt_vec3_any(ctx, obj, "worldTarget", "world_target")?,
+        override_pos: opt_vec3_any(ctx, obj, "overridePos", "override_pos")?,
+        look_at: opt_vec3_any(ctx, obj, "lookAt", "look_at")?,
+        lock_player_movement: opt_bool_any(ctx, obj, "lockPlayerMovement", "lock_player_movement")?,
+        fov_offset: opt_f32_any(ctx, obj, "fovOffset", "fov_offset")?,
+        fov_multiplier: opt_f32_any(ctx, obj, "fovMultiplier", "fov_multiplier")?,
+        roll_deg: opt_f32_any(ctx, obj, "rollDeg", "roll_deg")?,
+        trauma_shake: opt_f32_any(ctx, obj, "traumaShake", "trauma_shake")?,
+        orbit_distance: opt_f32_any(ctx, obj, "orbitDistance", "orbit_distance")?,
+        pitch_min_deg: opt_f32_any(ctx, obj, "pitchMinDeg", "pitch_min_deg")?,
+        pitch_max_deg: opt_f32_any(ctx, obj, "pitchMaxDeg", "pitch_max_deg")?,
+    })
+}
+
+fn val_u32(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<u32> {
+    let Some(n) = v.as_number() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected integer for {field}"),
+        ));
+    };
+    if !n.is_finite() || n.fract() != 0.0 || n < 0.0 || n > u32::MAX as f64 {
+        return Err(Exception::throw_range(
+            ctx,
+            &format!("{field} out of u32 range"),
+        ));
+    }
+    Ok(n as u32)
+}
+
+fn js_attach_tether<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<Value<'js>>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    if args.len() < 5 {
+        return Err(Exception::throw_type(
+            &ctx,
+            "attachTether expects (refId, anchorPos, restLength, stiffness, damping, mode?)",
+        ));
+    }
+    let r = val_u32(&ctx, &args[0], "refId")?;
+    let anchor = parse_vec3_value(&ctx, &args[1], "anchorPos")?;
+    let rest_length = val_f32(&ctx, &args[2], "restLength")?;
+    let stiffness = val_f32(&ctx, &args[3], "stiffness")?;
+    let damping = val_f32(&ctx, &args[4], "damping")?;
+    let mode = if let Some(v) = args.get(5) {
+        if v.is_undefined() || v.is_null() {
+            SwingMode::Pendulum
+        } else {
+            let s = v
+                .as_string()
+                .ok_or_else(|| Exception::throw_type(&ctx, "expected string for mode"))?
+                .to_string()?;
+            SwingMode::from_name(&s)
+                .ok_or_else(|| Exception::throw_range(&ctx, &format!("unknown swing mode {s:?}")))?
+        }
+    } else {
+        SwingMode::Pendulum
+    };
+    let h = physics_movement::attach_tether(r, anchor, rest_length, stiffness, damping, mode)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_apply_radial_impulse<'js>(ctx: Ctx<'js>, args: Rest<Value<'js>>) -> Result<u32> {
+    if args.len() < 3 {
+        return Err(Exception::throw_type(
+            &ctx,
+            "applyRadialImpulse expects (origin, radius, force, falloff?, upwardLift?, affectActors?)",
+        ));
+    }
+    let origin = parse_vec3_value(&ctx, &args[0], "origin")?;
+    let radius = val_f32(&ctx, &args[1], "radius")?;
+    let force = val_f32(&ctx, &args[2], "force")?;
+    let falloff = if let Some(v) = args.get(3) {
+        if v.is_undefined() || v.is_null() {
+            FalloffMode::Linear
+        } else {
+            let s = v
+                .as_string()
+                .ok_or_else(|| Exception::throw_type(&ctx, "expected string for falloff"))?
+                .to_string()?;
+            FalloffMode::from_name(&s).ok_or_else(|| {
+                Exception::throw_range(&ctx, &format!("unknown falloff mode {s:?}"))
+            })?
+        }
+    } else {
+        FalloffMode::Linear
+    };
+    let upward_lift = if let Some(v) = args.get(4) {
+        if v.is_undefined() || v.is_null() {
+            0.0
+        } else {
+            val_f32(&ctx, v, "upwardLift")?
+        }
+    } else {
+        0.0
+    };
+    let affect_actors = if let Some(v) = args.get(5) {
+        if v.is_undefined() || v.is_null() {
+            false
+        } else {
+            v.as_bool()
+                .ok_or_else(|| Exception::throw_type(&ctx, "expected boolean for affectActors"))?
+        }
+    } else {
+        false
+    };
+    physics_movement::apply_radial_impulse(
+        origin,
+        radius,
+        force,
+        falloff,
+        upward_lift,
+        affect_actors,
+    )
+    .map_err(|e| host_err(&ctx, e))
+}
+
+fn js_grab_ref<'js>(
+    ctx: Ctx<'js>,
+    r: u32,
+    hold_v: Value<'js>,
+    stiffness: f32,
+    damping: f32,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let hold = parse_vec3_value(&ctx, &hold_v, "holdPoint")?;
+    let h = physics_movement::grab_ref(r, hold, stiffness, damping).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_get_velocity<'js>(ctx: Ctx<'js>, r: u32) -> Result<Object<'js>> {
+    let v = physics_movement::get_velocity(r).map_err(|e| host_err(&ctx, e))?;
+    vec3_obj(&ctx, v)
+}
+
+fn js_sweep_capsule<'js>(
+    ctx: Ctx<'js>,
+    from_v: Value<'js>,
+    to_v: Value<'js>,
+    radius: f32,
+    height: f32,
+) -> Result<Option<Object<'js>>> {
+    let from = parse_vec3_value(&ctx, &from_v, "from")?;
+    let to = parse_vec3_value(&ctx, &to_v, "to")?;
+    let hit =
+        physics_movement::sweep_capsule(from, to, radius, height).map_err(|e| host_err(&ctx, e))?;
+    match hit {
+        None => Ok(None),
+        Some(h) => {
+            let out = Object::new(ctx.clone())?;
+            out.set("point", vec3_obj(&ctx, h.point)?)?;
+            out.set("normal", vec3_obj(&ctx, h.normal)?)?;
+            out.set("distance", h.distance)?;
+            if let Some(id) = h.hit_ref {
+                out.set("hitRef", id)?;
+            }
+            if let Some(mat) = h.material {
+                out.set("material", mat)?;
+            }
+            Ok(Some(out))
+        }
+    }
+}
+
+fn js_find_ledge<'js>(
+    ctx: Ctx<'js>,
+    origin_v: Value<'js>,
+    fwd_v: Value<'js>,
+    max_height: f32,
+    max_reach: f32,
+) -> Result<Option<Object<'js>>> {
+    let origin = parse_vec3_value(&ctx, &origin_v, "origin")?;
+    let forward = parse_vec3_value(&ctx, &fwd_v, "forward")?;
+    let hit = physics_movement::find_ledge(origin, forward, max_height, max_reach)
+        .map_err(|e| host_err(&ctx, e))?;
+    match hit {
+        None => Ok(None),
+        Some(h) => {
+            let out = Object::new(ctx.clone())?;
+            out.set("targetPoint", vec3_obj(&ctx, h.target_point)?)?;
+            out.set("surfaceNormal", vec3_obj(&ctx, h.surface_normal)?)?;
+            out.set("ledgeHeight", h.ledge_height)?;
+            Ok(Some(out))
+        }
+    }
+}
+
+fn js_ground_info<'js>(ctx: Ctx<'js>, r: u32) -> Result<Object<'js>> {
+    let info = physics_movement::ground_info(r).map_err(|e| host_err(&ctx, e))?;
+    let out = Object::new(ctx.clone())?;
+    out.set("grounded", info.grounded)?;
+    out.set("slopeAngleDeg", info.slope_angle_deg)?;
+    out.set("groundDistance", info.ground_distance)?;
+    if let Some(mat) = info.surface_material {
+        out.set("surfaceMaterial", mat)?;
+    }
+    if let Some(wn) = info.wall_contact_normal {
+        out.set("wallContactNormal", vec3_obj(&ctx, wn)?)?;
+    }
+    Ok(out)
+}
+
+fn install_physics<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("getVelocity", Function::new(ctx.clone(), js_get_velocity)?)?;
+    lib.set(
+        "setVelocity",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, r: u32, vel_v: Value<'_>| -> Result<()> {
+                let vel = parse_vec3_value(&ctx, &vel_v, "vel")?;
+                physics_movement::set_velocity(r, vel).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "addImpulse",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, r: u32, imp_v: Value<'_>| -> Result<()> {
+                let imp = parse_vec3_value(&ctx, &imp_v, "impulse")?;
+                physics_movement::add_impulse(r, imp).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setGravityScale",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, spec_obj: Object<'_>, r: u32, scale: f32| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                physics_movement::set_gravity_scale(&spec, r, scale).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setAirControl",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, spec_obj: Object<'_>, scale: f32| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                physics_movement::set_air_control(&spec, scale).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setSpeedMultiplier",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, spec_obj: Object<'_>, r: u32, scale: f32| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                physics_movement::set_speed_multiplier(&spec, r, scale)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setFrictionScale",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, spec_obj: Object<'_>, r: u32, scale: f32| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                physics_movement::set_friction_scale(&spec, r, scale).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setAirDrag",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, spec_obj: Object<'_>, r: u32, drag: f32, glide_lift: f32| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                physics_movement::set_air_drag(&spec, r, drag, glide_lift)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setTimeScale",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, spec_obj: Object<'_>, world_scale: f32, player_scale: f32| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                physics_movement::set_time_scale(&spec, world_scale, player_scale)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set("sweepCapsule", Function::new(ctx.clone(), js_sweep_capsule)?)?;
+    lib.set("findLedge", Function::new(ctx.clone(), js_find_ledge)?)?;
+    lib.set("groundInfo", Function::new(ctx.clone(), js_ground_info)?)?;
+    lib.set("attachTether", Function::new(ctx.clone(), js_attach_tether)?)?;
+    lib.set(
+        "updateTether",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, h_val: Value<'_>, anchor_v: Value<'_>, rest_length: f32| -> Result<()> {
+                let h = extract_handle(&ctx, h_val)?;
+                let anchor = parse_vec3_value(&ctx, &anchor_v, "anchorPos")?;
+                physics_movement::update_tether(h, anchor, rest_length)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "detachTether",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, h_val: Value<'_>| -> Result<()> {
+            let h = extract_handle(&ctx, h_val)?;
+            physics_movement::detach_tether(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "applyRadialImpulse",
+        Function::new(ctx.clone(), js_apply_radial_impulse)?,
+    )?;
+    lib.set(
+        "setRagdoll",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, r: u32, enabled: bool| -> Result<()> {
+            physics_movement::set_ragdoll(r, enabled).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set("grabRef", Function::new(ctx.clone(), js_grab_ref)?)?;
+    lib.set(
+        "updateGrab",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, h_val: Value<'_>, hold_v: Value<'_>| -> Result<()> {
+                let h = extract_handle(&ctx, h_val)?;
+                let hold = parse_vec3_value(&ctx, &hold_v, "holdPoint")?;
+                physics_movement::update_grab(h, hold).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "releaseGrab",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, h_val: Value<'_>, throw_v: Opt<Value<'_>>| -> Result<()> {
+                let h = extract_handle(&ctx, h_val)?;
+                let throw = match throw_v.0 {
+                    Some(v) if !v.is_undefined() && !v.is_null() => {
+                        Some(parse_vec3_value(&ctx, &v, "throwImpulse")?)
+                    }
+                    _ => None,
+                };
+                physics_movement::release_grab(h, throw).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    nv.set("physics", lib)?;
+    Ok(())
+}
+
+fn js_register_action<'js>(
+    ctx: Ctx<'js>,
+    name: String,
+    default_bind: String,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let h = input_camera::register_action(&name, &default_bind).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_input<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set(
+        "registerAction",
+        Function::new(ctx.clone(), js_register_action)?,
+    )?;
+    lib.set(
+        "isPressed",
+        Function::new(ctx.clone(), |name: String| input_camera::is_pressed(&name))?,
+    )?;
+    lib.set(
+        "justPressed",
+        Function::new(ctx.clone(), |name: String| input_camera::just_pressed(&name))?,
+    )?;
+    lib.set(
+        "justReleased",
+        Function::new(ctx.clone(), |name: String| {
+            input_camera::just_released(&name)
+        })?,
+    )?;
+    lib.set(
+        "axis",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, kind_s: String| -> Result<f32> {
+            let kind = AxisKind::from_name(&kind_s).ok_or_else(|| {
+                Exception::throw_range(&ctx, &format!("unknown axis kind {kind_s:?}"))
+            })?;
+            Ok(input_camera::axis(kind))
+        })?,
+    )?;
+    lib.set(
+        "consumeControl",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, name: String| -> Result<()> {
+            input_camera::consume_control(&name).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    nv.set("input", lib)?;
+    Ok(())
+}
+
+fn install_camera<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set(
+        "setLayer",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, spec_obj: Object<'_>, patch_obj: Object<'_>| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                let patch = parse_camera_patch(&ctx, &patch_obj)?;
+                input_camera::set_camera_layer(&spec, patch).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "clearLayer",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, name: String| -> Result<bool> {
+            input_camera::clear_camera_layer(&name).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    nv.set("camera", lib)?;
+    Ok(())
+}
+
+fn js_play_anim<'js>(
+    ctx: Ctx<'js>,
+    args: Rest<Value<'js>>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    if args.len() < 2 {
+        return Err(Exception::throw_type(
+            &ctx,
+            "anim.play expects (refId, assetOrKf, layer?, blendIn?, speed?, loop?)",
+        ));
+    }
+    let r = val_u32(&ctx, &args[0], "refId")?;
+    let asset = args[1]
+        .as_string()
+        .ok_or_else(|| Exception::throw_type(&ctx, "expected string for assetOrKf"))?
+        .to_string()?;
+    let layer = if let Some(v) = args.get(2) {
+        if v.is_undefined() || v.is_null() {
+            0u8
+        } else {
+            let n = val_u32(&ctx, v, "layer")?;
+            u8::try_from(n).map_err(|_| Exception::throw_range(&ctx, "layer out of u8 range"))?
+        }
+    } else {
+        0u8
+    };
+    let blend_in = if let Some(v) = args.get(3) {
+        if v.is_undefined() || v.is_null() {
+            0.15
+        } else {
+            val_f32(&ctx, v, "blendIn")?
+        }
+    } else {
+        0.15
+    };
+    let speed = if let Some(v) = args.get(4) {
+        if v.is_undefined() || v.is_null() {
+            1.0
+        } else {
+            val_f32(&ctx, v, "speed")?
+        }
+    } else {
+        1.0
+    };
+    let loop_anim = if let Some(v) = args.get(5) {
+        if v.is_undefined() || v.is_null() {
+            false
+        } else {
+            v.as_bool()
+                .ok_or_else(|| Exception::throw_type(&ctx, "expected boolean for loop"))?
+        }
+    } else {
+        false
+    };
+    let h = animations::play_anim(r, &asset, layer, blend_in, speed, loop_anim)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_attach_prop_to_bone<'js>(
+    ctx: Ctx<'js>,
+    r: u32,
+    bone_name: String,
+    mesh_asset: String,
+    tf_obj: Object<'js>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let tf = parse_transform(&ctx, &tf_obj)?;
+    let h = animations::attach_prop_to_bone(r, &bone_name, &mesh_asset, tf)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_anim<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("play", Function::new(ctx.clone(), js_play_anim)?)?;
+    lib.set(
+        "stop",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, h_val: Value<'_>, blend_out: Opt<f32>| -> Result<()> {
+                let h = extract_handle(&ctx, h_val)?;
+                animations::stop_anim(h, blend_out.0.unwrap_or(0.15))
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "attachPropToBone",
+        Function::new(ctx.clone(), js_attach_prop_to_bone)?,
+    )?;
+    nv.set("anim", lib)?;
+    Ok(())
+}
+
+fn js_actors_in_radius<'js>(
+    ctx: Ctx<'js>,
+    pos_v: Value<'js>,
+    radius: f32,
+    max_count: Opt<u32>,
+) -> Result<Array<'js>> {
+    let pos = parse_vec3_value(&ctx, &pos_v, "pos")?;
+    let ids = spatial_query::actors_in_radius(pos, radius, max_count.0.unwrap_or(64))
+        .map_err(|e| host_err(&ctx, e))?;
+    let arr = Array::new(ctx.clone())?;
+    for (i, id) in ids.into_iter().enumerate() {
+        arr.set(i, id)?;
+    }
+    Ok(arr)
+}
+
+fn js_refs_in_radius<'js>(
+    ctx: Ctx<'js>,
+    pos_v: Value<'js>,
+    radius: f32,
+    types_v: Opt<Value<'js>>,
+    max_count: Opt<u32>,
+) -> Result<Array<'js>> {
+    let pos = parse_vec3_value(&ctx, &pos_v, "pos")?;
+    let mut form_types = Vec::new();
+    if let Some(v) = types_v.0 {
+        if !v.is_undefined() && !v.is_null() {
+            let arr = v.into_array().ok_or_else(|| {
+                Exception::throw_type(&ctx, "expected array of form type strings")
+            })?;
+            for item in arr.iter::<String>() {
+                form_types.push(item?);
+            }
+        }
+    }
+    let ids = spatial_query::refs_in_radius(pos, radius, &form_types, max_count.0.unwrap_or(64))
+        .map_err(|e| host_err(&ctx, e))?;
+    let arr = Array::new(ctx.clone())?;
+    for (i, id) in ids.into_iter().enumerate() {
+        arr.set(i, id)?;
+    }
+    Ok(arr)
+}
+
+fn js_find_navmesh_path<'js>(
+    ctx: Ctx<'js>,
+    from_v: Value<'js>,
+    to_v: Value<'js>,
+) -> Result<Array<'js>> {
+    let from = parse_vec3_value(&ctx, &from_v, "from")?;
+    let to = parse_vec3_value(&ctx, &to_v, "to")?;
+    let pts = spatial_query::find_navmesh_path(from, to).map_err(|e| host_err(&ctx, e))?;
+    let arr = Array::new(ctx.clone())?;
+    for (i, pt) in pts.into_iter().enumerate() {
+        arr.set(i, vec3_obj(&ctx, pt)?)?;
+    }
+    Ok(arr)
+}
+
+fn js_raycast<'js>(
+    ctx: Ctx<'js>,
+    from_v: Value<'js>,
+    to_v: Value<'js>,
+) -> Result<Option<Object<'js>>> {
+    let from = parse_vec3_value(&ctx, &from_v, "from")?;
+    let to = parse_vec3_value(&ctx, &to_v, "to")?;
+    let hit = spatial_query::raycast(from, to).map_err(|e| host_err(&ctx, e))?;
+    match hit {
+        None => Ok(None),
+        Some(h) => {
+            let out = Object::new(ctx.clone())?;
+            out.set("point", vec3_obj(&ctx, h.point)?)?;
+            out.set("normal", vec3_obj(&ctx, h.normal)?)?;
+            out.set("distance", h.distance)?;
+            if let Some(id) = h.hit_ref {
+                out.set("hitRef", id)?;
+            }
+            if let Some(mat) = h.material {
+                out.set("material", mat)?;
+            }
+            Ok(Some(out))
+        }
+    }
+}
+
+fn install_spatial<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("actorsInRadius", Function::new(ctx.clone(), js_actors_in_radius)?)?;
+    lib.set("refsInRadius", Function::new(ctx.clone(), js_refs_in_radius)?)?;
+    lib.set("findNavmeshPath", Function::new(ctx.clone(), js_find_navmesh_path)?)?;
+    lib.set(
+        "sampleTerrainHeight",
+        Function::new(ctx.clone(), |x: f32, y: f32| {
+            spatial_query::sample_terrain_height(x, y)
+        })?,
+    )?;
+    lib.set(
+        "getBiome",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, pos_v: Value<'_>| -> Result<Option<String>> {
+                let pos = parse_vec3_value(&ctx, &pos_v, "pos")?;
+                Ok(spatial_query::get_biome(pos))
+            },
+        )?,
+    )?;
+    lib.set("raycast", Function::new(ctx.clone(), js_raycast)?)?;
+    nv.set("spatial", lib)?;
+    Ok(())
+}
+
+fn install_events_v02<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set(
+        "subscribe",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, kind_s: String| -> Result<()> {
+            let kind = EventKindV02::from_name(&kind_s).ok_or_else(|| {
+                Exception::throw_range(&ctx, &format!("unknown eventsV02 kind {kind_s:?}"))
+            })?;
+            events_v02::subscribe(kind).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "unsubscribe",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, kind_s: String| -> Result<()> {
+            let kind = EventKindV02::from_name(&kind_s).ok_or_else(|| {
+                Exception::throw_range(&ctx, &format!("unknown eventsV02 kind {kind_s:?}"))
+            })?;
+            events_v02::unsubscribe(kind).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    nv.set("eventsV02", lib)?;
+    Ok(())
+}
+
+pub fn event_v02_args<'js>(ctx: &Ctx<'js>, event: EventV02) -> Result<Vec<Value<'js>>> {
+    let data = Object::new(ctx.clone())?;
+    let kind_name = match event {
+        EventV02::WeaponFire(i) => {
+            data.set("shooter", i.shooter)?;
+            data.set("weapon", i.weapon)?;
+            data.set("projectile", i.projectile)?;
+            data.set("mods", i.mods)?;
+            if let Some(o) = i.origin {
+                data.set("origin", vec3_obj(ctx, o)?)?;
+            }
+            if let Some(d) = i.dir {
+                data.set("dir", vec3_obj(ctx, d)?)?;
+            }
+            "weapon-fire"
+        }
+        EventV02::ProjectileHit(i) => {
+            data.set("shooter", i.shooter)?;
+            data.set("weapon", i.weapon)?;
+            if let Some(p) = i.projectile {
+                data.set("projectile", p)?;
+            }
+            if let Some(a) = i.hit_actor {
+                data.set("hitActor", a)?;
+            }
+            if let Some(o) = i.hit_object {
+                data.set("hitObject", o)?;
+            }
+            data.set("point", vec3_obj(ctx, i.point)?)?;
+            data.set("normal", vec3_obj(ctx, i.normal)?)?;
+            if let Some(m) = i.material {
+                data.set("material", m)?;
+            }
+            data.set("meleeRay", i.melee_ray)?;
+            "projectile-hit"
+        }
+        EventV02::Jump(i) => {
+            data.set("actor", i.actor)?;
+            data.set("feet", vec3_obj(ctx, i.feet)?)?;
+            "jump"
+        }
+        EventV02::Reload(i) => {
+            data.set("actor", i.actor)?;
+            data.set("weapon", i.weapon)?;
+            data.set("isJam", i.is_jam)?;
+            "reload"
+        }
+        EventV02::Footstep(i) => {
+            data.set("actor", i.actor)?;
+            data.set("feet", vec3_obj(ctx, i.feet)?)?;
+            data.set("left", i.left)?;
+            if let Some(m) = i.surface_material {
+                data.set("surfaceMaterial", m)?;
+            }
+            data.set("running", i.running)?;
+            "footstep"
+        }
+        EventV02::Craft(i) => {
+            data.set("recipe", i.recipe)?;
+            let outs = Array::new(ctx.clone())?;
+            for (idx, o) in i.outputs.into_iter().enumerate() {
+                let row = Object::new(ctx.clone())?;
+                row.set("item", o.item)?;
+                row.set("count", o.count)?;
+                outs.set(idx, row)?;
+            }
+            data.set("outputs", outs)?;
+            data.set("times", i.times)?;
+            "craft"
+        }
+        EventV02::Lockpick(i) => {
+            data.set("target", i.target)?;
+            if let Some(o) = i.owner {
+                data.set("owner", o)?;
+            }
+            data.set("forced", i.forced)?;
+            data.set("success", i.success)?;
+            data.set("pinBroke", i.pin_broke)?;
+            "lockpick"
+        }
+        EventV02::Hack(i) => {
+            data.set("target", i.target)?;
+            data.set("granted", i.granted)?;
+            data.set("lockedOut", i.locked_out)?;
+            data.set("guesses", i.guesses)?;
+            "hack"
+        }
+        EventV02::CrosshairTarget(i) => {
+            if let Some(p) = i.previous {
+                data.set("previous", p)?;
+            }
+            if let Some(c) = i.current {
+                data.set("current", c)?;
+            }
+            "crosshair-target"
+        }
+        EventV02::WeatherTick(i) => {
+            data.set("worldspace", i.worldspace)?;
+            data.set("weather", i.weather)?;
+            if let Some(o) = i.outgoing_weather {
+                data.set("outgoingWeather", o)?;
+            }
+            data.set("fade", i.fade)?;
+            data.set("gameHour", i.game_hour)?;
+            data.set("quantizedStep", i.quantized_step as f64)?;
+            "weather-tick"
+        }
+        EventV02::MovementTick(i) => {
+            data.set("actor", i.actor)?;
+            data.set("dt", i.dt)?;
+            data.set("feet", vec3_obj(ctx, i.feet)?)?;
+            data.set("velocity", vec3_obj(ctx, i.velocity)?)?;
+            data.set("grounded", i.grounded)?;
+            data.set("swimming", i.swimming)?;
+            data.set("sliding", i.sliding)?;
+            if let Some(wn) = i.wall_normal {
+                data.set("wallNormal", vec3_obj(ctx, wn)?)?;
+            }
+            "movement-tick"
+        }
+        EventV02::InputAction(i) => {
+            data.set("name", i.name)?;
+            data.set("pressed", i.pressed)?;
+            "input-action"
+        }
+    };
+    Ok(vec![
+        rquickjs::String::from_str(ctx.clone(), kind_name)?.into_value(),
+        data.into_value(),
+    ])
 }
