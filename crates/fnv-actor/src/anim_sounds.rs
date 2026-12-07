@@ -57,6 +57,11 @@ pub enum Side {
 pub enum KeySound<'a> {
     /// A SOUN by editor ID.
     Sound(&'a str),
+    /// A sound file by its path under `sound\` (`SoundPath: fx\Rock\Pistol_Magin.wav`),
+    /// the kNVSE text key reload animation mods use [observed: 819 such keys in the
+    /// reload clips of New Vegas Animation Overhaul and WAP, each naming a file the mod
+    /// ships under `sound\`]. Quick patch (docs/handoff/soundpath-quick-patch.md).
+    Path(&'a str),
     /// A footfall.
     Foot(Side),
     /// The armour's rustle: armour (`Armor…`) or cloth (`Foley…`) sounds, at a gait.
@@ -80,6 +85,9 @@ pub fn parse(key: &str) -> Option<KeySound<'_>> {
     let key = key.trim();
     let (head, rest) = key.split_once(':')?;
     let rest = rest.trim();
+    if head.trim().eq_ignore_ascii_case("soundpath") {
+        return (!rest.is_empty()).then_some(KeySound::Path(rest));
+    }
     if head.trim().eq_ignore_ascii_case("sound") {
         // `Sound: DRSVaultGearOpenSteam01 SoundNodeSteam`: the name, then the node.
         let name = rest.split_whitespace().next()?;
@@ -485,6 +493,9 @@ mod tests {
     fn keys_are_read() {
         assert_eq!(parse("Sound: WPNPistol10mmReloadOut"), Some(KeySound::Sound("WPNPistol10mmReloadOut")));
         assert_eq!(parse("sound: DRSOpen"), Some(KeySound::Sound("DRSOpen")));
+        assert_eq!(parse(r"SoundPath:fx\Rock\Pistol_Magin.wav"), Some(KeySound::Path(r"fx\Rock\Pistol_Magin.wav")));
+        assert_eq!(parse(r"soundpath:  fx\a b.wav "), Some(KeySound::Path(r"fx\a b.wav")));
+        assert_eq!(parse("SoundPath:"), None);
         assert_eq!(parse("Sound: OBJVertibirdBladesALP SoundNodeProps"), Some(KeySound::Sound("OBJVertibirdBladesALP")));
         assert_eq!(parse("Enum: Left  "), Some(KeySound::Foot(Side::Left)));
         assert_eq!(parse("Enum: right"), Some(KeySound::Foot(Side::Right)));
