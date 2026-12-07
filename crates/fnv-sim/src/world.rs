@@ -3061,8 +3061,14 @@ impl<'a> World<'a> {
         self.activate_as(actor, target, true)
     }
 
-    /// Whether an item base permits an ordinary pickup. Scripted activation also
-    /// takes non-playable weapons and ammo and books marked Can't be Taken.
+    /// Whether an item base permits an ordinary pickup.
+    ///
+    /// A non-playable weapon or ammo lying in the world cannot be picked up
+    /// [documented: GECK wiki "Unplayable Items"; scripted activation is not
+    /// covered there and still gives it, hypothesis]. A placed book flagged
+    /// "Can't be Taken" stays where it is (skill-books.md §4) [hypothesis: by
+    /// the flag's name; the GECK wiki Book page calls the flag unused; scripted
+    /// activation still gives it, as for non-playable items].
     pub fn can_take_item_by_hand(&self, item: FormId) -> bool {
         let resolved = self.activation_base_id(item);
         self.resolve_item(resolved).is_some_and(|it| {
@@ -3084,8 +3090,11 @@ impl<'a> World<'a> {
         // another; a never-taken cap disabled with `Disable` still gave a cap and stayed
         // disabled; GetDisabled and GetParentCell do not change after a pick-up]
         if let Some(base) = base.filter(|b| matches!(&b.data, BaseData::Item(_))) {
-            // Non-playable weapons and ammo [documented: GECK wiki "Unplayable Items"]
-            // and books flagged Can't be Taken (skill-books.md §4) stay in the world.
+            // Non-playable weapons and ammo [documented: GECK wiki "Unplayable Items";
+            // scripted activation is not covered there and still gives it, hypothesis]
+            // and books flagged "Can't be Taken" (skill-books.md §4) [hypothesis: by
+            // the flag's name; the GECK wiki Book page calls the flag unused; scripted
+            // activation still gives it, as for non-playable items] stay in the world.
             if !scripted && !self.can_take_item_by_hand(t.base) {
                 return Ok(done(Outcome::NoDefault { sig: String::from_utf8_lossy(&base.sig).into_owned() }, None));
             }
