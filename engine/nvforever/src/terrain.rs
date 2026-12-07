@@ -480,8 +480,8 @@ pub const HEIGHT_BITS_SHIFT: u32 = 8;
 pub const PARALLAX_LAYERS: f32 = 16.0;
 
 /// The terrain march's grazing clamp and smooth fade window: keeps exact ray-cast parallax at
-/// >= 20 deg elevation while capping the divisor at 0.25 and fading smoothly to zero at shallow
-/// cliff/horizon angles so silhouettes never stretch
+/// 20 degrees elevation and above while capping the divisor at 0.25 and fading smoothly to zero
+/// at shallow cliff/horizon angles so silhouettes never stretch
 /// [design, #3322 round 2, #6375; terrain.wesl's `PARALLAX_GRAZING*`, the tests read them].
 #[cfg(test)]
 pub const PARALLAX_GRAZING: f32 = 0.25;
