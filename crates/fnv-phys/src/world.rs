@@ -530,6 +530,9 @@ pub struct PhysWorld {
     pub(crate) vehicles: BTreeMap<u32, crate::vehicles::VehicleBody>,
     pub(crate) vehicle_bodies: HashMap<RigidBodyHandle, u32>,
     pub(crate) vehicle_impacts: Vec<crate::vehicles::VehicleImpact>,
+    pub(crate) vehicle_ai_arrivals: Vec<crate::vehicles::VehicleAiArrived>,
+    pub(crate) vehicle_joints: BTreeMap<u64, crate::vehicles::ActiveVehicleJoint>,
+    pub(crate) vehicle_joints_broken: Vec<crate::vehicles::VehicleJointBroken>,
 }
 
 impl PhysWorld {
@@ -601,6 +604,9 @@ impl PhysWorld {
             vehicles: BTreeMap::new(),
             vehicle_bodies: HashMap::new(),
             vehicle_impacts: Vec::new(),
+            vehicle_ai_arrivals: Vec::new(),
+            vehicle_joints: BTreeMap::new(),
+            vehicle_joints_broken: Vec::new(),
         }
     }
 
@@ -791,6 +797,7 @@ impl PhysWorld {
 
     /// Remove a reference's bodies only.
     fn remove_bodies(&mut self, form_id: u32) -> bool {
+        self.break_joints_for_world_ref(form_id);
         self.passes_ragdoll.remove(&form_id);
         let Some(bodies) = self.refs.remove(&form_id) else { return false };
         self.ref_nodes.remove(&form_id);
@@ -1501,6 +1508,7 @@ impl PhysWorld {
             self.drive_grip();
             self.drive_mod_grabs();
             self.drive_vehicles();
+            self.drive_vehicle_joints();
             self.buoy();
         }
         // The poses the coming step starts from, for drawing between steps (`crate::drawn`):
@@ -1883,6 +1891,9 @@ impl PhysWorld {
             vehicles: self.vehicles.clone(),
             vehicle_bodies: self.vehicle_bodies.clone(),
             vehicle_impacts: self.vehicle_impacts.clone(),
+            vehicle_ai_arrivals: self.vehicle_ai_arrivals.clone(),
+            vehicle_joints: self.vehicle_joints.clone(),
+            vehicle_joints_broken: self.vehicle_joints_broken.clone(),
         }
     }
 

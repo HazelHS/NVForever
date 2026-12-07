@@ -1615,6 +1615,18 @@ pub fn event_v02_args(lua: &Lua, event: EventV02) -> Result<MultiValue> {
             data.set("normal", vec3_table(lua, i.normal)?)?;
             "vehicle-impact"
         }
+        EventV02::VehicleAiArrived(i) => {
+            data.set("handle_token", i.handle_token as f64)?;
+            data.set("waypoint_index", i.waypoint_index)?;
+            data.set("completed", i.completed)?;
+            "vehicle-ai-arrived"
+        }
+        EventV02::VehicleJointBroken(i) => {
+            data.set("handle_token", i.handle_token as f64)?;
+            data.set("vehicle_a_token", i.vehicle_a_token as f64)?;
+            data.set("reason", i.reason)?;
+            "vehicle-joint-broken"
+        }
     };
     Ok(MultiValue::from_iter([
         Value::String(lua.create_string(kind_name)?),
@@ -3324,6 +3336,128 @@ fn install_vehicles(lua: &Lua) -> Result<()> {
                     out.set("wheels", wt)?;
                     Ok(MultiValue::from_iter([Value::Table(out)]))
                 }
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "ai_drive_to",
+        lua.create_function(|lua, (hval, t): (Value, Table)| {
+            let h = handle(&hval)?;
+            let mut waypoints = Vec::new();
+            let wp_val = t.get::<Value>("waypoints")?;
+            let Value::Table(wt) = wp_val else {
+                return Err(Error::runtime("ai_drive_to: waypoints must be a list of vec3"));
+            };
+            for pair in wt.sequence_values::<Value>() {
+                waypoints.push(parse_vec3_value(&pair?, "waypoint")?);
+            }
+            let spec = vehicles::AiDriveSpec {
+                waypoints,
+                max_speed: opt_f32(&t, "max_speed")?.unwrap_or(40.0),
+                loop_route: opt_bool(&t, "loop_route")?.unwrap_or(false),
+                arrival_radius: opt_f32(&t, "arrival_radius")?.unwrap_or(96.0),
+                cruise_altitude: opt_f32(&t, "cruise_altitude")?,
+            };
+            match vehicles::ai_drive_to(h, &spec) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "clear_ai_drive",
+        lua.create_function(|lua, hval: Value| {
+            let h = handle(&hval)?;
+            match vehicles::clear_ai_drive(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "attach_vehicle_joint",
+        lua.create_function(|lua, t: Table| {
+            let kind = match opt_str(&t, "kind")?.as_deref().unwrap_or("hitch") {
+                "hitch" => vehicles::VehicleJointKind::Hitch,
+                "tow-chain" | "tow_chain" => vehicles::VehicleJointKind::TowChain,
+                "winch" => vehicles::VehicleJointKind::Winch,
+                other => return Err(Error::runtime(format!("unknown vehicle joint kind {other:?}"))),
+            };
+            let vehicle_a = handle(&t.get::<Value>("vehicle_a")?)?;
+            let target = {
+                let vb_val = t.get::<Value>("vehicle_b")?;
+                let wr_opt = opt_u32(&t, "world_ref")?;
+                if !vb_val.is_nil() && wr_opt.is_some() {
+                    return Err(Error::runtime(
+                        "attach_vehicle_joint cannot specify both vehicle_b and world_ref",
+                    ));
+                }
+                if !vb_val.is_nil() {
+                    vehicles::VehicleJointTarget::Vehicle(handle(&vb_val)?)
+                } else if let Some(wr) = wr_opt {
+                    vehicles::VehicleJointTarget::WorldRef(wr)
+                } else {
+                    return Err(Error::runtime(
+                        "attach_vehicle_joint requires either vehicle_b or world_ref",
+                    ));
+                }
+            };
+            let aa_val = t.get::<Value>("anchor_a")?;
+            let anchor_a = if aa_val.is_nil() {
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+            } else {
+                parse_vec3_value(&aa_val, "anchor_a")?
+            };
+            let ab_val = t.get::<Value>("anchor_b")?;
+            let anchor_b = if ab_val.is_nil() {
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+            } else {
+                parse_vec3_value(&ab_val, "anchor_b")?
+            };
+            let default_rest = if matches!(kind, vehicles::VehicleJointKind::Hitch) {
+                0.0
+            } else {
+                128.0
+            };
+            let default_winch_speed = if matches!(kind, vehicles::VehicleJointKind::Winch) {
+                64.0
+            } else {
+                0.0
+            };
+            let spec = vehicles::VehicleJointSpec {
+                kind,
+                vehicle_a,
+                target,
+                anchor_a,
+                anchor_b,
+                rest_length: opt_f32(&t, "rest_length")?.unwrap_or(default_rest),
+                break_force: opt_f32(&t, "break_force")?.unwrap_or(0.0),
+                winch_speed: opt_f32(&t, "winch_speed")?.unwrap_or(default_winch_speed),
+            };
+            match vehicles::attach_vehicle_joint(spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "detach_vehicle_joint",
+        lua.create_function(|lua, hval: Value| {
+            let h = handle(&hval)?;
+            match vehicles::detach_vehicle_joint(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_winch_length",
+        lua.create_function(|lua, (hval, rest_len): (Value, Value)| {
+            let h = handle(&hval)?;
+            let len = num(&rest_len, "rest_length")?;
+            match vehicles::set_winch_length(h, len) {
+                Ok(()) => multi_ok_unit(),
                 Err(e) => multi_err(lua, e),
             }
         })?,

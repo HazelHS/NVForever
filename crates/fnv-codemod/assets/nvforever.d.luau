@@ -88,6 +88,7 @@ export type HandleKind =
     | "encounter-spawner"
     | "dialogue-tree"
     | "vehicle"
+    | "vehicle-joint"
 
 declare class OwnedHandle
 end
@@ -400,6 +401,8 @@ export type EventKindV02 =
     | "effect-tick"
     | "effect-end"
     | "vehicle-impact"
+    | "vehicle-ai-arrived"
+    | "vehicle-joint-broken"
 
 export type SweepHit = {
     point: Vec3,
@@ -663,4 +666,25 @@ declare vehicles: {
     dismount_actor: (handle: OwnedHandle, actor: FormId) -> (boolean?, HostError?),
     open_vehicle_trunk: (handle: OwnedHandle) -> (boolean?, HostError?),
     get_vehicle_state: (handle: OwnedHandle) -> ({ pos: Vec3, rot: { x: number, y: number, z: number, w: number }, linear_vel: Vec3, angular_vel: Vec3, speed_kmh: number, rpm: number, altitude: number, submerged: number, wheels: { { grounded: boolean, slip: number, travel: number, contact_pos: Vec3, spin_rad: number } } }?, HostError?),
+    ai_drive_to: (handle: OwnedHandle, spec: {
+        waypoints: { Vec3 },
+        max_speed: number?,
+        loop_route: boolean?,
+        arrival_radius: number?,
+        cruise_altitude: number?,
+    }) -> (boolean?, HostError?),
+    clear_ai_drive: (handle: OwnedHandle) -> (boolean?, HostError?),
+    attach_vehicle_joint: (spec: {
+        kind: "hitch" | "tow-chain" | "winch",
+        vehicle_a: OwnedHandle,
+        vehicle_b: OwnedHandle?,
+        world_ref: FormId?,
+        anchor_a: Vec3?,
+        anchor_b: Vec3?,
+        rest_length: number?,
+        break_force: number?,
+        winch_speed: number?,
+    }) -> (OwnedHandle?, HostError?),
+    detach_vehicle_joint: (handle: OwnedHandle) -> (boolean?, HostError?),
+    set_winch_length: (handle: OwnedHandle, rest_length: number) -> (boolean?, HostError?),
 }

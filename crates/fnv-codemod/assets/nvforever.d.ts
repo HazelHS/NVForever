@@ -93,7 +93,8 @@ declare namespace NVForever {
     | "ai-order"
     | "encounter-spawner"
     | "dialogue-tree"
-    | "vehicle";
+    | "vehicle"
+    | "vehicle-joint";
 
   export interface OwnedHandle {
     readonly __brand: "nvforever.OwnedHandle";
@@ -360,7 +361,9 @@ declare namespace NVForever {
     | "terminal-choice"
     | "effect-tick"
     | "effect-end"
-    | "vehicle-impact";
+    | "vehicle-impact"
+    | "vehicle-ai-arrived"
+    | "vehicle-joint-broken";
 
   export interface SweepHit {
     readonly point: Vec3;
@@ -742,6 +745,28 @@ declare namespace NVForever {
     dismountActor(handle: OwnedHandle, actor: FormId): void;
     openVehicleTrunk(handle: OwnedHandle): void;
     getVehicleState(handle: OwnedHandle): { pos: Vec3; rot: Quat; linearVel: Vec3; angularVel: Vec3; speedKmh: number; rpm: number; altitude: number; submerged: number; wheels: Array<{ grounded: boolean; slip: number; travel: number; contactPos: Vec3; spinRad: number }> };
+    aiDriveTo(handle: OwnedHandle, spec: {
+      waypoints: Vec3[];
+      /** Target maximum speed in km/h (consistent with `speedKmh`). */
+      maxSpeed?: number;
+      loopRoute?: boolean;
+      arrivalRadius?: number;
+      cruiseAltitude?: number;
+    }): void;
+    clearAiDrive(handle: OwnedHandle): void;
+    attachVehicleJoint(spec: {
+      kind: "hitch" | "tow-chain" | "winch";
+      vehicleA: OwnedHandle;
+      vehicleB?: OwnedHandle;
+      worldRef?: FormId;
+      anchorA?: Vec3;
+      anchorB?: Vec3;
+      restLength?: number;
+      breakForce?: number;
+      winchSpeed?: number;
+    }): OwnedHandle;
+    detachVehicleJoint(handle: OwnedHandle): void;
+    setWinchLength(handle: OwnedHandle, restLength: number): void;
   }
 }
 

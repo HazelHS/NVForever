@@ -1748,6 +1748,18 @@ pub fn event_v02_args<'js>(ctx: &Ctx<'js>, event: EventV02) -> Result<Vec<Value<
             data.set("normal", vec3_obj(ctx, i.normal)?)?;
             "vehicle-impact"
         }
+        EventV02::VehicleAiArrived(i) => {
+            data.set("handleToken", i.handle_token as f64)?;
+            data.set("waypointIndex", i.waypoint_index)?;
+            data.set("completed", i.completed)?;
+            "vehicle-ai-arrived"
+        }
+        EventV02::VehicleJointBroken(i) => {
+            data.set("handleToken", i.handle_token as f64)?;
+            data.set("vehicleAToken", i.vehicle_a_token as f64)?;
+            data.set("reason", i.reason)?;
+            "vehicle-joint-broken"
+        }
     };
     Ok(vec![
         rquickjs::String::from_str(ctx.clone(), kind_name)?.into_value(),
@@ -3499,6 +3511,167 @@ fn install_vehicles<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
                 }
                 out.set("wheels", arr)?;
                 Ok(out)
+            },
+        )?,
+    )?;
+    lib.set(
+        "aiDriveTo",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>, obj: Object<'js>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                let mut waypoints = Vec::new();
+                let wp_val = obj.get::<_, Value<'js>>("waypoints")?;
+                let Some(arr) = wp_val.as_array() else {
+                    return Err(js_err(&ctx, "waypoints must be an array of vec3"));
+                };
+                for item in arr.iter::<Value<'js>>() {
+                    waypoints.push(parse_vec3(&ctx, &item?, "waypoint")?);
+                }
+                let spec = vehicles::AiDriveSpec {
+                    waypoints,
+                    max_speed: opt_f32_any(&ctx, &obj, "maxSpeed", "max_speed")?.unwrap_or(40.0),
+                    loop_route: opt_bool(&ctx, &obj, "loopRoute")?
+                        .or(opt_bool(&ctx, &obj, "loop_route")?)
+                        .unwrap_or(false),
+                    arrival_radius: opt_f32_any(&ctx, &obj, "arrivalRadius", "arrival_radius")?
+                        .unwrap_or(96.0),
+                    cruise_altitude: opt_f32_any(&ctx, &obj, "cruiseAltitude", "cruise_altitude")?,
+                };
+                vehicles::ai_drive_to(h, &spec).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "clearAiDrive",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                vehicles::clear_ai_drive(h).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "attachVehicleJoint",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, obj: Object<'js>| -> Result<Class<'js, JsOwnedHandle>> {
+                let kind_str = opt_str(&ctx, &obj, "kind")?.unwrap_or_else(|| "hitch".into());
+                let kind = match kind_str.as_str() {
+                    "hitch" => vehicles::VehicleJointKind::Hitch,
+                    "tow-chain" | "tow_chain" | "towChain" => vehicles::VehicleJointKind::TowChain,
+                    "winch" => vehicles::VehicleJointKind::Winch,
+                    other => return Err(js_err(&ctx, &format!("unknown vehicle joint kind {other:?}"))),
+                };
+                let va_val = obj
+                    .get::<_, Value<'js>>("vehicleA")
+                    .ok()
+                    .filter(|v| !v.is_undefined() && !v.is_null())
+                    .unwrap_or_else(|| {
+                        obj.get::<_, Value<'js>>("vehicle_a")
+                            .unwrap_or_else(|_| Value::new_undefined(ctx.clone()))
+                    });
+                let vehicle_a = extract_handle(&ctx, va_val)?;
+                let vb_val = obj
+                    .get::<_, Value<'js>>("vehicleB")
+                    .ok()
+                    .filter(|v| !v.is_undefined() && !v.is_null())
+                    .or_else(|| {
+                        obj.get::<_, Value<'js>>("vehicle_b")
+                            .ok()
+                            .filter(|v| !v.is_undefined() && !v.is_null())
+                    });
+                let wr_opt =
+                    opt_u32(&ctx, &obj, "worldRef")?.or(opt_u32(&ctx, &obj, "world_ref")?);
+                if vb_val.is_some() && wr_opt.is_some() {
+                    return Err(js_err(
+                        &ctx,
+                        "attachVehicleJoint cannot specify both vehicleB and worldRef",
+                    ));
+                }
+                let target = if let Some(vb) = vb_val {
+                    vehicles::VehicleJointTarget::Vehicle(extract_handle(&ctx, vb)?)
+                } else if let Some(wr) = wr_opt {
+                    vehicles::VehicleJointTarget::WorldRef(wr)
+                } else {
+                    return Err(js_err(
+                        &ctx,
+                        "attachVehicleJoint requires either vehicleB or worldRef",
+                    ));
+                };
+                let aa_val = obj
+                    .get::<_, Value<'js>>("anchorA")
+                    .ok()
+                    .filter(|v| !v.is_undefined() && !v.is_null())
+                    .or_else(|| {
+                        obj.get::<_, Value<'js>>("anchor_a")
+                            .ok()
+                            .filter(|v| !v.is_undefined() && !v.is_null())
+                    });
+                let anchor_a = match aa_val {
+                    Some(v) => parse_vec3(&ctx, &v, "anchorA")?,
+                    None => Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                };
+                let ab_val = obj
+                    .get::<_, Value<'js>>("anchorB")
+                    .ok()
+                    .filter(|v| !v.is_undefined() && !v.is_null())
+                    .or_else(|| {
+                        obj.get::<_, Value<'js>>("anchor_b")
+                            .ok()
+                            .filter(|v| !v.is_undefined() && !v.is_null())
+                    });
+                let anchor_b = match ab_val {
+                    Some(v) => parse_vec3(&ctx, &v, "anchorB")?,
+                    None => Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                };
+                let default_rest = if matches!(kind, vehicles::VehicleJointKind::Hitch) {
+                    0.0
+                } else {
+                    128.0
+                };
+                let default_winch_speed = if matches!(kind, vehicles::VehicleJointKind::Winch) {
+                    64.0
+                } else {
+                    0.0
+                };
+                let spec = vehicles::VehicleJointSpec {
+                    kind,
+                    vehicle_a,
+                    target,
+                    anchor_a,
+                    anchor_b,
+                    rest_length: opt_f32_any(&ctx, &obj, "restLength", "rest_length")?
+                        .unwrap_or(default_rest),
+                    break_force: opt_f32_any(&ctx, &obj, "breakForce", "break_force")?
+                        .unwrap_or(0.0),
+                    winch_speed: opt_f32_any(&ctx, &obj, "winchSpeed", "winch_speed")?
+                        .unwrap_or(default_winch_speed),
+                };
+                let h = vehicles::attach_vehicle_joint(spec).map_err(|e| host_err(&ctx, e))?;
+                wrap_handle(ctx, h)
+            },
+        )?,
+    )?;
+    lib.set(
+        "detachVehicleJoint",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                vehicles::detach_vehicle_joint(h).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "setWinchLength",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, hval: Value<'js>, rest_len: Value<'js>| -> Result<()> {
+                let h = extract_handle(&ctx, hval)?;
+                let len = val_f32(&ctx, &rest_len, "restLength")?;
+                vehicles::set_winch_length(h, len).map_err(|e| host_err(&ctx, e))
             },
         )?,
     )?;

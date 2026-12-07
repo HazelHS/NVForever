@@ -22,6 +22,13 @@ pub const MAX_PART_NAME_BYTES: usize = 128;
 pub const MAX_VEHICLE_FORCE_N: f32 = 1_000_000.0;
 pub const MAX_VEHICLE_TORQUE_NM: f32 = 500_000.0;
 pub const MAX_TRUNK_CAPACITY: f32 = 100_000.0;
+pub const MAX_AI_WAYPOINTS: usize = 64;
+pub const MAX_AI_SPEED_KMH: f32 = 400.0;
+pub const MAX_AI_ARRIVAL_RADIUS: f32 = 10_000.0;
+pub const MAX_VEHICLE_JOINTS_PER_MOD: usize = 32;
+pub const MAX_JOINT_REST_LENGTH: f32 = 20_000.0;
+pub const MAX_JOINT_BREAK_FORCE: f32 = 10_000_000.0;
+pub const MAX_WINCH_SPEED: f32 = 5_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DriveKind {
@@ -156,6 +163,41 @@ impl Default for VehicleState {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AiDriveSpec {
+    pub waypoints: Vec<[f32; 3]>,
+    /// Target maximum speed in km/h (consistent with [`VehicleState::speed_kmh`]).
+    pub max_speed: f32,
+    pub loop_route: bool,
+    pub arrival_radius: f32,
+    pub cruise_altitude: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VehicleJointKind {
+    Hitch,
+    TowChain,
+    Winch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VehicleJointTarget {
+    Vehicle(HandleToken),
+    WorldRef(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleJointSpec {
+    pub kind: VehicleJointKind,
+    pub vehicle_a: HandleToken,
+    pub target: VehicleJointTarget,
+    pub anchor_a: [f32; 3],
+    pub anchor_b: [f32; 3],
+    pub rest_length: f32,
+    pub break_force: f32,
+    pub winch_speed: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Phase2dCommand {
     DefineVehicle {
         spec: VehicleSpec,
@@ -198,6 +240,24 @@ pub enum Phase2dCommand {
     OpenVehicleTrunk {
         token: HandleToken,
     },
+    AiDriveTo {
+        token: HandleToken,
+        spec: AiDriveSpec,
+    },
+    ClearAiDrive {
+        token: HandleToken,
+    },
+    AttachVehicleJoint {
+        token: HandleToken,
+        spec: VehicleJointSpec,
+    },
+    DetachVehicleJoint {
+        token: HandleToken,
+    },
+    SetWinchLength {
+        token: HandleToken,
+        rest_length: f32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +289,14 @@ pub trait Phase2dHost: Send + Sync {
     }
 
     fn validate_open_trunk(
+        &self,
+        _owner: &OwnerScope,
+        _token: HandleToken,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn validate_winch_joint(
         &self,
         _owner: &OwnerScope,
         _token: HandleToken,
@@ -406,6 +474,86 @@ pub fn validate_part_transform(
         return Err("local_scale components must be in 0.001..=100.0".into());
     }
     Ok((local_pos, rot, local_scale))
+}
+
+pub fn validate_ai_drive_spec(spec: &AiDriveSpec) -> Result<(), String> {
+    if spec.waypoints.is_empty() || spec.waypoints.len() > MAX_AI_WAYPOINTS {
+        return Err(format!(
+            "ai_drive waypoints must contain 1..={MAX_AI_WAYPOINTS} entries"
+        ));
+    }
+    for (idx, wp) in spec.waypoints.iter().enumerate() {
+        validate_vec3(*wp, &format!("waypoint[{idx}]"))?;
+    }
+    validate_finite(spec.max_speed, "max_speed")?;
+    if spec.max_speed <= 0.0 || spec.max_speed > MAX_AI_SPEED_KMH {
+        return Err(format!("max_speed must be in (0, {MAX_AI_SPEED_KMH}] km/h"));
+    }
+    validate_finite(spec.arrival_radius, "arrival_radius")?;
+    if spec.arrival_radius <= 0.0 || spec.arrival_radius > MAX_AI_ARRIVAL_RADIUS {
+        return Err(format!(
+            "arrival_radius must be in (0, {MAX_AI_ARRIVAL_RADIUS}] game units"
+        ));
+    }
+    if let Some(alt) = spec.cruise_altitude {
+        validate_finite(alt, "cruise_altitude")?;
+    }
+    Ok(())
+}
+
+pub fn validate_vehicle_joint_spec(spec: &VehicleJointSpec) -> Result<(), String> {
+    match spec.target {
+        VehicleJointTarget::Vehicle(b) => {
+            if b == spec.vehicle_a {
+                return Err("cannot attach a vehicle joint from a vehicle to itself".into());
+            }
+        }
+        VehicleJointTarget::WorldRef(r) => {
+            if r == 0 {
+                return Err("world_ref must be non-zero".into());
+            }
+        }
+    }
+    validate_vec3(spec.anchor_a, "anchor_a")?;
+    validate_vec3(spec.anchor_b, "anchor_b")?;
+    validate_finite(spec.rest_length, "rest_length")?;
+    match spec.kind {
+        VehicleJointKind::Hitch => {
+            if spec.rest_length < 0.0 || spec.rest_length > MAX_JOINT_REST_LENGTH {
+                return Err(format!(
+                    "hitch rest_length must be in [0, {MAX_JOINT_REST_LENGTH}]"
+                ));
+            }
+        }
+        VehicleJointKind::TowChain | VehicleJointKind::Winch => {
+            if spec.rest_length <= 0.0 || spec.rest_length > MAX_JOINT_REST_LENGTH {
+                return Err(format!(
+                    "rest_length must be in (0, {MAX_JOINT_REST_LENGTH}]"
+                ));
+            }
+        }
+    }
+    validate_finite(spec.break_force, "break_force")?;
+    if spec.break_force < 0.0 || spec.break_force > MAX_JOINT_BREAK_FORCE {
+        return Err(format!(
+            "break_force must be in [0, {MAX_JOINT_BREAK_FORCE}]"
+        ));
+    }
+    validate_finite(spec.winch_speed, "winch_speed")?;
+    if spec.winch_speed < 0.0 || spec.winch_speed > MAX_WINCH_SPEED {
+        return Err(format!("winch_speed must be in [0, {MAX_WINCH_SPEED}]"));
+    }
+    Ok(())
+}
+
+pub fn validate_winch_length(rest_length: f32) -> Result<f32, String> {
+    validate_finite(rest_length, "rest_length")?;
+    if rest_length < 0.0 || rest_length > MAX_JOINT_REST_LENGTH {
+        return Err(format!(
+            "winch rest_length must be in [0, {MAX_JOINT_REST_LENGTH}]"
+        ));
+    }
+    Ok(rest_length)
 }
 
 #[cfg(test)]

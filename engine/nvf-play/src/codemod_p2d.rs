@@ -10,14 +10,17 @@ use fnv_codemod::modifiers::OwnerScope;
 use fnv_codemod::owned_handles::HandleToken;
 use fnv_codemod::phase2b::EventV02;
 use fnv_codemod::phase2d::{
-    DriveKind, Phase2dAction, Phase2dCommand, Phase2dHost, VehicleControls, VehicleSpec,
-    VehicleState, WheelState, CODEMOD_VEHICLE_TRUNK_FORM_BASE, CODEMOD_VEHICLE_TRUNK_FORM_END,
-    MAX_VEHICLE_DEFS_PER_MOD,
+    AiDriveSpec, DriveKind, Phase2dAction, Phase2dCommand, Phase2dHost, VehicleControls,
+    VehicleJointKind, VehicleJointSpec, VehicleJointTarget, VehicleSpec, VehicleState, WheelState,
+    CODEMOD_VEHICLE_TRUNK_FORM_BASE, CODEMOD_VEHICLE_TRUNK_FORM_END, MAX_VEHICLE_DEFS_PER_MOD,
 };
 use fnv_codemod::ScopeEvent;
 use fnv_phys::{
-    DriveKind as PhysDriveKind, VehicleControls as PhysVehicleControls, VehicleSpawnSpec,
-    VehicleTuning as PhysVehicleTuning, WheelSpec as PhysWheelSpec, VEHICLE_PHYS_ID_BASE,
+    DriveKind as PhysDriveKind, VehicleAiDrive as PhysVehicleAiDrive,
+    VehicleControls as PhysVehicleControls, VehicleJointKind as PhysVehicleJointKind,
+    VehicleJointSpec as PhysVehicleJointSpec, VehicleJointTarget as PhysVehicleJointTarget,
+    VehicleSpawnSpec, VehicleTuning as PhysVehicleTuning, WheelSpec as PhysWheelSpec,
+    VEHICLE_PHYS_ID_BASE,
 };
 use fnv_save::{CodemodVehiclesSection, SavedCodemodVehicle, SavedVehicleTrunkItem};
 use fnv_sim::forms::{BaseData, BaseForm};
@@ -60,11 +63,23 @@ struct LiveVehicle {
     trunk_initialized: bool,
     restored_trunk_items: Vec<SavedVehicleTrunkItem>,
     controls: VehicleControls,
+    ai_drive: Option<AiDriveSpec>,
+    ai_drive_dirty: bool,
     pending_forces: Vec<([f32; 3], [f32; 3])>,
     pending_torques: Vec<[f32; 3]>,
     seats: Vec<Option<u32>>,
     part_transforms: BTreeMap<String, PartTransform>,
     last_state: VehicleState,
+}
+
+#[derive(Clone, Debug)]
+struct LiveVehicleJoint {
+    owner: OwnerScope,
+    token: HandleToken,
+    spec: VehicleJointSpec,
+    spawned_in_phys: bool,
+    target_rest_length: f32,
+    winch_dirty: bool,
 }
 
 struct PendingDismount {
@@ -78,11 +93,14 @@ struct PendingDismount {
 struct Phase2dState {
     defs: BTreeMap<(String, String), VehicleSpec>,
     vehicles: BTreeMap<HandleToken, LiveVehicle>,
+    joints: BTreeMap<HandleToken, LiveVehicleJoint>,
     phys_to_token: BTreeMap<u32, HandleToken>,
     pending_mount: Vec<(OwnerScope, HandleToken, u32, u32)>,
     pending_dismount: Vec<(OwnerScope, HandleToken, u32)>,
     pending_trunk_open: Vec<(OwnerScope, HandleToken)>,
     pending_despawn_phys: Vec<u32>,
+    pending_despawn_joints: Vec<u64>,
+    pending_joint_broken_events: Vec<EventV02>,
     pending_cleanup_trunks: Vec<u32>,
     pending_dismount_actors: Vec<PendingDismount>,
     pending_npc_dismount_poses: Vec<(u32, [f32; 3])>,
@@ -117,7 +135,37 @@ impl Phase2dState {
         CODEMOD_VEHICLE_TRUNK_FORM_BASE
     }
 
+    fn retire_joint(&mut self, token: HandleToken, reason: Option<&str>) {
+        let Some(j) = self.joints.remove(&token) else {
+            return;
+        };
+        if j.spawned_in_phys {
+            self.pending_despawn_joints.push(token.get());
+        }
+        if let Some(reason_str) = reason {
+            self.pending_joint_broken_events.push(EventV02::VehicleJointBroken {
+                owner_mod_id: Some(j.owner.mod_id.to_string()),
+                handle_token: token.get(),
+                vehicle_a_token: j.spec.vehicle_a.get(),
+                reason: reason_str.to_owned(),
+            });
+            self.finished_handles.push((j.owner, token));
+        }
+    }
+
     fn retire_vehicle(&mut self, token: HandleToken) {
+        let coupled_joints: Vec<HandleToken> = self
+            .joints
+            .iter()
+            .filter(|(_, j)| {
+                j.spec.vehicle_a == token
+                    || matches!(j.spec.target, VehicleJointTarget::Vehicle(b) if b == token)
+            })
+            .map(|(&jt, _)| jt)
+            .collect();
+        for jt in coupled_joints {
+            self.retire_joint(jt, Some("endpoint-removed"));
+        }
         let Some(v) = self.vehicles.remove(&token) else {
             return;
         };
@@ -204,6 +252,8 @@ impl Phase2dState {
                         trunk_initialized: false,
                         restored_trunk_items,
                         controls: VehicleControls::default(),
+                        ai_drive: None,
+                        ai_drive_dirty: false,
                         pending_forces: Vec::new(),
                         pending_torques: Vec::new(),
                         seats: vec![None; seat_count],
@@ -220,6 +270,10 @@ impl Phase2dState {
             Phase2dCommand::SetControls { token, controls } => {
                 if let Some(v) = self.vehicles.get_mut(&token).filter(|v| v.owner == owner) {
                     v.controls = controls;
+                    if v.ai_drive.is_some() {
+                        v.ai_drive = None;
+                        v.ai_drive_dirty = true;
+                    }
                 }
             }
             Phase2dCommand::ApplyForce {
@@ -279,6 +333,43 @@ impl Phase2dState {
                     self.pending_trunk_open.push((owner, token));
                 }
             }
+            Phase2dCommand::AiDriveTo { token, spec } => {
+                if let Some(v) = self.vehicles.get_mut(&token).filter(|v| v.owner == owner) {
+                    v.ai_drive = Some(spec);
+                    v.ai_drive_dirty = true;
+                }
+            }
+            Phase2dCommand::ClearAiDrive { token } => {
+                if let Some(v) = self.vehicles.get_mut(&token).filter(|v| v.owner == owner) {
+                    v.ai_drive = None;
+                    v.ai_drive_dirty = true;
+                }
+            }
+            Phase2dCommand::AttachVehicleJoint { token, spec } => {
+                let target_rest_length = spec.rest_length;
+                self.joints.insert(
+                    token,
+                    LiveVehicleJoint {
+                        owner,
+                        token,
+                        spec,
+                        spawned_in_phys: false,
+                        target_rest_length,
+                        winch_dirty: false,
+                    },
+                );
+            }
+            Phase2dCommand::DetachVehicleJoint { token } => {
+                self.retire_joint(token, None);
+            }
+            Phase2dCommand::SetWinchLength { token, rest_length } => {
+                if let Some(j) = self.joints.get_mut(&token).filter(|j| j.owner == owner) {
+                    if matches!(j.spec.kind, VehicleJointKind::Winch) {
+                        j.target_rest_length = rest_length;
+                        j.winch_dirty = true;
+                    }
+                }
+            }
         }
     }
 
@@ -286,10 +377,20 @@ impl Phase2dState {
         match event {
             ScopeEvent::HandlesReleased { released, .. } => {
                 for (tok, _) in released {
+                    self.retire_joint(tok, None);
                     self.retire_vehicle(tok);
                 }
             }
             ScopeEvent::OwnerRetired { owner, .. } => {
+                let joints_to_retire: Vec<HandleToken> = self
+                    .joints
+                    .values()
+                    .filter(|j| j.owner == owner)
+                    .map(|j| j.token)
+                    .collect();
+                for jtok in joints_to_retire {
+                    self.retire_joint(jtok, None);
+                }
                 let to_retire: Vec<HandleToken> = self
                     .vehicles
                     .values()
@@ -409,6 +510,10 @@ impl Phase2dBridge {
 
     pub fn restore_from_save(&self, section: Option<CodemodVehiclesSection>) {
         let mut st = self.lock();
+        let active_joints: Vec<HandleToken> = st.joints.keys().copied().collect();
+        for jtok in active_joints {
+            st.retire_joint(jtok, None);
+        }
         let active: Vec<HandleToken> = st.vehicles.keys().copied().collect();
         for tok in active {
             st.retire_vehicle(tok);
@@ -417,6 +522,7 @@ impl Phase2dBridge {
         st.pending_mount.clear();
         st.pending_dismount.clear();
         st.pending_trunk_open.clear();
+        st.pending_joint_broken_events.clear();
         st.pending_dismount_actors.clear();
         st.pending_npc_dismount_poses.clear();
         st.holding_player_seat = false;
@@ -485,6 +591,17 @@ impl Phase2dHost for Phase2dBridge {
         };
         if v.trunk_id.is_none() {
             return Err(format!("vehicle '{}' has no trunk configured", v.vehicle_key));
+        }
+        Ok(())
+    }
+
+    fn validate_winch_joint(&self, owner: &OwnerScope, token: HandleToken) -> Result<(), String> {
+        let st = self.lock();
+        let Some(j) = st.joints.get(&token).filter(|j| &j.owner == owner) else {
+            return Ok(());
+        };
+        if !matches!(j.spec.kind, VehicleJointKind::Winch) {
+            return Err("set_winch_length requires a winch joint".into());
         }
         Ok(())
     }
@@ -601,20 +718,25 @@ pub(crate) fn pre_physics_vehicles(
             .unwrap_or(raw)
     };
 
-    // 1. Remove retired vehicle rigid bodies from PhysWorld.
+    // 1. Remove retired vehicle joints and rigid bodies from PhysWorld.
+    for jid in st.pending_despawn_joints.drain(..) {
+        phys.world.remove_vehicle_joint(jid);
+    }
     for pid in st.pending_despawn_phys.drain(..) {
         phys.world.remove_vehicle(pid);
     }
 
-    // 2. Spawn new vehicles into PhysWorld and push controls/forces/torques.
+    // 2. Spawn new vehicles into PhysWorld and push controls/AI/forces/torques.
     let tokens: Vec<HandleToken> = st.vehicles.keys().copied().collect();
     for tok in tokens {
         let Some(v) = st.vehicles.get_mut(&tok) else { continue };
+        let mut just_spawned = false;
         if !v.spawned_in_phys {
             let spawn_spec = to_phys_spawn_spec(&v.spec, v.last_state.pos, v.last_state.rot);
             match phys.world.add_vehicle(v.phys_id, spawn_spec) {
                 Ok(()) => {
                     v.spawned_in_phys = true;
+                    just_spawned = true;
                 }
                 Err(e) => {
                     warn!("codemod[vehicles]: failed to spawn physics body for {}: {e}", v.vehicle_key);
@@ -625,16 +747,37 @@ pub(crate) fn pre_physics_vehicles(
                 }
             }
         }
-        let controls = PhysVehicleControls {
-            throttle: v.controls.throttle,
-            steer: v.controls.steer,
-            brake: v.controls.brake,
-            handbrake: v.controls.handbrake,
-            pitch: v.controls.pitch,
-            roll: v.controls.roll,
-            lift: v.controls.lift,
-        };
-        phys.world.set_vehicle_controls(v.phys_id, controls);
+        if just_spawned || v.ai_drive_dirty {
+            v.ai_drive_dirty = false;
+            if let Some(ref ai) = v.ai_drive {
+                let _ = phys.world.set_vehicle_ai_drive(
+                    v.phys_id,
+                    PhysVehicleAiDrive {
+                        waypoints: ai.waypoints.clone(),
+                        max_speed_kmh: ai.max_speed,
+                        loop_route: ai.loop_route,
+                        arrival_radius: ai.arrival_radius,
+                        cruise_altitude: ai.cruise_altitude,
+                        current_waypoint: 0,
+                        completed: false,
+                    },
+                );
+            } else {
+                phys.world.clear_vehicle_ai_drive(v.phys_id);
+            }
+        }
+        if v.ai_drive.is_none() {
+            let controls = PhysVehicleControls {
+                throttle: v.controls.throttle,
+                steer: v.controls.steer,
+                brake: v.controls.brake,
+                handbrake: v.controls.handbrake,
+                pitch: v.controls.pitch,
+                roll: v.controls.roll,
+                lift: v.controls.lift,
+            };
+            phys.world.set_vehicle_controls(v.phys_id, controls);
+        }
         let occ: Vec<u32> = v.seats.iter().flatten().copied().collect();
         phys.world.set_vehicle_occupants(v.phys_id, occ);
         for (f, lp) in v.pending_forces.drain(..) {
@@ -642,6 +785,75 @@ pub(crate) fn pre_physics_vehicles(
         }
         for t in v.pending_torques.drain(..) {
             let _ = phys.world.apply_vehicle_torque(v.phys_id, t);
+        }
+    }
+
+    // 2b. Spawn new vehicle joints & apply winch length updates into PhysWorld.
+    let joint_tokens: Vec<HandleToken> = st.joints.keys().copied().collect();
+    for jtok in joint_tokens {
+        let Some((spec, spawned, target_len, winch_dirty)) = st
+            .joints
+            .get(&jtok)
+            .map(|j| (j.spec, j.spawned_in_phys, j.target_rest_length, j.winch_dirty))
+        else {
+            continue;
+        };
+        if !spawned {
+            let phys_a = st
+                .vehicles
+                .get(&spec.vehicle_a)
+                .filter(|v| v.spawned_in_phys)
+                .map(|v| v.phys_id);
+            let phys_target = match spec.target {
+                VehicleJointTarget::Vehicle(vb) => st
+                    .vehicles
+                    .get(&vb)
+                    .filter(|v| v.spawned_in_phys)
+                    .map(|v| PhysVehicleJointTarget::Vehicle(v.phys_id)),
+                VehicleJointTarget::WorldRef(raw) => {
+                    let resolved = p2c.as_deref().map(|b| b.resolve_world_ref(raw)).unwrap_or(raw);
+                    Some(PhysVehicleJointTarget::WorldRef(resolved))
+                }
+            };
+            let (Some(va_phys), Some(target_phys)) = (phys_a, phys_target) else {
+                warn!("codemod[vehicles]: retiring joint {} because endpoint is missing", jtok.get());
+                st.retire_joint(jtok, Some("endpoint-removed"));
+                continue;
+            };
+            let phys_spec = PhysVehicleJointSpec {
+                kind: match spec.kind {
+                    VehicleJointKind::Hitch => PhysVehicleJointKind::Hitch,
+                    VehicleJointKind::TowChain => PhysVehicleJointKind::TowChain,
+                    VehicleJointKind::Winch => PhysVehicleJointKind::Winch,
+                },
+                vehicle_a: va_phys,
+                target: target_phys,
+                anchor_a: spec.anchor_a,
+                anchor_b: spec.anchor_b,
+                rest_length: spec.rest_length,
+                break_force: spec.break_force,
+                winch_speed: spec.winch_speed,
+            };
+            match phys.world.add_vehicle_joint(jtok.get(), phys_spec) {
+                Ok(()) => {
+                    if let Some(j) = st.joints.get_mut(&jtok) {
+                        j.spawned_in_phys = true;
+                        if j.winch_dirty {
+                            let _ = phys.world.set_vehicle_winch_length(jtok.get(), target_len);
+                            j.winch_dirty = false;
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!("codemod[vehicles]: failed to attach joint {}: {e}", jtok.get());
+                    st.retire_joint(jtok, Some("invalid-target"));
+                }
+            }
+        } else if winch_dirty {
+            let _ = phys.world.set_vehicle_winch_length(jtok.get(), target_len);
+            if let Some(j) = st.joints.get_mut(&jtok) {
+                j.winch_dirty = false;
+            }
         }
     }
 
@@ -873,7 +1085,34 @@ pub(crate) fn post_physics_vehicles(
                     normal: imp.normal,
                 });
             }
+
+            // 2b. Drain AI arrival events from PhysWorld -> EventV02::VehicleAiArrived.
+            for arr in phys.world.drain_vehicle_ai_arrivals() {
+                let Some(&tok) = st.phys_to_token.get(&arr.vehicle_id) else { continue };
+                let Some(v) = st.vehicles.get(&tok) else { continue };
+                impacts_to_dispatch.push(EventV02::VehicleAiArrived {
+                    owner_mod_id: Some(v.owner.mod_id.to_string()),
+                    handle_token: tok.get(),
+                    waypoint_index: arr.waypoint_index,
+                    completed: arr.completed,
+                });
+            }
+
+            // 2c. Drain broken-joint events from PhysWorld -> reclaim handle & dispatch.
+            for brk in phys.world.drain_vehicle_joints_broken() {
+                let Some(jtok) = HandleToken::new(brk.joint_id) else { continue };
+                if let Some(j) = st.joints.remove(&jtok) {
+                    impacts_to_dispatch.push(EventV02::VehicleJointBroken {
+                        owner_mod_id: Some(j.owner.mod_id.to_string()),
+                        handle_token: jtok.get(),
+                        vehicle_a_token: j.spec.vehicle_a.get(),
+                        reason: brk.reason.as_str().to_owned(),
+                    });
+                    st.finished_handles.push((j.owner, jtok));
+                }
+            }
         }
+        impacts_to_dispatch.append(&mut st.pending_joint_broken_events);
 
         // 3. Collect pending trunk opens & cleanups.
         let pending_trunks = std::mem::take(&mut st.pending_trunk_open);
@@ -1245,5 +1484,93 @@ mod tests {
         assert_eq!(st.pending_mount.len(), MAX_PENDING_MOUNTS);
         assert_eq!(st.pending_dismount.len(), MAX_PENDING_DISMOUNTS);
         assert_eq!(st.pending_trunk_open.len(), MAX_PENDING_TRUNK_OPENS);
+    }
+
+    #[test]
+    fn retire_vehicle_tears_down_coupled_joints_and_validates_winch_kind() {
+        let bridge = Phase2dBridge::new();
+        let own = owner("convoy-mod");
+        let tractor = HandleToken::new(10).unwrap();
+        let trailer = HandleToken::new(11).unwrap();
+        let hitch = HandleToken::new(12).unwrap();
+        let winch = HandleToken::new(13).unwrap();
+        bridge.apply_actions(&[
+            Phase2dAction::Command {
+                owner: own.clone(),
+                command: Phase2dCommand::DefineVehicle {
+                    spec: sample_spec(false),
+                },
+            },
+            Phase2dAction::Command {
+                owner: own.clone(),
+                command: Phase2dCommand::SpawnVehicle {
+                    token: tractor,
+                    vehicle_key: "buggy".into(),
+                    pos: [0.0, 200.0, 40.0],
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                },
+            },
+            Phase2dAction::Command {
+                owner: own.clone(),
+                command: Phase2dCommand::SpawnVehicle {
+                    token: trailer,
+                    vehicle_key: "buggy".into(),
+                    pos: [0.0, 0.0, 40.0],
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                },
+            },
+            Phase2dAction::Command {
+                owner: own.clone(),
+                command: Phase2dCommand::AttachVehicleJoint {
+                    token: hitch,
+                    spec: VehicleJointSpec {
+                        kind: VehicleJointKind::Hitch,
+                        vehicle_a: tractor,
+                        target: VehicleJointTarget::Vehicle(trailer),
+                        anchor_a: [0.0, -90.0, 0.0],
+                        anchor_b: [0.0, 90.0, 0.0],
+                        rest_length: 0.0,
+                        break_force: 0.0,
+                        winch_speed: 0.0,
+                    },
+                },
+            },
+            Phase2dAction::Command {
+                owner: own.clone(),
+                command: Phase2dCommand::AttachVehicleJoint {
+                    token: winch,
+                    spec: VehicleJointSpec {
+                        kind: VehicleJointKind::Winch,
+                        vehicle_a: tractor,
+                        target: VehicleJointTarget::Vehicle(trailer),
+                        anchor_a: [0.0, -90.0, 0.0],
+                        anchor_b: [0.0, 90.0, 0.0],
+                        rest_length: 120.0,
+                        break_force: 50_000.0,
+                        winch_speed: 60.0,
+                    },
+                },
+            },
+        ]);
+        // Hitch rejects set_winch_length; winch accepts it.
+        assert!(bridge.validate_winch_joint(&own, hitch).is_err());
+        assert!(bridge.validate_winch_joint(&own, winch).is_ok());
+
+        // Retiring the trailer tears down both coupled joints, emits broken events, and reclaims both handles.
+        bridge.apply_actions(&[Phase2dAction::Scope(ScopeEvent::HandlesReleased {
+            owner: own.clone(),
+            released: vec![(
+                trailer,
+                fnv_codemod::owned_handles::OwnedResource::new(
+                    fnv_codemod::owned_handles::HandleKind::Vehicle,
+                    0,
+                ),
+            )],
+        })]);
+        let finished = bridge.drain_finished_handles();
+        assert_eq!(finished, vec![(own.clone(), hitch), (own, winch)]);
+        let st = bridge.lock();
+        assert!(st.joints.is_empty());
+        assert_eq!(st.pending_joint_broken_events.len(), 2);
     }
 }

@@ -62,8 +62,8 @@ pub use events_v02::{
     CraftInfo, CraftOutput, CrosshairTargetInfo, CustomActivateInfo, EffectEndInfo,
     EffectEndReason, EffectTickInfo, EventKindV02, EventV02, FootstepInfo, HackInfo,
     InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo, ProjectileHitInfo,
-    RadialSelectInfo, ReloadInfo, TerminalChoiceInfo, VehicleImpactInfo, WeaponFireInfo,
-    WeatherTickInfo,
+    RadialSelectInfo, ReloadInfo, TerminalChoiceInfo, VehicleAiArrivedInfo, VehicleImpactInfo,
+    VehicleJointBrokenInfo, WeaponFireInfo, WeatherTickInfo,
 };
 pub use hud_overlay::{
     HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, RadialEntry, RadialMenuSpec, Rgba,
@@ -89,8 +89,9 @@ pub use rpg_economy::{
 };
 pub use status_effects::{EffectAvMod, EffectCategory, StatusEffectSpec};
 pub use vehicles::{
-    DriveKind, Quat, SeatRole, SeatSpec, VehicleControls, VehicleSpec, VehicleState, VehicleTuning,
-    WheelSpec, WheelState,
+    AiDriveSpec, DriveKind, Quat, SeatRole, SeatSpec, VehicleControls, VehicleJointKind,
+    VehicleJointSpec, VehicleJointTarget, VehicleSpec, VehicleState, VehicleTuning, WheelSpec,
+    WheelState,
 };
 
 use crate::{types, CallCtx, Event, HookInput, HookOutput, Value};
@@ -121,7 +122,7 @@ impl BlendMode {
 
 impl HandleKind {
     /// Every owned-resource kind, in WIT declaration order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -150,6 +151,7 @@ impl HandleKind {
         Self::Note,
         Self::Terminal,
         Self::StatusEffect,
+        Self::VehicleJoint,
     ];
 
     /// The WIT spelling, also used by the Lua script host.
@@ -183,6 +185,7 @@ impl HandleKind {
             Self::Note => "note",
             Self::Terminal => "terminal",
             Self::StatusEffect => "status-effect",
+            Self::VehicleJoint => "vehicle-joint",
         }
     }
 
@@ -384,7 +387,7 @@ impl AxisKind {
 }
 
 impl EventKindV02 {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::WeaponFire,
         Self::ProjectileHit,
         Self::Jump,
@@ -403,6 +406,8 @@ impl EventKindV02 {
         Self::EffectTick,
         Self::EffectEnd,
         Self::VehicleImpact,
+        Self::VehicleAiArrived,
+        Self::VehicleJointBroken,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -425,6 +430,8 @@ impl EventKindV02 {
             Self::EffectTick => "effect-tick",
             Self::EffectEnd => "effect-end",
             Self::VehicleImpact => "vehicle-impact",
+            Self::VehicleAiArrived => "vehicle-ai-arrived",
+            Self::VehicleJointBroken => "vehicle-joint-broken",
         }
     }
 

@@ -36,6 +36,7 @@ interface modifier-types {
         note,
         terminal,
         status-effect,
+        vehicle-joint,
     }
     record owned-handle { token: u64, kind: handle-kind }
 }
@@ -378,6 +379,8 @@ interface events-v02 {
         effect-tick,
         effect-end,
         vehicle-impact,
+        vehicle-ai-arrived,
+        vehicle-joint-broken,
     }
 
     record weapon-fire-info {
@@ -515,6 +518,18 @@ interface events-v02 {
         normal: vec3,
     }
 
+    record vehicle-ai-arrived-info {
+        handle-token: u64,
+        waypoint-index: u32,
+        completed: bool,
+    }
+
+    record vehicle-joint-broken-info {
+        handle-token: u64,
+        vehicle-a-token: u64,
+        reason: string,
+    }
+
     variant event-v02 {
         weapon-fire(weapon-fire-info),
         projectile-hit(projectile-hit-info),
@@ -534,6 +549,8 @@ interface events-v02 {
         effect-tick(effect-tick-info),
         effect-end(effect-end-info),
         vehicle-impact(vehicle-impact-info),
+        vehicle-ai-arrived(vehicle-ai-arrived-info),
+        vehicle-joint-broken(vehicle-joint-broken-info),
     }
 
     subscribe: func(kind: event-kind-v02) -> result<_, error>;
@@ -1153,6 +1170,33 @@ interface vehicles {
         wheels: list<wheel-state>,
     }
 
+    record ai-drive-spec {
+        waypoints: list<vec3>,
+        /// Target maximum speed in km/h (consistent with `vehicle-state.speed-kmh`).
+        max-speed: f32,
+        loop-route: bool,
+        arrival-radius: f32,
+        cruise-altitude: option<f32>,
+    }
+
+    enum vehicle-joint-kind { hitch, tow-chain, winch }
+
+    variant vehicle-joint-target {
+        vehicle(owned-handle),
+        world-ref(ref-id),
+    }
+
+    record vehicle-joint-spec {
+        kind: vehicle-joint-kind,
+        vehicle-a: owned-handle,
+        target: vehicle-joint-target,
+        anchor-a: vec3,
+        anchor-b: vec3,
+        rest-length: f32,
+        break-force: f32,
+        winch-speed: f32,
+    }
+
     define-vehicle: func(spec: vehicle-spec) -> result<_, error>;
     spawn-vehicle: func(vehicle-key: string, pos: vec3, rot: quat) -> result<owned-handle, error>;
     set-controls: func(handle: owned-handle, controls: vehicle-controls) -> result<_, error>;
@@ -1163,6 +1207,11 @@ interface vehicles {
     dismount-actor: func(handle: owned-handle, actor: ref-id) -> result<_, error>;
     open-vehicle-trunk: func(handle: owned-handle) -> result<_, error>;
     get-vehicle-state: func(handle: owned-handle) -> result<vehicle-state, error>;
+    ai-drive-to: func(handle: owned-handle, spec: ai-drive-spec) -> result<_, error>;
+    clear-ai-drive: func(handle: owned-handle) -> result<_, error>;
+    attach-vehicle-joint: func(spec: vehicle-joint-spec) -> result<owned-handle, error>;
+    detach-vehicle-joint: func(handle: owned-handle) -> result<_, error>;
+    set-winch-length: func(handle: owned-handle, rest-length: f32) -> result<_, error>;
 }
 
 // Host link surface. Optional exports are resolved separately.

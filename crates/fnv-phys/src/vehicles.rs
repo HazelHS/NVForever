@@ -24,6 +24,10 @@ pub const MAX_VEHICLE_FORCE_N: f32 = 1_000_000.0;
 pub const MAX_VEHICLE_TORQUE_NM: f32 = 500_000.0;
 pub const MAX_IMPACT_EVENTS_PER_WORLD: usize = 64;
 pub const DEFAULT_IMPACT_IMPULSE_NS: f32 = 350.0;
+pub const MAX_AI_WAYPOINTS: usize = 64;
+pub const MAX_VEHICLE_JOINTS_IN_WORLD: usize = 128;
+pub const MAX_AI_EVENTS_PER_WORLD: usize = 64;
+pub const MAX_JOINT_EVENTS_PER_WORLD: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DriveKind {
@@ -175,6 +179,92 @@ pub struct VehicleImpact {
     pub normal: [f32; 3],
 }
 
+/// Autonomous waypoint-following plan for a vehicle (Phase 2D.1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VehicleAiDrive {
+    /// World-space waypoints in game units (`1..=MAX_AI_WAYPOINTS`).
+    pub waypoints: Vec<[f32; 3]>,
+    /// Target maximum speed in km/h (consistent with [`VehicleTelemetry::speed_kmh`]).
+    pub max_speed_kmh: f32,
+    /// When true, wraps from the last waypoint back to index 0 continuously.
+    pub loop_route: bool,
+    /// Horizontal arrival distance threshold in game units (> 0).
+    pub arrival_radius: f32,
+    /// Optional cruise altitude (world Z in game units) for `DriveKind::VtolAircraft`.
+    pub cruise_altitude: Option<f32>,
+    pub current_waypoint: usize,
+    pub completed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VehicleAiArrived {
+    pub vehicle_id: u32,
+    pub waypoint_index: u32,
+    pub completed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VehicleJointKind {
+    Hitch,
+    TowChain,
+    Winch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VehicleJointTarget {
+    Vehicle(u32),
+    WorldRef(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleJointSpec {
+    pub kind: VehicleJointKind,
+    pub vehicle_a: u32,
+    pub target: VehicleJointTarget,
+    /// Local anchor on `vehicle_a` in game units.
+    pub anchor_a: [f32; 3],
+    /// Local anchor on `target` in game units.
+    pub anchor_b: [f32; 3],
+    /// Initial slack/rest length in game units (`>= 0.0`).
+    pub rest_length: f32,
+    /// Force threshold in Newtons at which the joint snaps (`0.0` = unbreakable).
+    pub break_force: f32,
+    /// Winch reel rate in game units/s (`>= 0.0`).
+    pub winch_speed: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleJointBreakReason {
+    Overstressed,
+    EndpointRemoved,
+}
+
+impl VehicleJointBreakReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Overstressed => "overstressed",
+            Self::EndpointRemoved => "endpoint-removed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VehicleJointBroken {
+    pub joint_id: u64,
+    pub vehicle_a: u32,
+    pub reason: VehicleJointBreakReason,
+}
+
+#[derive(Clone)]
+pub(crate) struct ActiveVehicleJoint {
+    pub spec: VehicleJointSpec,
+    pub body_a: RigidBodyHandle,
+    pub body_b: RigidBodyHandle,
+    pub rapier_joint: Option<ImpulseJointHandle>,
+    pub current_rest_length_u: f32,
+    pub target_rest_length_u: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PendingForce {
     force_n: [f32; 3],
@@ -187,6 +277,7 @@ pub(crate) struct VehicleBody {
     pub collider: ColliderHandle,
     pub spec: VehicleSpawnSpec,
     pub controls: VehicleControls,
+    pub ai_drive: Option<VehicleAiDrive>,
     pub occupants: BTreeSet<u32>,
     pub wheel_state: Vec<WheelTelemetry>,
     prev_compression_m: Vec<f32>,
@@ -342,6 +433,7 @@ impl PhysWorld {
                 collider: collider_handle,
                 spec,
                 controls: VehicleControls::default(),
+                ai_drive: None,
                 occupants: BTreeSet::new(),
                 wheel_state: vec![WheelTelemetry::default(); wheel_count],
                 prev_compression_m: vec![0.0; wheel_count],
@@ -357,6 +449,7 @@ impl PhysWorld {
 
     /// Remove a vehicle rigid body and collider from the physics world.
     pub fn remove_vehicle(&mut self, vehicle_id: u32) -> bool {
+        self.break_joints_for_vehicle(vehicle_id);
         let Some(v) = self.vehicles.remove(&vehicle_id) else {
             return false;
         };
@@ -375,11 +468,241 @@ impl PhysWorld {
         let Some(v) = self.vehicles.get_mut(&vehicle_id) else {
             return false;
         };
+        v.ai_drive = None;
         v.controls = controls.sanitized();
         if let Some(b) = self.w.bodies.get_mut(v.body) {
             b.wake_up(true);
         }
         true
+    }
+
+    /// Assign an autonomous waypoint route to a vehicle.
+    pub fn set_vehicle_ai_drive(
+        &mut self,
+        vehicle_id: u32,
+        mut drive: VehicleAiDrive,
+    ) -> Result<(), String> {
+        if drive.waypoints.is_empty() || drive.waypoints.len() > MAX_AI_WAYPOINTS {
+            return Err(format!("ai_drive waypoints must have 1..={MAX_AI_WAYPOINTS} entries"));
+        }
+        if drive.waypoints.iter().any(|wp| !finite3(*wp)) {
+            return Err("ai_drive waypoints must be finite".into());
+        }
+        if !drive.max_speed_kmh.is_finite() || drive.max_speed_kmh <= 0.0 {
+            return Err("ai_drive max_speed_kmh must be finite and > 0".into());
+        }
+        if !drive.arrival_radius.is_finite() || drive.arrival_radius <= 0.0 {
+            return Err("ai_drive arrival_radius must be finite and > 0".into());
+        }
+        if let Some(alt) = drive.cruise_altitude {
+            if !alt.is_finite() {
+                return Err("ai_drive cruise_altitude must be finite".into());
+            }
+        }
+        drive.current_waypoint = drive.current_waypoint.min(drive.waypoints.len() - 1);
+        let v = self
+            .vehicles
+            .get_mut(&vehicle_id)
+            .ok_or_else(|| format!("unknown vehicle {vehicle_id}"))?;
+        let body_h = v.body;
+        v.ai_drive = Some(drive);
+        if let Some(b) = self.w.bodies.get_mut(body_h) {
+            b.wake_up(true);
+        }
+        Ok(())
+    }
+
+    /// Clear any active AI driving route on a vehicle.
+    pub fn clear_vehicle_ai_drive(&mut self, vehicle_id: u32) -> bool {
+        let Some(v) = self.vehicles.get_mut(&vehicle_id) else {
+            return false;
+        };
+        v.ai_drive = None;
+        true
+    }
+
+    /// Drain collected vehicle AI arrival events since the last call.
+    pub fn drain_vehicle_ai_arrivals(&mut self) -> Vec<VehicleAiArrived> {
+        std::mem::take(&mut self.vehicle_ai_arrivals)
+    }
+
+    /// Attach a hitch, tow-chain, or winch joint between a vehicle and another vehicle or
+    /// dynamic world reference rigid body.
+    pub fn add_vehicle_joint(
+        &mut self,
+        joint_id: u64,
+        spec: VehicleJointSpec,
+    ) -> Result<(), String> {
+        if self.vehicle_joints.len() >= MAX_VEHICLE_JOINTS_IN_WORLD
+            && !self.vehicle_joints.contains_key(&joint_id)
+        {
+            return Err(format!(
+                "vehicle joint capacity ({MAX_VEHICLE_JOINTS_IN_WORLD}) exceeded"
+            ));
+        }
+        if !finite3(spec.anchor_a) || !finite3(spec.anchor_b) {
+            return Err("vehicle joint anchors must be finite".into());
+        }
+        if !spec.rest_length.is_finite() || spec.rest_length < 0.0 {
+            return Err("vehicle joint rest_length must be finite and >= 0".into());
+        }
+        if !spec.break_force.is_finite() || spec.break_force < 0.0 {
+            return Err("vehicle joint break_force must be finite and >= 0".into());
+        }
+        if !spec.winch_speed.is_finite() || spec.winch_speed < 0.0 {
+            return Err("vehicle joint winch_speed must be finite and >= 0".into());
+        }
+        let body_a = self
+            .vehicles
+            .get(&spec.vehicle_a)
+            .map(|v| v.body)
+            .ok_or_else(|| format!("unknown vehicle_a {}", spec.vehicle_a))?;
+        let body_b = match spec.target {
+            VehicleJointTarget::Vehicle(vid_b) => {
+                if vid_b == spec.vehicle_a {
+                    return Err("cannot attach a vehicle joint to the same vehicle".into());
+                }
+                self.vehicles
+                    .get(&vid_b)
+                    .map(|v| v.body)
+                    .ok_or_else(|| format!("unknown target vehicle {vid_b}"))?
+            }
+            VehicleJointTarget::WorldRef(ref_id) => {
+                if ref_id == 0 {
+                    return Err("world_ref must be non-zero".into());
+                }
+                self.refs
+                    .get(&ref_id)
+                    .and_then(|bodies| {
+                        bodies
+                            .iter()
+                            .copied()
+                            .find(|&b| self.w.bodies.get(b).is_some_and(|rb| rb.is_dynamic()))
+                    })
+                    .ok_or_else(|| format!("world_ref {ref_id:#x} has no dynamic rigid body"))?
+            }
+        };
+
+        self.remove_vehicle_joint(joint_id);
+
+        let k = self.k;
+        let rapier_joint = if matches!(spec.kind, VehicleJointKind::Hitch) {
+            let pa = Vector::new(spec.anchor_a[0] * k, spec.anchor_a[1] * k, spec.anchor_a[2] * k);
+            let pb = Vector::new(spec.anchor_b[0] * k, spec.anchor_b[1] * k, spec.anchor_b[2] * k);
+            let j = SphericalJointBuilder::new()
+                .local_anchor1(pa)
+                .local_anchor2(pb)
+                .contacts_enabled(false)
+                .build();
+            Some(self.w.impulse_joints.insert(body_a, body_b, j, true))
+        } else {
+            None
+        };
+
+        if let Some(b) = self.w.bodies.get_mut(body_a) {
+            b.wake_up(true);
+        }
+        if let Some(b) = self.w.bodies.get_mut(body_b) {
+            b.wake_up(true);
+        }
+
+        self.vehicle_joints.insert(
+            joint_id,
+            ActiveVehicleJoint {
+                spec,
+                body_a,
+                body_b,
+                rapier_joint,
+                current_rest_length_u: spec.rest_length,
+                target_rest_length_u: spec.rest_length,
+            },
+        );
+        Ok(())
+    }
+
+    /// Remove a vehicle joint cleanly (including any underlying Rapier impulse joint).
+    pub fn remove_vehicle_joint(&mut self, joint_id: u64) -> bool {
+        let Some(j) = self.vehicle_joints.remove(&joint_id) else {
+            return false;
+        };
+        if let Some(h) = j.rapier_joint {
+            self.w.impulse_joints.remove(h, true);
+        }
+        true
+    }
+
+    /// Update the target rest length (game units, `>= 0.0`) of an active winch joint.
+    pub fn set_vehicle_winch_length(
+        &mut self,
+        joint_id: u64,
+        rest_length: f32,
+    ) -> Result<(), String> {
+        if !rest_length.is_finite() || rest_length < 0.0 {
+            return Err("winch rest_length must be finite and >= 0".into());
+        }
+        let j = self
+            .vehicle_joints
+            .get_mut(&joint_id)
+            .ok_or_else(|| format!("unknown vehicle joint {joint_id}"))?;
+        if !matches!(j.spec.kind, VehicleJointKind::Winch) {
+            return Err("set_vehicle_winch_length requires a winch joint".into());
+        }
+        j.target_rest_length_u = rest_length;
+        let ba = j.body_a;
+        let bb = j.body_b;
+        if let Some(b) = self.w.bodies.get_mut(ba) {
+            b.wake_up(true);
+        }
+        if let Some(b) = self.w.bodies.get_mut(bb) {
+            b.wake_up(true);
+        }
+        Ok(())
+    }
+
+    /// Drain collected broken-joint events since the last call.
+    pub fn drain_vehicle_joints_broken(&mut self) -> Vec<VehicleJointBroken> {
+        std::mem::take(&mut self.vehicle_joints_broken)
+    }
+
+    pub(crate) fn break_joints_for_vehicle(&mut self, vehicle_id: u32) {
+        let affected: Vec<(u64, u32)> = self
+            .vehicle_joints
+            .iter()
+            .filter(|(_, j)| {
+                j.spec.vehicle_a == vehicle_id
+                    || matches!(j.spec.target, VehicleJointTarget::Vehicle(b) if b == vehicle_id)
+            })
+            .map(|(&id, j)| (id, j.spec.vehicle_a))
+            .collect();
+        for (jid, va) in affected {
+            self.remove_vehicle_joint(jid);
+            if self.vehicle_joints_broken.len() < MAX_JOINT_EVENTS_PER_WORLD {
+                self.vehicle_joints_broken.push(VehicleJointBroken {
+                    joint_id: jid,
+                    vehicle_a: va,
+                    reason: VehicleJointBreakReason::EndpointRemoved,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn break_joints_for_world_ref(&mut self, ref_id: u32) {
+        let affected: Vec<(u64, u32)> = self
+            .vehicle_joints
+            .iter()
+            .filter(|(_, j)| matches!(j.spec.target, VehicleJointTarget::WorldRef(r) if r == ref_id))
+            .map(|(&id, j)| (id, j.spec.vehicle_a))
+            .collect();
+        for (jid, va) in affected {
+            self.remove_vehicle_joint(jid);
+            if self.vehicle_joints_broken.len() < MAX_JOINT_EVENTS_PER_WORLD {
+                self.vehicle_joints_broken.push(VehicleJointBroken {
+                    joint_id: jid,
+                    vehicle_a: va,
+                    reason: VehicleJointBreakReason::EndpointRemoved,
+                });
+            }
+        }
     }
 
     pub fn set_vehicle_occupants(&mut self, vehicle_id: u32, occupants: impl IntoIterator<Item = u32>) -> bool {
@@ -489,7 +812,7 @@ impl PhysWorld {
         let vehicle_ids: Vec<u32> = self.vehicles.keys().copied().collect();
 
         for vid in vehicle_ids {
-            let Some((body_h, drive_kind, mass, half_extents, wheels, tuning, controls, occupants, prev_comp, prev_spins, pending_forces, pending_torques)) =
+            let Some((body_h, drive_kind, mass, half_extents, wheels, tuning, mut controls, mut ai_drive, occupants, prev_comp, prev_spins, pending_forces, pending_torques)) =
                 self.vehicles.get_mut(&vid).map(|v| {
                     let spins: Vec<f32> = v.wheel_state.iter().map(|w| w.spin_rad).collect();
                     (
@@ -500,6 +823,7 @@ impl PhysWorld {
                         v.spec.wheels.clone(),
                         v.spec.tuning,
                         v.controls,
+                        v.ai_drive.clone(),
                         v.occupants.clone(),
                         v.prev_compression_m.clone(),
                         spins,
@@ -522,6 +846,153 @@ impl PhysWorld {
             let right_w = rot * Vector::new(1.0, 0.0, 0.0);
             let fwd_w = rot * Vector::new(0.0, 1.0, 0.0);
             let up_w = rot * Vector::new(0.0, 0.0, 1.0);
+            let max_speed_mps = (tuning.max_speed_units * k).clamp(1.0, MAX_VEHICLE_LINVEL_MPS);
+            let fwd_speed_mps = linvel.dot(fwd_w);
+
+            // 0. Autonomous AI waypoint autopilot (Phase 2D.1, stepped once per substep).
+            if let Some(ai) = ai_drive.as_mut() {
+                let pos_u = [pos_m.x / k, pos_m.y / k, pos_m.z / k];
+                let flat_fwd = Vector::new(fwd_w.x, fwd_w.y, 0.0)
+                    .try_normalize()
+                    .unwrap_or(Vector::new(0.0, 1.0, 0.0));
+                let flat_right = Vector::new(flat_fwd.y, -flat_fwd.x, 0.0);
+
+                if !ai.completed && !ai.waypoints.is_empty() {
+                    let wp = ai.waypoints[ai.current_waypoint.min(ai.waypoints.len() - 1)];
+                    let dx = wp[0] - pos_u[0];
+                    let dy = wp[1] - pos_u[1];
+                    let horiz_dist = dx.hypot(dy);
+                    let target_z = ai.cruise_altitude.unwrap_or(wp[2]);
+                    let arrived = if matches!(drive_kind, DriveKind::VtolAircraft) {
+                        horiz_dist <= ai.arrival_radius
+                            && (target_z - pos_u[2]).abs() <= ai.arrival_radius.max(40.0)
+                    } else {
+                        horiz_dist <= ai.arrival_radius
+                    };
+                    if arrived {
+                        let arrived_idx = ai.current_waypoint as u32;
+                        let is_last = ai.current_waypoint + 1 >= ai.waypoints.len();
+                        if ai.loop_route {
+                            ai.current_waypoint = if is_last { 0 } else { ai.current_waypoint + 1 };
+                            if self.vehicle_ai_arrivals.len() < MAX_AI_EVENTS_PER_WORLD {
+                                self.vehicle_ai_arrivals.push(VehicleAiArrived {
+                                    vehicle_id: vid,
+                                    waypoint_index: arrived_idx,
+                                    completed: false,
+                                });
+                            }
+                        } else if !is_last {
+                            ai.current_waypoint += 1;
+                            if self.vehicle_ai_arrivals.len() < MAX_AI_EVENTS_PER_WORLD {
+                                self.vehicle_ai_arrivals.push(VehicleAiArrived {
+                                    vehicle_id: vid,
+                                    waypoint_index: arrived_idx,
+                                    completed: false,
+                                });
+                            }
+                        } else {
+                            ai.completed = true;
+                            if self.vehicle_ai_arrivals.len() < MAX_AI_EVENTS_PER_WORLD {
+                                self.vehicle_ai_arrivals.push(VehicleAiArrived {
+                                    vehicle_id: vid,
+                                    waypoint_index: arrived_idx,
+                                    completed: true,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                if ai.completed {
+                    if matches!(drive_kind, DriveKind::VtolAircraft) {
+                        let last_wp = ai.waypoints.last().copied().unwrap_or(pos_u);
+                        let target_z_m = ai.cruise_altitude.unwrap_or(last_wp[2]) * k;
+                        let z_err_m = target_z_m - pos_m.z;
+                        let az = (z_err_m * 2.5 - linvel.z * 2.2).clamp(-6.0, 8.0);
+                        let req_force = mass * (gravity_mps2 + az);
+                        let collective = req_force / tuning.vtol_lift_force.max(1.0);
+                        controls = VehicleControls {
+                            throttle: (-fwd_speed_mps * 0.4).clamp(-0.5, 0.5),
+                            steer: (angvel.z * 0.6).clamp(-1.0, 1.0),
+                            brake: 0.0,
+                            handbrake: false,
+                            pitch: 0.0,
+                            roll: 0.0,
+                            lift: ((collective - 0.5) * 2.0).clamp(-1.0, 1.0),
+                        };
+                    } else {
+                        controls = VehicleControls {
+                            throttle: 0.0,
+                            steer: 0.0,
+                            brake: 1.0,
+                            handbrake: true,
+                            pitch: 0.0,
+                            roll: 0.0,
+                            lift: 0.0,
+                        };
+                    }
+                } else if !ai.waypoints.is_empty() {
+                    let wp = ai.waypoints[ai.current_waypoint.min(ai.waypoints.len() - 1)];
+                    let dx = wp[0] - pos_u[0];
+                    let dy = wp[1] - pos_u[1];
+                    let horiz_dist = dx.hypot(dy);
+                    let inv_d = if horiz_dist > 1e-4 { 1.0 / horiz_dist } else { 0.0 };
+                    let dir_x = dx * inv_d;
+                    let dir_y = dy * inv_d;
+                    let fwd_dot = dir_x * flat_fwd.x + dir_y * flat_fwd.y;
+                    let right_dot = dir_x * flat_right.x + dir_y * flat_right.y;
+                    let heading_err = right_dot.atan2(fwd_dot);
+                    let target_mps = (ai.max_speed_kmh / 3.6).min(max_speed_mps);
+
+                    if matches!(drive_kind, DriveKind::VtolAircraft) {
+                        let target_z_m = ai.cruise_altitude.unwrap_or(wp[2]) * k;
+                        let z_err_m = target_z_m - pos_m.z;
+                        let az = (z_err_m * 2.5 - linvel.z * 2.2).clamp(-6.0, 8.0);
+                        let req_force = mass * (gravity_mps2 + az);
+                        let collective = req_force / tuning.vtol_lift_force.max(1.0);
+                        let steer = (heading_err * 1.6 + angvel.z * 0.65).clamp(-1.0, 1.0);
+                        let approach_mps = (horiz_dist * k * 0.7).min(target_mps);
+                        let desired_mps = if fwd_dot > 0.2 { approach_mps * fwd_dot } else { 0.0 };
+                        let throttle = ((desired_mps - fwd_speed_mps) * 0.35).clamp(-0.5, 1.0);
+                        controls = VehicleControls {
+                            throttle,
+                            steer,
+                            brake: 0.0,
+                            handbrake: false,
+                            pitch: 0.0,
+                            roll: 0.0,
+                            lift: ((collective - 0.5) * 2.0).clamp(-1.0, 1.0),
+                        };
+                    } else {
+                        let steer = (heading_err / 0.55).clamp(-1.0, 1.0);
+                        let turn_factor =
+                            1.0 - 0.55 * (heading_err.abs() / std::f32::consts::FRAC_PI_2).clamp(0.0, 1.0);
+                        let is_final = !ai.loop_route && ai.current_waypoint + 1 >= ai.waypoints.len();
+                        let approach_factor = if is_final {
+                            let brake_dist = (ai.arrival_radius * 3.0).max(200.0);
+                            (horiz_dist / brake_dist).clamp(0.25, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let desired_mps = target_mps * turn_factor * approach_factor;
+                        let speed_err = desired_mps - fwd_speed_mps;
+                        let (throttle, brake) = if speed_err >= 0.0 {
+                            ((speed_err / 3.5).clamp(0.18, 1.0), 0.0)
+                        } else {
+                            (0.0, ((-speed_err) / 5.0).clamp(0.0, 1.0))
+                        };
+                        controls = VehicleControls {
+                            throttle,
+                            steer,
+                            brake,
+                            handbrake: false,
+                            pitch: 0.0,
+                            roll: 0.0,
+                            lift: 0.0,
+                        };
+                    }
+                }
+            }
 
             // Filter out self and any mounted occupant actors/characters from raycasts.
             let mut filter = Filter {
@@ -570,9 +1041,6 @@ impl PhysWorld {
                     grounded_count += 1;
                 }
             }
-
-            let max_speed_mps = (tuning.max_speed_units * k).clamp(1.0, MAX_VEHICLE_LINVEL_MPS);
-            let fwd_speed_mps = linvel.dot(fwd_w);
 
             // 1. Raycast N-wheel suspension + combined-traction tire solver.
             for (idx, w) in wheels.iter().enumerate() {
@@ -829,6 +1297,16 @@ impl PhysWorld {
                     let level_axis = up_w.cross(Vector::new(0.0, 0.0, 1.0));
                     total_torque_impulse += level_axis * (mass * 6.0 * dt);
                 }
+                // AI lateral drift damping so VTOL air-taxi tracks waypoints and hovers crisply.
+                if ai_drive.is_some() {
+                    let flat_fwd = Vector::new(fwd_w.x, fwd_w.y, 0.0)
+                        .try_normalize()
+                        .unwrap_or(Vector::new(0.0, 1.0, 0.0));
+                    let flat_right = Vector::new(flat_fwd.y, -flat_fwd.x, 0.0);
+                    let lat_v = linvel.dot(flat_right);
+                    let lat_damp = (-lat_v * mass * 2.2).clamp(-tuning.engine_force, tuning.engine_force);
+                    total_impulse += flat_right * (lat_damp * dt);
+                }
             }
 
             // 5. Queued external forces & torques from `apply-force` / `apply-torque`.
@@ -867,11 +1345,166 @@ impl PhysWorld {
                 + (controls.throttle.abs() * 2400.0)
                 + ((linvel.length() / max_speed_mps).clamp(0.0, 1.2) * 3800.0);
             if let Some(v) = self.vehicles.get_mut(&vid) {
+                v.controls = controls;
+                v.ai_drive = ai_drive;
                 v.wheel_state = new_wheel_state;
                 v.prev_compression_m = new_prev_comp;
                 v.rpm = v.rpm + (target_rpm - v.rpm) * (8.0 * dt).clamp(0.0, 1.0);
                 v.altitude = chassis_altitude;
                 v.submerged = submerged_frac;
+            }
+        }
+    }
+
+    /// Solve hitch break checks and tow-chain / winch taut-distance constraints once per substep.
+    pub(crate) fn drive_vehicle_joints(&mut self) {
+        if self.vehicle_joints.is_empty() {
+            return;
+        }
+        let dt = self.params.dt.max(1e-4);
+        let k = self.k;
+        let joint_ids: Vec<u64> = self.vehicle_joints.keys().copied().collect();
+
+        for jid in joint_ids {
+            let Some((spec, body_a, body_b, rapier_joint, mut curr_rest_u, target_rest_u)) =
+                self.vehicle_joints.get(&jid).map(|j| {
+                    (
+                        j.spec,
+                        j.body_a,
+                        j.body_b,
+                        j.rapier_joint,
+                        j.current_rest_length_u,
+                        j.target_rest_length_u,
+                    )
+                })
+            else {
+                continue;
+            };
+
+            let alive_a = self.vehicles.contains_key(&spec.vehicle_a)
+                && self.w.bodies.get(body_a).is_some();
+            let alive_b = match spec.target {
+                VehicleJointTarget::Vehicle(vb) => {
+                    self.vehicles.contains_key(&vb) && self.w.bodies.get(body_b).is_some()
+                }
+                VehicleJointTarget::WorldRef(_) => self.w.bodies.get(body_b).is_some(),
+            };
+            if !alive_a || !alive_b {
+                self.remove_vehicle_joint(jid);
+                if self.vehicle_joints_broken.len() < MAX_JOINT_EVENTS_PER_WORLD {
+                    self.vehicle_joints_broken.push(VehicleJointBroken {
+                        joint_id: jid,
+                        vehicle_a: spec.vehicle_a,
+                        reason: VehicleJointBreakReason::EndpointRemoved,
+                    });
+                }
+                continue;
+            }
+
+            let (pose_a, com_a, lv_a, av_a, mass_a) = {
+                let b = &self.w.bodies[body_a];
+                (*b.position(), b.center_of_mass(), b.linvel(), b.angvel(), b.mass().max(1.0))
+            };
+            let (pose_b, com_b, lv_b, av_b, mass_b) = {
+                let b = &self.w.bodies[body_b];
+                (*b.position(), b.center_of_mass(), b.linvel(), b.angvel(), b.mass().max(1.0))
+            };
+            let pa_local = Vector::new(spec.anchor_a[0] * k, spec.anchor_a[1] * k, spec.anchor_a[2] * k);
+            let pb_local = Vector::new(spec.anchor_b[0] * k, spec.anchor_b[1] * k, spec.anchor_b[2] * k);
+            let p_a = pose_a.translation + pose_a.rotation * pa_local;
+            let p_b = pose_b.translation + pose_b.rotation * pb_local;
+            let delta = p_b - p_a;
+            let dist_m = delta.length();
+            let m_eff = (mass_a * mass_b) / (mass_a + mass_b).max(1e-3);
+
+            match spec.kind {
+                VehicleJointKind::Hitch => {
+                    if spec.break_force > 0.0 {
+                        // Estimate hitch tension from Rapier joint impulse and anchor separation.
+                        let mut force_n = 0.0f32;
+                        if let Some(jh) = rapier_joint {
+                            if let Some(j) = self.w.impulse_joints.get(jh) {
+                                let imp_mag = j.impulses.iter().take(3).map(|x| x * x).sum::<f32>().sqrt();
+                                if imp_mag.is_finite() {
+                                    force_n = force_n.max(imp_mag / dt);
+                                }
+                            }
+                        }
+                        if dist_m > 0.02 {
+                            let sep_force = dist_m * m_eff * 240.0;
+                            force_n = force_n.max(sep_force);
+                        }
+                        if force_n > spec.break_force {
+                            self.remove_vehicle_joint(jid);
+                            if self.vehicle_joints_broken.len() < MAX_JOINT_EVENTS_PER_WORLD {
+                                self.vehicle_joints_broken.push(VehicleJointBroken {
+                                    joint_id: jid,
+                                    vehicle_a: spec.vehicle_a,
+                                    reason: VehicleJointBreakReason::Overstressed,
+                                });
+                            }
+                        }
+                    }
+                }
+                VehicleJointKind::TowChain | VehicleJointKind::Winch => {
+                    if matches!(spec.kind, VehicleJointKind::Winch) {
+                        if spec.winch_speed > 0.0 {
+                            let max_delta = spec.winch_speed * dt;
+                            let diff = target_rest_u - curr_rest_u;
+                            curr_rest_u = if diff.abs() <= max_delta {
+                                target_rest_u
+                            } else {
+                                curr_rest_u + diff.signum() * max_delta
+                            }
+                            .max(0.0);
+                        } else {
+                            curr_rest_u = target_rest_u.max(0.0);
+                        }
+                        if let Some(j) = self.vehicle_joints.get_mut(&jid) {
+                            j.current_rest_length_u = curr_rest_u;
+                        }
+                    }
+
+                    let rest_m = (curr_rest_u * k).max(0.0);
+                    // Pull ONLY when taut (`dist_m > rest_m`), never push when slack.
+                    if dist_m > rest_m && dist_m > 1e-5 {
+                        let dir = delta / dist_m;
+                        let stretch_m = dist_m - rest_m;
+                        let r_a = p_a - com_a;
+                        let r_b = p_b - com_b;
+                        let v_a = lv_a + av_a.cross(r_a);
+                        let v_b = lv_b + av_b.cross(r_b);
+                        let v_sep = (v_b - v_a).dot(dir);
+
+                        let k_spring = m_eff * 180.0;
+                        let c_damp = m_eff * 18.0;
+                        let tension_n = (k_spring * stretch_m + c_damp * v_sep).clamp(0.0, MAX_VEHICLE_FORCE_N);
+
+                        if spec.break_force > 0.0 && tension_n > spec.break_force {
+                            self.remove_vehicle_joint(jid);
+                            if self.vehicle_joints_broken.len() < MAX_JOINT_EVENTS_PER_WORLD {
+                                self.vehicle_joints_broken.push(VehicleJointBroken {
+                                    joint_id: jid,
+                                    vehicle_a: spec.vehicle_a,
+                                    reason: VehicleJointBreakReason::Overstressed,
+                                });
+                            }
+                            continue;
+                        }
+
+                        if tension_n > 1e-4 {
+                            let imp = dir * (tension_n * dt);
+                            if let Some(ba) = self.w.bodies.get_mut(body_a) {
+                                ba.apply_impulse(imp, true);
+                                ba.apply_torque_impulse(r_a.cross(imp), true);
+                            }
+                            if let Some(bb) = self.w.bodies.get_mut(body_b) {
+                                bb.apply_impulse(-imp, true);
+                                bb.apply_torque_impulse(r_b.cross(-imp), true);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1286,5 +1919,518 @@ mod tests {
         let t = clamp_vec3(Vector::new(1e20, 0.0, 0.0), MAX_VEHICLE_TORQUE_NM);
         assert!(t.is_finite());
         assert!((t.x - MAX_VEHICLE_TORQUE_NM).abs() < 1.0, "got {t:?}");
+    }
+
+    fn trailer_wheels() -> Vec<WheelSpec> {
+        let mk = |x: f32, y: f32| WheelSpec {
+            mount: [x, y, -16.0],
+            radius: 20.0,
+            travel: 20.0,
+            stiffness: 18_000.0,
+            damping: 2_600.0,
+            steerable: false,
+            driven: false,
+            max_steer_rad: 0.0,
+            grip: 1.5,
+        };
+        vec![mk(-42.0, -18.0), mk(42.0, -18.0)]
+    }
+
+    #[test]
+    fn ai_wheeled_vehicle_navigates_multi_waypoint_route_and_completes() {
+        let mut w = flat_ground_world();
+        let vid = VEHICLE_PHYS_ID_BASE + 10;
+        w.add_vehicle(
+            vid,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 900.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 0.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn buggy");
+
+        for _ in 0..60 {
+            w.step();
+        }
+        w.set_vehicle_ai_drive(
+            vid,
+            VehicleAiDrive {
+                waypoints: vec![[0.0, 350.0, 40.0], [220.0, 650.0, 40.0]],
+                max_speed_kmh: 35.0,
+                loop_route: false,
+                arrival_radius: 90.0,
+                cruise_altitude: None,
+                current_waypoint: 0,
+                completed: false,
+            },
+        )
+        .expect("set ai drive");
+
+        let mut arrivals = Vec::new();
+        for _ in 0..720 {
+            w.step();
+            arrivals.extend(w.drain_vehicle_ai_arrivals());
+            if arrivals.iter().any(|a| a.completed) {
+                break;
+            }
+        }
+        assert!(
+            arrivals.iter().any(|a| a.vehicle_id == vid && a.waypoint_index == 0 && !a.completed),
+            "expected waypoint 0 arrival, got {arrivals:?}"
+        );
+        assert!(
+            arrivals.iter().any(|a| a.vehicle_id == vid && a.waypoint_index == 1 && a.completed),
+            "expected final waypoint 1 completion, got {arrivals:?}"
+        );
+        // After completion, vehicle should brake to a near-stop.
+        for _ in 0..120 {
+            w.step();
+        }
+        let st = w.vehicle_state(vid).expect("state");
+        assert!(st.speed_kmh < 5.0, "AI vehicle should brake on final arrival, speed={}", st.speed_kmh);
+    }
+
+    #[test]
+    fn ai_wheeled_vehicle_looping_route_wraps_cleanly() {
+        let mut w = flat_ground_world();
+        let vid = VEHICLE_PHYS_ID_BASE + 11;
+        w.add_vehicle(
+            vid,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 900.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 0.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn buggy");
+        for _ in 0..45 {
+            w.step();
+        }
+        w.set_vehicle_ai_drive(
+            vid,
+            VehicleAiDrive {
+                waypoints: vec![[0.0, 220.0, 40.0], [180.0, 320.0, 40.0]],
+                max_speed_kmh: 40.0,
+                loop_route: true,
+                arrival_radius: 100.0,
+                cruise_altitude: None,
+                current_waypoint: 0,
+                completed: false,
+            },
+        )
+        .expect("set looping ai drive");
+
+        let mut arrivals = Vec::new();
+        for _ in 0..900 {
+            w.step();
+            arrivals.extend(w.drain_vehicle_ai_arrivals());
+            if arrivals.len() >= 3 {
+                break;
+            }
+        }
+        assert!(arrivals.len() >= 2, "expected multiple looping arrivals, got {arrivals:?}");
+        assert!(
+            arrivals.iter().all(|a| !a.completed),
+            "looping route must never emit completed=true: {arrivals:?}"
+        );
+        assert_eq!(arrivals[0].waypoint_index, 0);
+        assert_eq!(arrivals[1].waypoint_index, 1);
+    }
+
+    #[test]
+    fn ai_vtol_aircraft_climbs_and_flies_to_aerial_waypoint() {
+        let mut w = flat_ground_world();
+        let vid = VEHICLE_PHYS_ID_BASE + 12;
+        let mass = 600.0;
+        let g_mps2 = w.params.gravity / w.params.units_per_metre;
+        w.add_vehicle(
+            vid,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::VtolAircraft,
+                mass,
+                half_extents: [60.0, 80.0, 30.0],
+                com_offset: [0.0, 0.0, 0.0],
+                wheels: vec![],
+                tuning: VehicleTuning {
+                    vtol_lift_force: mass * g_mps2 * 2.0,
+                    vtol_torque: mass * 4.0,
+                    engine_force: 9_000.0,
+                    ..Default::default()
+                },
+                position: [0.0, 0.0, 60.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn vtol");
+
+        w.set_vehicle_ai_drive(
+            vid,
+            VehicleAiDrive {
+                waypoints: vec![[120.0, 360.0, 280.0]],
+                max_speed_kmh: 45.0,
+                loop_route: false,
+                arrival_radius: 100.0,
+                cruise_altitude: Some(280.0),
+                current_waypoint: 0,
+                completed: false,
+            },
+        )
+        .expect("set vtol ai drive");
+
+        let mut completed = false;
+        for _ in 0..720 {
+            w.step();
+            for ev in w.drain_vehicle_ai_arrivals() {
+                if ev.vehicle_id == vid && ev.completed {
+                    completed = true;
+                }
+            }
+            if completed {
+                break;
+            }
+        }
+        let st = w.vehicle_state(vid).expect("vtol state");
+        assert!(completed, "VTOL should arrive at aerial waypoint, final pos={:?}", st.pos);
+        assert!(st.pos[2] > 200.0, "VTOL should climb to aerial waypoint z~280, got {}", st.pos[2]);
+    }
+
+    #[test]
+    fn hitched_trailer_follows_ai_tractor_smoothly() {
+        let mut w = flat_ground_world();
+        let tractor = VEHICLE_PHYS_ID_BASE + 13;
+        let trailer = VEHICLE_PHYS_ID_BASE + 14;
+        w.add_vehicle(
+            tractor,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 1100.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning {
+                    engine_force: 18_000.0,
+                    ..Default::default()
+                },
+                position: [0.0, 220.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn tractor");
+        w.add_vehicle(
+            trailer,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 420.0,
+                half_extents: [46.0, 72.0, 22.0],
+                com_offset: [0.0, -6.0, -6.0],
+                wheels: trailer_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 20.0, 48.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn trailer");
+
+        w.add_vehicle_joint(
+            1,
+            VehicleJointSpec {
+                kind: VehicleJointKind::Hitch,
+                vehicle_a: tractor,
+                target: VehicleJointTarget::Vehicle(trailer),
+                anchor_a: [0.0, -104.0, -4.0],
+                anchor_b: [0.0, 96.0, -2.0],
+                rest_length: 0.0,
+                break_force: 0.0,
+                winch_speed: 0.0,
+            },
+        )
+        .expect("attach hitch");
+
+        w.set_vehicle_ai_drive(
+            tractor,
+            VehicleAiDrive {
+                waypoints: vec![[0.0, 820.0, 40.0]],
+                max_speed_kmh: 32.0,
+                loop_route: false,
+                arrival_radius: 90.0,
+                cruise_altitude: None,
+                current_waypoint: 0,
+                completed: false,
+            },
+        )
+        .expect("set tractor ai drive");
+
+        for _ in 0..360 {
+            w.step();
+        }
+        let st_t = w.vehicle_state(tractor).expect("tractor");
+        let st_tr = w.vehicle_state(trailer).expect("trailer");
+        assert!(st_t.pos[1] > 420.0, "tractor should drive forward, y={}", st_t.pos[1]);
+        assert!(st_tr.pos[1] > 220.0, "hitched trailer should follow tractor, y={}", st_tr.pos[1]);
+        let sep = (st_t.pos[1] - st_tr.pos[1]).abs();
+        assert!(sep > 140.0 && sep < 260.0, "hitch separation should remain stable (~200u), got {sep}");
+        assert!(w.drain_vehicle_joints_broken().is_empty());
+    }
+
+    #[test]
+    fn winch_reels_towed_dynamic_body_toward_tractor() {
+        let mut w = flat_ground_world();
+        let tractor = VEHICLE_PHYS_ID_BASE + 15;
+        let towed = VEHICLE_PHYS_ID_BASE + 16;
+        w.add_vehicle(
+            tractor,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 1500.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 400.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn tractor");
+        w.add_vehicle(
+            towed,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 350.0,
+                half_extents: [42.0, 64.0, 22.0],
+                com_offset: [0.0, 0.0, -6.0],
+                wheels: trailer_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 0.0, 48.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn towed");
+
+        // Hold tractor with handbrake while reeling the towed body in from 400u -> 160u.
+        w.set_vehicle_controls(tractor, VehicleControls { handbrake: true, brake: 1.0, ..Default::default() });
+        w.add_vehicle_joint(
+            2,
+            VehicleJointSpec {
+                kind: VehicleJointKind::Winch,
+                vehicle_a: tractor,
+                target: VehicleJointTarget::Vehicle(towed),
+                anchor_a: [0.0, -96.0, 0.0],
+                anchor_b: [0.0, 64.0, 0.0],
+                rest_length: 250.0,
+                break_force: 0.0,
+                winch_speed: 120.0,
+            },
+        )
+        .expect("attach winch");
+        w.set_vehicle_winch_length(2, 60.0).expect("reel winch in");
+
+        let start_dist = (w.vehicle_state(tractor).unwrap().pos[1] - w.vehicle_state(towed).unwrap().pos[1]).abs();
+        for _ in 0..240 {
+            w.step();
+        }
+        let end_dist = (w.vehicle_state(tractor).unwrap().pos[1] - w.vehicle_state(towed).unwrap().pos[1]).abs();
+        assert!(
+            end_dist < start_dist - 100.0,
+            "winch should reel towed body closer: start={start_dist}, end={end_dist}"
+        );
+    }
+
+    #[test]
+    fn joint_snaps_when_break_force_exceeded_and_emits_event() {
+        let mut w = flat_ground_world();
+        let a = VEHICLE_PHYS_ID_BASE + 17;
+        let b = VEHICLE_PHYS_ID_BASE + 18;
+        w.add_vehicle(
+            a,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 900.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 300.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn a");
+        w.add_vehicle(
+            b,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 900.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 0.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn b");
+
+        // Attach taut tow-chain with low break_force so immediate stretch snaps it cleanly.
+        w.add_vehicle_joint(
+            99,
+            VehicleJointSpec {
+                kind: VehicleJointKind::TowChain,
+                vehicle_a: a,
+                target: VehicleJointTarget::Vehicle(b),
+                anchor_a: [0.0, -96.0, 0.0],
+                anchor_b: [0.0, 96.0, 0.0],
+                rest_length: 20.0,
+                break_force: 500.0,
+                winch_speed: 0.0,
+            },
+        )
+        .expect("attach tow-chain");
+
+        let mut broken = Vec::new();
+        for _ in 0..10 {
+            w.step();
+            broken.extend(w.drain_vehicle_joints_broken());
+        }
+        assert!(
+            broken.iter().any(|ev| ev.joint_id == 99
+                && ev.vehicle_a == a
+                && ev.reason == VehicleJointBreakReason::Overstressed),
+            "expected Overstressed break event, got {broken:?}"
+        );
+        assert!(!w.remove_vehicle_joint(99), "snapped joint should already be removed");
+    }
+
+    #[test]
+    fn despawning_coupled_vehicle_cleans_up_joint_without_dangling_handles() {
+        let mut w = flat_ground_world();
+        let a = VEHICLE_PHYS_ID_BASE + 19;
+        let b = VEHICLE_PHYS_ID_BASE + 20;
+        w.add_vehicle(
+            a,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 900.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 200.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn a");
+        w.add_vehicle(
+            b,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 500.0,
+                half_extents: [46.0, 72.0, 22.0],
+                com_offset: [0.0, 0.0, -6.0],
+                wheels: trailer_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 0.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn b");
+
+        w.add_vehicle_joint(
+            77,
+            VehicleJointSpec {
+                kind: VehicleJointKind::Hitch,
+                vehicle_a: a,
+                target: VehicleJointTarget::Vehicle(b),
+                anchor_a: [0.0, -100.0, 0.0],
+                anchor_b: [0.0, 100.0, 0.0],
+                rest_length: 0.0,
+                break_force: 0.0,
+                winch_speed: 0.0,
+            },
+        )
+        .expect("attach hitch");
+        assert_eq!(w.stats().joints, 1);
+
+        assert!(w.remove_vehicle(b));
+        assert_eq!(w.stats().joints, 0, "Rapier joint must be removed when coupled vehicle despawns");
+        let broken = w.drain_vehicle_joints_broken();
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0].joint_id, 77);
+        assert_eq!(broken[0].reason, VehicleJointBreakReason::EndpointRemoved);
+        // Stepping after removal must stay clean with zero panics.
+        for _ in 0..30 {
+            w.step();
+        }
+        assert!(w.vehicle_state(a).is_some());
+    }
+
+    #[test]
+    fn winch_with_zero_speed_snaps_rest_length_and_reels_immediately() {
+        let mut w = flat_ground_world();
+        let tractor = VEHICLE_PHYS_ID_BASE + 21;
+        let towed = VEHICLE_PHYS_ID_BASE + 22;
+        w.add_vehicle(
+            tractor,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 1500.0,
+                half_extents: [52.0, 96.0, 28.0],
+                com_offset: [0.0, 0.0, -8.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 400.0, 50.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn tractor");
+        w.add_vehicle(
+            towed,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 350.0,
+                half_extents: [42.0, 64.0, 22.0],
+                com_offset: [0.0, 0.0, -6.0],
+                wheels: trailer_wheels(),
+                tuning: VehicleTuning::default(),
+                position: [0.0, 0.0, 48.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        )
+        .expect("spawn towed");
+
+        w.set_vehicle_controls(tractor, VehicleControls { handbrake: true, brake: 1.0, ..Default::default() });
+        w.add_vehicle_joint(
+            200,
+            VehicleJointSpec {
+                kind: VehicleJointKind::Winch,
+                vehicle_a: tractor,
+                target: VehicleJointTarget::Vehicle(towed),
+                anchor_a: [0.0, -96.0, 0.0],
+                anchor_b: [0.0, 64.0, 0.0],
+                rest_length: 250.0,
+                break_force: 0.0,
+                winch_speed: 0.0,
+            },
+        )
+        .expect("attach zero-speed winch");
+        w.set_vehicle_winch_length(200, 60.0).expect("set target length");
+        let start_dist = (w.vehicle_state(tractor).unwrap().pos[1] - w.vehicle_state(towed).unwrap().pos[1]).abs();
+        for _ in 0..180 {
+            w.step();
+        }
+        let end_dist = (w.vehicle_state(tractor).unwrap().pos[1] - w.vehicle_state(towed).unwrap().pos[1]).abs();
+        assert!(
+            end_dist < start_dist - 100.0,
+            "winch with winch_speed==0 should snap rest length and reel body closer: start={start_dist}, end={end_dist}"
+        );
     }
 }

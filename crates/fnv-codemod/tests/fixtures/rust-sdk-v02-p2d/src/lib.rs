@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use nvforever_codemod::types::Vec3;
 use nvforever_codemod::v02::{
-    events_v02, vehicles, CodeModV02, DriveKind, EventKindV02, EventV02, OwnedHandle, Quat,
-    SeatRole, SeatSpec, VehicleControls, VehicleSpec, WheelSpec,
+    events_v02, vehicles, AiDriveSpec, CodeModV02, DriveKind, EventKindV02, EventV02, OwnedHandle,
+    Quat, SeatRole, SeatSpec, VehicleControls, VehicleJointKind, VehicleJointSpec,
+    VehicleJointTarget, VehicleSpec, WheelSpec,
 };
 use nvforever_codemod::export_codemod_v02;
 use std::cell::RefCell;
@@ -16,6 +17,8 @@ struct P2dFixture;
 impl CodeModV02 for P2dFixture {
     fn init() -> Result<(), String> {
         let _ = events_v02::subscribe(EventKindV02::VehicleImpact);
+        let _ = events_v02::subscribe(EventKindV02::VehicleAiArrived);
+        let _ = events_v02::subscribe(EventKindV02::VehicleJointBroken);
         let wheel = |x: f32, y: f32, steerable: bool, driven: bool| WheelSpec {
             mount: Vec3 { x, y, z: -20.0 },
             radius: 22.0,
@@ -63,6 +66,12 @@ impl CodeModV02 for P2dFixture {
             Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
         )
         .expect("spawn_vehicle");
+        let trailer = vehicles::spawn_vehicle(
+            "desert-buggy",
+            Vec3 { x: 100.0, y: 0.0, z: 50.0 },
+            Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
+        )
+        .expect("spawn_trailer");
         vehicles::set_controls(
             h,
             VehicleControls {
@@ -96,28 +105,105 @@ impl CodeModV02 for P2dFixture {
         let st = vehicles::get_vehicle_state(h).expect("get_vehicle_state");
         assert!(st.rpm >= 0.0);
         vehicles::dismount_actor(h, 0x14).expect("dismount_actor");
+
+        // Phase 2D.1: AI driving + hitch/winch joints.
+        vehicles::ai_drive_to(
+            h,
+            &AiDriveSpec {
+                waypoints: vec![
+                    Vec3 { x: 100.0, y: 500.0, z: 50.0 },
+                    Vec3 { x: 300.0, y: 800.0, z: 50.0 },
+                ],
+                max_speed: 36.0,
+                loop_route: false,
+                arrival_radius: 90.0,
+                cruise_altitude: None,
+            },
+        )
+        .expect("ai_drive_to");
+        let joint = vehicles::attach_vehicle_joint(VehicleJointSpec {
+            kind: VehicleJointKind::Winch,
+            vehicle_a: h,
+            target: VehicleJointTarget::Vehicle(trailer),
+            anchor_a: Vec3 { x: 0.0, y: -96.0, z: 0.0 },
+            anchor_b: Vec3 { x: 0.0, y: 96.0, z: 0.0 },
+            rest_length: 140.0,
+            break_force: 45_000.0,
+            winch_speed: 64.0,
+        })
+        .expect("attach_vehicle_joint");
+        // Verify handle subkind isolation synchronously.
+        assert!(vehicles::set_controls(
+            joint,
+            VehicleControls {
+                throttle: 0.1,
+                steer: 0.0,
+                brake: 0.0,
+                handbrake: false,
+                pitch: 0.0,
+                roll: 0.0,
+                lift: 0.0,
+            },
+        )
+        .is_err());
+        assert!(vehicles::set_winch_length(h, 80.0).is_err());
+        assert!(vehicles::detach_vehicle_joint(h).is_err());
+        vehicles::set_winch_length(joint, 80.0).expect("set_winch_length");
+        vehicles::detach_vehicle_joint(joint).expect("detach_vehicle_joint");
+        vehicles::clear_ai_drive(h).expect("clear_ai_drive");
+
         VEHICLE.with(|v| *v.borrow_mut() = Some(h));
         Ok(())
     }
 
     fn on_event_v02(event: EventV02) {
-        if let EventV02::VehicleImpact(_info) = event {
-            VEHICLE.with(|v| {
-                if let Some(h) = *v.borrow() {
-                    let _ = vehicles::set_controls(
-                        h,
-                        VehicleControls {
-                            throttle: 0.0,
-                            steer: 0.0,
-                            brake: 1.0,
-                            handbrake: true,
-                            pitch: 0.0,
-                            roll: 0.0,
-                            lift: 0.0,
-                        },
-                    );
+        match event {
+            EventV02::VehicleImpact(_info) => {
+                VEHICLE.with(|v| {
+                    if let Some(h) = *v.borrow() {
+                        let _ = vehicles::set_controls(
+                            h,
+                            VehicleControls {
+                                throttle: 0.0,
+                                steer: 0.0,
+                                brake: 1.0,
+                                handbrake: true,
+                                pitch: 0.0,
+                                roll: 0.0,
+                                lift: 0.0,
+                            },
+                        );
+                    }
+                });
+            }
+            EventV02::VehicleAiArrived(info) => {
+                if info.completed {
+                    VEHICLE.with(|v| {
+                        if let Some(h) = *v.borrow() {
+                            let _ = vehicles::clear_ai_drive(h);
+                        }
+                    });
                 }
-            });
+            }
+            EventV02::VehicleJointBroken(_info) => {
+                VEHICLE.with(|v| {
+                    if let Some(h) = *v.borrow() {
+                        let _ = vehicles::set_controls(
+                            h,
+                            VehicleControls {
+                                throttle: 0.0,
+                                steer: 0.0,
+                                brake: 0.5,
+                                handbrake: false,
+                                pitch: 0.0,
+                                roll: 0.0,
+                                lift: 0.0,
+                            },
+                        );
+                    }
+                });
+            }
+            _ => {}
         }
     }
 }

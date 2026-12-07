@@ -62,10 +62,11 @@ pub enum HandleKind {
     Note,
     Terminal,
     StatusEffect,
+    VehicleJoint,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -94,6 +95,7 @@ impl HandleKind {
         Self::Note,
         Self::Terminal,
         Self::StatusEffect,
+        Self::VehicleJoint,
     ];
 
     /// WIT spelling.
@@ -127,6 +129,7 @@ impl HandleKind {
             Self::Note => "note",
             Self::Terminal => "terminal",
             Self::StatusEffect => "status-effect",
+            Self::VehicleJoint => "vehicle-joint",
         }
     }
 
@@ -154,7 +157,7 @@ impl HandleKind {
             Self::Animation | Self::AttachedProp => CleanupDomain::Animation,
             Self::AiOrder | Self::EncounterSpawner => CleanupDomain::Ai,
             Self::DialogueTree | Self::ActivatorPrompt => CleanupDomain::Dialogue,
-            Self::Vehicle => CleanupDomain::Vehicle,
+            Self::Vehicle | Self::VehicleJoint => CleanupDomain::Vehicle,
             Self::HudElement | Self::Terminal => CleanupDomain::Ui,
             Self::Projectile => CleanupDomain::Combat,
         }
@@ -722,7 +725,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 28);
+        assert_eq!(HandleKind::ALL.len(), 29);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

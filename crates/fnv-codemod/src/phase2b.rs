@@ -158,6 +158,8 @@ pub enum EventKindV02 {
     EffectTick = 1 << 15,
     EffectEnd = 1 << 16,
     VehicleImpact = 1 << 17,
+    VehicleAiArrived = 1 << 18,
+    VehicleJointBroken = 1 << 19,
 }
 
 impl EventKindV02 {
@@ -300,6 +302,18 @@ pub enum EventV02 {
         point: [f32; 3],
         normal: [f32; 3],
     },
+    VehicleAiArrived {
+        owner_mod_id: Option<String>,
+        handle_token: u64,
+        waypoint_index: u32,
+        completed: bool,
+    },
+    VehicleJointBroken {
+        owner_mod_id: Option<String>,
+        handle_token: u64,
+        vehicle_a_token: u64,
+        reason: String,
+    },
 }
 
 impl EventV02 {
@@ -323,6 +337,8 @@ impl EventV02 {
             Self::EffectTick { .. } => EventKindV02::EffectTick,
             Self::EffectEnd { .. } => EventKindV02::EffectEnd,
             Self::VehicleImpact { .. } => EventKindV02::VehicleImpact,
+            Self::VehicleAiArrived { .. } => EventKindV02::VehicleAiArrived,
+            Self::VehicleJointBroken { .. } => EventKindV02::VehicleJointBroken,
         }
     }
 }

@@ -485,3 +485,43 @@ Luau (`vehicles`), and QuickJS (`nvforever.vehicles`) strictly when `api = "0.2"
     opened via `open-vehicle-trunk` (closing cleanly on unload) and persisted with vehicle pose
     and trunk item stacks in `.nvfsave` (`codemod_vehicles_v1`, streaming-bounded serde with
     inert tombstones when a mod is uninstalled).
+
+---
+
+## 13. Phase 2D.1 Contracts: AI Vehicle Driving & Rapier Hitch / Tow-Chain / Winch Joints [design]
+
+Phase 2D.1 completes the `0.2` platform by extending `vehicles` (`vehicles.control`), adding
+`HandleKind::VehicleJoint` (`vehicle-joint`), and adding `vehicle-ai-arrived` and
+`vehicle-joint-broken` to `events-v02`, exposed identically across Rust SDK, Luau, and QuickJS
+strictly when `api = "0.2"`:
+
+- **Autonomous Vehicle Driving (`ai-drive-to`, `clear-ai-drive`):**
+  - Accepts `1..=64` finite world waypoints, `max-speed` in **km/h** (consistent with
+    `vehicle-state.speed-kmh`), `loop-route`, `arrival-radius` (game units), and optional
+    `cruise-altitude` (for `vtol-aircraft`).
+  - Stepped cleanly once per fixed substep inside `PhysWorld::drive_vehicles` (zero
+    double-stepping): wheeled/bike/hover-boat vehicles steer proportionally toward the current
+    waypoint, modulate throttle/braking for turns and final approach, and emit
+    `events-v02::vehicle-ai-arrived` on each waypoint transition (`completed: true` on the final
+    non-looping waypoint, then smooth brake hold); `vtol-aircraft` tracks target altitude via
+    collective PD lift, yaw-aligns nose toward the waypoint, damps lateral drift, and hovers
+    cleanly on arrival.
+  - Calling `set-controls` manually clears active AI driving; handle release or `OwnerRetired`
+    clears autopilot state cleanly.
+- **Rapier Hitch / Tow-Chain / Winch Joints (`attach-vehicle-joint`, `detach-vehicle-joint`, `set-winch-length`):**
+  - Strictly isolated via `HandleKind::VehicleJoint` (`VehicleJoint` handles are rejected by
+    vehicle-only calls; `Vehicle` handles are rejected by `detach-vehicle-joint` and
+    `set-winch-length`).
+  - Synchronous validation rejects self-attachment (`vehicle-a == vehicle-b`), zero `world-ref`,
+    non-finite values, invalid `rest-length`, and negative `break-force` / `winch-speed`.
+  - **`hitch`:** Real Rapier `SphericalJointBuilder` (`contacts_enabled(false)`) connecting
+    local anchors converted via `units_per_metre`, snapping when tension exceeds `break-force`
+    (`> 0`).
+  - **`tow-chain` & `winch`:** Bounded taut-distance spring-damper constraint (pulls only when
+    `dist > rest-length`, never pushes when slack; `winch` smoothly reels `rest-length` toward
+    the target length at `winch-speed`, clamped `>= 0.0`).
+  - Supports both `vehicle <-> vehicle` and `vehicle <-> dynamic world-ref` (resolving
+    `Phase2cBridge::resolve_world_ref`); if a target `world-ref` has no dynamic rigid body, either
+    coupled endpoint despawns/retires, or `break-force` is exceeded, the Rapier joint is removed
+    immediately, `events-v02::vehicle-joint-broken` is emitted, and the joint handle is reclaimed
+    via `finished_handles`.

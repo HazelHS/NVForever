@@ -81,6 +81,7 @@ impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
             W::Note => Self::Note,
             W::Terminal => Self::Terminal,
             W::StatusEffect => Self::StatusEffect,
+            W::VehicleJoint => Self::VehicleJoint,
         }
     }
 }
@@ -117,6 +118,7 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             H::Note => Self::Note,
             H::Terminal => Self::Terminal,
             H::StatusEffect => Self::StatusEffect,
+            H::VehicleJoint => Self::VehicleJoint,
         }
     }
 }
@@ -1175,6 +1177,8 @@ fn from_wit_event_kind_v02(kind: events_v02::EventKindV02) -> phase2b::EventKind
         W::EffectTick => phase2b::EventKindV02::EffectTick,
         W::EffectEnd => phase2b::EventKindV02::EffectEnd,
         W::VehicleImpact => phase2b::EventKindV02::VehicleImpact,
+        W::VehicleAiArrived => phase2b::EventKindV02::VehicleAiArrived,
+        W::VehicleJointBroken => phase2b::EventKindV02::VehicleJointBroken,
     }
 }
 
@@ -1386,6 +1390,26 @@ pub(super) fn to_wit_event_v02(event: &phase2b::EventV02) -> events_v02::EventV0
             impulse: *impulse,
             point: to_wit_vec3(*point),
             normal: to_wit_vec3(*normal),
+        }),
+        E::VehicleAiArrived {
+            handle_token,
+            waypoint_index,
+            completed,
+            ..
+        } => events_v02::EventV02::VehicleAiArrived(events_v02::VehicleAiArrivedInfo {
+            handle_token: *handle_token,
+            waypoint_index: *waypoint_index,
+            completed: *completed,
+        }),
+        E::VehicleJointBroken {
+            handle_token,
+            vehicle_a_token,
+            reason,
+            ..
+        } => events_v02::EventV02::VehicleJointBroken(events_v02::VehicleJointBrokenInfo {
+            handle_token: *handle_token,
+            vehicle_a_token: *vehicle_a_token,
+            reason: reason.clone(),
         }),
     }
 }
@@ -4364,5 +4388,156 @@ impl vehicles::Host for Data {
                 })
                 .collect(),
         })
+    }
+
+    fn ai_drive_to(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        spec: vehicles::AiDriveSpec,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let domain = crate::phase2d::AiDriveSpec {
+            waypoints: spec.waypoints.into_iter().map(from_wit_vec3).collect(),
+            max_speed: spec.max_speed,
+            loop_route: spec.loop_route,
+            arrival_radius: spec.arrival_radius,
+            cruise_altitude: spec.cruise_altitude,
+        };
+        crate::phase2d::validate_ai_drive_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::AiDriveTo {
+                token,
+                spec: domain,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_ai_drive(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", false)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::Vehicle)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::ClearAiDrive { token },
+        );
+        Ok(())
+    }
+
+    fn attach_vehicle_joint(
+        &mut self,
+        spec: vehicles::VehicleJointSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let vehicle_a = self.check_handle(spec.vehicle_a, owned_handles::HandleKind::Vehicle)?;
+        let target = match spec.target {
+            vehicles::VehicleJointTarget::Vehicle(h) => {
+                let vehicle_b = self.check_handle(h, owned_handles::HandleKind::Vehicle)?;
+                crate::phase2d::VehicleJointTarget::Vehicle(vehicle_b)
+            }
+            vehicles::VehicleJointTarget::WorldRef(r) => {
+                crate::phase2d::VehicleJointTarget::WorldRef(r)
+            }
+        };
+        let domain = crate::phase2d::VehicleJointSpec {
+            kind: match spec.kind {
+                vehicles::VehicleJointKind::Hitch => crate::phase2d::VehicleJointKind::Hitch,
+                vehicles::VehicleJointKind::TowChain => crate::phase2d::VehicleJointKind::TowChain,
+                vehicles::VehicleJointKind::Winch => crate::phase2d::VehicleJointKind::Winch,
+            },
+            vehicle_a,
+            target,
+            anchor_a: from_wit_vec3(spec.anchor_a),
+            anchor_b: from_wit_vec3(spec.anchor_b),
+            rest_length: spec.rest_length,
+            break_force: spec.break_force,
+            winch_speed: spec.winch_speed,
+        };
+        crate::phase2d::validate_vehicle_joint_spec(&domain).map_err(invalid_arg)?;
+        const VEHICLE_JOINT_SUBKIND_HITCH: u64 = 0;
+        const VEHICLE_JOINT_SUBKIND_TOW_CHAIN: u64 = 1;
+        const VEHICLE_JOINT_SUBKIND_WINCH: u64 = 2;
+        let subkind = match domain.kind {
+            crate::phase2d::VehicleJointKind::Hitch => VEHICLE_JOINT_SUBKIND_HITCH,
+            crate::phase2d::VehicleJointKind::TowChain => VEHICLE_JOINT_SUBKIND_TOW_CHAIN,
+            crate::phase2d::VehicleJointKind::Winch => VEHICLE_JOINT_SUBKIND_WINCH,
+        };
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::VehicleJoint,
+            subkind,
+            crate::phase2d::MAX_VEHICLE_JOINTS_PER_MOD,
+            "vehicle-joints",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::AttachVehicleJoint {
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn detach_vehicle_joint(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", false)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::VehicleJoint)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::VehicleJoint)
+            .map_err(|e| scope_err(ScopeError::Handle(e)))?;
+        // Emit DetachVehicleJoint BEFORE HandlesReleased so the engine sees the
+        // explicit detach command before generic handle teardown.
+        state.record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::DetachVehicleJoint { token },
+        );
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::VehicleJoint)
+            .map_err(|e| scope_err(ScopeError::Handle(e)))?;
+        Ok(())
+    }
+
+    fn set_winch_length(
+        &mut self,
+        handle: modifier_types::OwnedHandle,
+        rest_length: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("vehicles", "vehicles.control", true)?;
+        let token = self.check_handle(handle, owned_handles::HandleKind::VehicleJoint)?;
+        let rest_length = crate::phase2d::validate_winch_length(rest_length).map_err(invalid_arg)?;
+        const VEHICLE_JOINT_SUBKIND_WINCH: u64 = 2;
+        let owner = self.scope.owner.clone();
+        let is_winch = self
+            .scope
+            .state()
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::VehicleJoint)
+            .is_ok_and(|e| e.resource.backend == VEHICLE_JOINT_SUBKIND_WINCH);
+        if !is_winch {
+            return Err(invalid_arg(
+                "set_winch_length requires a winch joint".to_string(),
+            ));
+        }
+        if let Some(host) = self.scope.state().phase2d() {
+            host.validate_winch_joint(&owner, token)
+                .map_err(invalid_arg)?;
+        }
+        self.scope.state().record_phase2d_command(
+            &owner,
+            crate::phase2d::Phase2dCommand::SetWinchLength { token, rest_length },
+        );
+        Ok(())
     }
 }

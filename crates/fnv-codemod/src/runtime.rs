@@ -1331,7 +1331,9 @@ impl Host {
             | crate::phase2b::EventV02::TerminalChoice { owner_mod_id, .. }
             | crate::phase2b::EventV02::EffectTick { owner_mod_id, .. }
             | crate::phase2b::EventV02::EffectEnd { owner_mod_id, .. }
-            | crate::phase2b::EventV02::VehicleImpact { owner_mod_id, .. } => owner_mod_id.clone(),
+            | crate::phase2b::EventV02::VehicleImpact { owner_mod_id, .. }
+            | crate::phase2b::EventV02::VehicleAiArrived { owner_mod_id, .. }
+            | crate::phase2b::EventV02::VehicleJointBroken { owner_mod_id, .. } => owner_mod_id.clone(),
             _ => None,
         };
         let wit_event = v02::to_wit_event_v02(&event);
