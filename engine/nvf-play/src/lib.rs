@@ -38,6 +38,7 @@ pub mod codemod_p2a;
 pub mod codemods;
 pub mod codemod_p2b;
 pub mod codemod_p2b1;
+pub mod codemod_p2c;
 pub mod console;
 pub mod soft_keyboard;
 pub mod editor;
@@ -623,7 +624,8 @@ impl Plugin for PlayPlugin {
             .add_plugins((ui_colour::UiColourPlugin, language::LanguagePlugin))
             .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin))
             .add_plugins(codemod_p2b::CodemodPhase2bPlugin)
-            .add_plugins(codemod_p2b1::CodemodPhase2b1Plugin);
+            .add_plugins(codemod_p2b1::CodemodPhase2b1Plugin)
+            .add_plugins(codemod_p2c::Phase2cPlugin);
         test_aid::setup(app);
         stress::setup(app);
         if benchmark {

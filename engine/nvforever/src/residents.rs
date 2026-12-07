@@ -1694,6 +1694,20 @@ pub struct Residents {
 /// Standalone packages own their simulation; in play mode `SimState` owns it
 /// [design: `drive`]. Shared by drawing and prefetch so neither selects a stale world.
 impl Residents {
+    /// Apply pending Code Mods 0.2 Phase 2C `ai-patrols` directives into `fnv_ai::Ai`.
+    pub fn apply_codemod_ai(
+        &mut self,
+        sets: Vec<(u32, u64, nvf_play::codemod_p2a::fnv_codemod::phase2c::AiOrderSpec)>,
+        clears: Vec<u32>,
+    ) {
+        for actor in clears {
+            self.core.ai.clear_codemod_directive(FormId(actor));
+        }
+        for (actor, token, order) in sets {
+            let directive = crate::codemod_content::to_ai_directive(token, &order);
+            self.core.ai.set_codemod_directive(FormId(actor), directive);
+        }
+    }
     /// A game places actor `id` itself from now on, here: its AI does not walk it until
     /// [`Residents::release_pose`] (a darts opponent, `darts_world.rs`) [design].
     pub fn hold_pose(&mut self, id: u32, pose: RemotePose) {
@@ -2232,7 +2246,8 @@ impl Core {
             let creature = matches!(game.world.forms.sig(base), Some(sig) if &sig == b"CREA" || &sig == b"LVLC");
             let label = format!("{} {id}", game.data.name(base));
             info!("ai [{}] {label}: created by a script (PlaceAtMe) at ({:.0}, {:.0}, {:.0}): a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
-            self.add_resident(id, base.0, creature, 1.0, pos, label, true);
+            let draw_base = game.data.runtime_template_base(base).unwrap_or(base.0);
+            self.add_resident(id, draw_base, creature, 1.0, pos, label, true);
             if let Some(r) = self.list.last_mut().filter(|r| r.actor == id) {
                 r.first_steps = Some(FirstSteps::new("its creation by a script"));
                 r.at_once = true;

@@ -7,14 +7,18 @@
 use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserData, Value};
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
-    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
-    physics_movement, spatial_query, vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec,
-    BlendMode, CameraLayerPatch, DamageDecision, DamageKind, DecalSpec, EventKindV02, EventV02,
-    FalloffMode, HandleKind, HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, LayerSpec,
-    LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec,
-    PostProcessPatch, PreDamageEvent, PrecipitationKind, PrecipitationSpec, ProjectileSpec,
-    ProjectileVisual, RadialEntry, RadialMenuSpec, Rgb, Rgba, SoundSource, SwingMode, TextAlign,
-    VfxAnchor, WeatherLayerPatch,
+    ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
+    hud_overlay, input_camera, mod_scope, physics_movement, spatial_query, vfx_render, weather_sky,
+    ActivatorTarget, AmmoDef, ArmorDef, AxisKind, BeamAnchor, BeamSpec, BlendMode,
+    CameraLayerPatch, ConsumableDef, DamageDecision, DamageKind, DecalSpec, DialogueCheck,
+    DialogueChoice, DialogueChoiceEvent, DialogueResponse, DialogueTarget, EncounterSpawnerSpec,
+    EventKindV02, EventV02, FactionDef, FactionDisposition, FactionRelation, FalloffMode,
+    FormLayerPatch, HandleKind, HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, LayerSpec,
+    LightKind, LightSpec, MeshInstanceSpec, MiscDef, MoveSpeed, MusicLayerSpec, NpcDef,
+    NpcFactionRank, NpcItem, OwnedHandle, ParticleEmitterSpec, PerkDef, PostProcessPatch,
+    PreDamageEvent, PrecipitationKind, PrecipitationSpec, ProjectileSpec, ProjectileVisual,
+    RadialEntry, RadialMenuSpec, Rgb, Rgba, SoundSource, SpawnRefSpec, SwingMode, TextAlign,
+    VfxAnchor, WeaponDef, WeatherLayerPatch, WorldObjectDef, WorldObjectKind,
 };
 
 /// Opaque handle userdata. Scripts can only pass it back to host APIs.
@@ -490,6 +494,9 @@ pub fn install(lua: &Lua) -> Result<()> {
     install_events_v02(lua)?;
     install_hud_overlay(lua)?;
     install_combat_pipeline(lua)?;
+    install_content(lua)?;
+    install_ai_patrols(lua)?;
+    install_dialogue_audio(lua)?;
     Ok(())
 }
 
@@ -1564,6 +1571,11 @@ pub fn event_v02_args(lua: &Lua, event: EventV02) -> Result<MultiValue> {
             data.set("entry_id", i.entry_id)?;
             "radial-select"
         }
+        EventV02::CustomActivate(i) => {
+            data.set("target", i.target)?;
+            data.set("actor", i.actor)?;
+            "custom-activate"
+        }
     };
     Ok(MultiValue::from_iter([
         Value::String(lua.create_string(kind_name)?),
@@ -2011,6 +2023,689 @@ pub fn invoke_pre_damage(lua: &Lua, event: PreDamageEvent) -> std::result::Resul
             .map_err(|e| e.to_string())?
             .unwrap_or(false),
         reflect_to_attacker: opt_f32(&t, "reflect_to_attacker")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0.0),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2C: `content`, `ai_patrols`, and `dialogue_audio`
+// ---------------------------------------------------------------------------
+
+fn parse_vec3(v: &Value, field: &str) -> Result<Vec3> {
+    let Value::Table(t) = v else {
+        return Err(Error::runtime(format!("expected table for {field}")));
+    };
+    let x = match t.get::<Value>("x")? {
+        Value::Nil => num(&t.get::<Value>(1)?, field)?,
+        val => num(&val, field)?,
+    };
+    let y = match t.get::<Value>("y")? {
+        Value::Nil => num(&t.get::<Value>(2)?, field)?,
+        val => num(&val, field)?,
+    };
+    let z = match t.get::<Value>("z")? {
+        Value::Nil => num(&t.get::<Value>(3)?, field)?,
+        val => num(&val, field)?,
+    };
+    Ok(Vec3 { x, y, z })
+}
+
+fn opt_u16(t: &Table, k: &str) -> Result<Option<u16>> {
+    match t.get::<Value>(k)? {
+        Value::Nil => Ok(None),
+        v => {
+            let n = num(&v, k)?;
+            if !n.is_finite() || n.fract() != 0.0 || n < 0.0 || n > f32::from(u16::MAX) {
+                return Err(Error::RuntimeError(format!("{k} out of u16 range")));
+            }
+            Ok(Some(n as u16))
+        }
+    }
+}
+
+fn opt_u8(t: &Table, k: &str) -> Result<Option<u8>> {
+    match t.get::<Value>(k)? {
+        Value::Nil => Ok(None),
+        v => {
+            let n = num(&v, k)?;
+            if !n.is_finite() || n.fract() != 0.0 || n < 0.0 || n > f32::from(u8::MAX) {
+                return Err(Error::RuntimeError(format!("{k} out of u8 range")));
+            }
+            Ok(Some(n as u8))
+        }
+    }
+}
+
+fn opt_i8(t: &Table, k: &str) -> Result<Option<i8>> {
+    match t.get::<Value>(k)? {
+        Value::Nil => Ok(None),
+        v => {
+            let n = num(&v, k)?;
+            if !n.is_finite() || n.fract() != 0.0 || n < f32::from(i8::MIN) || n > f32::from(i8::MAX) {
+                return Err(Error::RuntimeError(format!("{k} out of i8 range")));
+            }
+            Ok(Some(n as i8))
+        }
+    }
+}
+
+fn wrap_runtime_form(lua: &Lua, res: nvforever_codemod::v02::RuntimeFormResult) -> Result<MultiValue> {
+    let tbl = lua.create_table()?;
+    let ud: AnyUserData = lua.create_userdata(Handle(res.handle))?;
+    tbl.set("handle", ud)?;
+    tbl.set("form_id", res.form_id)?;
+    Ok(MultiValue::from_iter([Value::Table(tbl)]))
+}
+
+fn wrap_spawned_ref(lua: &Lua, res: nvforever_codemod::v02::SpawnedRefResult) -> Result<MultiValue> {
+    let tbl = lua.create_table()?;
+    let ud: AnyUserData = lua.create_userdata(Handle(res.handle))?;
+    tbl.set("handle", ud)?;
+    tbl.set("ref_id", res.ref_id)?;
+    Ok(MultiValue::from_iter([Value::Table(tbl)]))
+}
+
+fn parse_move_speed(s: Option<String>) -> Result<MoveSpeed> {
+    match s.as_deref().unwrap_or("walk") {
+        "walk" => Ok(MoveSpeed::Walk),
+        "jog" => Ok(MoveSpeed::Jog),
+        "run" => Ok(MoveSpeed::Run),
+        other => Err(Error::runtime(format!("unknown move speed {other:?}"))),
+    }
+}
+
+fn parse_dialogue_check(v: Value) -> Result<Option<DialogueCheck>> {
+    let Value::Table(t) = v else {
+        return Ok(None);
+    };
+    let kind = req_str(&t, "kind")?;
+    match kind.as_str() {
+        "skill" => {
+            let av = opt_u16(&t, "av")?.ok_or_else(|| Error::runtime("skill check requires av"))?;
+            let threshold = opt_u32(&t, "threshold")?
+                .ok_or_else(|| Error::runtime("skill check requires threshold"))?;
+            Ok(Some(DialogueCheck::Skill((av, threshold))))
+        }
+        "special" => {
+            let av =
+                opt_u16(&t, "av")?.ok_or_else(|| Error::runtime("special check requires av"))?;
+            let threshold = opt_u32(&t, "threshold")?
+                .ok_or_else(|| Error::runtime("special check requires threshold"))?;
+            Ok(Some(DialogueCheck::Special((av, threshold))))
+        }
+        "caps" => {
+            let amount = opt_u32(&t, "amount")?
+                .or(opt_u32(&t, "threshold")?)
+                .ok_or_else(|| Error::runtime("caps check requires amount"))?;
+            Ok(Some(DialogueCheck::Caps(amount)))
+        }
+        other => Err(Error::runtime(format!("unknown dialogue check kind {other:?}"))),
+    }
+}
+
+fn parse_dialogue_choices(tbl: &Table) -> Result<Vec<DialogueChoice>> {
+    let mut out = Vec::new();
+    for entry in tbl.sequence_values::<Table>() {
+        let ct = entry?;
+        out.push(DialogueChoice {
+            id: req_str(&ct, "id")?,
+            text: req_str(&ct, "text")?,
+            check: parse_dialogue_check(ct.get::<Value>("check")?)?,
+            goodbye: opt_bool(&ct, "goodbye")?.unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
+fn install_content(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "define_weapon",
+        lua.create_function(|lua, t: Table| {
+            let spec = WeaponDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: req_str(&t, "name")?,
+                model: opt_str(&t, "model")?,
+                damage: opt_f32(&t, "damage")?,
+                fire_rate: opt_f32(&t, "fire_rate")?,
+                spread: opt_f32(&t, "spread")?,
+                clip_size: opt_u16(&t, "clip_size")?,
+                ammo: opt_u32(&t, "ammo")?,
+                value: opt_u32(&t, "value")?,
+                weight: opt_f32(&t, "weight")?,
+            };
+            match content::define_weapon(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_ammo",
+        lua.create_function(|lua, t: Table| {
+            let spec = AmmoDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: req_str(&t, "name")?,
+                short_name: opt_str(&t, "short_name")?,
+                value: opt_u32(&t, "value")?,
+                weight: opt_f32(&t, "weight")?,
+                speed: opt_f32(&t, "speed")?,
+            };
+            match content::define_ammo(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_armor",
+        lua.create_function(|lua, t: Table| {
+            let spec = ArmorDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: req_str(&t, "name")?,
+                model: opt_str(&t, "model")?,
+                dt: opt_f32(&t, "dt")?,
+                dr: opt_f32(&t, "dr")?,
+                value: opt_u32(&t, "value")?,
+                weight: opt_f32(&t, "weight")?,
+            };
+            match content::define_armor(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_consumable",
+        lua.create_function(|lua, t: Table| {
+            let spec = ConsumableDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: req_str(&t, "name")?,
+                model: opt_str(&t, "model")?,
+                heal_hp: opt_f32(&t, "heal_hp")?,
+                value: opt_u32(&t, "value")?,
+                weight: opt_f32(&t, "weight")?,
+            };
+            match content::define_consumable(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_misc",
+        lua.create_function(|lua, t: Table| {
+            let spec = MiscDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: req_str(&t, "name")?,
+                model: opt_str(&t, "model")?,
+                value: opt_u32(&t, "value")?,
+                weight: opt_f32(&t, "weight")?,
+            };
+            match content::define_misc(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_perk",
+        lua.create_function(|lua, t: Table| {
+            let spec = PerkDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: req_str(&t, "name")?,
+                description: opt_str(&t, "description")?.unwrap_or_default(),
+                min_level: opt_u8(&t, "min_level")?.unwrap_or(1),
+                ranks: opt_u8(&t, "ranks")?.unwrap_or(1),
+                playable: opt_bool(&t, "playable")?.unwrap_or(true),
+            };
+            match content::define_perk(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_faction",
+        lua.create_function(|lua, t: Table| {
+            let mut relations = Vec::new();
+            if let Ok(rt) = t.get::<Table>("relations") {
+                for pair in rt.sequence_values::<Table>() {
+                    let r = pair?;
+                    let disp = match opt_str(&r, "disposition")?.as_deref().unwrap_or("neutral") {
+                        "neutral" => FactionDisposition::Neutral,
+                        "ally" => FactionDisposition::Ally,
+                        "friend" => FactionDisposition::Friend,
+                        "enemy" => FactionDisposition::Enemy,
+                        other => return Err(Error::runtime(format!("unknown disposition {other:?}"))),
+                    };
+                    relations.push(FactionRelation {
+                        other: opt_u32(&r, "other")?.unwrap_or(0),
+                        disposition: disp,
+                    });
+                }
+            }
+            let spec = FactionDef {
+                key: req_str(&t, "key")?,
+                name: req_str(&t, "name")?,
+                hidden: opt_bool(&t, "hidden")?.unwrap_or(false),
+                relations,
+            };
+            match content::define_faction(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_npc",
+        lua.create_function(|lua, t: Table| {
+            let mut factions = Vec::new();
+            if let Ok(ft) = t.get::<Table>("factions") {
+                for pair in ft.sequence_values::<Table>() {
+                    let f = pair?;
+                    factions.push(NpcFactionRank {
+                        faction: opt_u32(&f, "faction")?.unwrap_or(0),
+                        rank: opt_i8(&f, "rank")?.unwrap_or(0),
+                    });
+                }
+            }
+            let mut inventory = Vec::new();
+            if let Ok(it) = t.get::<Table>("inventory") {
+                for pair in it.sequence_values::<Table>() {
+                    let i = pair?;
+                    inventory.push(NpcItem {
+                        item: opt_u32(&i, "item")?.unwrap_or(0),
+                        count: opt_u32(&i, "count")?.unwrap_or(1),
+                        equip: opt_bool(&i, "equip")?.unwrap_or(false),
+                    });
+                }
+            }
+            let spec = NpcDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                name: req_str(&t, "name")?,
+                race: opt_u32(&t, "race")?,
+                female: opt_bool(&t, "female")?.unwrap_or(false),
+                level: opt_u16(&t, "level")?.unwrap_or(1),
+                health: opt_f32(&t, "health")?,
+                factions,
+                inventory,
+            };
+            match content::define_npc(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "define_world_object",
+        lua.create_function(|lua, t: Table| {
+            let kind = match opt_str(&t, "kind")?.as_deref().unwrap_or("static") {
+                "static" => WorldObjectKind::Static,
+                "activator" => WorldObjectKind::Activator,
+                "container" => WorldObjectKind::Container,
+                "light" => WorldObjectKind::Light,
+                other => return Err(Error::runtime(format!("unknown world object kind {other:?}"))),
+            };
+            let spec = WorldObjectDef {
+                key: req_str(&t, "key")?,
+                clone_from: opt_u32(&t, "clone_from")?,
+                kind,
+                name: req_str(&t, "name")?,
+                model: opt_str(&t, "model")?,
+                light_radius: opt_f32(&t, "light_radius")?,
+                light_color: opt_u32(&t, "light_color")?,
+            };
+            match content::define_world_object(&spec) {
+                Ok(res) => wrap_runtime_form(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "resolve_runtime_form",
+        lua.create_function(|_, key: LuaString| Ok(content::resolve_runtime_form(&text(&key)?)))?,
+    )?;
+    lib.set(
+        "spawn_world_ref",
+        lua.create_function(|lua, t: Table| {
+            let spec = SpawnRefSpec {
+                base: opt_u32(&t, "base")?.ok_or_else(|| Error::runtime("spawn_world_ref requires base"))?,
+                cell: opt_u32(&t, "cell")?,
+                position: parse_vec3(&t.get::<Value>("position")?, "position")?,
+                rotation: match t.get::<Value>("rotation")? {
+                    Value::Nil => Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                    v => parse_vec3(&v, "rotation")?,
+                },
+                scale: opt_f32(&t, "scale")?.unwrap_or(1.0),
+            };
+            match content::spawn_world_ref(spec) {
+                Ok(res) => wrap_spawned_ref(lua, res),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "inject_leveled_item",
+        lua.create_function(|lua, (list_id, item, level, count): (u32, u32, u16, u16)| {
+            match content::inject_leveled_item(list_id, item, level, count) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "inject_leveled_actor",
+        lua.create_function(|lua, (list_id, actor_base, level, count): (u32, u32, u16, u16)| {
+            match content::inject_leveled_actor(list_id, actor_base, level, count) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "patch_form_layer",
+        lua.create_function(|lua, (form, spec_t, patch_t): (u32, Table, Table)| {
+            let spec = parse_layer_spec(&spec_t)?;
+            let patch = FormLayerPatch {
+                name: opt_str(&patch_t, "name")?,
+                damage: opt_f32(&patch_t, "damage")?,
+                fire_rate: opt_f32(&patch_t, "fire_rate")?,
+                spread: opt_f32(&patch_t, "spread")?,
+                dt: opt_f32(&patch_t, "dt")?,
+                dr: opt_f32(&patch_t, "dr")?,
+                value: opt_u32(&patch_t, "value")?,
+                weight: opt_f32(&patch_t, "weight")?,
+                npc_health: opt_f32(&patch_t, "npc_health")?,
+                npc_level: opt_u16(&patch_t, "npc_level")?,
+                npc_outfit: opt_u32(&patch_t, "npc_outfit")?,
+                model: opt_str(&patch_t, "model")?,
+            };
+            match content::patch_form_layer(form, &spec, &patch) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "clear_form_layer",
+        lua.create_function(|lua, name: LuaString| {
+            match content::clear_form_layer(&text(&name)?) {
+                Ok(changed) => Ok(MultiValue::from_iter([Value::Boolean(changed)])),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("content", lib)?;
+    Ok(())
+}
+
+fn install_ai_patrols(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "order_follow",
+        lua.create_function(|lua, (actor, target, distance): (u32, u32, f32)| {
+            match ai_patrols::order_follow(actor, target, distance) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "order_patrol",
+        lua.create_function(
+            |lua, (actor, wp_tbl, loop_route, speed_s, wait_secs): (u32, Table, bool, Option<LuaString>, f32)| {
+                let mut waypoints = Vec::new();
+                for v in wp_tbl.sequence_values::<Value>() {
+                    waypoints.push(parse_vec3(&v?, "waypoint")?);
+                }
+                let speed = parse_move_speed(speed_s.as_ref().map(text).transpose()?)?;
+                match ai_patrols::order_patrol(actor, &waypoints, loop_route, speed, wait_secs) {
+                    Ok(h) => wrap_handle(lua, h),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "order_guard",
+        lua.create_function(|lua, (actor, pos, radius): (u32, Value, f32)| {
+            let p = parse_vec3(&pos, "pos")?;
+            match ai_patrols::order_guard(actor, p, radius) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "order_move_to",
+        lua.create_function(|lua, (actor, pos, speed_s): (u32, Value, Option<LuaString>)| {
+            let p = parse_vec3(&pos, "pos")?;
+            let speed = parse_move_speed(speed_s.as_ref().map(text).transpose()?)?;
+            match ai_patrols::order_move_to(actor, p, speed) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "order_sandbox",
+        lua.create_function(|lua, (actor, pos, radius): (u32, Value, f32)| {
+            let p = parse_vec3(&pos, "pos")?;
+            match ai_patrols::order_sandbox(actor, p, radius) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "order_attack",
+        lua.create_function(|lua, (actor, target): (u32, u32)| {
+            match ai_patrols::order_attack(actor, target) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "clear_orders",
+        lua.create_function(|lua, actor: u32| match ai_patrols::clear_orders(actor) {
+            Ok(changed) => Ok(MultiValue::from_iter([Value::Boolean(changed)])),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+    lib.set(
+        "set_companion",
+        lua.create_function(|lua, (actor, enabled): (u32, bool)| {
+            match ai_patrols::set_companion(actor, enabled) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_aggression",
+        lua.create_function(|lua, (spec_t, actor, value): (Table, u32, u8)| {
+            let spec = parse_layer_spec(&spec_t)?;
+            match ai_patrols::set_aggression(&spec, actor, value) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "set_confidence",
+        lua.create_function(|lua, (spec_t, actor, value): (Table, u32, u8)| {
+            let spec = parse_layer_spec(&spec_t)?;
+            match ai_patrols::set_confidence(&spec, actor, value) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "register_encounter_spawner",
+        lua.create_function(|lua, t: Table| {
+            let mut actor_bases = Vec::new();
+            let bt: Table = t.get("actor_bases")?;
+            for b in bt.sequence_values::<u32>() {
+                actor_bases.push(b?);
+            }
+            let spec = EncounterSpawnerSpec {
+                name: req_str(&t, "name")?,
+                center: parse_vec3(&t.get::<Value>("center")?, "center")?,
+                radius: req_f32(&t, "radius")?,
+                actor_bases,
+                max_alive: opt_u16(&t, "max_alive")?.unwrap_or(1),
+                respawn_secs: opt_f32(&t, "respawn_secs")?.unwrap_or(60.0),
+            };
+            match ai_patrols::register_encounter_spawner(&spec) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lua.globals().set("ai_patrols", lib.clone())?;
+    lua.globals().set("ai", lib)?;
+    Ok(())
+}
+
+fn install_dialogue_audio(lua: &Lua) -> Result<()> {
+    let lib = lua.create_table()?;
+    lib.set(
+        "register_dialogue_root",
+        lua.create_function(
+            |lua, (target_t, node_id, greeting, choices_t): (Table, LuaString, LuaString, Table)| {
+                let target = if let Some(r) = opt_u32(&target_t, "actor_ref")? {
+                    DialogueTarget::ActorRef(r)
+                } else if let Some(b) = opt_u32(&target_t, "actor_base")? {
+                    DialogueTarget::ActorBase(b)
+                } else {
+                    return Err(Error::runtime(
+                        "dialogue target requires actor_ref or actor_base",
+                    ));
+                };
+                let choices = parse_dialogue_choices(&choices_t)?;
+                match dialogue_audio::register_dialogue_root(
+                    target,
+                    &text(&node_id)?,
+                    &text(&greeting)?,
+                    &choices,
+                ) {
+                    Ok(h) => wrap_handle(lua, h),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+    lib.set(
+        "open_dialogue",
+        lua.create_function(|lua, (npc, node_id): (u32, LuaString)| {
+            match dialogue_audio::open_dialogue(npc, &text(&node_id)?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "register_activator_prompt",
+        lua.create_function(|lua, (target_t, prompt_text, verb): (Table, LuaString, LuaString)| {
+            let target = if let Some(r) = opt_u32(&target_t, "world_ref")? {
+                ActivatorTarget::WorldRef(r)
+            } else if let Some(b) = opt_u32(&target_t, "base_form")? {
+                ActivatorTarget::BaseForm(b)
+            } else {
+                return Err(Error::runtime(
+                    "activator target requires world_ref or base_form",
+                ));
+            };
+            match dialogue_audio::register_activator_prompt(
+                target,
+                &text(&prompt_text)?,
+                &text(&verb)?,
+            ) {
+                Ok(h) => wrap_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+    lib.set(
+        "say_line",
+        lua.create_function(
+            |lua, (actor, line_text, audio_asset, duration_secs): (u32, LuaString, Option<LuaString>, f32)| {
+                let audio = audio_asset.as_ref().map(text).transpose()?;
+                match dialogue_audio::say_line(actor, &text(&line_text)?, audio.as_deref(), duration_secs) {
+                    Ok(()) => multi_ok_unit(),
+                    Err(e) => multi_err(lua, e),
+                }
+            },
+        )?,
+    )?;
+    lua.globals().set("dialogue_audio", lib.clone())?;
+    lua.globals().set("dialogue", lib)?;
+    Ok(())
+}
+
+pub fn invoke_dialogue_choice(
+    lua: &Lua,
+    event: DialogueChoiceEvent,
+) -> std::result::Result<DialogueResponse, String> {
+    let close = DialogueResponse {
+        next_node_id: String::new(),
+        text: String::new(),
+        choices: Vec::new(),
+        close: true,
+        audio_asset: None,
+        duration_secs: 0.0,
+    };
+    let func = lua
+        .globals()
+        .get::<Value>("on_dialogue_choice")
+        .ok()
+        .and_then(|v| match v {
+            Value::Function(f) => Some(f),
+            _ => None,
+        });
+    let Some(func) = func else {
+        return Ok(close);
+    };
+    let ev = lua.create_table().map_err(|e| e.to_string())?;
+    ev.set("npc", event.npc).map_err(|e| e.to_string())?;
+    ev.set("node_id", event.node_id)
+        .map_err(|e| e.to_string())?;
+    ev.set("choice_id", event.choice_id)
+        .map_err(|e| e.to_string())?;
+    ev.set("check_passed", event.check_passed)
+        .map_err(|e| e.to_string())?;
+    let res: Value = func.call(ev).map_err(|e| e.to_string())?;
+    let Value::Table(t) = res else {
+        return Ok(close);
+    };
+    let choices = match t.get::<Value>("choices").map_err(|e| e.to_string())? {
+        Value::Table(ct) => parse_dialogue_choices(&ct).map_err(|e| e.to_string())?,
+        _ => Vec::new(),
+    };
+    Ok(DialogueResponse {
+        next_node_id: opt_str(&t, "next_node_id")
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default(),
+        text: opt_str(&t, "text")
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default(),
+        choices,
+        close: opt_bool(&t, "close")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false),
+        audio_asset: opt_str(&t, "audio_asset").map_err(|e| e.to_string())?,
+        duration_secs: opt_f32(&t, "duration_secs")
             .map_err(|e| e.to_string())?
             .unwrap_or(0.0),
     })

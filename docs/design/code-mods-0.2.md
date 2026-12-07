@@ -367,3 +367,50 @@ and `nvf.*`):
     ray sweeps with gravity, bounce reflection (`max-bounces <= 16`), homing steering, impact
     damage + radial splash (honoring `on-pre-damage`), brief impact VFX flash, and handle
     reclamation on hit, expiry, or unload.
+
+---
+
+## 10. Phase 2C Contracts: `content`, `ai-patrols`, and `dialogue-audio` [design]
+
+Phase 2C adds three capability-gated interfaces to `nvforever:api@0.2.0` (`content` under
+`content.define`, `ai-patrols` under `ai.control`, and `dialogue-audio` under
+`dialogue.write`), plus `custom-activate` in `events-v02`, `HandleKind::ActivatorPrompt`,
+and optional export `on-dialogue-choice(event) -> dialogue-response`, exposed identically
+across Rust SDK (`nvforever_codemod::v02`), Luau (`content`, `ai_patrols`/`ai`,
+`dialogue_audio`/`dialogue` + `on_dialogue_choice`), and QuickJS (`nvforever.content`,
+`nvforever.aiPatrols`/`ai`, `nvforever.dialogueAudio`/`dialogue` + `onDialogueChoice`)
+strictly when `api = "0.2"`:
+
+- **`content` (`content.define`):**
+  - Durable `(mod_id, content_key)` runtime identities mapped to collision-checked
+    engine-local FormIDs in `[0xFE7F_8000, 0xFE80_0000)` (`CODEMOD_RUNTIME_FORM_BASE..CODEMOD_RUNTIME_FORM_END`),
+    disjoint from plugin slots `0x00..=0xFD`, `CLONE_BASE`, `COMPILED_BASE`, `TEMP_REF_BASE`,
+    `BULLET_SNAP_SOUND_BASE`, `CAMERA_OVERLAY_BASE`, `LAMBDA_BASE`, and `FormId::FIRST_DYNAMIC`.
+  - Persisted in `.nvfsave`'s optional `runtime_forms_v1` section (`crates/fnv-save/src/lib.rs`,
+    `engine/nvf-play/src/save.rs`, `script.rs`) and restored BEFORE `World::restore` so
+    saved references and inventory items rebind deterministically across load-order changes;
+    missing/uninstalled mods become inert tombstones (skipping missing refs/items cleanly
+    with zero crash or corruption).
+  - Zero-overhead interior-mutable runtime overlays (`AtomicBool` fast path) on
+    `fnv_sim::FormStore`, `fnv_game::GameData`, and `fnv_combat::CombatForms` supporting
+    `define-weapon`, `define-ammo`, `define-armor`, `define-consumable`, `define-misc`,
+    `define-perk`, `define-faction`, `define-npc`, `define-world-object` (`.nif`, `.glb`,
+    `.gltf`, or `procedural:*`), `spawn-world-ref`, additive `inject-leveled-item` /
+    `inject-leveled-actor`, and non-destructive layered `patch-form-layer` / `clear-form-layer`
+    including Base-Object-Swapper-style `.glb`/`.gltf` model swaps (`engine/nvforever/src/codemod_content.rs`).
+- **`ai-patrols` (`ai.control`):**
+  - Session-owned directive layer (`fnv_ai::Ai::codemod_directives`) arbitrated ahead of
+    authored `PACK` resolution while preserving `Agent::package` / `Agent::goal` progress:
+    `order-follow`, `order-patrol`, `order-guard`, `order-move-to`, `order-sandbox`,
+    `order-attack`, `clear-orders`, `set-companion` (wired into `Companions::mod_companions`
+    and `companion_wheel` for mod NPCs without authored topics), layered `set-aggression` /
+    `set-confidence`, and bounded `register-encounter-spawner`.
+- **`dialogue-audio` (`dialogue.write`):**
+  - Programmatic conversation source wired into `DialogueMenu` (`register-dialogue-root`,
+    `open-dialogue`, `on-dialogue-choice`) with native `[Speech 50/50]` / `[Science 65]` /
+    `[Caps 200]` check badges and red-frame failure styling evaluated authoritatively against
+    live player stats/caps.
+  - Custom `[E]` world activator prompts (`register-activator-prompt`) wired into
+    `activate.rs` firing `events-v02::custom-activate`, plus `say-line` wired into Bevy
+    voice playback, subtitles, and 30 Hz PCM amplitude envelope jaw-motion fallback in
+    `engine/nvforever/src/lips.rs`.

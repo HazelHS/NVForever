@@ -11,6 +11,7 @@ use crate::owned_handles::{self, HandleError, HandleToken, OwnedResource};
 use crate::phase2a::{self, Phase2aCommand};
 use crate::phase2b::{self, Phase2bCommand, Phase2bHost};
 use crate::phase2b1::{self, Phase2b1Command, Phase2b1Host};
+use crate::phase2c::{self, Phase2cCommand, Phase2cHost};
 use std::collections::BTreeSet;
 
 wasmtime::component::bindgen!({
@@ -42,8 +43,9 @@ wasmtime::component::bindgen!({
 });
 
 pub(super) use nvforever::api0_2_0::{
-    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
-    modifier_types, physics_movement, spatial_query, vfx_render, weather_sky,
+    ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
+    hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, spatial_query,
+    vfx_render, weather_sky,
 };
 
 impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
@@ -70,6 +72,7 @@ impl From<modifier_types::HandleKind> for owned_handles::HandleKind {
             W::Vehicle => Self::Vehicle,
             W::HudElement => Self::HudElement,
             W::Projectile => Self::Projectile,
+            W::ActivatorPrompt => Self::ActivatorPrompt,
         }
     }
 }
@@ -98,6 +101,7 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             H::Vehicle => Self::Vehicle,
             H::HudElement => Self::HudElement,
             H::Projectile => Self::Projectile,
+            H::ActivatorPrompt => Self::ActivatorPrompt,
         }
     }
 }
@@ -1151,6 +1155,7 @@ fn from_wit_event_kind_v02(kind: events_v02::EventKindV02) -> phase2b::EventKind
         W::MovementTick => phase2b::EventKindV02::MovementTick,
         W::InputAction => phase2b::EventKindV02::InputAction,
         W::RadialSelect => phase2b::EventKindV02::RadialSelect,
+        W::CustomActivate => phase2b::EventKindV02::CustomActivate,
     }
 }
 
@@ -1307,6 +1312,12 @@ pub(super) fn to_wit_event_v02(event: &phase2b::EventV02) -> events_v02::EventV0
             handle: *handle,
             entry_id: entry_id.clone(),
         }),
+        E::CustomActivate { target, actor, .. } => {
+            events_v02::EventV02::CustomActivate(events_v02::CustomActivateInfo {
+                target: *target,
+                actor: *actor,
+            })
+        }
     }
 }
 
@@ -2332,6 +2343,22 @@ impl Data {
         self.scope.state().phase2b1()
     }
 
+    fn check_bounded_handle_quota(
+        &self,
+        kind: owned_handles::HandleKind,
+        max_per_mod: usize,
+        label: &str,
+    ) -> Result<(), types::Error> {
+        let state = self.scope.state();
+        if state.handles().owner_kind_len(&self.scope.owner, kind) >= max_per_mod {
+            return Err(gameplay::error(
+                ErrorCode::Failed,
+                format!("{label} per-mod quota ({max_per_mod}) exceeded"),
+            ));
+        }
+        Ok(())
+    }
+
     fn mint_bounded_handle(
         &self,
         kind: owned_handles::HandleKind,
@@ -2339,15 +2366,7 @@ impl Data {
         max_per_mod: usize,
         label: &str,
     ) -> Result<(HandleToken, modifier_types::OwnedHandle), types::Error> {
-        {
-            let state = self.scope.state();
-            if state.handles().owner_kind_len(&self.scope.owner, kind) >= max_per_mod {
-                return Err(gameplay::error(
-                    ErrorCode::Failed,
-                    format!("{label} per-mod quota ({max_per_mod}) exceeded"),
-                ));
-            }
-        }
+        self.check_bounded_handle_quota(kind, max_per_mod, label)?;
         self.mint_handle_with_subkind(kind, subkind)
     }
 }
@@ -2629,5 +2648,910 @@ impl combat_pipeline::Host for Data {
             },
         );
         Ok(out_handle)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2C: `content`, `ai-patrols`, and `dialogue-audio`
+// ---------------------------------------------------------------------------
+
+pub(super) fn to_wit_dialogue_choice_event(
+    event: &phase2c::DialogueChoiceEvent,
+) -> dialogue_audio::DialogueChoiceEvent {
+    dialogue_audio::DialogueChoiceEvent {
+        npc: event.npc,
+        node_id: event.node_id.clone(),
+        choice_id: event.choice_id.clone(),
+        check_passed: event.check_passed,
+    }
+}
+
+fn from_wit_dialogue_check(check: dialogue_audio::DialogueCheck) -> phase2c::DialogueCheck {
+    match check {
+        dialogue_audio::DialogueCheck::Skill((av, threshold)) => {
+            phase2c::DialogueCheck::Skill { av, threshold }
+        }
+        dialogue_audio::DialogueCheck::Special((av, threshold)) => {
+            phase2c::DialogueCheck::Special { av, threshold }
+        }
+        dialogue_audio::DialogueCheck::Caps(amount) => phase2c::DialogueCheck::Caps(amount),
+    }
+}
+
+fn from_wit_dialogue_choice(c: dialogue_audio::DialogueChoice) -> phase2c::DialogueChoice {
+    phase2c::DialogueChoice {
+        id: c.id,
+        text: c.text,
+        check: c.check.map(from_wit_dialogue_check),
+        goodbye: c.goodbye,
+    }
+}
+
+pub(super) fn from_wit_dialogue_response(
+    resp: dialogue_audio::DialogueResponse,
+) -> phase2c::DialogueResponse {
+    phase2c::DialogueResponse {
+        next_node_id: resp.next_node_id,
+        text: resp.text,
+        choices: resp.choices.into_iter().map(from_wit_dialogue_choice).collect(),
+        close: resp.close,
+        audio_asset: resp.audio_asset,
+        duration_secs: resp.duration_secs,
+    }
+}
+
+impl Data {
+    fn phase2c_host(&self) -> Option<std::sync::Arc<dyn Phase2cHost>> {
+        self.scope.state().phase2c()
+    }
+
+    fn define_runtime_form_inner(
+        &mut self,
+        spec: phase2c::RuntimeFormSpec,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.v02_stage("content", "content.define", true)?;
+        phase2c::validate_runtime_form_spec(&spec).map_err(invalid_arg)?;
+        self.check_bounded_handle_quota(
+            owned_handles::HandleKind::RuntimeForm,
+            256,
+            "content runtime-form",
+        )?;
+        let kind = spec.kind();
+        let form_id = match self.phase2c_host() {
+            Some(host) => host
+                .allocate_runtime_form(&self.id, spec.key(), kind)
+                .map_err(p2b_host_err)?,
+            None => phase2c::CODEMOD_RUNTIME_FORM_BASE,
+        };
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::RuntimeForm,
+            u64::from(form_id),
+            256,
+            "content runtime-form",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::DefineRuntimeForm {
+                owner: owner.clone(),
+                token,
+                form_id,
+                spec,
+            },
+        );
+        Ok(content::RuntimeFormResult {
+            handle: out_handle,
+            form_id,
+        })
+    }
+
+    fn record_ai_order_inner(
+        &mut self,
+        actor: u32,
+        order: phase2c::AiOrderSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("ai-patrols", "ai.control", true)?;
+        phase2c::validate_ai_order(actor, &order).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::AiOrder,
+            u64::from(actor),
+            256,
+            "ai-patrols order",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::SetAiOrder {
+                owner: owner.clone(),
+                token,
+                actor,
+                order,
+            },
+        );
+        Ok(out_handle)
+    }
+}
+
+impl content::Host for Data {
+    fn define_weapon(
+        &mut self,
+        spec: content::WeaponDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Weapon(phase2c::WeaponDef {
+            key: spec.key,
+            clone_from: spec.clone_from,
+            name: spec.name,
+            model: spec.model,
+            damage: spec.damage,
+            fire_rate: spec.fire_rate,
+            spread: spec.spread,
+            clip_size: spec.clip_size,
+            ammo: spec.ammo,
+            value: spec.value,
+            weight: spec.weight,
+        }))
+    }
+
+    fn define_ammo(
+        &mut self,
+        spec: content::AmmoDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Ammo(phase2c::AmmoDef {
+            key: spec.key,
+            clone_from: spec.clone_from,
+            name: spec.name,
+            short_name: spec.short_name,
+            value: spec.value,
+            weight: spec.weight,
+            speed: spec.speed,
+        }))
+    }
+
+    fn define_armor(
+        &mut self,
+        spec: content::ArmorDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Armor(phase2c::ArmorDef {
+            key: spec.key,
+            clone_from: spec.clone_from,
+            name: spec.name,
+            model: spec.model,
+            dt: spec.dt,
+            dr: spec.dr,
+            value: spec.value,
+            weight: spec.weight,
+        }))
+    }
+
+    fn define_consumable(
+        &mut self,
+        spec: content::ConsumableDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Consumable(
+            phase2c::ConsumableDef {
+                key: spec.key,
+                clone_from: spec.clone_from,
+                name: spec.name,
+                model: spec.model,
+                heal_hp: spec.heal_hp,
+                value: spec.value,
+                weight: spec.weight,
+            },
+        ))
+    }
+
+    fn define_misc(
+        &mut self,
+        spec: content::MiscDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Misc(phase2c::MiscDef {
+            key: spec.key,
+            clone_from: spec.clone_from,
+            name: spec.name,
+            model: spec.model,
+            value: spec.value,
+            weight: spec.weight,
+        }))
+    }
+
+    fn define_perk(
+        &mut self,
+        spec: content::PerkDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Perk(phase2c::PerkDef {
+            key: spec.key,
+            clone_from: spec.clone_from,
+            name: spec.name,
+            description: spec.description,
+            min_level: spec.min_level,
+            ranks: spec.ranks,
+            playable: spec.playable,
+        }))
+    }
+
+    fn define_faction(
+        &mut self,
+        spec: content::FactionDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Faction(phase2c::FactionDef {
+            key: spec.key,
+            name: spec.name,
+            hidden: spec.hidden,
+            relations: spec
+                .relations
+                .into_iter()
+                .map(|r| phase2c::FactionRelation {
+                    other: r.other,
+                    disposition: match r.disposition {
+                        content::FactionDisposition::Neutral => phase2c::FactionDisposition::Neutral,
+                        content::FactionDisposition::Ally => phase2c::FactionDisposition::Ally,
+                        content::FactionDisposition::Friend => phase2c::FactionDisposition::Friend,
+                        content::FactionDisposition::Enemy => phase2c::FactionDisposition::Enemy,
+                    },
+                })
+                .collect(),
+        }))
+    }
+
+    fn define_npc(
+        &mut self,
+        spec: content::NpcDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::Npc(phase2c::NpcDef {
+            key: spec.key,
+            clone_from: spec.clone_from,
+            name: spec.name,
+            race: spec.race,
+            female: spec.female,
+            level: spec.level,
+            health: spec.health,
+            factions: spec
+                .factions
+                .into_iter()
+                .map(|f| phase2c::NpcFactionRank {
+                    faction: f.faction,
+                    rank: f.rank,
+                })
+                .collect(),
+            inventory: spec
+                .inventory
+                .into_iter()
+                .map(|i| phase2c::NpcItem {
+                    item: i.item,
+                    count: i.count,
+                    equip: i.equip,
+                })
+                .collect(),
+        }))
+    }
+
+    fn define_world_object(
+        &mut self,
+        spec: content::WorldObjectDef,
+    ) -> Result<content::RuntimeFormResult, types::Error> {
+        self.define_runtime_form_inner(phase2c::RuntimeFormSpec::WorldObject(
+            phase2c::WorldObjectDef {
+                key: spec.key,
+                clone_from: spec.clone_from,
+                kind: match spec.kind {
+                    content::WorldObjectKind::Static => phase2c::WorldObjectKind::Static,
+                    content::WorldObjectKind::Activator => phase2c::WorldObjectKind::Activator,
+                    content::WorldObjectKind::Container => phase2c::WorldObjectKind::Container,
+                    content::WorldObjectKind::Light => phase2c::WorldObjectKind::Light,
+                },
+                name: spec.name,
+                model: spec.model,
+                light_radius: spec.light_radius,
+                light_color: spec.light_color,
+            },
+        ))
+    }
+
+    fn resolve_runtime_form(&mut self, key: String) -> Option<u32> {
+        if self.v02_stage("content", "content.define", false).is_err() {
+            return None;
+        }
+        self.phase2c_host()
+            .and_then(|host| host.resolve_runtime_form(&self.id, &key))
+    }
+
+    fn spawn_world_ref(
+        &mut self,
+        spec: content::SpawnRefSpec,
+    ) -> Result<content::SpawnedRefResult, types::Error> {
+        self.v02_stage("content", "content.define", true)?;
+        let domain = phase2c::SpawnRefSpec {
+            base: spec.base,
+            cell: spec.cell,
+            position: from_wit_vec3(spec.position),
+            rotation: from_wit_vec3(spec.rotation),
+            scale: spec.scale,
+        };
+        phase2c::validate_spawn_ref_spec(&domain).map_err(invalid_arg)?;
+        self.check_bounded_handle_quota(
+            owned_handles::HandleKind::WorldReference,
+            256,
+            "content world-reference",
+        )?;
+        let ref_id = match self.phase2c_host() {
+            Some(host) => host
+                .allocate_world_ref(domain.base)
+                .map_err(p2b_host_err)?,
+            None => 0xFF00_1000,
+        };
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::WorldReference,
+            u64::from(ref_id),
+            256,
+            "content world-reference",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::SpawnWorldRef {
+                owner: owner.clone(),
+                token,
+                ref_id,
+                spec: domain,
+            },
+        );
+        Ok(content::SpawnedRefResult {
+            handle: out_handle,
+            ref_id,
+        })
+    }
+
+    fn inject_leveled_item(
+        &mut self,
+        list_id: u32,
+        item: u32,
+        level: u16,
+        count: u16,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("content", "content.define", true)?;
+        if list_id == 0 || item == 0 || count == 0 {
+            return Err(invalid_arg(
+                "inject-leveled-item list_id, item, and count must be non-zero".to_string(),
+            ));
+        }
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::LeveledListInjection,
+            u64::from(list_id),
+            256,
+            "content leveled-list-injection",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::InjectLeveledItem {
+                owner: owner.clone(),
+                token,
+                list_id,
+                item,
+                level: level.max(1),
+                count,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn inject_leveled_actor(
+        &mut self,
+        list_id: u32,
+        actor_base: u32,
+        level: u16,
+        count: u16,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("content", "content.define", true)?;
+        if list_id == 0 || actor_base == 0 || count == 0 {
+            return Err(invalid_arg(
+                "inject-leveled-actor list_id, actor_base, and count must be non-zero".to_string(),
+            ));
+        }
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::LeveledListInjection,
+            u64::from(list_id),
+            256,
+            "content leveled-list-injection",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::InjectLeveledActor {
+                owner: owner.clone(),
+                token,
+                list_id,
+                actor_base,
+                level: level.max(1),
+                count,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn patch_form_layer(
+        &mut self,
+        form: u32,
+        spec: modifier_types::LayerSpec,
+        patch: content::FormLayerPatch,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("content", "content.define", true)?;
+        if form == 0 {
+            return Err(invalid_arg("patch-form-layer form must be non-zero".to_string()));
+        }
+        let name = LayerName::new(&spec.name).map_err(|e| invalid_arg(e.to_string()))?;
+        let domain = phase2c::FormLayerPatch {
+            name: patch.name,
+            damage: patch.damage,
+            fire_rate: patch.fire_rate,
+            spread: patch.spread,
+            dt: patch.dt,
+            dr: patch.dr,
+            value: patch.value,
+            weight: patch.weight,
+            npc_health: patch.npc_health,
+            npc_level: patch.npc_level,
+            npc_outfit: patch.npc_outfit,
+            model: patch.model,
+        };
+        phase2c::validate_form_layer_patch(&domain).map_err(invalid_arg)?;
+        let mode: BlendMode = spec.mode.into();
+        if !spec.weight.is_finite() || !(0.0..=1.0).contains(&spec.weight) {
+            return Err(invalid_arg("layer weight must be finite in [0.0, 1.0]".to_string()));
+        }
+        let layer = Layer {
+            priority: spec.priority,
+            weight: spec.weight,
+            mode,
+            value: 1.0,
+        };
+        let owner = self.scope.owner.clone();
+        let ordinal = self.load_ordinal();
+        let target = format!("content.form:{form:08x}");
+        self.scope
+            .state()
+            .upsert_layers(
+                &owner,
+                ordinal,
+                vec![LayerRow {
+                    target,
+                    name: name.clone(),
+                    layer,
+                }],
+            )
+            .map_err(scope_err)?;
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::PatchFormLayer {
+                owner: owner.clone(),
+                load_ordinal: ordinal as usize,
+                form_id: form,
+                name,
+                priority: spec.priority,
+                weight: spec.weight,
+                mode,
+                patch: domain,
+            },
+        );
+        Ok(())
+    }
+
+    fn clear_form_layer(&mut self, name: String) -> Result<bool, types::Error> {
+        self.v02_stage("content", "content.define", false)?;
+        let name = LayerName::new(&name).map_err(|e| invalid_arg(e.to_string()))?;
+        let owner = self.scope.owner.clone();
+        let removed = self
+            .scope
+            .state()
+            .clear_layer_prefix(&owner, "content.form:", &name);
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::ClearFormLayer {
+                owner: owner.clone(),
+                name,
+            },
+        );
+        Ok(removed)
+    }
+}
+
+impl ai_patrols::Host for Data {
+    fn order_follow(
+        &mut self,
+        actor: u32,
+        target: u32,
+        distance: f32,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.record_ai_order_inner(actor, phase2c::AiOrderSpec::Follow { target, distance })
+    }
+
+    fn order_patrol(
+        &mut self,
+        actor: u32,
+        waypoints: Vec<types::Vec3>,
+        loop_route: bool,
+        speed: ai_patrols::MoveSpeed,
+        wait_secs: f32,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        let speed = match speed {
+            ai_patrols::MoveSpeed::Walk => phase2c::MoveSpeed::Walk,
+            ai_patrols::MoveSpeed::Jog => phase2c::MoveSpeed::Jog,
+            ai_patrols::MoveSpeed::Run => phase2c::MoveSpeed::Run,
+        };
+        self.record_ai_order_inner(
+            actor,
+            phase2c::AiOrderSpec::Patrol {
+                waypoints: waypoints.into_iter().map(from_wit_vec3).collect(),
+                loop_route,
+                speed,
+                wait_secs,
+            },
+        )
+    }
+
+    fn order_guard(
+        &mut self,
+        actor: u32,
+        pos: types::Vec3,
+        radius: f32,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.record_ai_order_inner(
+            actor,
+            phase2c::AiOrderSpec::Guard {
+                pos: from_wit_vec3(pos),
+                radius,
+            },
+        )
+    }
+
+    fn order_move_to(
+        &mut self,
+        actor: u32,
+        pos: types::Vec3,
+        speed: ai_patrols::MoveSpeed,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        let speed = match speed {
+            ai_patrols::MoveSpeed::Walk => phase2c::MoveSpeed::Walk,
+            ai_patrols::MoveSpeed::Jog => phase2c::MoveSpeed::Jog,
+            ai_patrols::MoveSpeed::Run => phase2c::MoveSpeed::Run,
+        };
+        self.record_ai_order_inner(
+            actor,
+            phase2c::AiOrderSpec::MoveTo {
+                pos: from_wit_vec3(pos),
+                speed,
+            },
+        )
+    }
+
+    fn order_sandbox(
+        &mut self,
+        actor: u32,
+        pos: types::Vec3,
+        radius: f32,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.record_ai_order_inner(
+            actor,
+            phase2c::AiOrderSpec::Sandbox {
+                pos: from_wit_vec3(pos),
+                radius,
+            },
+        )
+    }
+
+    fn order_attack(
+        &mut self,
+        actor: u32,
+        target: u32,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.record_ai_order_inner(actor, phase2c::AiOrderSpec::Attack { target })
+    }
+
+    fn clear_orders(&mut self, actor: u32) -> Result<bool, types::Error> {
+        self.v02_stage("ai-patrols", "ai.control", false)?;
+        if actor == 0 {
+            return Err(invalid_arg("actor ref-id must be non-zero".to_string()));
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::ClearAiOrders {
+                owner: owner.clone(),
+                actor,
+            },
+        );
+        Ok(true)
+    }
+
+    fn set_companion(&mut self, actor: u32, enabled: bool) -> Result<(), types::Error> {
+        self.v02_stage("ai-patrols", "ai.control", true)?;
+        if actor == 0 {
+            return Err(invalid_arg("actor ref-id must be non-zero".to_string()));
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::SetCompanion {
+                owner: owner.clone(),
+                actor,
+                enabled,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_aggression(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        actor: u32,
+        value: u8,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("ai-patrols", "ai.control", true)?;
+        if actor == 0 || value > 3 {
+            return Err(invalid_arg(
+                "set-aggression requires non-zero actor and value in 0..=3".to_string(),
+            ));
+        }
+        let name = LayerName::new(&spec.name).map_err(|e| invalid_arg(e.to_string()))?;
+        let mode: BlendMode = spec.mode.into();
+        if !spec.weight.is_finite() || !(0.0..=1.0).contains(&spec.weight) {
+            return Err(invalid_arg("layer weight must be finite in [0.0, 1.0]".to_string()));
+        }
+        let layer = Layer {
+            priority: spec.priority,
+            weight: spec.weight,
+            mode,
+            value: f64::from(value),
+        };
+        let owner = self.scope.owner.clone();
+        let ordinal = self.load_ordinal();
+        self.scope
+            .state()
+            .upsert_layers(
+                &owner,
+                ordinal,
+                vec![LayerRow {
+                    target: format!("ai.aggression:{actor:08x}"),
+                    name: name.clone(),
+                    layer,
+                }],
+            )
+            .map_err(scope_err)?;
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::SetAggressionLayer {
+                owner: owner.clone(),
+                load_ordinal: ordinal as usize,
+                actor,
+                name,
+                priority: spec.priority,
+                weight: spec.weight,
+                mode,
+                value,
+            },
+        );
+        Ok(())
+    }
+
+    fn set_confidence(
+        &mut self,
+        spec: modifier_types::LayerSpec,
+        actor: u32,
+        value: u8,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("ai-patrols", "ai.control", true)?;
+        if actor == 0 || value > 4 {
+            return Err(invalid_arg(
+                "set-confidence requires non-zero actor and value in 0..=4".to_string(),
+            ));
+        }
+        let name = LayerName::new(&spec.name).map_err(|e| invalid_arg(e.to_string()))?;
+        let mode: BlendMode = spec.mode.into();
+        if !spec.weight.is_finite() || !(0.0..=1.0).contains(&spec.weight) {
+            return Err(invalid_arg("layer weight must be finite in [0.0, 1.0]".to_string()));
+        }
+        let layer = Layer {
+            priority: spec.priority,
+            weight: spec.weight,
+            mode,
+            value: f64::from(value),
+        };
+        let owner = self.scope.owner.clone();
+        let ordinal = self.load_ordinal();
+        self.scope
+            .state()
+            .upsert_layers(
+                &owner,
+                ordinal,
+                vec![LayerRow {
+                    target: format!("ai.confidence:{actor:08x}"),
+                    name: name.clone(),
+                    layer,
+                }],
+            )
+            .map_err(scope_err)?;
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::SetConfidenceLayer {
+                owner: owner.clone(),
+                load_ordinal: ordinal as usize,
+                actor,
+                name,
+                priority: spec.priority,
+                weight: spec.weight,
+                mode,
+                value,
+            },
+        );
+        Ok(())
+    }
+
+    fn register_encounter_spawner(
+        &mut self,
+        spec: ai_patrols::EncounterSpawnerSpec,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("ai-patrols", "ai.control", true)?;
+        let domain = phase2c::EncounterSpawnerSpec {
+            name: spec.name,
+            center: from_wit_vec3(spec.center),
+            radius: spec.radius,
+            actor_bases: spec.actor_bases,
+            max_alive: spec.max_alive,
+            respawn_secs: spec.respawn_secs,
+        };
+        phase2c::validate_encounter_spawner(&domain).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::EncounterSpawner,
+            0,
+            64,
+            "ai-patrols encounter-spawner",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::RegisterEncounterSpawner {
+                owner: owner.clone(),
+                token,
+                spec: domain,
+            },
+        );
+        Ok(out_handle)
+    }
+}
+
+impl dialogue_audio::Host for Data {
+    fn register_dialogue_root(
+        &mut self,
+        target: dialogue_audio::DialogueTarget,
+        node_id: String,
+        greeting: String,
+        choices: Vec<dialogue_audio::DialogueChoice>,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("dialogue-audio", "dialogue.write", true)?;
+        let domain_target = match target {
+            dialogue_audio::DialogueTarget::ActorRef(id) => {
+                if id == 0 {
+                    return Err(invalid_arg("dialogue actor-ref must be non-zero".to_string()));
+                }
+                phase2c::DialogueTarget::ActorRef(id)
+            }
+            dialogue_audio::DialogueTarget::ActorBase(id) => {
+                if id == 0 {
+                    return Err(invalid_arg("dialogue actor-base must be non-zero".to_string()));
+                }
+                phase2c::DialogueTarget::ActorBase(id)
+            }
+        };
+        let domain_choices: Vec<_> = choices.into_iter().map(from_wit_dialogue_choice).collect();
+        phase2c::validate_dialogue_root(&node_id, &greeting, &domain_choices)
+            .map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::DialogueTree,
+            0,
+            64,
+            "dialogue-audio dialogue-tree",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::RegisterDialogueRoot {
+                owner: owner.clone(),
+                token,
+                target: domain_target,
+                node_id,
+                greeting,
+                choices: domain_choices,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn open_dialogue(&mut self, npc: u32, node_id: String) -> Result<(), types::Error> {
+        self.v02_stage("dialogue-audio", "dialogue.write", true)?;
+        if npc == 0 || node_id.is_empty() || node_id.len() > phase2c::MAX_DIALOGUE_NODE_BYTES {
+            return Err(invalid_arg(
+                "open-dialogue requires non-zero npc and valid node_id".to_string(),
+            ));
+        }
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::OpenDialogue {
+                owner: owner.clone(),
+                npc,
+                node_id,
+            },
+        );
+        Ok(())
+    }
+
+    fn register_activator_prompt(
+        &mut self,
+        target: dialogue_audio::ActivatorTarget,
+        prompt_text: String,
+        verb: String,
+    ) -> Result<modifier_types::OwnedHandle, types::Error> {
+        self.v02_stage("dialogue-audio", "dialogue.write", true)?;
+        let domain_target = match target {
+            dialogue_audio::ActivatorTarget::WorldRef(id) => {
+                if id == 0 {
+                    return Err(invalid_arg(
+                        "activator world-ref must be non-zero".to_string(),
+                    ));
+                }
+                phase2c::ActivatorTarget::WorldRef(id)
+            }
+            dialogue_audio::ActivatorTarget::BaseForm(id) => {
+                if id == 0 {
+                    return Err(invalid_arg(
+                        "activator base-form must be non-zero".to_string(),
+                    ));
+                }
+                phase2c::ActivatorTarget::BaseForm(id)
+            }
+        };
+        phase2c::validate_activator_prompt(&prompt_text, &verb).map_err(invalid_arg)?;
+        let (token, out_handle) = self.mint_bounded_handle(
+            owned_handles::HandleKind::ActivatorPrompt,
+            0,
+            128,
+            "dialogue-audio activator-prompt",
+        )?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::RegisterActivatorPrompt {
+                owner: owner.clone(),
+                token,
+                target: domain_target,
+                prompt_text,
+                verb,
+            },
+        );
+        Ok(out_handle)
+    }
+
+    fn say_line(
+        &mut self,
+        actor: u32,
+        text: String,
+        audio_asset: Option<String>,
+        duration_secs: f32,
+    ) -> Result<(), types::Error> {
+        self.v02_stage("dialogue-audio", "dialogue.write", true)?;
+        phase2c::validate_say_line(actor, &text, audio_asset.as_deref(), duration_secs)
+            .map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        self.scope.state().record_phase2c_command(
+            &owner,
+            Phase2cCommand::SayLine {
+                owner: owner.clone(),
+                actor,
+                text,
+                audio_asset,
+                duration_secs,
+            },
+        );
+        Ok(())
     }
 }

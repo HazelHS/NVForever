@@ -413,10 +413,24 @@ impl<K: Ord + Clone, T: LayerValue> LayeredModifierRegistry<K, T> {
         owner: &OwnerScope,
         name: &LayerName,
     ) -> Vec<(K, LayerEntry<T>)> {
+        self.remove_named_matching(owner, name, |_| true)
+    }
+
+    /// Remove `owner`'s layers named `name` whose target satisfies `pred`.
+    pub fn remove_named_matching(
+        &mut self,
+        owner: &OwnerScope,
+        name: &LayerName,
+        mut pred: impl FnMut(&K) -> bool,
+    ) -> Vec<(K, LayerEntry<T>)> {
         let Some(set) = self.by_owner.get_mut(owner) else {
             return Vec::new();
         };
-        let keys: Vec<_> = set.iter().filter(|(_, n)| n == name).cloned().collect();
+        let keys: Vec<_> = set
+            .iter()
+            .filter(|(target, n)| n == name && pred(target))
+            .cloned()
+            .collect();
         for key in &keys {
             set.remove(key);
         }

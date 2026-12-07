@@ -9,14 +9,18 @@
 use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, Quat, Transform, Vec3};
 use nvforever_codemod::v02::{
-    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
-    physics_movement, spatial_query, vfx_render, weather_sky, AxisKind, BeamAnchor, BeamSpec,
-    BlendMode, CameraLayerPatch, DamageDecision, DamageKind, DecalSpec, EventKindV02, EventV02,
-    FalloffMode, HandleKind, HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, LayerSpec,
-    LightKind, LightSpec, MeshInstanceSpec, MusicLayerSpec, OwnedHandle, ParticleEmitterSpec,
-    PostProcessPatch, PreDamageEvent, PrecipitationKind, PrecipitationSpec, ProjectileSpec,
-    ProjectileVisual, RadialEntry, RadialMenuSpec, Rgb, Rgba, SoundSource, SwingMode, TextAlign,
-    VfxAnchor, WeatherLayerPatch,
+    ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
+    hud_overlay, input_camera, mod_scope, physics_movement, spatial_query, vfx_render, weather_sky,
+    ActivatorTarget, AmmoDef, ArmorDef, AxisKind, BeamAnchor, BeamSpec, BlendMode,
+    CameraLayerPatch, ConsumableDef, DamageDecision, DamageKind, DecalSpec, DialogueCheck,
+    DialogueChoice, DialogueChoiceEvent, DialogueResponse, DialogueTarget, EncounterSpawnerSpec,
+    EventKindV02, EventV02, FactionDef, FactionDisposition, FactionRelation, FalloffMode,
+    FormLayerPatch, HandleKind, HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, LayerSpec,
+    LightKind, LightSpec, MeshInstanceSpec, MiscDef, MoveSpeed, MusicLayerSpec, NpcDef,
+    NpcFactionRank, NpcItem, OwnedHandle, ParticleEmitterSpec, PerkDef, PostProcessPatch,
+    PreDamageEvent, PrecipitationKind, PrecipitationSpec, ProjectileSpec, ProjectileVisual,
+    RadialEntry, RadialMenuSpec, Rgb, Rgba, SoundSource, SpawnRefSpec, SwingMode, TextAlign,
+    VfxAnchor, WeaponDef, WeatherLayerPatch, WorldObjectDef, WorldObjectKind,
 };
 use rquickjs::{
     class::Trace,
@@ -506,6 +510,9 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
     install_events_v02(ctx, nv)?;
     install_hud_overlay(ctx, nv)?;
     install_combat_pipeline(ctx, nv)?;
+    install_content(ctx, nv)?;
+    install_ai_patrols(ctx, nv)?;
+    install_dialogue_audio(ctx, nv)?;
     ctx.globals().set("nvf", nv.clone())?;
     Ok(())
 }
@@ -1697,6 +1704,11 @@ pub fn event_v02_args<'js>(ctx: &Ctx<'js>, event: EventV02) -> Result<Vec<Value<
             data.set("entryId", i.entry_id)?;
             "radial-select"
         }
+        EventV02::CustomActivate(i) => {
+            data.set("target", i.target)?;
+            data.set("actor", i.actor)?;
+            "custom-activate"
+        }
     };
     Ok(vec![
         rquickjs::String::from_str(ctx.clone(), kind_name)?.into_value(),
@@ -2143,6 +2155,702 @@ pub fn invoke_pre_damage<'js>(ctx: &Ctx<'js>, event: PreDamageEvent) -> Result<D
         cancel: opt_bool(ctx, obj, "cancel")?.unwrap_or(false),
         reflect_to_attacker: opt_f32(ctx, obj, "reflectToAttacker")?
             .or(opt_f32(ctx, obj, "reflect_to_attacker")?)
+            .unwrap_or(0.0),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2C: `content`, `aiPatrols`, and `dialogueAudio`
+// ---------------------------------------------------------------------------
+
+fn parse_vec3(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Vec3> {
+    let Some(obj) = v.as_object() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected vec3 object or array for {field}"),
+        ));
+    };
+    if let Some(arr) = v.as_array() {
+        let x = val_f32(ctx, &arr.get::<Value<'_>>(0)?, field)?;
+        let y = val_f32(ctx, &arr.get::<Value<'_>>(1)?, field)?;
+        let z = val_f32(ctx, &arr.get::<Value<'_>>(2)?, field)?;
+        return Ok(Vec3 { x, y, z });
+    }
+    Ok(Vec3 {
+        x: req_f32(ctx, obj, "x")?,
+        y: req_f32(ctx, obj, "y")?,
+        z: req_f32(ctx, obj, "z")?,
+    })
+}
+
+fn opt_u16_js(ctx: &Ctx<'_>, obj: &Object<'_>, key: &str) -> Result<Option<u16>> {
+    let Some(v) = opt_u32(ctx, obj, key)? else {
+        return Ok(None);
+    };
+    u16::try_from(v)
+        .map(Some)
+        .map_err(|_| Exception::throw_range(ctx, &format!("{key} out of u16 range")))
+}
+
+fn opt_u8_js(ctx: &Ctx<'_>, obj: &Object<'_>, key: &str) -> Result<Option<u8>> {
+    let Some(v) = opt_u32(ctx, obj, key)? else {
+        return Ok(None);
+    };
+    u8::try_from(v)
+        .map(Some)
+        .map_err(|_| Exception::throw_range(ctx, &format!("{key} out of u8 range")))
+}
+
+fn opt_i8_js(ctx: &Ctx<'_>, obj: &Object<'_>, key: &str) -> Result<Option<i8>> {
+    let Some(v) = opt_i32(ctx, obj, key)? else {
+        return Ok(None);
+    };
+    i8::try_from(v)
+        .map(Some)
+        .map_err(|_| Exception::throw_range(ctx, &format!("{key} out of i8 range")))
+}
+
+fn wrap_runtime_form_js<'js>(
+    ctx: Ctx<'js>,
+    res: nvforever_codemod::v02::RuntimeFormResult,
+) -> Result<Object<'js>> {
+    let out = Object::new(ctx.clone())?;
+    out.set("handle", wrap_handle(ctx, res.handle)?)?;
+    out.set("formId", res.form_id as f64)?;
+    out.set("form_id", res.form_id as f64)?;
+    Ok(out)
+}
+
+fn wrap_spawned_ref_js<'js>(
+    ctx: Ctx<'js>,
+    res: nvforever_codemod::v02::SpawnedRefResult,
+) -> Result<Object<'js>> {
+    let out = Object::new(ctx.clone())?;
+    out.set("handle", wrap_handle(ctx, res.handle)?)?;
+    out.set("refId", res.ref_id as f64)?;
+    out.set("ref_id", res.ref_id as f64)?;
+    Ok(out)
+}
+
+fn parse_move_speed_js(ctx: &Ctx<'_>, s: Option<String>) -> Result<MoveSpeed> {
+    match s.as_deref().unwrap_or("walk") {
+        "walk" => Ok(MoveSpeed::Walk),
+        "jog" => Ok(MoveSpeed::Jog),
+        "run" => Ok(MoveSpeed::Run),
+        other => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown move speed {other:?}"),
+        )),
+    }
+}
+
+fn parse_dialogue_check_js(ctx: &Ctx<'_>, v: Value<'_>) -> Result<Option<DialogueCheck>> {
+    if v.is_undefined() || v.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = v.as_object() else {
+        return Err(Exception::throw_type(ctx, "dialogue check must be an object"));
+    };
+    let kind = req_str(ctx, obj, "kind")?;
+    match kind.as_str() {
+        "skill" => {
+            let av = opt_u16_js(ctx, obj, "av")?
+                .ok_or_else(|| Exception::throw_type(ctx, "skill check requires av"))?;
+            let threshold = opt_u32(ctx, obj, "threshold")?
+                .ok_or_else(|| Exception::throw_type(ctx, "skill check requires threshold"))?;
+            Ok(Some(DialogueCheck::Skill((av, threshold))))
+        }
+        "special" => {
+            let av = opt_u16_js(ctx, obj, "av")?
+                .ok_or_else(|| Exception::throw_type(ctx, "special check requires av"))?;
+            let threshold = opt_u32(ctx, obj, "threshold")?
+                .ok_or_else(|| Exception::throw_type(ctx, "special check requires threshold"))?;
+            Ok(Some(DialogueCheck::Special((av, threshold))))
+        }
+        "caps" => {
+            let amount = opt_u32(ctx, obj, "amount")?
+                .or(opt_u32(ctx, obj, "threshold")?)
+                .ok_or_else(|| Exception::throw_type(ctx, "caps check requires amount"))?;
+            Ok(Some(DialogueCheck::Caps(amount)))
+        }
+        other => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown dialogue check kind {other:?}"),
+        )),
+    }
+}
+
+fn parse_dialogue_choices_js(ctx: &Ctx<'_>, arr: &Array<'_>) -> Result<Vec<DialogueChoice>> {
+    let mut out = Vec::new();
+    for item in arr.iter::<Object<'_>>() {
+        let obj = item?;
+        let check_val: Value<'_> = obj.get("check")?;
+        out.push(DialogueChoice {
+            id: req_str(ctx, &obj, "id")?,
+            text: req_str(ctx, &obj, "text")?,
+            check: parse_dialogue_check_js(ctx, check_val)?,
+            goodbye: opt_bool(ctx, &obj, "goodbye")?.unwrap_or(false),
+        });
+    }
+    Ok(out)
+}
+
+fn js_define_weapon<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let spec = WeaponDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        name: req_str(&ctx, &obj, "name")?,
+        model: opt_str(&ctx, &obj, "model")?,
+        damage: opt_f32(&ctx, &obj, "damage")?,
+        fire_rate: opt_f32(&ctx, &obj, "fireRate")?.or(opt_f32(&ctx, &obj, "fire_rate")?),
+        spread: opt_f32(&ctx, &obj, "spread")?,
+        clip_size: opt_u16_js(&ctx, &obj, "clipSize")?.or(opt_u16_js(&ctx, &obj, "clip_size")?),
+        ammo: opt_u32(&ctx, &obj, "ammo")?,
+        value: opt_u32(&ctx, &obj, "value")?,
+        weight: opt_f32(&ctx, &obj, "weight")?,
+    };
+    let res = content::define_weapon(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_ammo<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let spec = AmmoDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        name: req_str(&ctx, &obj, "name")?,
+        short_name: opt_str(&ctx, &obj, "shortName")?.or(opt_str(&ctx, &obj, "short_name")?),
+        value: opt_u32(&ctx, &obj, "value")?,
+        weight: opt_f32(&ctx, &obj, "weight")?,
+        speed: opt_f32(&ctx, &obj, "speed")?,
+    };
+    let res = content::define_ammo(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_armor<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let spec = ArmorDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        name: req_str(&ctx, &obj, "name")?,
+        model: opt_str(&ctx, &obj, "model")?,
+        dt: opt_f32(&ctx, &obj, "dt")?,
+        dr: opt_f32(&ctx, &obj, "dr")?,
+        value: opt_u32(&ctx, &obj, "value")?,
+        weight: opt_f32(&ctx, &obj, "weight")?,
+    };
+    let res = content::define_armor(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_consumable<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let spec = ConsumableDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        name: req_str(&ctx, &obj, "name")?,
+        model: opt_str(&ctx, &obj, "model")?,
+        heal_hp: opt_f32(&ctx, &obj, "healHp")?.or(opt_f32(&ctx, &obj, "heal_hp")?),
+        value: opt_u32(&ctx, &obj, "value")?,
+        weight: opt_f32(&ctx, &obj, "weight")?,
+    };
+    let res = content::define_consumable(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_misc<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let spec = MiscDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        name: req_str(&ctx, &obj, "name")?,
+        model: opt_str(&ctx, &obj, "model")?,
+        value: opt_u32(&ctx, &obj, "value")?,
+        weight: opt_f32(&ctx, &obj, "weight")?,
+    };
+    let res = content::define_misc(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_perk<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let spec = PerkDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        name: req_str(&ctx, &obj, "name")?,
+        description: opt_str(&ctx, &obj, "description")?.unwrap_or_default(),
+        min_level: opt_u8_js(&ctx, &obj, "minLevel")?
+            .or(opt_u8_js(&ctx, &obj, "min_level")?)
+            .unwrap_or(1),
+        ranks: opt_u8_js(&ctx, &obj, "ranks")?.unwrap_or(1),
+        playable: opt_bool(&ctx, &obj, "playable")?.unwrap_or(true),
+    };
+    let res = content::define_perk(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_faction<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let mut relations = Vec::new();
+    if let Ok(arr) = obj.get::<_, Array<'js>>("relations") {
+        for item in arr.iter::<Object<'js>>() {
+            let r = item?;
+            let disp = match opt_str(&ctx, &r, "disposition")?.as_deref().unwrap_or("neutral") {
+                "neutral" => FactionDisposition::Neutral,
+                "ally" => FactionDisposition::Ally,
+                "friend" => FactionDisposition::Friend,
+                "enemy" => FactionDisposition::Enemy,
+                other => {
+                    return Err(Exception::throw_range(
+                        &ctx,
+                        &format!("unknown disposition {other:?}"),
+                    ))
+                }
+            };
+            relations.push(FactionRelation {
+                other: opt_u32(&ctx, &r, "other")?.unwrap_or(0),
+                disposition: disp,
+            });
+        }
+    }
+    let spec = FactionDef {
+        key: req_str(&ctx, &obj, "key")?,
+        name: req_str(&ctx, &obj, "name")?,
+        hidden: opt_bool(&ctx, &obj, "hidden")?.unwrap_or(false),
+        relations,
+    };
+    let res = content::define_faction(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_npc<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let mut factions = Vec::new();
+    if let Ok(arr) = obj.get::<_, Array<'js>>("factions") {
+        for item in arr.iter::<Object<'js>>() {
+            let f = item?;
+            factions.push(NpcFactionRank {
+                faction: opt_u32(&ctx, &f, "faction")?.unwrap_or(0),
+                rank: opt_i8_js(&ctx, &f, "rank")?.unwrap_or(0),
+            });
+        }
+    }
+    let mut inventory = Vec::new();
+    if let Ok(arr) = obj.get::<_, Array<'js>>("inventory") {
+        for item in arr.iter::<Object<'js>>() {
+            let i = item?;
+            inventory.push(NpcItem {
+                item: opt_u32(&ctx, &i, "item")?.unwrap_or(0),
+                count: opt_u32(&ctx, &i, "count")?.unwrap_or(1),
+                equip: opt_bool(&ctx, &i, "equip")?.unwrap_or(false),
+            });
+        }
+    }
+    let spec = NpcDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        name: req_str(&ctx, &obj, "name")?,
+        race: opt_u32(&ctx, &obj, "race")?,
+        female: opt_bool(&ctx, &obj, "female")?.unwrap_or(false),
+        level: opt_u16_js(&ctx, &obj, "level")?.unwrap_or(1),
+        health: opt_f32(&ctx, &obj, "health")?,
+        factions,
+        inventory,
+    };
+    let res = content::define_npc(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_define_world_object<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let kind = match opt_str(&ctx, &obj, "kind")?.as_deref().unwrap_or("static") {
+        "static" => WorldObjectKind::Static,
+        "activator" => WorldObjectKind::Activator,
+        "container" => WorldObjectKind::Container,
+        "light" => WorldObjectKind::Light,
+        other => {
+            return Err(Exception::throw_range(
+                &ctx,
+                &format!("unknown world object kind {other:?}"),
+            ))
+        }
+    };
+    let spec = WorldObjectDef {
+        key: req_str(&ctx, &obj, "key")?,
+        clone_from: opt_u32(&ctx, &obj, "cloneFrom")?.or(opt_u32(&ctx, &obj, "clone_from")?),
+        kind,
+        name: req_str(&ctx, &obj, "name")?,
+        model: opt_str(&ctx, &obj, "model")?,
+        light_radius: opt_f32(&ctx, &obj, "lightRadius")?
+            .or(opt_f32(&ctx, &obj, "light_radius")?),
+        light_color: opt_u32(&ctx, &obj, "lightColor")?
+            .or(opt_u32(&ctx, &obj, "light_color")?),
+    };
+    let res = content::define_world_object(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_runtime_form_js(ctx, res)
+}
+
+fn js_spawn_world_ref<'js>(ctx: Ctx<'js>, obj: Object<'js>) -> Result<Object<'js>> {
+    let pos_v: Value<'js> = obj.get("position")?;
+    let rot_v: Value<'js> = obj.get("rotation")?;
+    let spec = SpawnRefSpec {
+        base: opt_u32(&ctx, &obj, "base")?
+            .ok_or_else(|| Exception::throw_type(&ctx, "spawnWorldRef requires base"))?,
+        cell: opt_u32(&ctx, &obj, "cell")?,
+        position: parse_vec3(&ctx, &pos_v, "position")?,
+        rotation: if rot_v.is_undefined() || rot_v.is_null() {
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+        } else {
+            parse_vec3(&ctx, &rot_v, "rotation")?
+        },
+        scale: opt_f32(&ctx, &obj, "scale")?.unwrap_or(1.0),
+    };
+    let res = content::spawn_world_ref(spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_spawned_ref_js(ctx, res)
+}
+
+fn js_inject_leveled_item<'js>(
+    ctx: Ctx<'js>,
+    list_id: u32,
+    item: u32,
+    level: u16,
+    count: u16,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let h = content::inject_leveled_item(list_id, item, level, count)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_inject_leveled_actor<'js>(
+    ctx: Ctx<'js>,
+    list_id: u32,
+    actor_base: u32,
+    level: u16,
+    count: u16,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let h = content::inject_leveled_actor(list_id, actor_base, level, count)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_content<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("defineWeapon", Function::new(ctx.clone(), js_define_weapon)?)?;
+    lib.set("defineAmmo", Function::new(ctx.clone(), js_define_ammo)?)?;
+    lib.set("defineArmor", Function::new(ctx.clone(), js_define_armor)?)?;
+    lib.set("defineConsumable", Function::new(ctx.clone(), js_define_consumable)?)?;
+    lib.set("defineMisc", Function::new(ctx.clone(), js_define_misc)?)?;
+    lib.set("definePerk", Function::new(ctx.clone(), js_define_perk)?)?;
+    lib.set("defineFaction", Function::new(ctx.clone(), js_define_faction)?)?;
+    lib.set("defineNpc", Function::new(ctx.clone(), js_define_npc)?)?;
+    lib.set("defineWorldObject", Function::new(ctx.clone(), js_define_world_object)?)?;
+    lib.set(
+        "resolveRuntimeForm",
+        Function::new(ctx.clone(), |key: String| {
+            content::resolve_runtime_form(&key).map(|id| id as f64)
+        })?,
+    )?;
+    lib.set("spawnWorldRef", Function::new(ctx.clone(), js_spawn_world_ref)?)?;
+    lib.set("injectLeveledItem", Function::new(ctx.clone(), js_inject_leveled_item)?)?;
+    lib.set("injectLeveledActor", Function::new(ctx.clone(), js_inject_leveled_actor)?)?;
+    lib.set(
+        "patchFormLayer",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, form: u32, spec_obj: Object<'_>, patch_obj: Object<'_>| -> Result<()> {
+                let spec = parse_layer_spec(&ctx, &spec_obj)?;
+                let patch = FormLayerPatch {
+                    name: opt_str(&ctx, &patch_obj, "name")?,
+                    damage: opt_f32(&ctx, &patch_obj, "damage")?,
+                    fire_rate: opt_f32(&ctx, &patch_obj, "fireRate")?
+                        .or(opt_f32(&ctx, &patch_obj, "fire_rate")?),
+                    spread: opt_f32(&ctx, &patch_obj, "spread")?,
+                    dt: opt_f32(&ctx, &patch_obj, "dt")?,
+                    dr: opt_f32(&ctx, &patch_obj, "dr")?,
+                    value: opt_u32(&ctx, &patch_obj, "value")?,
+                    weight: opt_f32(&ctx, &patch_obj, "weight")?,
+                    npc_health: opt_f32(&ctx, &patch_obj, "npcHealth")?
+                        .or(opt_f32(&ctx, &patch_obj, "npc_health")?),
+                    npc_level: opt_u16_js(&ctx, &patch_obj, "npcLevel")?
+                        .or(opt_u16_js(&ctx, &patch_obj, "npc_level")?),
+                    npc_outfit: opt_u32(&ctx, &patch_obj, "npcOutfit")?
+                        .or(opt_u32(&ctx, &patch_obj, "npc_outfit")?),
+                    model: opt_str(&ctx, &patch_obj, "model")?,
+                };
+                content::patch_form_layer(form, &spec, &patch).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    lib.set(
+        "clearFormLayer",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, name: String| -> Result<bool> {
+            content::clear_form_layer(&name).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    nv.set("content", lib)?;
+    Ok(())
+}
+
+fn js_order_follow<'js>(
+    ctx: Ctx<'js>,
+    actor: u32,
+    target: u32,
+    distance: f32,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let h = ai_patrols::order_follow(actor, target, distance).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_order_patrol<'js>(
+    ctx: Ctx<'js>,
+    actor: u32,
+    arr: Array<'js>,
+    loop_route: bool,
+    speed: Option<String>,
+    wait_secs: f32,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let mut waypoints = Vec::new();
+    for v in arr.iter::<Value<'js>>() {
+        waypoints.push(parse_vec3(&ctx, &v?, "waypoint")?);
+    }
+    let spd = parse_move_speed_js(&ctx, speed)?;
+    let h = ai_patrols::order_patrol(actor, &waypoints, loop_route, spd, wait_secs)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_order_guard<'js>(
+    ctx: Ctx<'js>,
+    actor: u32,
+    pos: Value<'js>,
+    radius: f32,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let p = parse_vec3(&ctx, &pos, "pos")?;
+    let h = ai_patrols::order_guard(actor, p, radius).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_order_move_to<'js>(
+    ctx: Ctx<'js>,
+    actor: u32,
+    pos: Value<'js>,
+    speed: Option<String>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let p = parse_vec3(&ctx, &pos, "pos")?;
+    let spd = parse_move_speed_js(&ctx, speed)?;
+    let h = ai_patrols::order_move_to(actor, p, spd).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_order_sandbox<'js>(
+    ctx: Ctx<'js>,
+    actor: u32,
+    pos: Value<'js>,
+    radius: f32,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let p = parse_vec3(&ctx, &pos, "pos")?;
+    let h = ai_patrols::order_sandbox(actor, p, radius).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_order_attack<'js>(
+    ctx: Ctx<'js>,
+    actor: u32,
+    target: u32,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let h = ai_patrols::order_attack(actor, target).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_register_encounter_spawner<'js>(
+    ctx: Ctx<'js>,
+    obj: Object<'js>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let arr: Array<'js> = obj.get("actorBases").or_else(|_| obj.get("actor_bases"))?;
+    let mut actor_bases = Vec::new();
+    for v in arr.iter::<u32>() {
+        actor_bases.push(v?);
+    }
+    let center_v: Value<'js> = obj.get("center")?;
+    let spec = EncounterSpawnerSpec {
+        name: req_str(&ctx, &obj, "name")?,
+        center: parse_vec3(&ctx, &center_v, "center")?,
+        radius: req_f32(&ctx, &obj, "radius")?,
+        actor_bases,
+        max_alive: opt_u16_js(&ctx, &obj, "maxAlive")?
+            .or(opt_u16_js(&ctx, &obj, "max_alive")?)
+            .unwrap_or(1),
+        respawn_secs: opt_f32(&ctx, &obj, "respawnSecs")?
+            .or(opt_f32(&ctx, &obj, "respawn_secs")?)
+            .unwrap_or(60.0),
+    };
+    let h = ai_patrols::register_encounter_spawner(&spec).map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_ai_patrols<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set("orderFollow", Function::new(ctx.clone(), js_order_follow)?)?;
+    lib.set("orderPatrol", Function::new(ctx.clone(), js_order_patrol)?)?;
+    lib.set("orderGuard", Function::new(ctx.clone(), js_order_guard)?)?;
+    lib.set("orderMoveTo", Function::new(ctx.clone(), js_order_move_to)?)?;
+    lib.set("orderSandbox", Function::new(ctx.clone(), js_order_sandbox)?)?;
+    lib.set("orderAttack", Function::new(ctx.clone(), js_order_attack)?)?;
+    lib.set(
+        "clearOrders",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, actor: u32| -> Result<bool> {
+            ai_patrols::clear_orders(actor).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "setCompanion",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, actor: u32, enabled: bool| -> Result<()> {
+            ai_patrols::set_companion(actor, enabled).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "setAggression",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, spec_obj: Object<'_>, actor: u32, value: u8| -> Result<()> {
+            let spec = parse_layer_spec(&ctx, &spec_obj)?;
+            ai_patrols::set_aggression(&spec, actor, value).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "setConfidence",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, spec_obj: Object<'_>, actor: u32, value: u8| -> Result<()> {
+            let spec = parse_layer_spec(&ctx, &spec_obj)?;
+            ai_patrols::set_confidence(&spec, actor, value).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "registerEncounterSpawner",
+        Function::new(ctx.clone(), js_register_encounter_spawner)?,
+    )?;
+    nv.set("aiPatrols", lib.clone())?;
+    nv.set("ai", lib)?;
+    Ok(())
+}
+
+fn js_register_dialogue_root<'js>(
+    ctx: Ctx<'js>,
+    target_obj: Object<'js>,
+    node_id: String,
+    greeting: String,
+    choices_arr: Array<'js>,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let target = if let Some(r) = opt_u32(&ctx, &target_obj, "actorRef")?
+        .or(opt_u32(&ctx, &target_obj, "actor_ref")?)
+    {
+        DialogueTarget::ActorRef(r)
+    } else if let Some(b) = opt_u32(&ctx, &target_obj, "actorBase")?
+        .or(opt_u32(&ctx, &target_obj, "actor_base")?)
+    {
+        DialogueTarget::ActorBase(b)
+    } else {
+        return Err(Exception::throw_type(
+            &ctx,
+            "dialogue target requires actorRef or actorBase",
+        ));
+    };
+    let choices = parse_dialogue_choices_js(&ctx, &choices_arr)?;
+    let h = dialogue_audio::register_dialogue_root(target, &node_id, &greeting, &choices)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn js_register_activator_prompt<'js>(
+    ctx: Ctx<'js>,
+    target_obj: Object<'js>,
+    prompt_text: String,
+    verb: String,
+) -> Result<Class<'js, JsOwnedHandle>> {
+    let target = if let Some(r) = opt_u32(&ctx, &target_obj, "worldRef")?
+        .or(opt_u32(&ctx, &target_obj, "world_ref")?)
+    {
+        ActivatorTarget::WorldRef(r)
+    } else if let Some(b) = opt_u32(&ctx, &target_obj, "baseForm")?
+        .or(opt_u32(&ctx, &target_obj, "base_form")?)
+    {
+        ActivatorTarget::BaseForm(b)
+    } else {
+        return Err(Exception::throw_type(
+            &ctx,
+            "activator target requires worldRef or baseForm",
+        ));
+    };
+    let h = dialogue_audio::register_activator_prompt(target, &prompt_text, &verb)
+        .map_err(|e| host_err(&ctx, e))?;
+    wrap_handle(ctx, h)
+}
+
+fn install_dialogue_audio<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
+    let lib = Object::new(ctx.clone())?;
+    lib.set(
+        "registerDialogueRoot",
+        Function::new(ctx.clone(), js_register_dialogue_root)?,
+    )?;
+    lib.set(
+        "openDialogue",
+        Function::new(ctx.clone(), |ctx: Ctx<'_>, npc: u32, node_id: String| -> Result<()> {
+            dialogue_audio::open_dialogue(npc, &node_id).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+    lib.set(
+        "registerActivatorPrompt",
+        Function::new(ctx.clone(), js_register_activator_prompt)?,
+    )?;
+    lib.set(
+        "sayLine",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'_>, actor: u32, text: String, audio_asset: Opt<Option<String>>, duration_secs: Opt<f32>| -> Result<()> {
+                let audio = audio_asset.0.flatten();
+                let dur = duration_secs.0.unwrap_or(3.0);
+                dialogue_audio::say_line(actor, &text, audio.as_deref(), dur)
+                    .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+    nv.set("dialogueAudio", lib.clone())?;
+    nv.set("dialogue", lib)?;
+    Ok(())
+}
+
+pub fn invoke_dialogue_choice<'js>(
+    ctx: &Ctx<'js>,
+    event: DialogueChoiceEvent,
+) -> Result<DialogueResponse> {
+    let close = DialogueResponse {
+        next_node_id: String::new(),
+        text: String::new(),
+        choices: Vec::new(),
+        close: true,
+        audio_asset: None,
+        duration_secs: 0.0,
+    };
+    let cb: Value<'js> = ctx.globals().get("onDialogueChoice")?;
+    let Some(func) = cb.as_function() else {
+        return Ok(close);
+    };
+    let ev = Object::new(ctx.clone())?;
+    ev.set("npc", event.npc as f64)?;
+    ev.set("nodeId", event.node_id)?;
+    ev.set("choiceId", event.choice_id)?;
+    ev.set("checkPassed", event.check_passed)?;
+    let res: Value<'js> = func.call((ev,))?;
+    let Some(obj) = res.as_object() else {
+        return Ok(close);
+    };
+    let choices = match obj.get::<_, Value<'js>>("choices")? {
+        v if v.is_array() => {
+            let arr = v.into_array().expect("checked array");
+            parse_dialogue_choices_js(ctx, &arr)?
+        }
+        _ => Vec::new(),
+    };
+    Ok(DialogueResponse {
+        next_node_id: opt_str(ctx, obj, "nextNodeId")?
+            .or(opt_str(ctx, obj, "next_node_id")?)
+            .unwrap_or_default(),
+        text: opt_str(ctx, obj, "text")?.unwrap_or_default(),
+        choices,
+        close: opt_bool(ctx, obj, "close")?.unwrap_or(false),
+        audio_asset: opt_str(ctx, obj, "audioAsset")?.or(opt_str(ctx, obj, "audio_asset")?),
+        duration_secs: opt_f32(ctx, obj, "durationSecs")?
+            .or(opt_f32(ctx, obj, "duration_secs")?)
             .unwrap_or(0.0),
     })
 }

@@ -153,6 +153,7 @@ pub enum EventKindV02 {
     MovementTick = 1 << 10,
     InputAction = 1 << 11,
     RadialSelect = 1 << 12,
+    CustomActivate = 1 << 13,
 }
 
 impl EventKindV02 {
@@ -251,6 +252,12 @@ pub enum EventV02 {
         handle: u64,
         entry_id: String,
     },
+    CustomActivate {
+        /// Owning mod ID for the activator prompt handle (if scoped).
+        owner_mod_id: Option<String>,
+        target: u32,
+        actor: u32,
+    },
 }
 
 impl EventV02 {
@@ -269,6 +276,7 @@ impl EventV02 {
             Self::MovementTick { .. } => EventKindV02::MovementTick,
             Self::InputAction { .. } => EventKindV02::InputAction,
             Self::RadialSelect { .. } => EventKindV02::RadialSelect,
+            Self::CustomActivate { .. } => EventKindV02::CustomActivate,
         }
     }
 }

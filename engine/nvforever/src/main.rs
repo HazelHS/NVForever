@@ -51,6 +51,7 @@ mod camera_overlay;
 mod nif_mirror;
 mod codemod_anim;
 mod codemod_gltf;
+mod codemod_content;
 mod codemod_hud;
 mod codemod_projectiles;
 mod codemod_vfx;
@@ -2560,6 +2561,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<codemod_vfx::CodemodVfxState>()
     .init_resource::<codemod_hud::CodemodHudState>()
     .init_resource::<codemod_projectiles::CodemodProjectileState>()
+    .init_resource::<codemod_content::CodemodContentState>()
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
     .add_systems(Update, sky::tell_sky_colors.after(sky::update_sky))
     .add_systems(
@@ -2579,6 +2581,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         (
             codemod_hud::drive_codemod_hud,
             codemod_projectiles::drive_codemod_projectiles,
+            codemod_content::drive_codemod_content,
         )
             .after(nvf_play::PlaySet::Scripts),
     )
@@ -3386,6 +3389,13 @@ fn install_code_mods(
             .unwrap_or_default();
         launch.set_phase2b1_bridge(bridge2b1.clone());
         app.insert_resource(bridge2b1);
+        let bridge2c = app
+            .world()
+            .get_resource::<nvf_play::codemod_p2c::Phase2cBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase2c_bridge(bridge2c.clone());
+        app.insert_resource(bridge2c);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

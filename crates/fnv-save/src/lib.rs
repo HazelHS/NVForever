@@ -267,12 +267,242 @@ pub struct SaveBody<G> {
     pub engine: EngineSnapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "codemod_limits::records")]
     pub codemods: BTreeMap<String, CodeModSaveState>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_runtime_forms_v1")]
+    pub runtime_forms_v1: Option<RuntimeFormsSection>,
 }
 
 impl<G> SaveBody<G> {
     pub fn new(game: G, engine: EngineSnapshot) -> Self {
-        Self { format: BODY_FORMAT.into(), game, engine, codemods: BTreeMap::new() }
+        Self { format: BODY_FORMAT.into(), game, engine, codemods: BTreeMap::new(), runtime_forms_v1: None }
     }
+}
+
+/// Base of the dedicated engine-local FormID range for Code Mods 0.2 runtime forms
+/// (`[CODEMOD_RUNTIME_FORM_BASE, CODEMOD_RUNTIME_FORM_END)` = 32,768 IDs).
+pub const CODEMOD_RUNTIME_FORM_BASE: u32 = 0xFE7F_8000;
+/// Exclusive upper bound of the Code Mods 0.2 runtime FormID range (`LAMBDA_BASE`).
+pub const CODEMOD_RUNTIME_FORM_END: u32 = 0xFE80_0000;
+
+/// Returns `true` if `id` is a Code Mods 0.2 runtime-defined FormID.
+pub const fn is_codemod_runtime_form(id: u32) -> bool {
+    id >= CODEMOD_RUNTIME_FORM_BASE && id < CODEMOD_RUNTIME_FORM_END
+}
+
+/// Maximum bindings permitted in a `runtime_forms_v1` save section (matches the 32,768 FormID range).
+pub const MAX_RUNTIME_FORM_BINDINGS: usize = (CODEMOD_RUNTIME_FORM_END - CODEMOD_RUNTIME_FORM_BASE) as usize;
+const MAX_RUNTIME_MOD_ID_LEN: usize = 128;
+const MAX_RUNTIME_KEY_LEN: usize = 128;
+const MAX_RUNTIME_KIND_LEN: usize = 32;
+const MAX_RUNTIME_NAME_LEN: usize = 256;
+
+fn deserialize_runtime_forms_v1<'de, D>(deserializer: D) -> Result<Option<RuntimeFormsSection>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(section) = Option::<RuntimeFormsSection>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if section.version != RuntimeFormsSection::CURRENT_VERSION {
+        return Err(serde::de::Error::custom(format!(
+            "unsupported runtime_forms_v1 version {}",
+            section.version
+        )));
+    }
+    if section.bindings.len() > MAX_RUNTIME_FORM_BINDINGS {
+        return Err(serde::de::Error::custom(format!(
+            "runtime_forms_v1 bindings count {} exceeds cap {}",
+            section.bindings.len(),
+            MAX_RUNTIME_FORM_BINDINGS
+        )));
+    }
+    for (idx, b) in section.bindings.iter().enumerate() {
+        if b.mod_id.is_empty() || b.mod_id.len() > MAX_RUNTIME_MOD_ID_LEN {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] invalid mod_id length"
+            )));
+        }
+        if b.content_key.is_empty() || b.content_key.len() > MAX_RUNTIME_KEY_LEN {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] invalid content_key length"
+            )));
+        }
+        if b.kind.is_empty() || b.kind.len() > MAX_RUNTIME_KIND_LEN {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] invalid kind length"
+            )));
+        }
+        if b.fallback_name.as_ref().is_some_and(|n| n.len() > MAX_RUNTIME_NAME_LEN) {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] fallback_name exceeds {MAX_RUNTIME_NAME_LEN} bytes"
+            )));
+        }
+        if !is_codemod_runtime_form(b.form_id) {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] form_id {:#010X} is outside codemod runtime range [{:#010X}, {:#010X})",
+                b.form_id, CODEMOD_RUNTIME_FORM_BASE, CODEMOD_RUNTIME_FORM_END
+            )));
+        }
+    }
+    Ok(Some(section))
+}
+
+/// One durable `(mod_id, content_key) <-> form_id` binding persisted in `runtime_forms_v1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeFormBinding {
+    pub mod_id: String,
+    pub content_key: String,
+    pub kind: String,
+    pub form_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_base: Option<u32>,
+}
+
+/// Versioned `runtime_forms_v1` section in `.nvfsave` (`docs/design/code-mods-0.2.md` §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RuntimeFormsSection {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<RuntimeFormBinding>,
+}
+
+impl RuntimeFormsSection {
+    pub const CURRENT_VERSION: u32 = 1;
+
+    pub fn new(bindings: Vec<RuntimeFormBinding>) -> Self {
+        Self { version: Self::CURRENT_VERSION, bindings }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+}
+
+/// Summary of applying `runtime_forms_v1` bindings and tombstones to a loaded save body.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeFormRestoreReport {
+    pub rebound_ids: usize,
+    pub tombstoned_forms: usize,
+    pub dropped_refs: usize,
+    pub dropped_items: usize,
+}
+
+/// Rebind saved runtime FormIDs to their current live FormIDs and strip references/items
+/// belonging to uninstalled mods (`tombstones`) inside a save JSON value BEFORE
+/// `GameSnapshot` / `World::restore` deserializes it.
+pub fn rebind_runtime_forms_json(
+    v: &mut serde_json::Value,
+    rebind: &BTreeMap<u32, u32>,
+    tombstones: &std::collections::BTreeSet<u32>,
+) -> RuntimeFormRestoreReport {
+    let mut report = RuntimeFormRestoreReport {
+        tombstoned_forms: tombstones.len(),
+        ..Default::default()
+    };
+    if rebind.is_empty() && tombstones.is_empty() {
+        return report;
+    }
+    fn rewrite_id(id: u32, rebind: &BTreeMap<u32, u32>, report: &mut RuntimeFormRestoreReport) -> u32 {
+        if let Some(&new_id) = rebind.get(&id) {
+            if new_id != id {
+                report.rebound_ids += 1;
+            }
+            new_id
+        } else {
+            id
+        }
+    }
+    fn walk(
+        v: &mut serde_json::Value,
+        rebind: &BTreeMap<u32, u32>,
+        tombstones: &std::collections::BTreeSet<u32>,
+        report: &mut RuntimeFormRestoreReport,
+    ) {
+        match v {
+            serde_json::Value::String(s) => {
+                if let Some(id) = form_text(s) {
+                    let next = rewrite_id(id, rebind, report);
+                    if next != id {
+                        *s = format!("0x{next:08X}");
+                    }
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                // Drop inventory / list entries that reference a tombstoned runtime FormID
+                // directly (e.g. `{"item": "0xFE7F8000", ...}` or `["0xFE7F8000", ...]`).
+                let before = arr.len();
+                arr.retain(|elem| {
+                    if let Some(id) = elem.as_str().and_then(form_text) {
+                        return !tombstones.contains(&id);
+                    }
+                    if let Some(obj) = elem.as_object() {
+                        for key in ["item", "base", "form", "weapon", "ammo", "perk", "faction"] {
+                            if let Some(id) = obj.get(key).and_then(|v| v.as_str()).and_then(form_text) {
+                                if tombstones.contains(&id) {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    true
+                });
+                report.dropped_items += before.saturating_sub(arr.len());
+                for elem in arr.iter_mut() {
+                    walk(elem, rebind, tombstones, report);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                // First prune map entries whose key is a tombstoned FormID, or whose value is a
+                // placed/dynamic ref object with a tombstoned `base`.
+                let mut remove_keys = Vec::new();
+                let mut rename_keys = Vec::new();
+                for (k, val) in map.iter() {
+                    if let Some(id) = form_text(k) {
+                        if tombstones.contains(&id) {
+                            remove_keys.push(k.clone());
+                            report.dropped_refs += 1;
+                            continue;
+                        }
+                        if let Some(&new_id) = rebind.get(&id) {
+                            if new_id != id {
+                                rename_keys.push((k.clone(), format!("0x{new_id:08X}")));
+                            }
+                        }
+                    }
+                    if let Some(obj) = val.as_object() {
+                        if let Some(base_id) = obj.get("base").and_then(|b| b.as_str()).and_then(form_text) {
+                            if tombstones.contains(&base_id) {
+                                remove_keys.push(k.clone());
+                                report.dropped_refs += 1;
+                            }
+                        }
+                    }
+                }
+                for k in remove_keys {
+                    map.remove(&k);
+                }
+                // Two-phase extraction prevents parallel swaps (A->B, B->A) or chains (A->B, B->C)
+                // from clobbering each other during map key rebinding.
+                let mut extracted = Vec::with_capacity(rename_keys.len());
+                for (old_k, new_k) in rename_keys {
+                    if let Some(val) = map.remove(&old_k) {
+                        report.rebound_ids += 1;
+                        extracted.push((new_k, val));
+                    }
+                }
+                for (new_k, val) in extracted {
+                    map.insert(new_k, val);
+                }
+                for val in map.values_mut() {
+                    walk(val, rebind, tombstones, report);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, rebind, tombstones, &mut report);
+    report
 }
 
 /// Names Windows keeps for devices, whatever extension follows: a file `nul.nvfsave` is
@@ -561,7 +791,7 @@ impl PluginRemap {
     /// stay; an ID whose index the save's list does not have (one already gone) is gone.
     pub fn form(&self, id: u32) -> Remapped {
         let index = (id >> 24) as u8;
-        if id == 0 || index == DYNAMIC_INDEX {
+        if id == 0 || index == DYNAMIC_INDEX || is_codemod_runtime_form(id) {
             return Remapped::Kept(id);
         }
         match self.map.get(index as usize).copied().flatten() {
@@ -580,8 +810,10 @@ impl PluginRemap {
 }
 
 /// An ID in the [`GONE_INDEX`] slot: one of a plugin that was not loaded with the save.
+/// Excludes Code Mods 0.2 runtime-defined forms (`0xFE7F_8000..0xFE80_0000`), which are
+/// resolved separately through `runtime_forms_v1`.
 pub fn is_gone(id: u32) -> bool {
-    (id >> 24) as u8 == GONE_INDEX
+    (id >> 24) as u8 == GONE_INDEX && !is_codemod_runtime_form(id)
 }
 
 /// What [`remap_json`] did.
@@ -1145,6 +1377,79 @@ mod tests {
         assert_eq!(back.format, BODY_FORMAT);
         assert_eq!(back.engine.format, ENGINE_FORMAT);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rebind_runtime_forms_json_swap_and_chain_no_clobber() {
+        let a = CODEMOD_RUNTIME_FORM_BASE;
+        let b = CODEMOD_RUNTIME_FORM_BASE + 1;
+        let c = CODEMOD_RUNTIME_FORM_BASE + 2;
+        let d = CODEMOD_RUNTIME_FORM_BASE + 3;
+        let mut val = serde_json::json!({
+            "forms": {
+                format!("0x{a:08X}"): { "tag": "from_a" },
+                format!("0x{b:08X}"): { "tag": "from_b" },
+                format!("0x{c:08X}"): { "tag": "from_c" }
+            }
+        });
+        // Swap A<->B and chain C->D (and verify B->A doesn't clobber A->B).
+        let rebind = BTreeMap::from([(a, b), (b, a), (c, d)]);
+        let report = rebind_runtime_forms_json(&mut val, &rebind, &std::collections::BTreeSet::new());
+        assert_eq!(report.rebound_ids, 3);
+        let forms = val["forms"].as_object().unwrap();
+        assert_eq!(forms.len(), 3);
+        assert_eq!(forms[&format!("0x{b:08X}")]["tag"], "from_a");
+        assert_eq!(forms[&format!("0x{a:08X}")]["tag"], "from_b");
+        assert_eq!(forms[&format!("0x{d:08X}")]["tag"], "from_c");
+    }
+
+    #[test]
+    fn runtime_forms_v1_rejects_bad_version_and_oversized_fields() {
+        let bad_ver = serde_json::json!({
+            "format": BODY_FORMAT,
+            "game": {},
+            "engine": EngineSnapshot::new(),
+            "runtime_forms_v1": { "version": 99, "bindings": [] }
+        });
+        assert!(serde_json::from_value::<SaveBody<serde_json::Value>>(bad_ver).is_err());
+
+        let long_mod = "m".repeat(MAX_RUNTIME_MOD_ID_LEN + 1);
+        let bad_mod = serde_json::json!({
+            "format": BODY_FORMAT,
+            "game": {},
+            "engine": EngineSnapshot::new(),
+            "runtime_forms_v1": {
+                "version": 1,
+                "bindings": [{
+                    "mod_id": long_mod,
+                    "content_key": "k",
+                    "kind": "weapon",
+                    "form_id": CODEMOD_RUNTIME_FORM_BASE
+                }]
+            }
+        });
+        assert!(serde_json::from_value::<SaveBody<serde_json::Value>>(bad_mod).is_err());
+
+        for bad_id in [0x0000_0014u32, 0x0000_000Fu32, CODEMOD_RUNTIME_FORM_BASE - 1, CODEMOD_RUNTIME_FORM_END] {
+            let crafted = serde_json::json!({
+                "format": BODY_FORMAT,
+                "game": {},
+                "engine": EngineSnapshot::new(),
+                "runtime_forms_v1": {
+                    "version": 1,
+                    "bindings": [{
+                        "mod_id": "crafted-mod",
+                        "content_key": "player",
+                        "kind": "npc",
+                        "form_id": bad_id
+                    }]
+                }
+            });
+            assert!(
+                serde_json::from_value::<SaveBody<serde_json::Value>>(crafted).is_err(),
+                "runtime_forms_v1 must reject non-codemod FormID {bad_id:#010X}"
+            );
+        }
     }
 }
 

@@ -55,6 +55,42 @@ pub(crate) fn run_pre_damage(
     crate::script::with_world(rt, sim, |rt| guard.run_pre_damage(Some(&mut rt.game), event))
 }
 
+pub(crate) fn run_dialogue_choice(
+    rt: &mut crate::script::Runtime,
+    sim: &mut crate::sim::SimState,
+    owner_mod_id: &str,
+    event: &fnv_codemod::phase2c::DialogueChoiceEvent,
+) -> Option<fnv_codemod::phase2c::DialogueResponse> {
+    let host = rt.codemods.as_ref().and_then(|s| s.host.clone())?;
+    let mut guard = host.try_lock().ok()?;
+    crate::script::with_world(rt, sim, |rt| {
+        guard.run_dialogue_choice(owner_mod_id, Some(&mut rt.game), event)
+    })
+}
+
+pub(crate) fn dispatch_custom_activate(
+    rt: &mut crate::script::Runtime,
+    sim: &mut crate::sim::SimState,
+    owner_mod_id: String,
+    target: u32,
+    actor: u32,
+) {
+    let Some(host) = rt.codemods.as_ref().and_then(|s| s.host.clone()) else {
+        return;
+    };
+    let Ok(mut guard) = host.try_lock() else {
+        return;
+    };
+    let event = fnv_codemod::phase2b::EventV02::CustomActivate {
+        owner_mod_id: Some(owner_mod_id),
+        target,
+        actor,
+    };
+    crate::script::with_world(rt, sim, |rt| {
+        guard.dispatch_event_v02(Some(&mut rt.game), event);
+    });
+}
+
 mod preferences;
 mod ui_xml;
 pub(crate) use preferences::display as config_value_text;
@@ -66,6 +102,7 @@ type Records = BTreeMap<String, CodeModSaveState>;
 pub(crate) struct Saved {
     pub records: Records,
     pub versions: Vec<(String, String)>,
+    pub runtime_forms_v1: Option<fnv_save::RuntimeFormsSection>,
 }
 
 /// Startup plan made using the same mounted Data and plugins as the game.
@@ -85,6 +122,7 @@ pub struct Launch {
     phase2a: Option<crate::codemod_p2a::Phase2aBridge>,
     phase2b: Option<crate::codemod_p2b::Phase2bBridge>,
     phase2b1: Option<crate::codemod_p2b1::Phase2b1Bridge>,
+    phase2c: Option<crate::codemod_p2c::Phase2cBridge>,
 }
 
 impl Launch {
@@ -183,6 +221,7 @@ impl Launch {
             phase2a: None,
             phase2b: None,
             phase2b1: None,
+            phase2c: None,
         };
         launch.resolve();
         Some(launch)
@@ -226,6 +265,18 @@ impl Launch {
     /// before the play session starts.
     pub fn set_phase2b1_bridge(&mut self, bridge: crate::codemod_p2b1::Phase2b1Bridge) {
         self.phase2b1 = Some(bridge);
+    }
+
+    pub fn set_phase2c_bridge(&mut self, bridge: crate::codemod_p2c::Phase2cBridge) {
+        self.phase2c = Some(bridge);
+    }
+
+    pub(crate) fn phase2c_bridge(&self) -> Option<&crate::codemod_p2c::Phase2cBridge> {
+        self.phase2c.as_ref()
+    }
+
+    pub(crate) fn enabled_mod_ids(&self) -> std::collections::BTreeSet<String> {
+        self.plan.order.iter().cloned().collect()
     }
 
     fn resolve(&mut self) {
@@ -482,6 +533,10 @@ impl Session {
                         }
                         if let Some(bridge) = &launch.phase2b1 {
                             host.set_phase2b1_host(Arc::new(bridge.clone()))
+                                .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase2c {
+                            host.set_phase2c_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
                         host.begin_frame(game_time(game, &game.world));

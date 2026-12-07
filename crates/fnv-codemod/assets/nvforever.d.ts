@@ -355,7 +355,8 @@ declare namespace NVForever {
     | "weather-tick"
     | "movement-tick"
     | "input-action"
-    | "radial-select";
+    | "radial-select"
+    | "custom-activate";
 
   export interface SweepHit {
     readonly point: Vec3;
@@ -546,6 +547,11 @@ declare namespace NVForever {
     readonly eventsV02?: EventsV02Api;
     readonly hudOverlay?: HudOverlayApi;
     readonly combat?: CombatPipelineApi;
+    readonly content?: ContentApi;
+    readonly aiPatrols?: AiPatrolsApi;
+    readonly ai?: AiPatrolsApi;
+    readonly dialogueAudio?: DialogueAudioApi;
+    readonly dialogue?: DialogueAudioApi;
   }
 
   export interface Rgba { r: number; g: number; b: number; a?: number; }
@@ -615,6 +621,76 @@ declare namespace NVForever {
     onPreDamage(cb: (event: PreDamageEvent) => DamageDecision | void): void;
     spawnProjectile(spec: ProjectileSpec): OwnedHandle;
   }
+
+  export interface RuntimeFormResult {
+    handle: OwnedHandle;
+    formId: FormId;
+  }
+  export interface SpawnedRefResult {
+    handle: OwnedHandle;
+    refId: FormId;
+  }
+  export type MoveSpeed = "walk" | "jog" | "run";
+  export type DialogueCheck =
+    | { kind: "skill"; av: number; threshold: number }
+    | { kind: "special"; av: number; threshold: number }
+    | { kind: "caps"; amount: number };
+  export interface DialogueChoice {
+    id: string;
+    text: string;
+    check?: DialogueCheck;
+    goodbye?: boolean;
+  }
+  export interface DialogueChoiceEvent {
+    npc: FormId;
+    nodeId: string;
+    choiceId: string;
+    checkPassed: boolean;
+  }
+  export interface DialogueResponse {
+    nextNodeId?: string;
+    text?: string;
+    choices?: DialogueChoice[];
+    close?: boolean;
+    audioAsset?: string;
+    durationSecs?: number;
+  }
+  export interface ContentApi {
+    defineWeapon(spec: Record<string, unknown>): RuntimeFormResult;
+    defineAmmo(spec: Record<string, unknown>): RuntimeFormResult;
+    defineArmor(spec: Record<string, unknown>): RuntimeFormResult;
+    defineConsumable(spec: Record<string, unknown>): RuntimeFormResult;
+    defineMisc(spec: Record<string, unknown>): RuntimeFormResult;
+    definePerk(spec: Record<string, unknown>): RuntimeFormResult;
+    defineFaction(spec: Record<string, unknown>): RuntimeFormResult;
+    defineNpc(spec: Record<string, unknown>): RuntimeFormResult;
+    defineWorldObject(spec: Record<string, unknown>): RuntimeFormResult;
+    resolveRuntimeForm(key: string): FormId | undefined;
+    spawnWorldRef(spec: Record<string, unknown>): SpawnedRefResult;
+    injectLeveledItem(listId: FormId, item: FormId, level: number, count: number): OwnedHandle;
+    injectLeveledActor(listId: FormId, actorBase: FormId, level: number, count: number): OwnedHandle;
+    patchFormLayer(form: FormId, spec: LayerSpec, patch: Record<string, unknown>): void;
+    clearFormLayer(name: string): boolean;
+  }
+  export interface AiPatrolsApi {
+    orderFollow(actor: FormId, target: FormId, distance: number): OwnedHandle;
+    orderPatrol(actor: FormId, waypoints: Vec3[], loopRoute: boolean, speed?: MoveSpeed, waitSecs?: number): OwnedHandle;
+    orderGuard(actor: FormId, pos: Vec3, radius: number): OwnedHandle;
+    orderMoveTo(actor: FormId, pos: Vec3, speed?: MoveSpeed): OwnedHandle;
+    orderSandbox(actor: FormId, pos: Vec3, radius: number): OwnedHandle;
+    orderAttack(actor: FormId, target: FormId): OwnedHandle;
+    clearOrders(actor: FormId): boolean;
+    setCompanion(actor: FormId, enabled: boolean): void;
+    setAggression(spec: LayerSpec, actor: FormId, value: number): void;
+    setConfidence(spec: LayerSpec, actor: FormId, value: number): void;
+    registerEncounterSpawner(spec: Record<string, unknown>): OwnedHandle;
+  }
+  export interface DialogueAudioApi {
+    registerDialogueRoot(target: { actorRef?: FormId; actorBase?: FormId }, nodeId: string, greeting: string, choices: DialogueChoice[]): OwnedHandle;
+    openDialogue(npc: FormId, nodeId: string): void;
+    registerActivatorPrompt(target: { worldRef?: FormId; baseForm?: FormId }, promptText: string, verb: string): OwnedHandle;
+    sayLine(actor: FormId, text: string, audioAsset?: string | null, durationSecs?: number): void;
+  }
 }
 
 declare const nvforever: NVForever.Api;
@@ -625,6 +701,7 @@ declare function onInit(): void;
 declare function onEvent(kind: NVForever.EventKind, data: Record<string, unknown>): void;
 declare function onEventV02(kind: NVForever.EventKindV02, data: Record<string, unknown>): void;
 declare function onPreDamage(event: NVForever.PreDamageEvent): NVForever.DamageDecision | void;
+declare function onDialogueChoice(event: NVForever.DialogueChoiceEvent): NVForever.DialogueResponse | void;
 declare function onCall(
   id: number,
   args: NVForever.ScriptValue[],

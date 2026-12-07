@@ -268,14 +268,17 @@ pub(crate) fn find_target(
     talk: Option<Res<crate::coop_talk::TalkGuard>>,
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
-    mut p2b_hooks: Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>,
+    (mut p2b_hooks, p2c): (
+        Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>,
+        Option<Res<crate::codemod_p2c::Phase2cBridge>>,
+    ),
 ) {
     let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
         visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),p2b_hooks:p2b_hooks.as_deref_mut()};
-    let (new, note)=picker.at(eye,dir,true);
+    let (mut new, note)=picker.at(eye,dir,true);
     if let Some(touch)=touch.as_deref_mut() {
         if let Some(point)=touch.point() {
             if admission.allows(point.id) && input.virtual_action_allowed(crate::bindings::Control::Activate) {
@@ -293,6 +296,14 @@ pub(crate) fn find_target(
                 });
                 touch.publish(selected,time.as_ref().map_or(0.,|t|t.delta_secs()));
             } else {touch.cancel();}
+        }
+    }
+    let _ = picker;
+    if let (Some(ref mut t), Some(ref bridge2c)) = (&mut new, &p2c) {
+        let base_id = sim.base_of(t.form_id).map(|f| f.0);
+        if let Some(prompt) = bridge2c.activator_prompt(t.form_id, base_id) {
+            t.name = prompt.prompt_text;
+            t.action = Action::Custom(prompt.verb);
         }
     }
     // Logged when what this pick finds changes (the reference, its action, owned, empty,
@@ -904,7 +915,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra), mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>), Local<SipPace>),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra, p2c), mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>), Local<SipPace>),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -1035,6 +1046,51 @@ pub(crate) fn activate(
     // Another player (co-op): the interaction wheel takes E (`crate::coop_social`).
     if t.action == Action::Player {
         return;
+    }
+    // Code Mods 0.2 Phase 2C: custom `[E]` activator prompts & programmatic dialogue roots.
+    if let Some(ref bridge2c) = p2c {
+        let base_id = sim.base_of(t.form_id).map(|f| f.0);
+        let guest_ref_id = bridge2c.resolve_bridge_ref(t.form_id);
+        if let Some(prompt) = bridge2c.activator_prompt(t.form_id, base_id) {
+            if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                crate::codemods::dispatch_custom_activate(
+                    rt,
+                    &mut sim,
+                    prompt.owner.mod_id.to_string(),
+                    guest_ref_id,
+                    FormId::PLAYER_REF.0,
+                );
+            }
+            return;
+        }
+        if let Some(root) = bridge2c.find_dialogue_root(t.form_id, base_id, None) {
+            if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                let speaker_name = sim
+                    .base_of(t.form_id)
+                    .and_then(|b| sim.name(b))
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| t.name.clone());
+                let evaluated = crate::script::with_world(rt, &mut sim, |rt| {
+                    root.choices
+                        .iter()
+                        .map(|c| crate::codemod_p2c::evaluate_dialogue_choice(c, &mut rt.game))
+                        .collect::<Vec<_>>()
+                });
+                bridge2c.set_active_dialogue(Some(crate::codemod_p2c::ActiveCodemodDialogue {
+                    owner_mod_id: root.owner.mod_id.to_string(),
+                    root_token: Some(root.token.get()),
+                    npc: guest_ref_id,
+                    speaker_name,
+                    node_id: root.node_id,
+                    line_text: Some(root.greeting),
+                    line_remaining: 0.0,
+                    choices: evaluated,
+                    selected: 0,
+                    close_after_line: false,
+                }));
+            }
+            return;
+        }
     }
     if let Action::HostOnly { host } = &t.action {
         info!("activate 0x{:08X} {}: in another player's conversation: wait for {host}", t.form_id, t.name);

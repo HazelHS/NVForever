@@ -2616,6 +2616,41 @@ pub(crate) fn run_scripts(
                     tiles.load(&mut rt.game, &sim.world, code_mods.as_deref());
                     with_world(&mut rt, &mut sim, start_menu_frames);
                     rt.start_frames_before_load = true;
+                    // Phase 2C: restore `runtime_forms_v1` bindings & inert tombstones BEFORE `World::restore`.
+                    let snap = if let Some(ref rf_section) = saved_code_mods.runtime_forms_v1 {
+                        let active_mods = code_mods
+                            .as_deref()
+                            .map(|l| l.enabled_mod_ids())
+                            .unwrap_or_default();
+                        let (rebind, tombstones) = if let Some(b2c) = code_mods.as_deref().and_then(|l| l.phase2c_bridge()) {
+                            b2c.plan_runtime_forms_restore(rf_section, &active_mods)
+                        } else {
+                            let ts = rf_section
+                                .bindings
+                                .iter()
+                                .filter(|b| fnv_save::is_codemod_runtime_form(b.form_id) && !active_mods.contains(&b.mod_id))
+                                .map(|b| b.form_id)
+                                .collect();
+                            (Default::default(), ts)
+                        };
+                        if !rebind.is_empty() || !tombstones.is_empty() {
+                            match serde_json::to_value(&*snap).ok().and_then(|mut v| {
+                                let rep = fnv_save::rebind_runtime_forms_json(&mut v, &rebind, &tombstones);
+                                info!(
+                                    "load: runtime_forms_v1 restored: {} rebound, {} tombstoned forms, {} refs dropped, {} items dropped",
+                                    rep.rebound_ids, rep.tombstoned_forms, rep.dropped_refs, rep.dropped_items
+                                );
+                                serde_json::from_value(v).ok()
+                            }) {
+                                Some(rebound) => Box::new(rebound),
+                                None => snap,
+                            }
+                        } else {
+                            snap
+                        }
+                    } else {
+                        snap
+                    };
                     // Test aid: `save::read_for_load` lets no save through that fails here.
                     let restore = if std::env::var_os("NVF_PLAY_TEST_LOAD_FAILS_LATE").is_some() { Err("test aid NVF_PLAY_TEST_LOAD_FAILS_LATE".to_string()) } else { rt.restore_save(&mut sim, *snap) };
                     match restore {

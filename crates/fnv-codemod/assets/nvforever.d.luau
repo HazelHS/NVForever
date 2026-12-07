@@ -395,6 +395,7 @@ export type EventKindV02 =
     | "movement-tick"
     | "input-action"
     | "radial-select"
+    | "custom-activate"
 
 export type SweepHit = {
     point: Vec3,
@@ -553,3 +554,62 @@ declare nvf: {
     hud_overlay: typeof(hud_overlay),
     combat: typeof(combat),
 }
+
+export type RuntimeFormResult = { handle: OwnedHandle, form_id: FormId }
+export type SpawnedRefResult = { handle: OwnedHandle, ref_id: FormId }
+export type MoveSpeed = "walk" | "jog" | "run"
+export type DialogueCheck =
+    | { kind: "skill", av: number, threshold: number }
+    | { kind: "special", av: number, threshold: number }
+    | { kind: "caps", amount: number }
+export type DialogueChoice = { id: string, text: string, check: DialogueCheck?, goodbye: boolean? }
+export type DialogueChoiceEvent = { npc: FormId, node_id: string, choice_id: string, check_passed: boolean }
+export type DialogueResponse = {
+    next_node_id: string?,
+    text: string?,
+    choices: { DialogueChoice }?,
+    close: boolean?,
+    audio_asset: string?,
+    duration_secs: number?,
+}
+
+declare content: {
+    define_weapon: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_ammo: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_armor: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_consumable: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_misc: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_perk: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_faction: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_npc: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    define_world_object: (spec: { [string]: any }) -> (RuntimeFormResult?, HostError?),
+    resolve_runtime_form: (key: string) -> FormId?,
+    spawn_world_ref: (spec: { base: FormId, cell: FormId?, position: Vec3, rotation: Vec3?, scale: number? }) -> (SpawnedRefResult?, HostError?),
+    inject_leveled_item: (list_id: FormId, item: FormId, level: number, count: number) -> (OwnedHandle?, HostError?),
+    inject_leveled_actor: (list_id: FormId, actor_base: FormId, level: number, count: number) -> (OwnedHandle?, HostError?),
+    patch_form_layer: (form: FormId, spec: LayerSpec, patch: { [string]: any }) -> (boolean?, HostError?),
+    clear_form_layer: (name: string) -> (boolean?, HostError?),
+}
+
+declare ai_patrols: {
+    order_follow: (actor: FormId, target: FormId, distance: number) -> (OwnedHandle?, HostError?),
+    order_patrol: (actor: FormId, waypoints: { Vec3 }, loop_route: boolean, speed: MoveSpeed?, wait_secs: number) -> (OwnedHandle?, HostError?),
+    order_guard: (actor: FormId, pos: Vec3, radius: number) -> (OwnedHandle?, HostError?),
+    order_move_to: (actor: FormId, pos: Vec3, speed: MoveSpeed?) -> (OwnedHandle?, HostError?),
+    order_sandbox: (actor: FormId, pos: Vec3, radius: number) -> (OwnedHandle?, HostError?),
+    order_attack: (actor: FormId, target: FormId) -> (OwnedHandle?, HostError?),
+    clear_orders: (actor: FormId) -> (boolean?, HostError?),
+    set_companion: (actor: FormId, enabled: boolean) -> (boolean?, HostError?),
+    set_aggression: (spec: LayerSpec, actor: FormId, value: number) -> (boolean?, HostError?),
+    set_confidence: (spec: LayerSpec, actor: FormId, value: number) -> (boolean?, HostError?),
+    register_encounter_spawner: (spec: { name: string, center: Vec3, radius: number, actor_bases: { FormId }, max_alive: number?, respawn_secs: number? }) -> (OwnedHandle?, HostError?),
+}
+declare ai: typeof(ai_patrols)
+
+declare dialogue_audio: {
+    register_dialogue_root: (target: { actor_ref: FormId? , actor_base: FormId? }, node_id: string, greeting: string, choices: { DialogueChoice }) -> (OwnedHandle?, HostError?),
+    open_dialogue: (npc: FormId, node_id: string) -> (boolean?, HostError?),
+    register_activator_prompt: (target: { world_ref: FormId?, base_form: FormId? }, prompt_text: string, verb: string) -> (OwnedHandle?, HostError?),
+    say_line: (actor: FormId, text: string, audio_asset: string?, duration_secs: number) -> (boolean?, HostError?),
+}
+declare dialogue: typeof(dialogue_audio)

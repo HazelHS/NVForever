@@ -28,6 +28,7 @@ interface modifier-types {
         vehicle,
         hud-element,
         projectile,
+        activator-prompt,
     }
     record owned-handle { token: u64, kind: handle-kind }
 }
@@ -365,6 +366,7 @@ interface events-v02 {
         movement-tick,
         input-action,
         radial-select,
+        custom-activate,
     }
 
     record weapon-fire-info {
@@ -468,6 +470,11 @@ interface events-v02 {
         entry-id: string,
     }
 
+    record custom-activate-info {
+        target: ref-id,
+        actor: ref-id,
+    }
+
     variant event-v02 {
         weapon-fire(weapon-fire-info),
         projectile-hit(projectile-hit-info),
@@ -482,6 +489,7 @@ interface events-v02 {
         movement-tick(movement-tick-info),
         input-action(input-action-info),
         radial-select(radial-select-info),
+        custom-activate(custom-activate-info),
     }
 
     subscribe: func(kind: event-kind-v02) -> result<_, error>;
@@ -640,6 +648,253 @@ interface combat-pipeline {
     spawn-projectile: func(spec: projectile-spec) -> result<owned-handle, error>;
 }
 
+// Gated by `content.define` (api = "0.2").
+interface content {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, vec3, error};
+    use modifier-types.{layer-spec, owned-handle};
+
+    enum world-object-kind { %static, activator, container, light }
+
+    record weapon-def {
+        key: string,
+        clone-from: option<form-id>,
+        name: string,
+        model: option<string>,
+        damage: option<f32>,
+        fire-rate: option<f32>,
+        spread: option<f32>,
+        clip-size: option<u16>,
+        ammo: option<form-id>,
+        value: option<u32>,
+        weight: option<f32>,
+    }
+
+    record ammo-def {
+        key: string,
+        clone-from: option<form-id>,
+        name: string,
+        short-name: option<string>,
+        value: option<u32>,
+        weight: option<f32>,
+        speed: option<f32>,
+    }
+
+    record armor-def {
+        key: string,
+        clone-from: option<form-id>,
+        name: string,
+        model: option<string>,
+        dt: option<f32>,
+        dr: option<f32>,
+        value: option<u32>,
+        weight: option<f32>,
+    }
+
+    record consumable-def {
+        key: string,
+        clone-from: option<form-id>,
+        name: string,
+        model: option<string>,
+        heal-hp: option<f32>,
+        value: option<u32>,
+        weight: option<f32>,
+    }
+
+    record misc-def {
+        key: string,
+        clone-from: option<form-id>,
+        name: string,
+        model: option<string>,
+        value: option<u32>,
+        weight: option<f32>,
+    }
+
+    record perk-def {
+        key: string,
+        clone-from: option<form-id>,
+        name: string,
+        description: string,
+        min-level: u8,
+        ranks: u8,
+        playable: bool,
+    }
+
+    enum faction-disposition { neutral, ally, friend, enemy }
+
+    record faction-relation {
+        other: form-id,
+        disposition: faction-disposition,
+    }
+
+    record faction-def {
+        key: string,
+        name: string,
+        hidden: bool,
+        relations: list<faction-relation>,
+    }
+
+    record npc-item {
+        item: form-id,
+        count: u32,
+        equip: bool,
+    }
+
+    record npc-faction-rank {
+        faction: form-id,
+        rank: s8,
+    }
+
+    record npc-def {
+        key: string,
+        clone-from: option<form-id>,
+        name: string,
+        race: option<form-id>,
+        female: bool,
+        level: u16,
+        health: option<f32>,
+        factions: list<npc-faction-rank>,
+        inventory: list<npc-item>,
+    }
+
+    record world-object-def {
+        key: string,
+        clone-from: option<form-id>,
+        kind: world-object-kind,
+        name: string,
+        model: option<string>,
+        light-radius: option<f32>,
+        light-color: option<u32>,
+    }
+
+    record runtime-form-result {
+        handle: owned-handle,
+        form-id: form-id,
+    }
+
+    record spawn-ref-spec {
+        base: form-id,
+        cell: option<form-id>,
+        position: vec3,
+        rotation: vec3,
+        scale: f32,
+    }
+
+    record spawned-ref-result {
+        handle: owned-handle,
+        ref-id: ref-id,
+    }
+
+    record form-layer-patch {
+        name: option<string>,
+        damage: option<f32>,
+        fire-rate: option<f32>,
+        spread: option<f32>,
+        dt: option<f32>,
+        dr: option<f32>,
+        value: option<u32>,
+        weight: option<f32>,
+        npc-health: option<f32>,
+        npc-level: option<u16>,
+        npc-outfit: option<form-id>,
+        model: option<string>,
+    }
+
+    define-weapon: func(spec: weapon-def) -> result<runtime-form-result, error>;
+    define-ammo: func(spec: ammo-def) -> result<runtime-form-result, error>;
+    define-armor: func(spec: armor-def) -> result<runtime-form-result, error>;
+    define-consumable: func(spec: consumable-def) -> result<runtime-form-result, error>;
+    define-misc: func(spec: misc-def) -> result<runtime-form-result, error>;
+    define-perk: func(spec: perk-def) -> result<runtime-form-result, error>;
+    define-faction: func(spec: faction-def) -> result<runtime-form-result, error>;
+    define-npc: func(spec: npc-def) -> result<runtime-form-result, error>;
+    define-world-object: func(spec: world-object-def) -> result<runtime-form-result, error>;
+    resolve-runtime-form: func(key: string) -> option<form-id>;
+    spawn-world-ref: func(spec: spawn-ref-spec) -> result<spawned-ref-result, error>;
+    inject-leveled-item: func(list-id: form-id, item: form-id, level: u16, count: u16) -> result<owned-handle, error>;
+    inject-leveled-actor: func(list-id: form-id, actor-base: form-id, level: u16, count: u16) -> result<owned-handle, error>;
+    patch-form-layer: func(form: form-id, spec: layer-spec, patch: form-layer-patch) -> result<_, error>;
+    clear-form-layer: func(name: string) -> result<bool, error>;
+}
+
+// Gated by `ai.control` (api = "0.2").
+interface ai-patrols {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, vec3, error};
+    use modifier-types.{layer-spec, owned-handle};
+
+    enum move-speed { walk, jog, run }
+
+    record encounter-spawner-spec {
+        name: string,
+        center: vec3,
+        radius: f32,
+        actor-bases: list<form-id>,
+        max-alive: u16,
+        respawn-secs: f32,
+    }
+
+    order-follow: func(actor: ref-id, target: ref-id, distance: f32) -> result<owned-handle, error>;
+    order-patrol: func(actor: ref-id, waypoints: list<vec3>, loop-route: bool, speed: move-speed, wait-secs: f32) -> result<owned-handle, error>;
+    order-guard: func(actor: ref-id, pos: vec3, radius: f32) -> result<owned-handle, error>;
+    order-move-to: func(actor: ref-id, pos: vec3, speed: move-speed) -> result<owned-handle, error>;
+    order-sandbox: func(actor: ref-id, pos: vec3, radius: f32) -> result<owned-handle, error>;
+    order-attack: func(actor: ref-id, target: ref-id) -> result<owned-handle, error>;
+    clear-orders: func(actor: ref-id) -> result<bool, error>;
+    set-companion: func(actor: ref-id, enabled: bool) -> result<_, error>;
+    set-aggression: func(spec: layer-spec, actor: ref-id, value: u8) -> result<_, error>;
+    set-confidence: func(spec: layer-spec, actor: ref-id, value: u8) -> result<_, error>;
+    register-encounter-spawner: func(spec: encounter-spawner-spec) -> result<owned-handle, error>;
+}
+
+// Gated by `dialogue.write` (api = "0.2").
+interface dialogue-audio {
+    use nvforever:api/types@0.1.0.{form-id, ref-id, error};
+    use modifier-types.{owned-handle};
+
+    variant dialogue-target {
+        actor-ref(ref-id),
+        actor-base(form-id),
+    }
+
+    variant dialogue-check {
+        skill(tuple<u16, u32>),
+        special(tuple<u16, u32>),
+        caps(u32),
+    }
+
+    record dialogue-choice {
+        id: string,
+        text: string,
+        check: option<dialogue-check>,
+        goodbye: bool,
+    }
+
+    record dialogue-choice-event {
+        npc: ref-id,
+        node-id: string,
+        choice-id: string,
+        check-passed: bool,
+    }
+
+    record dialogue-response {
+        next-node-id: string,
+        text: string,
+        choices: list<dialogue-choice>,
+        close: bool,
+        audio-asset: option<string>,
+        duration-secs: f32,
+    }
+
+    variant activator-target {
+        world-ref(ref-id),
+        base-form(form-id),
+    }
+
+    register-dialogue-root: func(target: dialogue-target, node-id: string, greeting: string, choices: list<dialogue-choice>) -> result<owned-handle, error>;
+    open-dialogue: func(npc: ref-id, node-id: string) -> result<_, error>;
+    register-activator-prompt: func(target: activator-target, prompt-text: string, verb: string) -> result<owned-handle, error>;
+    say-line: func(actor: ref-id, text: string, audio-asset: option<string>, duration-secs: f32) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v02 {
     include nvforever:api/code-mod-host@0.1.0;
@@ -655,6 +910,9 @@ world code-mod-host-v02 {
     import events-v02;
     import hud-overlay;
     import combat-pipeline;
+    import content;
+    import ai-patrols;
+    import dialogue-audio;
 }
 
 world code-mod-v02 {
@@ -671,11 +929,16 @@ world code-mod-v02 {
     import events-v02;
     import hud-overlay;
     import combat-pipeline;
+    import content;
+    import ai-patrols;
+    import dialogue-audio;
     use nvforever:api/types@0.1.0.{value};
     use nvforever:api/script@0.1.0.{call-ctx};
     use events-v02.{event-v02};
     use combat-pipeline.{pre-damage-event, damage-decision};
+    use dialogue-audio.{dialogue-choice-event, dialogue-response};
     export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;
     export on-event-v02: func(e: event-v02);
     export on-pre-damage: func(e: pre-damage-event) -> damage-decision;
+    export on-dialogue-choice: func(e: dialogue-choice-event) -> dialogue-response;
 }

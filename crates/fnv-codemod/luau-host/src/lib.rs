@@ -60,6 +60,9 @@ mod bindings {
             "nvforever:api/events-v02@0.2.0": nvforever_codemod::v02::events_v02,
             "nvforever:api/hud-overlay@0.2.0": nvforever_codemod::v02::hud_overlay,
             "nvforever:api/combat-pipeline@0.2.0": nvforever_codemod::v02::combat_pipeline,
+            "nvforever:api/content@0.2.0": nvforever_codemod::v02::content,
+            "nvforever:api/ai-patrols@0.2.0": nvforever_codemod::v02::ai_patrols,
+            "nvforever:api/dialogue-audio@0.2.0": nvforever_codemod::v02::dialogue_audio,
         },
     });
 }
@@ -198,6 +201,29 @@ impl Guest for GuestHost {
             Err(error) => {
                 log_error(Err(error));
                 pass
+            }
+        }
+    }
+
+    fn on_dialogue_choice(
+        event: nvforever_codemod::v02::DialogueChoiceEvent,
+    ) -> nvforever_codemod::v02::DialogueResponse {
+        let close = nvforever_codemod::v02::DialogueResponse {
+            next_node_id: String::new(),
+            text: String::new(),
+            choices: Vec::new(),
+            close: true,
+            audio_asset: None,
+            duration_secs: 0.0,
+        };
+        if nvforever_codemod::codemod::api_version() != "0.2" {
+            return close;
+        }
+        match with_host(|host| api_v02::invoke_dialogue_choice(&host.lua, event)) {
+            Ok(resp) => resp,
+            Err(error) => {
+                log_error(Err(error));
+                close
             }
         }
     }

@@ -54,10 +54,11 @@ pub enum HandleKind {
     Vehicle,
     HudElement,
     Projectile,
+    ActivatorPrompt,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -78,6 +79,7 @@ impl HandleKind {
         Self::Vehicle,
         Self::HudElement,
         Self::Projectile,
+        Self::ActivatorPrompt,
     ];
 
     /// WIT spelling.
@@ -103,6 +105,7 @@ impl HandleKind {
             Self::Vehicle => "vehicle",
             Self::HudElement => "hud-element",
             Self::Projectile => "projectile",
+            Self::ActivatorPrompt => "activator-prompt",
         }
     }
 
@@ -123,7 +126,7 @@ impl HandleKind {
             }
             Self::Animation | Self::AttachedProp => CleanupDomain::Animation,
             Self::AiOrder | Self::EncounterSpawner => CleanupDomain::Ai,
-            Self::DialogueTree => CleanupDomain::Dialogue,
+            Self::DialogueTree | Self::ActivatorPrompt => CleanupDomain::Dialogue,
             Self::Vehicle => CleanupDomain::Vehicle,
             Self::HudElement => CleanupDomain::Ui,
             Self::Projectile => CleanupDomain::Combat,

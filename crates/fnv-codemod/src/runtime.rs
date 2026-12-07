@@ -609,6 +609,19 @@ impl Host {
         Ok(())
     }
 
+    /// Install the Phase 2C engine bridge (`content`, `ai-patrols`, `dialogue-audio`).
+    pub fn set_phase2c_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase2c::Phase2cHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 2C host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase2c(adapter);
+        Ok(())
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -1165,6 +1178,10 @@ impl Host {
             .get_func(&mut store, "on-pre-damage")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let on_dialogue_choice = instance
+            .get_func(&mut store, "on-dialogue-choice")
+            .map(|f| f.typed(&store))
+            .transpose()?;
         let on_hook = instance
             .get_func(&mut store, "on-hook")
             .map(|f| f.typed(&store))
@@ -1226,6 +1243,7 @@ impl Host {
             on_event,
             on_event_v02,
             on_pre_damage,
+            on_dialogue_choice,
             on_hook,
             on_config,
             game_loaded,
@@ -1282,7 +1300,8 @@ impl Host {
         let kind_bit = event.kind().bit();
         let target_mod_id = match &event {
             crate::phase2b::EventV02::InputAction { owner_mod_id, .. }
-            | crate::phase2b::EventV02::RadialSelect { owner_mod_id, .. } => owner_mod_id.clone(),
+            | crate::phase2b::EventV02::RadialSelect { owner_mod_id, .. }
+            | crate::phase2b::EventV02::CustomActivate { owner_mod_id, .. } => owner_mod_id.clone(),
             _ => None,
         };
         let wit_event = v02::to_wit_event_v02(&event);
@@ -1398,6 +1417,43 @@ impl Host {
             event.base_damage,
             decisions,
         ))
+    }
+
+    /// Invoke `on-dialogue-choice` on the owning API 0.2 mod for a programmatic
+    /// dialogue tree. Returns `None` if the mod is absent, lacks `dialogue.write`,
+    /// does not export `on-dialogue-choice`, or traps.
+    pub fn run_dialogue_choice(
+        &mut self,
+        owner_mod_id: &str,
+        game: Option<&mut Game<'_>>,
+        event: &crate::phase2c::DialogueChoiceEvent,
+    ) -> Option<crate::phase2c::DialogueResponse> {
+        if !self.call_stack.is_empty() {
+            return None;
+        }
+        let index = self.mods.iter().position(|m| m.id == owner_mod_id)?;
+        let tier = self.mods[index].gameplay.as_ref()?;
+        tier.on_dialogue_choice?;
+        let data = tier.store.data();
+        if data.api < ApiVersion::V02 || !data.permissions.contains("dialogue.write") {
+            return None;
+        }
+        let wit_event = v02::to_wit_dialogue_choice_event(event);
+        match self.run_gameplay(
+            index,
+            game,
+            GuestCall::DialogueChoice(wit_event),
+        ) {
+            Ok((bridge::GuestOutput::DialogueChoice(resp), _)) => {
+                let domain = v02::from_wit_dialogue_response(resp);
+                if crate::phase2c::validate_dialogue_response(&domain).is_ok() {
+                    Some(domain)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 
     pub fn gameplay_frame(&mut self, game: &mut Game<'_>) {
@@ -1781,6 +1837,12 @@ struct Tier {
             (v02::combat_pipeline::DamageDecision,),
         >,
     >,
+    on_dialogue_choice: Option<
+        TypedFunc<
+            (v02::dialogue_audio::DialogueChoiceEvent,),
+            (v02::dialogue_audio::DialogueResponse,),
+        >,
+    >,
     on_hook: Option<extensions::HookFunc>,
     on_config: Option<TypedFunc<(String,), ()>>,
     call_function:
@@ -1848,6 +1910,8 @@ mod phase2a_tests;
 mod phase2b_tests;
 #[cfg(test)]
 mod phase2b1_tests;
+#[cfg(test)]
+mod phase2c_tests;
 
 #[cfg(test)]
 mod tests;

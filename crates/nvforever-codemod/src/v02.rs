@@ -44,8 +44,9 @@ pub mod bindings {
 }
 
 pub use bindings::nvforever::api0_2_0::{
-    animations, audio_3d, combat_pipeline, events_v02, hud_overlay, input_camera, mod_scope,
-    modifier_types, physics_movement, spatial_query, vfx_render, weather_sky,
+    ai_patrols, animations, audio_3d, combat_pipeline, content, dialogue_audio, events_v02,
+    hud_overlay, input_camera, mod_scope, modifier_types, physics_movement, spatial_query,
+    vfx_render, weather_sky,
 };
 pub use modifier_types::{BlendMode, HandleKind, LayerSpec, OwnedHandle};
 pub use weather_sky::{PrecipitationKind, PrecipitationSpec, Rgb, WeatherLayerPatch, WeatherState};
@@ -58,9 +59,9 @@ pub use physics_movement::{FalloffMode, GroundState, LedgeHit, SweepHit, SwingMo
 pub use input_camera::{AxisKind, CameraLayerPatch};
 pub use spatial_query::RayHit;
 pub use events_v02::{
-    CraftInfo, CraftOutput, CrosshairTargetInfo, EventKindV02, EventV02, FootstepInfo, HackInfo,
-    InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo, ProjectileHitInfo, RadialSelectInfo,
-    ReloadInfo, WeaponFireInfo, WeatherTickInfo,
+    CraftInfo, CraftOutput, CrosshairTargetInfo, CustomActivateInfo, EventKindV02, EventV02,
+    FootstepInfo, HackInfo, InputActionInfo, JumpInfo, LockpickInfo, MovementTickInfo,
+    ProjectileHitInfo, RadialSelectInfo, ReloadInfo, WeaponFireInfo, WeatherTickInfo,
 };
 pub use hud_overlay::{
     HudBarSpec, HudIconSpec, HudRectSpec, HudTextSpec, RadialEntry, RadialMenuSpec, Rgba,
@@ -68,6 +69,16 @@ pub use hud_overlay::{
 };
 pub use combat_pipeline::{
     DamageDecision, DamageKind, PreDamageEvent, ProjectileSpec, ProjectileVisual,
+};
+pub use content::{
+    AmmoDef, ArmorDef, ConsumableDef, FactionDef, FactionDisposition, FactionRelation,
+    FormLayerPatch, MiscDef, NpcDef, NpcFactionRank, NpcItem, PerkDef, RuntimeFormResult,
+    SpawnRefSpec, SpawnedRefResult, WeaponDef, WorldObjectDef, WorldObjectKind,
+};
+pub use ai_patrols::{EncounterSpawnerSpec, MoveSpeed};
+pub use dialogue_audio::{
+    ActivatorTarget, DialogueCheck, DialogueChoice, DialogueChoiceEvent, DialogueResponse,
+    DialogueTarget,
 };
 
 use crate::{types, CallCtx, Event, HookInput, HookOutput, Value};
@@ -98,7 +109,7 @@ impl BlendMode {
 
 impl HandleKind {
     /// Every owned-resource kind, in WIT declaration order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -119,6 +130,7 @@ impl HandleKind {
         Self::Vehicle,
         Self::HudElement,
         Self::Projectile,
+        Self::ActivatorPrompt,
     ];
 
     /// The WIT spelling, also used by the Lua script host.
@@ -144,6 +156,7 @@ impl HandleKind {
             Self::Vehicle => "vehicle",
             Self::HudElement => "hud-element",
             Self::Projectile => "projectile",
+            Self::ActivatorPrompt => "activator-prompt",
         }
     }
 
@@ -345,7 +358,7 @@ impl AxisKind {
 }
 
 impl EventKindV02 {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::WeaponFire,
         Self::ProjectileHit,
         Self::Jump,
@@ -359,6 +372,7 @@ impl EventKindV02 {
         Self::MovementTick,
         Self::InputAction,
         Self::RadialSelect,
+        Self::CustomActivate,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -376,6 +390,7 @@ impl EventKindV02 {
             Self::MovementTick => "movement-tick",
             Self::InputAction => "input-action",
             Self::RadialSelect => "radial-select",
+            Self::CustomActivate => "custom-activate",
         }
     }
 
@@ -427,6 +442,17 @@ pub trait CodeModV02 {
 
     fn on_config_changed(_key: &str) {}
 
+    fn on_dialogue_choice(_event: DialogueChoiceEvent) -> DialogueResponse {
+        DialogueResponse {
+            next_node_id: String::new(),
+            text: String::new(),
+            choices: Vec::new(),
+            close: true,
+            audio_asset: None,
+            duration_secs: 0.0,
+        }
+    }
+
     fn on_shutdown() {}
 }
 
@@ -451,6 +477,11 @@ macro_rules! export_codemod_v02 {
                 event: $crate::v02::PreDamageEvent,
             ) -> $crate::v02::DamageDecision {
                 <$guest as $crate::v02::CodeModV02>::on_pre_damage(event)
+            }
+            fn on_dialogue_choice(
+                event: $crate::v02::DialogueChoiceEvent,
+            ) -> $crate::v02::DialogueResponse {
+                <$guest as $crate::v02::CodeModV02>::on_dialogue_choice(event)
             }
             fn call_function(
                 id: u32,
@@ -486,7 +517,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_in_wit_order() {
-        assert_eq!(HandleKind::ALL.len(), 20);
+        assert_eq!(HandleKind::ALL.len(), 21);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
         }
