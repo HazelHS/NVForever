@@ -1322,6 +1322,9 @@ pub struct Combat {
     /// The weapon and mod sound the player's shots last played, while it is a silenced
     /// one: its log line is written once (weapon-mods.md §7).
     silenced_logged: Option<(FormId, FormId)>,
+    /// The weapon and SoundExtender `*INTERIOR` sound the player's shots last played,
+    /// logged once per `(weapon, interior_sound)` pair (`docs/spec-notes/sound-extender.md`).
+    interior_sound_logged: Option<(FormId, FormId)>,
     /// The Fists form (WEAP `Fists`), the unarmed weapon.
     fists: Option<FormId>,
     ammo: Option<FormId>,
@@ -1493,6 +1496,7 @@ impl Combat {
             equipped: None,
             mods: 0,
             silenced_logged: None,
+            interior_sound_logged: None,
             fists,
             ammo: None,
             self_ammo: false,
@@ -3976,7 +3980,7 @@ pub(crate) fn fire(
     mut sounds: MessageWriter<PlaySound>,
     mut casings: MessageWriter<CasingFx>,
     mut loops: MessageWriter<LoopSound>,
-    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>),
+    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks, location, ws): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::Location>>, Option<Res<crate::world_sounds::WorldSounds>>),
 ) {
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     let dt = time.delta_secs();
@@ -4329,7 +4333,16 @@ pub(crate) fn fire(
                 }
                 // A weapon with a looping shoot sound (the minigun has no other) plays
                 // it for as long as shots keep coming [hypothesis: when the game does].
-                if let Some(sound) = weapon_fx.and_then(|f| f.shoot_loop) {
+                // SoundExtender dedicated interior weapon sound switching swaps to
+                // `<base_edid>INTERIOR` when firing indoors (`docs/spec-notes/sound-extender.md`).
+                let in_interior = location.as_deref().is_some_and(|at| at.interior.is_some());
+                let sound_extender = ws.as_deref().map(|w| w.sound_extender());
+                if let Some(base_sound) = weapon_fx.and_then(|f| f.shoot_loop) {
+                    let sound = if in_interior {
+                        sound_extender.map_or(base_sound, |se| se.resolve_interior(base_sound))
+                    } else {
+                        base_sound
+                    };
                     if c.looping.is_none_or(|(s, _)| s != sound) {
                         if let Some((old, _)) = c.looping {
                             loops.write(LoopSound { sound: old, on: false });
@@ -4339,10 +4352,26 @@ pub(crate) fn fire(
                     c.looping = Some((sound, LOOP_SOUND_HOLD));
                 }
                 // The player's own shot: the 2D sound where the weapon has one, the mod
-                // set's with a Silence or Suppressor mod on (weapon-mods.md §7).
+                // set's with a Silence or Suppressor mod on (weapon-mods.md §7), switched
+                // to `<edid>INTERIOR` indoors when SoundExtender has a paired `SOUN`.
                 let silenced = w.sound_mod_on(mods);
                 let shoot = weapon_fx.map(|f| f.shoot_sounds(silenced)).unwrap_or_default();
-                if let Some(sound) = shoot.own {
+                if let Some(base_sound) = shoot.own {
+                    let interior_override = in_interior
+                        .then(|| sound_extender.and_then(|se| se.resolve_interior_override(base_sound)))
+                        .flatten();
+                    let sound = interior_override.unwrap_or(base_sound);
+                    if let Some(ov) = interior_override {
+                        if c.interior_sound_logged != Some((id, ov)) {
+                            info!(
+                                "combat: {} shoots interior sound {} (SoundExtender override for {})",
+                                w.edid.as_deref().unwrap_or("?"),
+                                sound_edid(sfx.as_deref(), ov),
+                                sound_edid(sfx.as_deref(), base_sound)
+                            );
+                            c.interior_sound_logged = Some((id, ov));
+                        }
+                    }
                     if shoot.silenced && c.silenced_logged != Some((id, sound)) {
                         info!("combat: {} shoots its silenced sound {}", w.edid.as_deref().unwrap_or("?"), sound_edid(sfx.as_deref(), sound));
                     }
@@ -5876,6 +5905,26 @@ fn destructibles_near(phys: &mut PhysState, sim: &SimState, script: Option<&Scri
     out
 }
 
+/// Every reference whose collision overlaps a sphere, with its distance (for
+/// ShowOff:OnExplosionHitAnyRef; [`destructibles_near`] keeps the destructible ones).
+fn refs_near(phys: &mut PhysState, sim: &SimState, at: V3, radius: f32) -> Vec<(FormId, f32)> {
+    phys.world.update_queries();
+    let shape = fnv_collide::Shape::Sphere { radius };
+    let pose = fnv_collide::Iso { translation: at, ..fnv_collide::Iso::IDENTITY };
+    let owners = phys.world.queries().overlap(&shape, &pose, &Filter::default()).unwrap_or_default();
+    let mut out: Vec<(FormId, f32)> = Vec::new();
+    for o in owners {
+        let Owner::Ref { form_id, .. } = o else { continue };
+        let r = FormId(form_id);
+        if out.iter().any(|x| x.0 == r) {
+            continue;
+        }
+        let d = ref_pos(sim, r).map_or(radius, |p| vec::len(vec::sub(p, at)).min(radius));
+        out.push((r, d));
+    }
+    out
+}
+
 /// What a shot sends out: sounds, impact effects, explosions, broken weapons, and what
 /// each impact picked (for `crate::world_sounds`).
 /// What [`actor_attacks`] sends: shots, their sounds (scaled ones apart), hits and pushes.
@@ -5888,6 +5937,13 @@ type ShotEffects<'w> = (MessageWriter<'w, PlaySound>, MessageWriter<'w, ImpactFx
 type Guard<'w> = (Option<Res<'w, PlayerControl>>, Option<Res<'w, WeaponAnim>>, Option<Res<'w, Player>>);
 
 /// Other actors' attacks (module notes): their shots go into flight as the player's do,
+type ActorAttackSound<'w> = (
+    Option<Res<'w, Sfx>>,
+    Option<Res<'w, crate::sfx::SecondListener>>,
+    Option<Res<'w, crate::world_sounds::WorldSounds>>,
+    Option<Res<'w, crate::Location>>,
+);
+
 /// their blows are dealt at once.
 #[allow(clippy::too_many_arguments)]
 fn actor_attacks(
@@ -5900,7 +5956,7 @@ fn actor_attacks(
     mut hud: Option<ResMut<HudMessage>>,
     (mut shots, mut blows): (MessageReader<ActorFire>, MessageReader<ActorStrike>),
     (mut fired, mut sounds, mut messages, mut pushes, mut scaled): ActorAttackOut,
-    (sfx, second): (Option<Res<Sfx>>, Option<Res<crate::sfx::SecondListener>>),
+    (sfx, second, ws, location): ActorAttackSound,
     (mut impacts, mut broken, mut knocks): (MessageWriter<ImpactFx>, MessageWriter<WeaponBroken>, MessageWriter<Knockback>),
     (control, anim, player): Guard,
     mut dm: ResMut<crate::dismember::Dismemberment>,
@@ -5950,10 +6006,19 @@ fn actor_attacks(
         }
         // Heard where it is fired: the weapon's 3D shoot sound, its distant one beyond
         // the 3D sound's reach, the mod set's with a Silence or Suppressor mod on the
-        // unit in use (weapon-mods.md §7).
+        // unit in use (weapon-mods.md §7), switched to `<edid>INTERIOR` indoors when
+        // SoundExtender has a paired `SOUN` (`docs/spec-notes/sound-extender.md`).
         if let Some(fx) = sfx.as_deref().and_then(|x| x.forms.weapons.get(&s.weapon)) {
             let silenced = mods != 0 && c.forms.weapons.get(&s.weapon).is_some_and(|w| w.sound_mod_on(mods));
-            let shoot = fx.shoot_sounds(silenced);
+            let mut shoot = fx.shoot_sounds(silenced);
+            let in_interior = location.as_deref().is_some_and(|at| at.interior.is_some());
+            if in_interior {
+                if let Some(se) = ws.as_deref().map(|w| w.sound_extender()) {
+                    shoot.own = shoot.own.map(|id| se.resolve_interior(id));
+                    shoot.near = shoot.near.map(|id| se.resolve_interior(id));
+                    shoot.dist = shoot.dist.map(|id| se.resolve_interior(id));
+                }
+            }
             let near_max = shoot.near.and_then(|n| sfx.as_deref().and_then(|x| x.forms.sounds.get(&n))).map_or(0.0, |n| n.max_distance);
             // From the nearer listener (split screen's player 2 too, `crate::sfx::heard_distance`).
             let distance = player.as_deref().map_or(0.0, |p| crate::sfx::heard_distance(p.eye(), second.as_deref(), seen_from));
@@ -6349,6 +6414,14 @@ fn fly(
             let mut n = 0;
             for f in c.flying.iter_mut().filter(|f| f.p.shooter == shooter) {
                 if let Some(ProjEvent::Explode { explosion, point, normal }) = f.p.detonate() {
+                    // ShowOff:OnPreProjectileExplode (ext-showoff.md §2a).
+                    let owner = f.by.actor;
+                    if let Some(r) = f.rref {
+                        if !with_world(rt, &mut sim, |rt| rt.game.pre_projectile_explode(r, Some(owner))) {
+                            info!("combat: detonation of {r} prevented by ShowOff:OnPreProjectileExplode");
+                            continue;
+                        }
+                    }
                     c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     n += 1;
                 }
@@ -6356,6 +6429,13 @@ fn fly(
             c.flying.retain(|f| f.p.alive);
             // Charges at rest are references ([`placed_charges`], #1986).
             for (id, pos, explosion, weapon) in placed_charges(&c.forms, &sim, &phys, actor) {
+                // A placed charge is a projectile at rest in the original [hypothesis]:
+                // ShowOff:OnPreProjectileExplode runs on it; a prevented one stays put
+                // [design] (ext-showoff.md §2a).
+                if !with_world(rt, &mut sim, |rt| rt.game.pre_projectile_explode(id, Some(actor))) {
+                    info!("combat: charge {id} kept by ShowOff:OnPreProjectileExplode");
+                    continue;
+                }
                 if let Err(e) = sim.world.set_deleted(id, true) {
                     warn!("combat: charge {id} could not be removed: {e}");
                     continue;
@@ -6442,6 +6522,9 @@ fn fly(
         .unwrap_or_default();
     let mut gas_hits: Vec<(FormId, By, bool)> = Vec::new();
     let mut proj_zone_hits: Vec<(FormId, By, Option<FormId>)> = Vec::new();
+    // Blasts queued this frame by shots that went off: (index in `c.boom`, the shot's
+    // reference, its owner), for ShowOff:OnPreProjectileExplode below.
+    let mut pre_explode: Vec<(usize, FormId, FormId)> = Vec::new();
     {
         let world = view(&mut phys, script.as_deref(), Some(&sim));
         let hold = c.tracer_hold;
@@ -6600,6 +6683,10 @@ fn fly(
                 );
             }
             let detonated_now = at_once && f.p.explosion.is_some() && !f.by.harmless && events.iter().any(|event| matches!(event, ProjEvent::Explode { .. }));
+            // The shot's reference as it was before this step's events: an impact
+            // grenade's Hit hands the reference to its pending hit before its Explode
+            // comes, and OnPreProjectileExplode still runs on it (ext-showoff.md §2a).
+            let shot_ref = f.rref;
             for e in events {
                 match e {
                     ProjEvent::Hit { mut actor, mut part, mut object, mut point, mut delay, mut normal, mut material } => {
@@ -6638,6 +6725,9 @@ fn fly(
                     }
                     // A harmless shot sets nothing off [design].
                     ProjEvent::Explode { explosion, point, normal } if !f.by.harmless => {
+                        if let Some(r) = shot_ref {
+                            pre_explode.push((c.boom.len(), r, f.by.actor));
+                        }
                         c.boom.push(QueuedBlast { id: explosion, at: point, cause: Some(Cause::of(&f.by)), normal, source: None, emitter: None });
                     }
                     ProjEvent::Explode { .. } => {}
@@ -6697,6 +6787,25 @@ fn fly(
             f.rref.map(|r| (r, left))
         }));
         c.flying.retain(|f| f.p.alive);
+    }
+    // ShowOff:OnPreProjectileExplode, while the shots that went off are still there
+    // (their references go just below): a handler's `SetFunctionValue 0` keeps the blast
+    // from going off [documented: GECK wiki ShowOff:OnPreProjectileExplode]. The shot has
+    // already stopped here, so a prevented one is gone rather than held a frame to be
+    // asked again [design] (ext-showoff.md §2a).
+    if !pre_explode.is_empty() {
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            let mut stopped: Vec<usize> = with_world(rt, &mut sim, |rt| {
+                pre_explode.iter().filter(|&&(_, r, owner)| !rt.game.pre_projectile_explode(r, Some(owner))).map(|&(i, _, _)| i).collect()
+            });
+            stopped.sort_unstable();
+            for i in stopped.into_iter().rev() {
+                if i < c.boom.len() {
+                    let prevented = c.boom.remove(i);
+                    info!("combat: explosion {} prevented by ShowOff:OnPreProjectileExplode", prevented.id);
+                }
+            }
+        }
     }
     for (r, by, inside) in gas_hits {
         let what = if inside { "a shot fired inside it" } else { "a shot through it" };
@@ -6886,6 +6995,9 @@ fn fly(
         let always = x.flags.iter().any(|f| f == "Knock Down - Always");
         let by_formula = x.flags.iter().any(|f| f == "Knock Down - By Formula");
         let player_blast = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
+        // ShowOff:OnExplosionHitAnyRef: the references it has run for (ext-showoff.md §2a).
+        let any_ref = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.explosion_hit_any_ref_heard());
+        let mut any_ref_seen: Vec<FormId> = Vec::new();
         for b in hits {
             let target = if b.actor == PLAYER { FormId::PLAYER_REF } else { FormId(b.actor as u32) };
             // The player's tweak: the player's own blast spares the player (and optionally non-hostiles) [design: docs/design/tweaks.md].
@@ -6901,6 +7013,15 @@ fn fly(
             let raw = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(b.damage, |rt| {
                 rt.game.explosion_hit_with_context(expl_ref, target, source_actor, f64::from(b.damage)) as f32
             });
+            // Then ShowOff:OnExplosionHitAnyRef's, with that damage [hypothesis: the order].
+            let raw = if any_ref {
+                any_ref_seen.push(target);
+                script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(raw, |rt| {
+                    with_world(rt, &mut sim, |rt| rt.game.explosion_hit_any_ref(expl_ref, target, source_actor, f64::from(raw))) as f32
+                })
+            } else {
+                raw
+            };
             let (ap, tp) = blast_perks(script.as_deref_mut(), &mut sim, cause, target);
             let d = damage::blast_hit(&c.rules, &c.tuning, raw, dt_v, dr, &ap, &tp);
             log_blast_perks(cause, target, &ap, &tp, &d);
@@ -7008,12 +7129,31 @@ fn fly(
         // before its explosion, so its blast does not set off its destruction stage too.
         // [hypothesis, #4798] An emitting destructible takes no damage from its
         // own stage blast. Nearby destructibles still take that blast's damage.
+        // ShowOff:OnExplosionHitAnyRef for the references other than the actors above
+        // whose collision the blast's sphere reaches (a locked safe, a door), with the
+        // blast's damage at their distance [documented: GECK wiki
+        // ShowOff:OnExplosionHitAnyRef, "whenever an explosion hits any reference";
+        // hypothesis: reached as destructibles are]. A destructible takes what the
+        // handlers leave.
+        let mut any_ref_damage: Vec<(FormId, f32)> = Vec::new();
+        if any_ref {
+            let near: Vec<(FormId, f32)> = refs_near(&mut phys, &sim, at, x.radius)
+                .into_iter()
+                .filter(|(r, _)| Some(*r) != emitter && Some(*r) != expl_ref && !any_ref_seen.contains(r) && sim.present(r.0))
+                .collect();
+            for (r, d) in near {
+                let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
+                let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { break };
+                let out = with_world(rt, &mut sim, |rt| rt.game.explosion_hit_any_ref(expl_ref, r, source_actor, f64::from(dmg))) as f32;
+                any_ref_damage.push((r, out));
+            }
+        }
         for (r, d) in destructibles_near(&mut phys, &sim, script.as_deref(), at, x.radius)
             .into_iter()
             .filter(|(r, _)| Some(*r) != emitter && sim.present(r.0))
             .collect::<Vec<_>>()
         {
-            let dmg = damage::explosion_damage(&c.tuning, x.damage, x.radius, d);
+            let dmg = any_ref_damage.iter().find(|(k, _)| *k == r).map_or_else(|| damage::explosion_damage(&c.tuning, x.damage, x.radius, d), |&(_, v)| v);
             damage_destructible(c, &mut sim, script.as_deref_mut(), r, dmg, cause);
         }
         // The gas clouds it reaches go off (`crate::gas_traps`, #2687): a gas cloud's own
@@ -8646,6 +8786,7 @@ mod tests {
                 equipped: Some(Some(FormId(RIFLE))),
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -8874,6 +9015,7 @@ mod tests {
                 equipped: None,
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -9243,6 +9385,7 @@ mod tests {
                 equipped: None,
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -9585,6 +9728,7 @@ mod tests {
                 equipped: Some(None),
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: Some(FISTS),
                 ammo: None,
                 self_ammo: false,
