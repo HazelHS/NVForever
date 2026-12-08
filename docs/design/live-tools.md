@@ -44,14 +44,15 @@ kit's tokens (`tool_kit/look.rs`, each with where it comes from) [observed: phot
   only after the panel's first pass or change with the monitor [documented: bevy_egui
   0.43.1 `input.rs`, egui 0.36.2 `Context::set_pixels_per_point`]. The kit asks for its
   pixels per point on every pass, so the zoom is worked out again whenever that scale
-  changes, and the interface, laid out in parts of the view's height, ignores it too.
-  The test `keep_applies_once_per_change` covers a 150 % scale arriving late and a move to a
-  100 % monitor; whether it holds on a real high-DPI desktop is [hypothesis] until
+  changes, and a pass drawn at another scale is laid out again at the right one within the
+  frame (egui's `request_discard`); the interface, laid out in parts of the view's height,
+  ignores that scale too. The test `keep_applies_once_per_change` covers a 150 % scale
+  arriving late and a move to a 100 % monitor, each drawn right in the frame it comes; whether it holds on a real high-DPI desktop is [hypothesis] until
   pictured.
 - **The style on a change only** [design]: the style is set when the panel opens (before
-  anything is drawn) and again only when the HUD colour, the menu scale or the view's
-  height changes; the log says `tool kit: look for HUD colour <r>,<g>,<b> at <ppu> px per
-  unit`.
+  anything is drawn) and again only when the HUD colour changes; any change of the HUD
+  colour, the menu scale or the view's height is logged as `tool kit: look for HUD colour
+  <r>,<g>,<b> at <ppu> px per unit`.
 - Whether egui's colours on an HDR picture match Bevy UI's exactly is [hypothesis]: to be
   checked in pictures with the HUD in frame.
 
@@ -86,3 +87,12 @@ row methods already return what a press will return, so no tool is rewritten [de
 
 Slice 2: keys and pad, help lines. Slice 3: the tool panel (the bevy_egui plugin, the
 camera) moves into the kit. Slice 4: Photo Mode on the kit. Slice 5: how to write a tool.
+
+## Known limits for Photo Mode (slice 4)
+
+Not built in slice 1 [design]: slider rows take egui's automatic number format and
+egui's own steps, so Photo Mode's values (degrees, f-stops, named steps) need a custom
+format and step per row, and its read-only value rows need a row kind of their own. A
+window not drawn for one egui pass counts as opened again and forgets its kept sizes
+(`Nav`), so hiding the panel for a single frame (a screenshot) would reset them; Photo
+Mode will need a hide that keeps the window's state.
