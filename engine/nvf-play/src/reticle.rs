@@ -634,7 +634,7 @@ fn draw(
         Query<(&Drawn, &mut Visibility, &mut Node, &mut BackgroundColor, &mut Outline, Option<&Children>), (Without<Root>, Without<Cross>, Without<look::Ring>)>,
         look::Rings,
     ),
-    (texts, (roots, mut rebuild), glance): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild), Option<Res<crate::pipboy::glance::Glance>>),
+    (texts, (roots, mut rebuild), glance, script): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild), Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::script::ScriptState>>),
 ) {
     // Record only what this drawing pass shows, including early hidden returns
     // [design: #2528, test_aid/activation_sweep.rs].
@@ -776,9 +776,12 @@ fn draw(
         info!("reticle: {words}");
         logged.5 = Some(words);
     }
+    let hud_ui = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.ui_tree);
+    let info_hidden = hud_ui.is_some_and(hud_info_suppressed);
+    let reticle_hidden = hud_ui.is_some_and(hud_reticle_suppressed);
     // The player's tweaks: no crosshair in first or in third person (the prompt stays)
     // [design: docs/design/tweaks.md].
-    let view_hidden = tweaks.as_ref().is_some_and(|t| if third { t.hide_crosshair_third } else { t.hide_crosshair_first });
+    let view_hidden = reticle_hidden || tweaks.as_ref().is_some_and(|t| if third { t.hide_crosshair_third } else { t.hide_crosshair_first });
     for (d, mut v, mut node, mut fill, mut edge, children) in &mut bars {
         let on = look::apply(d.0, plain, &look, *spread, colour, (&mut node, &mut fill, &mut edge), children, &mut rings);
         v.set_if_neq(show(!view_hidden && !locks.movement && !aimed && on));
@@ -800,8 +803,10 @@ fn draw(
         }
     }
     let barred = |t: &Targeted| bar.as_ref().and_then(|b| b.0.as_ref()).is_some_and(|b| under_bar(t, b.form_id));
-    // Quick Loot's list stands for the prompt while it shows (`crate::quick_loot`).
-    let want = target.0.as_ref().filter(|t| !locks.rollover && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, campfires.as_deref(), bindings.as_deref()));
+    // Quick Loot's list stands for the prompt while it shows (`crate::quick_loot`);
+    // a HUD mod that hides or moves `HUDMainMenu/Info` (or `InfoWrap`) offscreen
+    // suppresses the hand-built prompt so no duplicate draws alongside its replacement.
+    let want = target.0.as_ref().filter(|t| !info_hidden && !locks.rollover && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, campfires.as_deref(), bindings.as_deref()));
     if *shown != want {
         let Ok(e) = texts.single() else { return };
         commands.entity(e).despawn_related::<Children>().with_children(|p| {
@@ -821,6 +826,88 @@ fn draw(
     if let Some(s) = sweep.as_deref_mut() {
         s.drawn = shown.clone();
     }
+}
+
+/// Whether a tile in `HUDMainMenu` has been explicitly hidden (`visible == 0` while the
+/// HUD root itself is visible, or `alpha <= 0`) or moved completely outside the HUD
+/// virtual viewport (`x`/`y`, e.g. `SetUIFloatMultiple "HUDMainMenu/Info" "x" -5000`)
+/// [design]. Unmodded vanilla `FalloutNV.esm` leaves `Info` and `ReticleCenter` onscreen
+/// with positive alpha and non-zero `visible`, so this returns `false` on stock installs.
+fn tile_hidden_or_offscreen(ui: &fnv_ui::Ui, root: fnv_ui::TileId, tile_id: fnv_ui::TileId, default_w: f64, default_h: f64) -> bool {
+    let root_visible = ui.tile(root).get("visible").is_none_or(fnv_ui::Value::truthy);
+    let tile = ui.tile(tile_id);
+    if !tile.live {
+        return false;
+    }
+    if root_visible && tile.get("visible").is_some_and(|v| !v.truthy()) {
+        return true;
+    }
+    if tile.get("alpha").is_some_and(|v| v.num() <= 0.0) {
+        return true;
+    }
+    let screen = ui.tile(ui.screen());
+    let size = screen.get("width").zip(screen.get("height")).map(|(w, h)| (w.num(), h.num()));
+    let (view_w, view_h) = match size.filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0) {
+        Some((sw, sh)) => {
+            let scale = f64::from(crate::interface::ui_scale()).max(0.1);
+            let vh = 960.0 / scale;
+            (vh * sw / sh, vh)
+        }
+        None => (1707.0, 960.0),
+    };
+    let w = tile.get("width").map_or(default_w, fnv_ui::Value::num).max(0.0);
+    let h = tile.get("height").map_or(default_h, fnv_ui::Value::num).max(0.0);
+    if let Some(x) = tile.get("x").map(fnv_ui::Value::num).filter(|x| x.is_finite()) {
+        if x + w <= 0.0 || x >= view_w {
+            return true;
+        }
+    }
+    if let Some(y) = tile.get("y").map(fnv_ui::Value::num).filter(|y| y.is_finite()) {
+        if y + h <= 0.0 || y >= view_h {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a script or mod XML has hidden or moved `HUDMainMenu/Info` (or `InfoWrap`, or
+/// its prompt caption children) offscreen in the tile tree, suppressing the hand-built
+/// crosshair prompt.
+pub(crate) fn hud_info_suppressed(ui: &fnv_ui::Ui) -> bool {
+    let Some(root) = ui.find_tile("HUDMainMenu") else { return false };
+    let info = ui.find_child_path(root, "Info").or_else(|| ui.find_child_path(root, "InfoWrap/Info"));
+    let Some(info) = info else { return false };
+    let wrap = ui.find_child_path(root, "InfoWrap").filter(|&w| ui.tile(info).parent == Some(w));
+    if tile_hidden_or_offscreen(ui, root, info, 320.0, 80.0)
+        || wrap.is_some_and(|w| tile_hidden_or_offscreen(ui, root, w, 320.0, 80.0))
+    {
+        return true;
+    }
+    // Defense-in-depth: if a script moved Info's caption children far offscreen (e.g.
+    // `SetUIFloatMultiple "HUDMainMenu/Info" "x" -5000`), suppress the hand-built prompt.
+    let screen = ui.tile(ui.screen());
+    let view_w = screen
+        .get("width")
+        .zip(screen.get("height"))
+        .map(|(w, h)| (w.num(), h.num()))
+        .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+        .map_or(1707.0, |(w, h)| (960.0 * w / h).floor());
+    ["justify_center_text:2", "justify_center_hotrect"].iter().any(|child| {
+        ui.find_child_path(info, child).is_some_and(|c| {
+            let t = ui.tile(c);
+            let x_off = t.get("x").map(fnv_ui::Value::num).filter(|v| v.is_finite()).is_some_and(|x| x <= -1000.0 || x >= view_w + 1000.0);
+            let y_off = t.get("y").map(fnv_ui::Value::num).filter(|v| v.is_finite()).is_some_and(|y| y <= -1000.0 || y >= 1960.0);
+            x_off || y_off
+        })
+    })
+}
+
+/// Whether a script or mod XML has hidden or moved `HUDMainMenu/ReticleCenter` offscreen
+/// in the tile tree, suppressing the hand-built crosshair.
+pub(crate) fn hud_reticle_suppressed(ui: &fnv_ui::Ui) -> bool {
+    let Some(root) = ui.find_tile("HUDMainMenu") else { return false };
+    let Some(reticle) = ui.find_child_path(root, "ReticleCenter") else { return false };
+    tile_hidden_or_offscreen(ui, root, reticle, 63.0, 75.0)
 }
 
 #[cfg(test)]
@@ -1005,6 +1092,60 @@ mod tests {
         assert_eq!(value_text(Some(1)), "1");
         assert_eq!(value_text(Some(0)), "--");
         assert_eq!(value_text(None), "--");
+    }
+
+    #[test]
+    fn hud_info_and_reticle_suppression_respects_script_hiding_without_affecting_vanilla() {
+        let mut ui = fnv_ui::Ui::new();
+        ui.set_trait(ui.screen(), "width", fnv_ui::Value::Num(1280.0));
+        ui.set_trait(ui.screen(), "height", fnv_ui::Value::Num(720.0));
+        let src = fnv_ui::MemSource::default().with(
+            "menus/hud.xml",
+            r#"<menu name="HUDMainMenu"><visible>1</visible>
+                <rect name="ReticleCenter"><width>63</width><height>75</height></rect>
+                <rect name="Info"><width>320</width><height>80</height></rect>
+            </menu>"#,
+        );
+        ui.load_menu(&src, "menus/hud.xml").unwrap();
+        let texts = fnv_game::ui_hud::Texts {
+            radiation_word: String::new(),
+            radiation_value: String::new(),
+            xp_label: String::new(),
+            xp_level_up: String::new(),
+            needs: Default::default(),
+            sneak: None,
+            prompt_key: None,
+            prompt_verb: None,
+            frame: Default::default(),
+        };
+        let shown = fnv_game::ui_hud::Shown { root: true, corners: true, reticle: true, info: true, ..Default::default() };
+        fnv_game::ui_hud::write(&mut ui, shown, &texts);
+        ui.update();
+
+        // Vanilla placement: neither prompt nor reticle is suppressed.
+        assert!(!hud_info_suppressed(&ui));
+        assert!(!hud_reticle_suppressed(&ui));
+
+        // Script moves Info offscreen (e.g. SetUIFloatMultiple "HUDMainMenu/Info" "x" -5000).
+        let info = ui.find_tile("HUDMainMenu/Info").unwrap();
+        ui.set_trait(info, "x", fnv_ui::Value::Num(-5000.0));
+        // Subsequent ui_hud::write at the same resolution must preserve x = -5000.
+        fnv_game::ui_hud::write(&mut ui, shown, &texts);
+        ui.update();
+        assert_eq!(ui.get_float("HUDMainMenu/Info/x"), Some(-5000.0));
+        assert!(hud_info_suppressed(&ui));
+        assert!(!hud_reticle_suppressed(&ui));
+
+        // Script hides ReticleCenter via alpha = 0 or x = -5000.
+        let reticle = ui.find_tile("HUDMainMenu/ReticleCenter").unwrap();
+        ui.set_trait(reticle, "alpha", fnv_ui::Value::Num(0.0));
+        assert!(hud_reticle_suppressed(&ui));
+        ui.set_trait(reticle, "alpha", fnv_ui::Value::Num(255.0));
+        assert!(!hud_reticle_suppressed(&ui));
+        ui.set_trait(reticle, "x", fnv_ui::Value::Num(-5000.0));
+        fnv_game::ui_hud::write(&mut ui, shown, &texts);
+        assert_eq!(ui.get_float("HUDMainMenu/ReticleCenter/x"), Some(-5000.0));
+        assert!(hud_reticle_suppressed(&ui));
     }
 }
 

@@ -1066,8 +1066,11 @@ The original's update order is not known. NVForever's: every trait with operator
 worked out on load; after that, a trait is worked out again when a trait it read has
 changed since, until nothing changes (at most 32 passes; a loop of traits reading
 each other is reported) [design]. A value a script or the engine sets holds until
-something the trait's operators read changes [hypothesis: MCM and HUD mods set traits
-that also have operators; observer check §8 item 3].
+something the trait's operators read changes or the engine writes it again [hypothesis:
+MCM and HUD mods set traits that also have operators; observer check §8 item 3]. For
+`HUDMainMenu/Info`, `InfoWrap`, and `ReticleCenter`, engine-owned `x`/`y` layout traits
+are seeded once and written only when the computed layout changes (`hud.md` §14.3), so
+script relocations persist across steady frames [design].
 
 Vanilla, 2026-10-26: 3,529 tiles, 40,583 traits, 19,541 with operators, over the 49
 menus; every menu settles [observed: fnvtool ui menus; loading all 49 takes 0.4 s].

@@ -1598,6 +1598,37 @@ width, height, alpha, visible, depth); hud_jip for the strings, §14.2]
   scenarios that quote the start line now expect `hand-built HUD hidden` with nothing
   after it.
 
+### 14.3 Script relocation of `HUDMainMenu/Info` and `ReticleCenter` (#6842)
+
+- [design] **Write-on-change layout traits**: `HUDMainMenu/Info` (and its `InfoWrap`
+  wrapper when present) and `HUDMainMenu/ReticleCenter` seed their engine-owned `x`/`y`
+  layout traits once at HUD build time via `Ui::seed_code_trait` and write them each frame
+  only when the computed layout value changes (`Ui::write_changed`). Startup or runtime
+  script relocations via `SetUIFloat` (for example, **Dynamic Interaction Prompts** v1.5,
+  Nexus Mods `#91449`, which moves `HUDMainMenu/ReticleCenter` `x`/`y` offscreen when
+  hiding the vanilla crosshair and modifies `HUDMainMenu/Info` children; and **JLM Grab
+  Tweak** v1.1.0, Nexus Mods `#83847`, which toggles `HUDMainMenu/Info/visible`) therefore
+  persist across steady frames while still updating on resolution or UI-scale changes.
+- [design] **Suppression of hand-built prompt and crosshair**: in `reticle::draw`, the
+  hand-built crosshair prompt is suppressed whenever `hud_info_suppressed` sees `Info` or
+  `InfoWrap` hidden (`visible == 0` while `HUDMainMenu` is visible, or `alpha <= 0`) or
+  moved outside the virtual viewport (`tile_hidden_or_offscreen`), and the hand-built
+  crosshair is suppressed whenever `hud_reticle_suppressed` sees `ReticleCenter` hidden or
+  offscreen. Unmodded vanilla installs leave both tiles visible and onscreen, so vanilla
+  rendering is unchanged.
+- [design] **Thresholds in `hud_info_suppressed`**: when screen dimensions are unavailable,
+  both `tile_hidden_or_offscreen` and `hud_info_suppressed` fall back to a `1707 × 960`
+  virtual viewport (16:9 at 960 interface units high). As defense-in-depth for scripts that
+  push `Info`'s caption children (`justify_center_text:2`, `justify_center_hotrect`) far
+  offscreen rather than moving `Info` itself, `hud_info_suppressed` also treats child
+  positions outside a `±1000` margin (`x <= -1000`, `x >= view_w + 1000`, `y <= -1000`, or
+  `y >= 1960` at the 960-unit reference height) as suppressed.
+- [design] **Why `HardcoreMode` is the model to follow**: `HardcoreMode` (and similar
+  HUD pieces whose layout only depends on viewport size and UI scale) should likewise
+  publish engine-owned coordinates only on change rather than clobbering script-written
+  traits every frame, so HUD mods that reposition or hide pieces at startup or runtime are
+  preserved without needing per-frame script re-writes.
+
 ## 15. The grenade indicator (2026-11-13, #1891)
 
 - **The files** [documented: `menus\main\hud_main_menu.xml`, `menus\prefabs\HUDTemplates.xml`]:
