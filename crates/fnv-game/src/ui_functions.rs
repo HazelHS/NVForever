@@ -69,6 +69,22 @@ fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) ->
         g.ui_tree.set_trait(tile, "visible", value);
         return true;
     }
+    // Startup scripts may write numeric `visible` on child tiles of always-loaded resident
+    // menus while the menu is closed [observed: Fallout: New Vegas 1.4.0.525 (040020D0) +
+    // xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse,
+    // FalloutNV.esm only, isolated staging copy, read-only,
+    // tools/capture/nvse/catalogs/wave4_closed_resident_visible.json: closed MessageMenu
+    // root/children remain -999.0, while closed resident InventoryMenu omitted child
+    // IM_MainRect/IM_HeadlineRect/visible transitions 1.0 -> 0.0 -> 1.0]; keep menu roots and
+    // synchronous `OnMenuClose` callbacks gated by `default_visibility_tile` [design, #6747].
+    if matches!(value, Value::Num(_)) && g.closing_menu.is_none() {
+        if let Some(tile) = g.ui_tree.missing_visibility_target(path, count)
+            .filter(|&tile| g.ui_tree.tile(tile).parent.is_some() && accepts_missing_trait(g, tile))
+        {
+            g.ui_tree.set_trait(tile, "visible", value);
+            return true;
+        }
+    }
     let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count)
         .or_else(|| {
             matches!(value, Value::Num(_))
