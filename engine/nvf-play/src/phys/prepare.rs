@@ -315,6 +315,14 @@ pub struct Prepared {
     pub times: LoadTimes,
 }
 
+/// Queue the whole support ring before waiting for it. Return results in the original
+/// order so the caller can keep Rapier's cell and body insertion order.
+pub(super) fn arrival(work: Vec<super::loader::Work>) -> impl Iterator<Item = Prepared> {
+    let pool = nvf_assets::read_pool::read_pool();
+    let jobs: Vec<_> = work.into_iter().map(|work| pool.spawn(async move { work() })).collect();
+    jobs.into_iter().map(bevy::tasks::block_on)
+}
+
 /// Prepare a cell: terrain, then every reference's collision (in the world or not).
 pub fn cell(src: &Source, job: &Job) -> Prepared {
     let mut times = LoadTimes::default();

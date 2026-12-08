@@ -10,6 +10,8 @@ use fnv_world::land::SIDE;
 use fnv_world::WorldIndex;
 use prepare::{Entry, RefShapes};
 
+mod travel;
+
 fn sim() -> SimState {
     let forms: &'static FormStore = Box::leak(Box::default());
     let refs: &'static RefTable = Box::leak(Box::default());
