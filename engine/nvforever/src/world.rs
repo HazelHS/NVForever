@@ -1852,7 +1852,7 @@ pub fn read_ahead_under_hold(
     let g = bevy_to_game(cam.translation());
     let centre = streamer.arrival.unwrap_or_else(|| cell_of(g.x, g.y));
     let ring = if streamer.settled { streamer.radius + 1 } else { streamer.radius };
-    read_ahead(&world, &mut streamer, centre, ring, terrain.tile, &mut models);
+    read_ahead(&world, streamer, centre, ring, terrain.tile, &mut models);
     let ahead = &mut streamer.ahead;
     let cells = ahead.listing.len() + ahead.listed.len();
     if ahead.start.held == 0 && cells > 0 {

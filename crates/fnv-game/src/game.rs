@@ -7397,7 +7397,7 @@ impl<'a> Game<'a> {
             return Ok(false);
         };
         let picked = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)?;
-        let taken = matches!(picked.activation.outcome, Outcome::PickedUp { .. });
+        let taken = picked.is_some_and(|p| matches!(p.activation.outcome, Outcome::PickedUp { .. }));
         if taken {
             self.close_menu();
         }

@@ -6291,7 +6291,7 @@ fn actor_attacks(
     mut dm: ResMut<crate::dismember::Dismemberment>,
     mut grenade_probe: ResMut<held_grenade_probe::Probe>,
     mut launch_probe: Option<ResMut<projectile_launch_probe::Probe>>,
-    (time, location): (Res<Time>, Option<Res<crate::Location>>),
+    time: Res<Time>,
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let c = &mut *c;

@@ -118,9 +118,6 @@ pub fn declares_extender_vars(src: &str) -> bool {
 
 /// A unit's new bytes, program, undecodable pieces, references and variables.
 type Done = (Vec<u8>, Program, usize, Vec<fnv_script::unit::RefSlot>, Vec<fnv_script::VarDecl>);
-/// Fallback Route-1 extender decode of a unit's original SCDA bytes when source
-/// compilation fails: program, undecodable pieces, and typed variables.
-type Fallback = (Program, usize, Vec<fnv_script::VarDecl>);
 
 /// The first error of a unit whose source did not compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +159,7 @@ fn warned(c: &fnv_script::compile::Compiled, kind: &str) -> Vec<String> {
 /// enumeration names it warned of as unknown.
 struct Made {
     at: usize,
-    result: Result<Done, (SourceError, Option<Fallback>)>,
+    result: Result<Done, SourceError>,
     unknown_functions: Vec<String>,
     unknown_enums: Vec<String>,
 }
@@ -243,20 +240,7 @@ pub(crate) fn compile_picked(lo: &LoadOrder<'_>, schema: &Schema, table: &Functi
             let first = c.errors().next().map(|e| SourceError { line: e.line, kind: e.kind, detail: e.detail.clone() });
             let (unknown_functions, unknown_enums) = (warned(&c, "unknown_function"), warned(&c, "unknown_enum_name"));
             let result = match first {
-                Some(e) => {
-                    // Fall back to Route-1 extender bytecode decoding (`decode_ext`) so
-                    // scripts whose SCTX fails to compile still run NVSE/extender opcodes
-                    // (e.g. `IsKeyPressed` 0x1453, `Label` 0x149E, `GoTo` 0x149F) from
-                    // their compiled SCDA instead of skipping them as unknown vanilla
-                    // opcodes [design].
-                    let fallback = (!u.bytes.is_empty()).then(|| {
-                        let d = fnv_script::decode_ext(&u.bytes, table);
-                        let mut vars = u.variables.clone();
-                        d.report.type_variables(&mut vars);
-                        (d.program, d.report.raw_total(), vars)
-                    });
-                    Err((e, fallback))
-                }
+                Some(e) => Err(e),
                 None => {
                     let d = c.decode(table);
                     Ok((c.bytes, d.program, d.report.raw_total(), c.refs, c.variables))
@@ -290,13 +274,8 @@ pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, issues: &mut
                 c.raw = raw;
                 None
             }
-            Err((e, fallback)) => {
+            Err(e) => {
                 issues.note("script_source_does_not_compile", || format!("{key}: line {}: {} {}", e.line, e.kind, e.detail));
-                if let Some((program, raw, variables)) = fallback {
-                    c.replace_variables(variables);
-                    c.program = program;
-                    c.raw = raw;
-                }
                 Some(e)
             }
         };

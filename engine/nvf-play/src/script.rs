@@ -2654,34 +2654,6 @@ fn slowest_line(slowest: &[(fnv_sim::FormId, std::sync::Arc<str>, std::time::Dur
     slowest.iter().map(|(_, label, d)| format!("{label} {:.1} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
 }
 
-fn run_start_hooks(rt: &mut Runtime) {
-    // The original's main menu is its start menu: its MenuMode 1013 blocks run there
-    // before the game, where MCM mods add themselves to MCM's list; NVForever comes
-    // straight into the game, so a second of them runs first (fnv_game, module notes).
-    if !rt.came_through {
-        rt.came_through = true;
-        // A run that begins in a save ran them before the save was read (`run_scripts`).
-        if !std::mem::take(&mut rt.start_frames_before_load) {
-            start_menu_frames(rt);
-            #[cfg(test)]
-            startup_tests::note(startup_tests::Hook::Title);
-        }
-        if let Some(path) = rt.loaded_pending.take() {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let load = rt.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None);
-            #[cfg(test)]
-            startup_tests::note(startup_tests::Hook::LoadEvent);
-            let n = load + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
-            #[cfg(test)]
-            startup_tests::note(startup_tests::Hook::PostLoadEvent);
-            info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
-            // Its Script Runner files wait for the player's models, as a new game's do.
-            rt.load_files = true;
-            rt.game.scene.watch(FormId::PLAYER_REF);
-        }
-    }
-}
-
 fn start_files_model_ready(rt: &Runtime) -> bool {
     !rt.game.scene.uses_separate_player_models()
         || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson)

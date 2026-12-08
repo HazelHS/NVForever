@@ -149,6 +149,7 @@ impl PartShape {
             props: Props::default(),
             cpu,
             skin: Some((Handle::default(), bones)),
+            skin_blocks: Vec::new(),
             transform: Affine3A::IDENTITY,
             cap: false,
             partitions: Arc::new(partitions),
