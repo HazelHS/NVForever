@@ -1324,6 +1324,13 @@ Frames of 20 ms or more: 176 of 16,433 before, 79 of 16,961 after;
 allocation 1,365 ms of their 1,730 ms) and of 8 after (longest 4.4 ms). Mean frame 8.62 →
 8.36 ms, 1 % low 25.5 → 22.5 ms.
 
+Startup pipeline cache reads (Part of #5054) [design], in
+`bevy_render/src/lib.rs`: the cache plugin can ask for the selected adapter's
+driver-cache key during plugin readiness. The lookup uses the initialized
+resources when available and reports pending initialization without waiting.
+The cache plugin uses that key to read and verify the file on the I/O pool
+before installing it for the first pipeline request.
+
 A measuring aid for the encoder spans (`NVF_PLAY_TEST_PROFILE_ENCODERS=1`, `enc:<system>`, #2060),
 in `src/diagnostic/internal.rs` (marked `NVForever encoder gaps`), adds
 `zz:wall` (the frame's first encoder to its last), `zz:gaps` (time inside that no encoder

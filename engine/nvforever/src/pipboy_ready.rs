@@ -18,10 +18,11 @@ use std::sync::{Arc, Mutex};
 
 /// [design: player_body.rs] Only the first-person rig's shapes.
 #[derive(Component)]
-pub struct PipBoyShape;
+pub struct PipBoyShape(pub Entity);
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Status {
+    pub warming_draw: Option<(Entity, std::time::Instant)>,
     pub shapes: usize,
     pub queued: usize,
     pub opaque: usize,
@@ -44,6 +45,11 @@ impl Status {
     pub fn complete(&self) -> bool {
         self.submitted() && self.ready == self.shapes
     }
+
+    pub fn complete_for(&self, root: Option<Entity>, since: std::time::Instant) -> bool {
+        self.warming_draw.is_some() && self.warming_draw == root.map(|root| (root, since))
+            && self.complete()
+    }
 }
 
 #[derive(Resource, Clone, Default)]
@@ -58,6 +64,7 @@ impl PipBoyReady {
 #[derive(Resource, Default)]
 struct Input {
     entities: Vec<MainEntity>,
+    warming_draw: Option<(Entity, std::time::Instant)>,
     camera: Option<MainEntity>,
     visible: bool,
     diagnostic: bool,
@@ -83,14 +90,19 @@ fn extract(
     mut input: ResMut<Input>,
     mut probe: Option<ResMut<MaterialQueueProbe>>,
     pip: Extract<Res<PipBoy>>,
-    shapes: Extract<Query<(Entity, &ViewVisibility), With<PipBoyShape>>>,
+    body: Extract<Res<crate::player_body::PlayerBody>>,
+    shapes: Extract<Query<(Entity, &PipBoyShape, &ViewVisibility)>>,
     camera: Extract<Query<Entity, With<nvf_play::PlayerCamera>>>,
 ) {
     input.visible = !pip.pose_hidden && pip.warming.is_none() && pip.on_arm() && matches!(pip.phase, Phase::Raising | Phase::Up);
     input.entities.clear();
+    let root = body.first_person_root();
+    input.warming_draw = root.zip(pip.warming.as_ref().filter(|w| w.device && w.drawn).map(|w| w.since));
     input.camera = camera.single().ok().map(MainEntity::from);
     if pip.on_arm() && (pip.warming.is_some() || pip.phase == Phase::Raising || input.diagnostic) {
-        input.entities.extend(shapes.iter().filter(|(_, v)| v.get()).map(|(e, _)| MainEntity::from(e)));
+        input.entities.extend(shapes.iter()
+            .filter(|(_, shape, visible)| Some(shape.0) == root && visible.get())
+            .map(|(entity, _, _)| MainEntity::from(entity)));
     }
     if input.entities.is_empty() {
         commands.remove_resource::<MaterialQueueProbe>();
@@ -126,7 +138,7 @@ struct Observe<'w> {
 
 fn observe(params: Observe) {
     let Observe { input, shared, probe, instances, materials, allocators, prepass, cache, mesh_instances, meshes, allocator, main } = params;
-    let mut status = Status { shapes: input.entities.len(), ..default() };
+    let mut status = Status { shapes: input.entities.len(), warming_draw: input.warming_draw, ..default() };
     let mut pipelines = HashSet::<CachedRenderPipelineId>::new();
     for &e in &input.entities {
         let mut mesh_ready = false;

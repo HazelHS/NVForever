@@ -322,6 +322,29 @@ impl ScriptState {
         Ok(())
     }
 
+    /// Whether any startup hooks or files still need to run, including files waiting for the model.
+    pub(crate) fn startup_hooks_pending(&self) -> bool {
+        self.rt.as_ref().is_some_and(|rt| {
+            !rt.came_through || rt.loaded_pending.is_some() || rt.load_files || rt.new_game_files
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_startup_for_test(&mut self) {
+        settle_startup(self.rt.as_mut().unwrap());
+    }
+
+    /// Whether one-shot startup/load script hooks (`start_menu_frames`, `LoadGame` /
+    /// `PostLoadGame`, `observe_inventory`, `Moment::Load` / `Moment::NewGame`) are still
+    /// runnable under the loading screen's settle cover. Model-dependent files that
+    /// cannot run yet wait on uncovered gameplay frames [design: covered startup pre-tick].
+    pub(crate) fn needs_settle_prewarm(&self) -> bool {
+        self.rt.as_ref().is_some_and(|rt| {
+            !rt.came_through || rt.loaded_pending.is_some()
+                || ((rt.load_files || rt.new_game_files) && start_files_model_ready(rt))
+        })
+    }
+
     /// A script message box owns pause/main-menu input through its answer frame.
     pub fn pause_message_has_input(&self) -> bool {
         self.rt.as_ref().is_some_and(Runtime::pause_message_has_input)
@@ -2631,6 +2654,90 @@ fn slowest_line(slowest: &[(fnv_sim::FormId, std::sync::Arc<str>, std::time::Dur
     slowest.iter().map(|(_, label, d)| format!("{label} {:.1} ms", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
 }
 
+fn run_start_hooks(rt: &mut Runtime) {
+    // The original's main menu is its start menu: its MenuMode 1013 blocks run there
+    // before the game, where MCM mods add themselves to MCM's list; NVForever comes
+    // straight into the game, so a second of them runs first (fnv_game, module notes).
+    if !rt.came_through {
+        rt.came_through = true;
+        // A run that begins in a save ran them before the save was read (`run_scripts`).
+        if !std::mem::take(&mut rt.start_frames_before_load) {
+            start_menu_frames(rt);
+            #[cfg(test)]
+            startup_tests::note(startup_tests::Hook::Title);
+        }
+        if let Some(path) = rt.loaded_pending.take() {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let load = rt.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None);
+            #[cfg(test)]
+            startup_tests::note(startup_tests::Hook::LoadEvent);
+            let n = load + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
+            #[cfg(test)]
+            startup_tests::note(startup_tests::Hook::PostLoadEvent);
+            info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
+            // Its Script Runner files wait for the player's models, as a new game's do.
+            rt.load_files = true;
+            rt.game.scene.watch(FormId::PLAYER_REF);
+        }
+    }
+}
+
+fn start_files_model_ready(rt: &Runtime) -> bool {
+    !rt.game.scene.uses_separate_player_models()
+        || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson)
+}
+
+fn run_start_files(rt: &mut Runtime, covered: bool) {
+    // The new game's files run once the player's models are in place, as in the
+    // original, where a new game's scripts start with the player loaded [observed: B42
+    // Inertia's `ln_B42Inertia.txt` asks `Player.GetNifScale "NeckController" 2` one
+    // frame after it runs; on NVForever's first frame the first-person tree was not yet
+    // told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
+    // log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
+    // log nvforever-20261125-153358-7876.log]. Only uncovered frames count
+    // towards the fallback: the cover may still be keeping the rig from being told.
+    if rt.new_game_files || rt.load_files {
+        let ready = start_files_model_ready(rt);
+        if covered && !ready {
+            return;
+        }
+        rt.new_game_files_waited += 1;
+        if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
+            if !ready {
+                info!("script runner: startup files run without the player's first-person model after {NEW_GAME_FILES_WAIT} uncovered frames");
+            }
+            rt.new_game_files_waited = 0;
+            let files = !crate::benchmark_run();
+            if std::mem::take(&mut rt.load_files) && files {
+                log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
+                #[cfg(test)]
+                startup_tests::note(startup_tests::Hook::LoadFiles);
+            }
+            if std::mem::take(&mut rt.new_game_files) && files {
+                log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
+                #[cfg(test)]
+                startup_tests::note(startup_tests::Hook::NewGameFiles);
+            }
+        }
+    }
+}
+
+/// [design] Run the one-shot startup hooks while the loading cover settles.
+/// Ordinary game ticks, input and gameplay time remain held by the screen.
+fn settle_startup(rt: &mut Runtime) {
+    let previous_dt = std::mem::replace(&mut rt.game.cfg.frame_seconds, 0.0);
+    // The hooks used to run on an uncovered frame. Only they see that state;
+    // other systems still see the cover and the ordinary game tick stays held.
+    let previous_loading = std::mem::replace(&mut rt.game.loading, false);
+    run_start_hooks(rt);
+    rt.observe_inventory();
+    rt.follow_player();
+    run_start_files(rt, true);
+    rt.snapshot_inventory();
+    rt.game.loading = previous_loading;
+    rt.game.cfg.frame_seconds = previous_dt;
+}
+
 /// One frame of scripts, then their effects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scripts(
@@ -2751,12 +2858,16 @@ pub(crate) fn run_scripts(
                     } else {
                         snap
                     };
+                    #[cfg(test)]
+                    startup_tests::note(startup_tests::Hook::Title);
                     // Test aid: `save::read_for_load` lets no save through that fails here.
                     let restore = if std::env::var_os("NVF_PLAY_TEST_LOAD_FAILS_LATE").is_some() { Err("test aid NVF_PLAY_TEST_LOAD_FAILS_LATE".to_string()) } else { rt.restore_save(&mut sim, *snap) };
                     match restore {
                         Ok(changed_refs) => {
                             info!("load: restored {}: {} changed references, {} quests, {} script instances", path.display(), changed_refs.len(), rt.game.quests.len(), rt.game.instances.len());
                             restored = true;
+                            #[cfg(test)]
+                            startup_tests::note(startup_tests::Hook::Restore);
                             if let Some(tweaks) = tweaks {
                                 rt.game.bind_stewie_stat_settings(tweaks);
                             }
@@ -2785,6 +2896,8 @@ pub(crate) fn run_scripts(
                                 }
                             });
                             script_runner(&mut rt, &mut sim, Moment::Restart);
+                            #[cfg(test)]
+                            startup_tests::note(startup_tests::Hook::Restart);
                             // LoadGame, PostLoadGame and the load's files after the start
                             // menu's frames (`loaded_pending`), as the original loads a save
                             // from its main menu once those frames have run: a mod that
@@ -2832,6 +2945,8 @@ pub(crate) fn run_scripts(
                         });
                     }
                     script_runner(&mut rt, &mut sim, Moment::Restart);
+                    #[cfg(test)]
+                    startup_tests::note(startup_tests::Hook::Restart);
                     // The new game's files wait for its first frame (`new_game_files`).
                     rt.new_game_files = true;
                     // The player's trees are told from the start, so a new-game file's
@@ -2923,8 +3038,13 @@ pub(crate) fn run_scripts(
         // no conversation starts and nobody greets or fights the player through it [owner
         // 2026-12-06, #5771].
         if screen.active() || door_holds {
+            let prewarm = screen.active() && !paused.0 && screen.starting() && !screen.travelling()
+                && screen.settling() && st.needs_settle_prewarm() && phys.player.is_some();
             if let Some(rt) = st.rt.as_mut() {
                 rt.game.loading = true;
+                if prewarm {
+                    with_world(rt, &mut sim, settle_startup);
+                }
             }
         } else if tiles.main_menu_open() {
             if let Some(rt) = st.rt.as_mut() {
@@ -3048,31 +3168,7 @@ pub(crate) fn run_scripts(
             info!("script: the player used {item}: {} effect(s) started", r.effects.len());
         }
         rt.follow_player();
-        // The new game's files run once the player's models are in place, as in the
-        // original, where a new game's scripts start with the player loaded [observed: B42
-        // Inertia's `ln_B42Inertia.txt` asks `Player.GetNifScale "NeckController" 2` one
-        // frame after it runs; on NVForever's first frame the first-person tree was not yet
-        // told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
-        // log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
-        // log nvforever-20261125-153358-7876.log]. At most NEW_GAME_FILES_WAIT frames.
-        if rt.new_game_files || rt.load_files {
-            let ready = !rt.game.scene.uses_separate_player_models()
-                || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
-            rt.new_game_files_waited += 1;
-            if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
-                if !ready {
-                    info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
-                }
-                rt.new_game_files_waited = 0;
-                let files = !crate::benchmark_run();
-                if std::mem::take(&mut rt.load_files) && files {
-                    log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
-                }
-                if std::mem::take(&mut rt.new_game_files) && files {
-                    log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
-                }
-            }
-        }
+        run_start_files(rt, false);
         if std::mem::take(&mut rt.opening_pending) {
             // The extender's NewGame event as the new game begins; a `--cell` start is
             // the console's CenterOnCell from the main menu, which runs none
@@ -4231,6 +4327,170 @@ mod clearance_tests;
 
 #[cfg(test)]
 mod window_size_restore_tests;
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Hook { Title, Restore, Restart, LoadEvent, PostLoadEvent, LoadFiles, NewGameFiles }
+
+    std::thread_local! {
+        static HOOKS: std::cell::RefCell<Option<Vec<Hook>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn note(hook: Hook) {
+        HOOKS.with_borrow_mut(|hooks| {
+            if let Some(hooks) = hooks {
+                hooks.push(hook);
+            }
+        });
+    }
+
+    #[test]
+    fn covered_post_load_handler_reads_gameplay_mode() {
+        use fnv_game::game::RunCtx;
+        use fnv_ui::MemSource;
+
+        let mut rt = ScriptState::over_no_plugins().rt.unwrap();
+        let source = MemSource::default().with(
+            "menus/startup.xml",
+            "<menu name=\"HUDMainMenu\"><_menu>-1</_menu><_moving>-1</_moving></menu>",
+        );
+        rt.game.ui_tree.load_menu(&source, "menus/startup.xml").unwrap();
+        rt.game.run_query(r#"
+Begin Function {}
+SetEventHandler "PostLoadGame" (Begin Function {int success}
+    SetUIFloat "HUDMainMenu/_menu" (MenuMode)
+    SetUIFloat "HUDMainMenu/_moving" (IsPlayerMovingIntoNewSpace)
+End)
+End
+"#, RunCtx::default()).unwrap();
+        rt.start_frames_before_load = true;
+        rt.loaded_pending = Some(PathBuf::from("startup-fixture.fos"));
+        rt.game.loading = true;
+        rt.game.cfg.frame_seconds = 0.125;
+
+        settle_startup(&mut rt);
+
+        assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_menu"), Some(0.0));
+        assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_moving"), Some(0.0));
+        assert!(rt.game.loading && rt.game.paused());
+        assert_eq!(rt.game.cfg.frame_seconds, 0.125);
+    }
+
+    #[test]
+    fn covered_start_files_wait_for_the_first_person_tree_without_spending_the_fallback() {
+        use fnv_game::nif_blocks::{ModelView, SceneNode};
+
+        let mut state = ScriptState::over_no_plugins();
+        let rt = state.rt.as_mut().unwrap();
+        rt.came_through = true;
+        rt.new_game_files = true;
+        rt.load_files = true;
+        rt.game.scene.use_separate_player_models();
+        rt.game.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, Vec::new());
+
+        for _ in 0..=NEW_GAME_FILES_WAIT {
+            run_start_files(rt, true);
+        }
+        assert!(rt.new_game_files && rt.load_files);
+        assert_eq!(rt.new_game_files_waited, 0);
+        assert!(!state.needs_settle_prewarm());
+
+        let rt = state.rt.as_mut().unwrap();
+        run_start_files(rt, false);
+        assert_eq!(rt.new_game_files_waited, 1);
+        rt.game.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, vec![SceneNode {
+            name: "Fixture".into(), parent: None, translation: [0.0; 3], rotation: [0.0; 3],
+            scale: 1.0, flags: 0, material: None, info: None,
+        }]);
+        assert!(state.needs_settle_prewarm());
+        let rt = state.rt.as_mut().unwrap();
+        run_start_files(rt, true);
+        assert!(!rt.new_game_files && !rt.load_files);
+        assert_eq!(rt.new_game_files_waited, 0);
+    }
+
+    #[test]
+    fn run_scripts_starts_fresh_and_restored_games_once_in_hook_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::loading::Loading;
+
+        for restore in [false, true] {
+            let mut app = App::new();
+            let mut script = ScriptState::over_no_plugins();
+            let runtime = script.rt.take().unwrap();
+            let data = runtime.game.data;
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Ok((data, 0.0))).unwrap();
+            script.loader = Some(Mutex::new(rx));
+            if restore {
+                script.pending_game = Some(PendingGame(Box::new(runtime.game.snapshot()), PathBuf::from("startup-fixture.fos")));
+            } else {
+                script.new_game = true;
+            }
+
+            let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap()));
+            let schema = Box::leak(Box::<fnv_esm::Schema>::default());
+            let index = Box::leak(Box::<fnv_world::WorldIndex>::default());
+            let sim = SimState::new_with_mod_roots(lo, schema, index, &[]);
+            app.insert_resource(PlayWorld(crate::PlayData {
+                    lo, schema, index, world: 0xDA726, interior: None, eye: [0.0; 3],
+                    heading_deg: 0.0, pitch_deg: 0.0, auto_walk: 0.0,
+                    start_at_cell_spot: false, packages: false,
+                }))
+                .insert_resource(sim)
+                .insert_resource(script)
+                .insert_resource(Loading::starting_for_test(false))
+                .insert_resource(Location { world: 0xDA726, interior: None })
+                .init_resource::<Time>()
+                .init_resource::<PhysState>()
+                .init_resource::<crate::pause::PlayClock>()
+                .init_resource::<crate::pause::Paused>()
+                .init_resource::<crate::pause::Page>()
+                .init_resource::<crate::tiles::mods::ModsPage>()
+                .init_resource::<ScriptHud>()
+                .init_resource::<crate::corner_messages::CornerMessages>()
+                .init_resource::<crate::quest_messages::QuestMessages>()
+                .add_message::<RefChanged>()
+                .add_message::<TravelRequest>()
+                .add_message::<crate::fade::RefFade>()
+                .add_message::<crate::RefRepose>()
+                .add_message::<OpenContainer>()
+                .add_message::<ItemUsed>()
+                .add_message::<crate::furniture::UseFurniture>()
+                .add_message::<crate::terminal::OpenTerminal>()
+                .add_message::<crate::lockpick::OpenLockpick>()
+                .add_message::<crate::save::LoadRefused>();
+
+            {
+                let mut phys = app.world_mut().resource_mut::<PhysState>();
+                phys.player = Some(phys.world.add_character(0, fnv_phys::CharacterParams::default(), [0.0; 3]));
+            }
+            HOOKS.with_borrow_mut(|hooks| *hooks = Some(Vec::new()));
+            app.world_mut().run_system_once(run_scripts).unwrap();
+
+            // The fixture supplies the settle state produced when physics and render gates open.
+            app.insert_resource(Loading::starting_for_test(true));
+
+            let time = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.time;
+            app.world_mut().run_system_once(run_scripts).unwrap();
+            app.world_mut().run_system_once(run_scripts).unwrap();
+            let state = app.world().resource::<ScriptState>();
+            assert!(!state.needs_settle_prewarm());
+            let game = &state.rt.as_ref().unwrap().game;
+            assert_eq!(game.time, time);
+            assert!(game.loading);
+            let hooks = HOOKS.with_borrow_mut(|hooks| hooks.take().unwrap());
+            if restore {
+                assert_eq!(hooks, [Hook::Title, Hook::Restore, Hook::Restart, Hook::LoadEvent, Hook::PostLoadEvent, Hook::LoadFiles]);
+            } else {
+                assert_eq!(hooks, [Hook::Restart, Hook::Title, Hook::NewGameFiles]);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod start_menu_frames_tests {

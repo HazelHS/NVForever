@@ -408,7 +408,7 @@ impl Loading {
     }
 
     /// A start's screen that is up, and settling or not, for the tests of who follows it.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn starting_for_test(settling: bool) -> Loading {
         Loading { start: Some(StartHold { started: 0.0, ready: settling.then_some((0.0, 0)) }), ..default() }
     }
@@ -936,6 +936,7 @@ fn finish(
     mut loading: ResMut<Loading>,
     phys: Option<Res<PhysState>>,
     mut scripts: Option<ResMut<crate::script::ScriptState>>,
+    paused: Option<Res<crate::pause::Paused>>,
     real: Res<Time<Real>>,
     mut clock: ResMut<Time<Virtual>>,
     mut next: ResMut<NextState<PlayState>>,
@@ -1020,9 +1021,27 @@ fn finish(
             }
         } else if held_for_clouds(clouds, hold.ready, now) {
             return;
+        } else if !paused.is_some_and(|p| p.0)
+            && phys.as_deref().is_some_and(|p| p.player.is_some())
+            && scripts.as_deref().is_some_and(crate::script::ScriptState::needs_settle_prewarm)
+            && waited < TIMEOUT_SECS
+        {
+            // [design: covered startup pre-tick] Let `script::run_scripts` finish its one-shot startup/load
+            // pre-tick under settle cover before dropping the loading screen. If
+            // paused, uncover so the player can dismiss the menu and scripts can resume.
+            return;
         }
         loading.start = None;
-        info!("loading screen down after {waited:.2} s (the start: cells, actors and scripts ready); the test aids and --run-seconds count from now");
+        let status = if scripts.as_deref().is_some_and(crate::script::ScriptState::startup_hooks_pending) {
+            "the start: startup script hooks deferred"
+        } else if loading.start_actors.is_some_and(|a| a.under_screen && a.left > 0) {
+            "the start: resident placement incomplete"
+        } else if wait.is_empty() {
+            "the start: cells, actors and scripts ready"
+        } else {
+            "the start: load timed out"
+        };
+        info!("loading screen down after {waited:.2} s ({status}); the test aids and --run-seconds count from now");
         if let Some(a) = loading.start_actors.take() {
             info!("{}", start_actors_line(&a, loading.placing_capped));
         }
@@ -1463,6 +1482,78 @@ mod tests {
         assert!(!app.world().contains_resource::<StartCover>());
     }
 
+    fn capture_logs() -> (bevy::log::tracing::subscriber::DefaultGuard, std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
+        use bevy::log::{tracing, tracing_subscriber};
+        use std::io::{self, Write};
+        use std::sync::{Arc, Mutex};
+
+        struct LogWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for LogWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer({
+                let output = Arc::clone(&output);
+                move || LogWriter(Arc::clone(&output))
+            })
+            .finish();
+        (tracing::subscriber::set_default(subscriber), output)
+    }
+
+    #[test]
+    fn a_paused_start_uncovering_does_not_wait_for_runnable_startup_hooks() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (_subscriber, output) = capture_logs();
+        let ready_cover = || {
+            let mut loading = Loading::starting_for_test(true);
+            loading.start.as_mut().unwrap().ready = Some((0.0, SETTLE_FRAMES));
+            loading
+        };
+        let mut world = World::new();
+        world.insert_resource(ready_cover());
+        let mut real = Time::<Real>::default();
+        real.advance_by(std::time::Duration::from_secs_f64(SETTLE_SECS * 2.0));
+        world.insert_resource(real);
+        world.init_resource::<Time<Virtual>>();
+        world.init_resource::<NextState<PlayState>>();
+        let mut phys = PhysState::default();
+        let feet = [0.0; 3];
+        phys.cells.insert(phys.cell_at(feet), Default::default());
+        phys.player = Some(phys.world.add_character(0, fnv_phys::CharacterParams::default(), feet));
+        assert!(phys.loading_done());
+        world.insert_resource(phys);
+        world.insert_resource(crate::script::ScriptState::over_no_plugins());
+        world.insert_resource(crate::pause::Paused(false));
+
+        world.run_system_once(finish).unwrap();
+        assert!(world.resource::<Loading>().starting(), "runnable hooks hold an unpaused cover");
+        world.resource_mut::<crate::pause::Paused>().0 = true;
+        world.run_system_once(finish).unwrap();
+        assert!(!world.resource::<Loading>().starting(), "the pause must be visible to the player");
+        assert!(world.resource::<crate::script::ScriptState>().startup_hooks_pending());
+        let deferred = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(deferred.contains("the start: startup script hooks deferred"), "{deferred}");
+        assert!(!deferred.contains("the start: cells, actors and scripts ready"), "{deferred}");
+
+        world.resource_mut::<crate::pause::Paused>().0 = false;
+        world.resource_mut::<crate::script::ScriptState>().settle_startup_for_test();
+        world.insert_resource(ready_cover());
+        world.run_system_once(finish).unwrap();
+        let complete = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(complete.contains("the start: cells, actors and scripts ready"), "{complete}");
+        assert!(!complete.contains("the start: startup script hooks deferred"), "{complete}");
+    }
+
     #[test]
     fn the_aids_clock_stands_still_under_the_start_screen() {
         let mut app = app();
@@ -1517,13 +1608,22 @@ mod tests {
     /// for, so the start comes down as it did before they were drawn under it.
     #[test]
     fn with_the_aid_off_the_start_does_not_wait_for_its_residents() {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        let (_subscriber, output) = capture_logs();
         let mut app = app();
+        // The subscriber is local to the test thread.
+        app.edit_schedule(Last, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
         app.insert_resource(StartCover);
         app.update();
         app.world_mut().resource_mut::<Loading>().start_actors = Some(StartActors { placed: 0, left: 16, under_screen: false, drawing: false });
         assert!(missing(app.world().resource::<Loading>(), None, None, true).is_empty());
         until_down(&mut app);
         assert_eq!(*app.world().resource::<State<PlayState>>().get(), PlayState::Playing);
+        let log = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(log.contains("the start: cells, actors and scripts ready"), "{log}");
         assert_eq!(start_actors_line(&StartActors { placed: 0, left: 16, under_screen: false, drawing: false }, false), "loading screen: start residents: 0 drawn under the screen, 16 in view left for after it (test aid NVF_START_ACTORS_UNDER_SCREEN=0: all drawn after it)");
         assert_eq!(start_actors_line(&StartActors { placed: 16, left: 0, under_screen: true, drawing: true }, false), "loading screen: start residents: 16 drawn under the screen, 0 in view left for after it");
     }
@@ -1584,7 +1684,14 @@ mod tests {
     /// under it.
     #[test]
     fn a_start_whose_residents_are_never_placed_comes_down_at_the_cap() {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+
+        let (_subscriber, output) = capture_logs();
         let mut app = app();
+        // The subscriber is local to the test thread.
+        app.edit_schedule(Last, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
         app.insert_resource(StartCover);
         app.update();
         app.world_mut().resource_mut::<Loading>().start_actors = Some(StartActors { placed: 1, left: 4, under_screen: true, drawing: true });
@@ -1607,7 +1714,10 @@ mod tests {
         let p = l.last_phases.as_ref().expect("phases");
         let placing = p.until.iter().find(|(w, _)| *w == ACTORS_TO_PLACE).map(|(_, t)| *t).expect("named in the phases");
         assert!(p.total - placing >= SETTLE_SECS, "{p:?}");
-        assert_eq!(start_actors_line(&StartActors { placed: 1, left: 4, under_screen: true, drawing: false }, true), "loading screen: start residents: 1 drawn under the screen, 4 in view left for after it (the screen stopped waiting for them after its cap)");
+        let log = String::from_utf8(std::mem::take(&mut *output.lock().unwrap())).unwrap();
+        assert!(!log.contains("the start: cells, actors and scripts ready"), "{log}");
+        assert!(log.contains("the start: resident placement incomplete"), "{log}");
+        assert!(log.contains("4 in view left for after it (the screen stopped waiting for them after its cap)"), "{log}");
     }
 
     #[test]

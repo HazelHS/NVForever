@@ -198,10 +198,13 @@ A travel asked for under it goes out behind it and is waited for too.
   read pool`, and once the cells are all in `world: the start's cells drawn: <n> with
   their models prepared on the read pool, <n> before (the rest prepared on the main
   thread); <n> cells read ahead under the picture hold, <s> s from the first cell to the
-  last`. Test aid `NVF_START_POOL_PREP=0`: as before (logged). A travel's screen is
-  unchanged: no hold comes before it, and its cells are drawn at once. So are those of a
-  travel asked for under the start's screen, and they are not counted in the start's line
-  (`world::start_pool_cells`).
+  last`. Test aid `NVF_START_POOL_PREP=0`: as before (logged). Travel adds no picture
+  hold. Exterior cells follow the covered loading budget. For an interior destination,
+  references and waiting actors share a 33 ms admission slice each frame. If the
+  slice is spent, the actor pass still admits its first ready actor. The screen
+  stays up until the destination cell is loaded and its placed actors are admitted.
+  This also applies to an interior travel requested under the start's screen. Travel
+  cells are excluded from the start's read-ahead log (`world::start_pool_cells`).
 
 [design: `engine/nvforever/src/pipboy_arm.rs`, `player_body.rs`,
 `engine/nvf-play/src/pipboy.rs`, `loading.rs`; #1803] Once the start's picture hold is
@@ -217,13 +220,15 @@ before the next body tick; materials and the inactive image camera follow in tha
 UI pass. Loading waits explicitly for this teardown as well as its existing pipeline gate.
 
 [design: `engine/nvforever/src/pipboy_arm.rs`, `pipboy_ready.rs`; #1803]
-The start's hidden interval has a four-render-report floor and a 250 ms wall-clock
-budget, followed by teardown. It waits for submission, not the global busy pipeline
-count: this screen already owns the compilation wait. If submission is incomplete at
-the budget, the rig stays cold. A first visible device opening verifies its own main
-queue, prepared materials, bind groups and main/prepass pipelines behind the camera;
-Tab/Escape can cancel it through the normal key handler. At three seconds it raises
-anyway and logs incomplete readiness, bounding failed shaders/uploads or a lost rig.
+The start's hidden interval uses a four-render-frame floor and a three-second
+wall-clock cap, followed by teardown. A device warm-up needs a fresh render report
+for the current rig and warm-up attempt confirming mesh, bind groups and its own
+main/prepass pipelines. A replaced rig needs a new report for its shapes, while the
+render cache can reuse shared pipeline IDs. A cap with incomplete readiness leaves
+the rig cold. A cold visible opening uses the same checks and a separate three-second
+cap. It can release after one posed frame when its report is complete and the pipeline
+queue is clear. If the cap expires, the raise proceeds and the log records incomplete
+readiness. Tab/Escape can cancel the hold through the normal key handler.
 The first visible report and device access sound wait for hidden-pose restoration.
 Real held openings report their remembered script page immediately; startup stays silent.
 
@@ -249,8 +254,8 @@ is registered by default. `NVF_PLAY_TEST_NO_PIPBOY_WARM=1` remains the disabled 
 
 [design: `tools/smoke/scenarios.toml`, `engine/nvforever/src/pipboy_arm.rs`]
 Compare the four first-open shots and the restored-pose readiness report. The startup
-hold is bounded by 250 ms plus teardown and scheduling; a cold first device opening
-has a separate three-second cap. Check save load, no device, screen-menu frame, key
+hold is bounded by three seconds plus teardown and scheduling. A cold first device
+opening has a separate three-second cap. Check save load, no device, screen-menu frame, key
 cancellation and a cold New Game gift at 16:9 and 4:3 after this review revision.
 
 ## 2. What is on hold

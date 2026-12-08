@@ -146,9 +146,19 @@ impl Plugin for PipBoyArmPlugin {
 
 /// [design: this file] A render-frame floor covers extraction and the second skin variant.
 const WARM_FRAMES: u32 = 4;
-const START_WARM_CAP_SECS: f64 = 0.25;
+/// [design] A device whose draws and pipelines are ready only needs one posed frame.
+const WARM_READY_FRAMES: u32 = 1;
+const START_WARM_CAP_SECS: f64 = 3.0;
 /// [design: this file] Allow cold preparation, but bound a failed shader/upload or lost rig.
 const FIRST_RAISE_CAP_SECS: f64 = 3.0;
+
+fn required_warm_frames(covered: bool, complete: bool, waiting_pipelines: u32) -> u32 {
+    if !covered && complete && waiting_pipelines == 0 {
+        WARM_READY_FRAMES
+    } else {
+        WARM_FRAMES
+    }
+}
 
 #[derive(Default)]
 struct WarmState {
@@ -157,6 +167,19 @@ struct WarmState {
     teardown: bool,
     first_open_done: bool,
     raise_released: bool,
+}
+
+impl WarmState {
+    fn observe_root(&mut self, root: Option<Entity>, pip: &mut PipBoy) {
+        if root == self.root {
+            return;
+        }
+        // Device pipelines live in the render world's cache across rig rebuilds.
+        self.root = root;
+        self.first_open_done = false;
+        self.raise_released = false;
+        pip.invalidate_warm();
+    }
 }
 
 #[derive(SystemParam)]
@@ -180,11 +203,7 @@ fn warm_up(params: WarmUp) {
         state.raise_released = false;
     }
     let root = body.first_person_root();
-    if root != state.root {
-        state.root = root;
-        state.first_open_done = false;
-        pip.invalidate_warm();
-    }
+    state.observe_root(root, &mut pip);
     // [design: this file] One full body/UI pass restores bones, culling and materials;
     // camera_on has already switched off before the cover may fall.
     if state.teardown {
@@ -205,10 +224,11 @@ fn warm_up(params: WarmUp) {
         let elapsed = w.since.elapsed().as_secs_f64();
         let posed = screen.as_ref().is_some_and(|s| cams.get(s.camera).is_ok_and(|c| c.is_active) && (!w.device || w.drawn));
         let own = render.status();
-        // [design: #1803] The start already waits for compilation. Only get the
-        // real draws submitted here; a cold in-play raise also waits for their PSOs.
-        let submitted = !w.device || if w.covered { own.submitted() } else { own.complete() };
-        let ready = submitted && posed && gate.frames().wrapping_sub(w.frames) >= WARM_FRAMES;
+        // A covered warmup is complete once this rig's draws submitted with their PSOs.
+        let complete = own.complete_for(root, w.since);
+        let submitted = !w.device || complete;
+        let floor = required_warm_frames(w.covered, complete, gate.busy());
+        let ready = submitted && posed && gate.frames().wrapping_sub(w.frames) >= floor;
         // [design: this file] Closing a held raise cancels without playing the lowering clip.
         let cancelled = !w.covered && pip.phase != Phase::Raising;
         let capped = elapsed >= if w.covered { START_WARM_CAP_SECS } else { FIRST_RAISE_CAP_SECS };
@@ -226,8 +246,8 @@ fn warm_up(params: WarmUp) {
                 info!("pipboy: first raise held {ms:.0} ms for {asked} pipelines");
             }
             if !cancelled {
-                pip.warmed |= w.device && own.submitted();
-                state.first_open_done |= !w.covered && w.device && own.complete();
+                pip.warmed |= w.device && ready;
+                state.first_open_done |= w.device && ready;
             } else {
                 pip.phase = Phase::Down;
                 pip.clip_time = 0.0;
@@ -246,9 +266,8 @@ fn warm_up(params: WarmUp) {
         loading.pipboy_warming = pip.warming.is_some() || state.teardown;
         return;
     }
-    let covered = loading.starting() && !loading.world_held() && !state.start_done && root.is_some();
-    // [design: #1803] Teardown removes the hidden rig from retained phases. Verify
-    // the first real submission too, even when its pipelines were warmed at start.
+    let covered = loading.active() && !loading.world_held() && !state.start_done && root.is_some();
+    // [design] A completed covered device warmup satisfies the first-open gate.
     let cold = !state.raise_released && root.is_some() && pip.phase == Phase::Raising && pip.frame == Frame::Device && (!pip.warmed || !state.first_open_done);
     if state.teardown || screen.is_none() || (!covered && !cold) {
         return;
@@ -1680,7 +1699,7 @@ pub(crate) mod tests {
                 )
                     .chain(),
             );
-        app.world_mut().spawn((Mesh3d::default(), crate::pipboy_ready::PipBoyShape));
+        app.world_mut().spawn((Mesh3d::default(), crate::pipboy_ready::PipBoyShape(Entity::PLACEHOLDER)));
         let refreshed = |app: &App| app.world().resource::<Refreshed>().0;
         // First frame marks spawned component as added/changed; settle baseline.
         app.update();
@@ -1778,5 +1797,37 @@ pub(crate) mod tests {
         assert_eq!(*app.world().get::<Visibility>(items_mesh).unwrap(), Visibility::Inherited);
         assert!(app.world().get::<nvf_assets::NifHidden>(data_node).is_some());
         assert!(app.world().get::<nvf_assets::NifHidden>(hidden_sibling).is_some());
+    }
+
+    #[test]
+    fn ready_raises_only_wait_for_one_posed_frame() {
+        assert_eq!(required_warm_frames(false, true, 0), WARM_READY_FRAMES);
+        assert_eq!(required_warm_frames(false, false, 0), WARM_FRAMES);
+        assert_eq!(required_warm_frames(false, true, 1), WARM_FRAMES);
+        assert_eq!(required_warm_frames(true, true, 0), WARM_FRAMES);
+    }
+
+    #[test]
+    fn rig_replacement_requires_a_fresh_current_rig_report() {
+        let mut world = World::new();
+        let old = world.spawn_empty().id();
+        let new = world.spawn_empty().id();
+        let mut state = WarmState { root: Some(old), first_open_done: true, raise_released: true, ..default() };
+        let mut pip = PipBoy::default();
+        pip.warmed = true;
+        let since = std::time::Instant::now();
+        let report = crate::pipboy_ready::Status {
+            shapes: 1, queued: 1, bound: 1, ready: 1, gpu_meshes: 1, slabs: 1, specialized: 1,
+            warming_draw: Some((old, since)),
+            ..default()
+        };
+        assert!(report.complete_for(Some(old), since));
+        state.observe_root(Some(new), &mut pip);
+        assert!(!pip.warmed && !state.first_open_done && !state.raise_released);
+        assert!(!report.complete_for(Some(new), since));
+        let stale = crate::pipboy_ready::Status { warming_draw: Some((new, since - std::time::Duration::from_secs(1))), ..report };
+        assert!(!stale.complete_for(Some(new), since));
+        let fresh = crate::pipboy_ready::Status { warming_draw: Some((new, since)), ..stale };
+        assert!(fresh.complete_for(Some(new), since));
     }
 }

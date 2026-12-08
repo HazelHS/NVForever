@@ -1606,12 +1606,36 @@ impl ModelCtx<'_> {
                 continue;
             }
             ready = false;
-            if self.cache.fetching.contains_key(&key) || self.cache.fetched.contains_key(&key) {
-                continue;
-            }
-            self.fetch(key, path, false, swaps.to_vec(), &mut shared);
+            self.request_unprepared(key, path, swaps, &mut shared);
         }
         ready
+    }
+
+    /// Reserve finished preparations until a covered cell has spawned every reference.
+    pub fn reserve_models(
+        &mut self,
+        pending: &mut Vec<(String, Vec<AltTexture>)>,
+        reserved: &mut Vec<Arc<PreparedModel>>,
+    ) -> bool {
+        let mut shared = None;
+        pending.retain(|(path, swaps)| {
+            let path = fnv_vfs::normalize(path);
+            let key = model_key(&path, false, false, swaps);
+            if let Some(model) = self.cache.map.get(&key) {
+                reserved.extend(model.iter().cloned());
+                false
+            } else {
+                self.request_unprepared(key, path, swaps, &mut shared);
+                true
+            }
+        });
+        pending.is_empty()
+    }
+
+    fn request_unprepared(&mut self, key: String, path: String, swaps: &[AltTexture], shared: &mut Option<(Arc<TextureSnapshot>, Providers)>) {
+        if !self.cache.fetching.contains_key(&key) && !self.cache.fetched.contains_key(&key) {
+            self.fetch(key, path, false, swaps.to_vec(), shared);
+        }
     }
 
     /// Prepare the model at `path` (normalised) on a worker thread under `key`, taken in
