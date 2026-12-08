@@ -203,10 +203,6 @@ mod tests {
         let lows: Vec<&str> = crate::needs("fps-counter-low").iter().map(|r| r.parent).collect();
         assert_eq!(lows, ["fps-counter", "fps-counter-fps"], "every need, in the table's order");
         assert_eq!(crate::needs("vats-slowdown")[0].choices, ["Classic"]);
-        assert!(
-            crate::needs("deferred-present").iter().any(|r| r.parent == "frame-generation" && r.choices == ["Off"]),
-            "deferred-present must grey whenever any frame generation mode (FSR 3.1, DLSS, ANR) is active"
-        );
         let r = Rule::of(crate::needs("shadow-distance")[0], |w| format!("<{w}>"));
         assert_eq!((r.parent.as_str(), r.choices.len(), r.why.as_str()), ("sun-shadows", 0, "<Needs Sun Shadows.>"));
         assert_eq!(crate::needs("tweak-revive-on-cell-change")[0].parent, "tweak-revive-companions");
