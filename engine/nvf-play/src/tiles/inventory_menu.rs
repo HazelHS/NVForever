@@ -395,7 +395,19 @@ pub fn write_model(ui: &mut Ui, s: &Shown, view: &mut MenuTiles, file_repair_wor
     // [design: `crate::pipboy::hotkey_panel`'s notes].
     let panel = s.panel.is_some();
     let card = s.list.card.as_ref();
-    let (icon_x, icon_side) = if s.ammo { ICON_PLACE_AMMO } else { ICON_PLACE };
+    let (mut icon_x, mut icon_side) = if s.ammo { ICON_PLACE_AMMO } else { ICON_PLACE };
+    // PipBoyUITweaks injects supplemental stat cards (`ValWGInfo`, `CritInfo`, `SkillInfo`)
+    // above the base card grid; shrink and horizontally re-center the item icon only when
+    // those mod tiles are present so Vault Boy's feet never cross their top rule (vanilla
+    // has none of these tiles and keeps `ICON_PLACE` / `ICON_PLACE_AMMO` unchanged).
+    let has_upper_cards = ["ValWGInfo", "CritInfo", "SkillInfo"]
+        .iter()
+        .any(|name| resolve_tile(ui, &format!("{CARD}/{name}")).is_some());
+    if has_upper_cards && icon_side > 300.0 {
+        let prev = icon_side;
+        icon_side = 300.0;
+        icon_x += (prev - icon_side) * 0.5;
+    }
     put(ui, ICON, "x", Value::Num(icon_x));
     put(ui, ICON, "width", Value::Num(icon_side));
     put(ui, ICON, "height", Value::Num(icon_side));

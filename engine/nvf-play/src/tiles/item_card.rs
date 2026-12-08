@@ -78,6 +78,20 @@ fn effects_heading(ui: &mut Ui, root: &str, ammo: bool) {
     }
 }
 
+/// NVForever's compact labels for item-card titles whose built-in fallback string
+/// (`"Strength Req."`, `"Condition"`) exceeds the card's title column and crowds or
+/// overlaps the value/meter [design: matches `inventory_menu::write_tight_titles`].
+/// Only replaces NVForever's own `BUILT_IN` label (`Ui::built_in_label`): any plugin
+/// GMST override or script-written title is preserved untouched.
+pub fn write_tight_titles(ui: &mut Ui, root: &str) {
+    for (card, short) in [("StrengthReqInfo", "Str"), ("ConditionInfo", "CND")] {
+        let Some(t) = ui.find_tile(&format!("{root}/{card}")) else { continue };
+        if ui.built_in_label(t, "_Title").is_some() {
+            ui.set_trait(t, "_Title", Value::Str(short.into()));
+        }
+    }
+}
+
 /// Write what the cards under `root` show of `info`, or the empty state with `None`. Every
 /// card is written, so nothing stays of the item before.
 pub fn write(ui: &mut Ui, root: &str, info: Option<&Info>) {
@@ -216,6 +230,58 @@ mod tests {
         write(&mut ui, ROOT, None);
         ui.update();
         assert_eq!(at(&ui, "EffectsInfo/visible"), 0.0);
+    }
+
+    #[test]
+    fn tight_titles_abbreviate_builtin_fallbacks_without_overwriting_plugin_overrides() {
+        struct BuiltInSource {
+            xml: String,
+            str_builtin: bool,
+            cnd_builtin: bool,
+        }
+        impl fnv_ui::Source for BuiltInSource {
+            fn read(&self, path: &str) -> Option<Vec<u8>> {
+                (path == "m.xml").then(|| self.xml.as_bytes().to_vec())
+            }
+            fn game_string(&self, name: &str) -> Option<String> {
+                match name.to_ascii_lowercase().as_str() {
+                    "sinventorystrreq" => Some(if self.str_builtin { "Strength Req." } else { "STR (Mod)" }.into()),
+                    "sinventorycondition" => Some(if self.cnd_builtin { "Condition" } else { "DUR" }.into()),
+                    _ => None,
+                }
+            }
+            fn game_string_is_built_in(&self, name: &str) -> bool {
+                match name.to_ascii_lowercase().as_str() {
+                    "sinventorystrreq" => self.str_builtin,
+                    "sinventorycondition" => self.cnd_builtin,
+                    _ => false,
+                }
+            }
+        }
+        let xml = r#"<menu name="M"><rect name="D">
+            <rect name="StrengthReqInfo"><_Title>&-sInventoryStrReq;</_Title></rect>
+            <rect name="ConditionInfo"><_Title>&-sInventoryCondition;</_Title></rect>
+        </rect></menu>"#;
+
+        let mut ui_builtin = Ui::new();
+        let src_builtin = BuiltInSource { xml: xml.into(), str_builtin: true, cnd_builtin: true };
+        ui_builtin.load_menu(&src_builtin, "m.xml").unwrap();
+        ui_builtin.update();
+        assert_eq!(ui_builtin.get_string("M/D/StrengthReqInfo/_Title").as_deref(), Some("Strength Req."));
+        assert_eq!(ui_builtin.get_string("M/D/ConditionInfo/_Title").as_deref(), Some("Condition"));
+        write_tight_titles(&mut ui_builtin, ROOT);
+        ui_builtin.update();
+        assert_eq!(ui_builtin.get_string("M/D/StrengthReqInfo/_Title").as_deref(), Some("Str"));
+        assert_eq!(ui_builtin.get_string("M/D/ConditionInfo/_Title").as_deref(), Some("CND"));
+
+        let mut ui_mod = Ui::new();
+        let src_mod = BuiltInSource { xml: xml.into(), str_builtin: false, cnd_builtin: false };
+        ui_mod.load_menu(&src_mod, "m.xml").unwrap();
+        ui_mod.update();
+        write_tight_titles(&mut ui_mod, ROOT);
+        ui_mod.update();
+        assert_eq!(ui_mod.get_string("M/D/StrengthReqInfo/_Title").as_deref(), Some("STR (Mod)"));
+        assert_eq!(ui_mod.get_string("M/D/ConditionInfo/_Title").as_deref(), Some("DUR"));
     }
 
     #[test]

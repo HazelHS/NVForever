@@ -325,6 +325,7 @@ fn write(ui: &mut Ui, s: &Snapshot, st: &mut BarterTiles) {
     set(ui, ICON, "visible", on(s.common.card.is_some() && s.common.icon.is_some()));
     set(ui, ICON, "filename", Value::Str(s.common.icon.clone().unwrap_or_default()));
     super::item_card::write(ui, CARD, s.common.card.as_ref());
+    super::item_card::write_tight_titles(ui, CARD);
     // [hypothesis] Container backing measurement reused until the barter capture arrives.
     set(ui, BACKGROUND, "alpha", Value::Num(super::container_menu::BACKGROUND_ALPHA));
 }
@@ -402,6 +403,7 @@ pub(super) fn write_system(
             crate::menu::readability::measured(&size,scale,font,text,wrap))
     });
     mark_tiles(ui);
+    sync_crit_clean_background(ui);
     st.view.sync_focus(m, CARD, &mut rt.game);
     let ui = &rt.game.ui_tree;
     if let (true, Some(s)) = (told, st.shown.as_ref()) {
@@ -415,6 +417,41 @@ pub(super) fn write_system(
 }
 
 pub fn mark_tiles(ui: &mut Ui) { item_menu::mark_tiles(ui, &PATHS); }
+
+/// [design] `PipBoyUITweaks/OpenBarterMenu.gek` runs synchronously at `OnMenuOpen 1053`
+/// (before MAPMO's main-loop callback injects `BM_BottomBracket/CleanBackground`), so its
+/// `ModUIFloat` expansion of `CleanBackground/height` (+`CritInfo/height`) and `y`
+/// (-`CritInfo/height`) misses the not-yet-injected backdrop. When both mod tiles are present
+/// and `CleanBackground`'s top still sits below `CritInfo`'s top, apply that single expansion
+/// once so the upper stat cards (`CHD`/`CHC`/`Skill`) stay cleanly inside the lower bracket
+/// backdrop; strictly a no-op on vanilla trees and whenever `CleanBackground` is already tall
+/// enough.
+pub(super) fn sync_crit_clean_background(ui: &mut Ui) {
+    const BRACKET: &str = "BarterMenu/NOGLOW_BRANCH/BM_BottomBracket";
+    const BG: &str = "BarterMenu/NOGLOW_BRANCH/BM_BottomBracket/CleanBackground";
+    const CRIT: &str = "BarterMenu/NOGLOW_BRANCH/BM_ItemData/CritInfo";
+    let (Some(card), Some(crit), Some(bracket), Some(bg)) = (
+        ui.find_tile(CARD),
+        ui.find_tile(CRIT),
+        ui.find_tile(BRACKET),
+        ui.find_tile(BG),
+    ) else {
+        return;
+    };
+    let num = |tile, name| ui.tile(tile).get(name).map_or(0.0, Value::num);
+    let crit_h = num(crit, "height");
+    let bg_h = num(bg, "height");
+    if crit_h <= 0.0 || bg_h <= 0.0 {
+        return;
+    }
+    let crit_top = num(card, "y") + num(crit, "y");
+    let bg_top = num(bracket, "y") + num(bg, "y");
+    if bg_top > crit_top + 4.0 {
+        ui.mod_float_by_script(&format!("{BG}/height"), crit_h);
+        ui.mod_float_by_script(&format!("{BG}/y"), -crit_h);
+        ui.update();
+    }
+}
 
 /// [design: tiles/input.rs, fnv_ui::input] A focus rect stands over disabled rows. Resolve
 /// this pointer step with that side enabled, then restore the written focus: the usual
@@ -1153,5 +1190,40 @@ pub(crate) mod tests {
         let empty_exit = step(game, (650.0, 455.0), true);
         assert_eq!(empty_exit.clicks.len(), 1);
         assert_eq!(empty_exit.clicks[0].tile, exit_tile);
+    }
+
+    #[test]
+    fn barter_crit_clean_background_expands_once_and_skips_vanilla_or_settled() {
+        // Vanilla fixture (no CritInfo / CleanBackground): no-op.
+        let mut vanilla = fixture(|s| s);
+        sync_crit_clean_background(&mut vanilla);
+
+        // Modded fixture where MAPMO CleanBackground arrived after OpenBarterMenu.gek.
+        let src = MemSource::default().with(
+            "barter_crit.xml",
+            r#"<menu name="BarterMenu">
+              <rect name="NOGLOW_BRANCH">
+                <rect name="BM_ItemData">
+                  <y>680</y>
+                  <rect name="CritInfo"><y>-40</y><height>40</height></rect>
+                </rect>
+                <rect name="BM_BottomBracket">
+                  <y>960</y>
+                  <rect name="CleanBackground"><y>-280</y><height>280</height></rect>
+                </rect>
+              </rect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        ui.load_menu(&src, "barter_crit.xml").unwrap();
+        ui.update();
+        // Before guard: CleanBackground top (680) sits one CritInfo row below CritInfo top (640).
+        sync_crit_clean_background(&mut ui);
+        assert_eq!(ui.get_float("BarterMenu/NOGLOW_BRANCH/BM_BottomBracket/CleanBackground/height"), Some(320.0));
+        assert_eq!(ui.get_float("BarterMenu/NOGLOW_BRANCH/BM_BottomBracket/CleanBackground/y"), Some(-320.0));
+        // Second call is strictly idempotent once bg_top (640) <= crit_top + 4.
+        sync_crit_clean_background(&mut ui);
+        assert_eq!(ui.get_float("BarterMenu/NOGLOW_BRANCH/BM_BottomBracket/CleanBackground/height"), Some(320.0));
+        assert_eq!(ui.get_float("BarterMenu/NOGLOW_BRANCH/BM_BottomBracket/CleanBackground/y"), Some(-320.0));
     }
 }
