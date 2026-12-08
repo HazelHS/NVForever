@@ -436,9 +436,12 @@ impl Rows<'_> {
         // egui's slider keeps the handle's half width off each end of the rail.
         let half = rr.height() / 2.5 * (TICK.x / TICK.y);
         let speed = (hi - lo) / (rr.width() - 2.0 * half).max(1.0);
-        // Two decimals shown, as the editor showed them before the kit [observed: upstream
-        // main's editor, before-tone.png]; a drag also rounds to them.
-        let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed).fixed_decimals(2));
+        // At least two decimals shown, as the editor showed them before the kit [observed:
+        // upstream main's editor, before-tone.png], and up to four when the value has them
+        // (a preset's 0.018 or 0.002 stays as it is). Only the shown text: fixed decimals
+        // would also round the value when the box takes and leaves focus, and round its
+        // arrow-key steps on a narrow range back to nothing.
+        let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed).custom_formatter(|n, _| shown_value(n)));
         // The box's id is the one read above [documented: egui 0.36.2 `drag_value.rs`, its
         // first id is `next_auto_id`]; a later egui that changes this would leave the row
         // unlit while typing, silently, so check it in debug builds.
@@ -582,6 +585,20 @@ fn list_item(ui: &mut Ui, rgb: [u8; 3], text: &str, chosen: bool, w: f32) -> Res
     }
     ui.painter().text(mid(rect.left() + MARKER_W), Align2::LEFT_CENTER, text, font, c);
     resp
+}
+
+/// A slider's value as its box shows it: at least two decimals, up to four, no trailing
+/// zeros past the second (1.10, 0.018, 0.0025) [design].
+fn shown_value(n: f64) -> String {
+    let mut s = format!("{n:.4}");
+    let keep = s.find('.').map_or(s.len(), |dot| dot + 3);
+    while s.len() > keep && s.ends_with('0') {
+        s.pop();
+    }
+    if s == "-0.00" {
+        s.remove(0);
+    }
+    s
 }
 
 #[cfg(test)]
@@ -867,6 +884,42 @@ mod tests {
             assert!(texts.iter().any(|t| t == want), "no {want:?} among {texts:?}");
         }
         assert!(!texts.iter().any(|t| t == "1.100" || t == "0.300" || t == "0.000"), "no third decimal: {texts:?}");
+    }
+
+    #[test]
+    fn a_value_keeps_its_own_decimals_up_to_four() {
+        assert_eq!(shown_value(0.018), "0.018");
+        assert_eq!(shown_value(0.002), "0.002");
+        assert_eq!(shown_value(-0.006), "-0.006");
+        assert_eq!(shown_value(0.123_456), "0.1235");
+        assert_eq!(shown_value(1.1), "1.10");
+        assert_eq!(shown_value(-0.00001), "0.00");
+        assert_eq!(shown_value(f64::from(0.018_f32)), "0.018", "an f32 preset value widened");
+    }
+
+    #[test]
+    fn focusing_a_value_box_changes_nothing() {
+        // A preset's three-decimal value: taking and leaving the box's focus keeps it.
+        let h = Headless::new();
+        let mut v = 0.018_f32;
+        let mut changed = false;
+        let mut draw = |ctx: &egui::Context| {
+            ToolWindow::new("focus", "Tool").density(Density::Compact).show(ctx, |s| {
+                s.rows(|r| {
+                    changed |= r.slider("Temperature", &mut v, -1.0..=1.0);
+                })
+            });
+        };
+        h.settle(&mut draw);
+        let texts = h.texts(&mut draw);
+        assert!(texts.iter().any(|t| t == "0.018"), "shown as it is: {texts:?}");
+        // Tab to the slider, to the box (its text is the shown value), and on (the box lets go).
+        for key in [egui::Key::Tab, egui::Key::Tab, egui::Key::Tab] {
+            h.pass(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], &mut draw);
+            h.settle(&mut draw);
+        }
+        assert_eq!(v, 0.018, "the value is untouched");
+        assert!(!changed, "and no change is reported");
     }
 
     #[test]
