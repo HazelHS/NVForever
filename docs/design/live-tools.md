@@ -25,7 +25,8 @@ kit's tokens (`tool_kit/look.rs`, each with where it comes from) [observed: phot
 
 | What | How |
 |---|---|
-| Sheet | one blurred dark rectangle behind the content (the top menus' 0.93), no frame [design] |
+| Sheet | four stepped blurred dark rectangles behind the content (the top menus' 0.93 where they all lie), a soft edge about 160 units wide as Photo Mode's smoothstep, no frame [design] |
+| Values and buttons | slider values with two decimals as the editor showed them before; buttons as text with no frames, brighter under the pointer [design] |
 | Brightness | 255 title, chosen tab, hovered or focused row; 170 rows at rest; 120 dim lines, inactive tabs, rail, rules; 70 what cannot be used, all in the HUD colour [observed: Photo Mode's rows] |
 | Rows | a `>` marker and a faint bar under the row the pointer is on; choices as `< value >`; sliders as a 2-unit rail, a 4-unit filled part and a 6 x 18 tick [observed: photo_mode.rs] |
 | Tabs | spread by their widths with gaps of at least 16 units, the chosen one underlined, a rule under the strip; the panel widens for long translations [observed: photo_mode.rs] |

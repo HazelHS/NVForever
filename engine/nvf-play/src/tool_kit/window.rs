@@ -9,11 +9,13 @@
 //!   a pass whose content comes out wider or narrower than it was placed for is laid out
 //!   again (egui's own anchor places an area from its last pass's size, a pass late when
 //!   the width changes [documented: egui 0.36.2 `containers/area.rs`]).
-//! - **The sheet is one blurred rectangle** [design]: drawn behind the content through a
+//! - **The sheet is a few blurred rectangles** [design]: drawn behind the content through a
 //!   placeholder shape set once the content is laid out, so it fits this frame's content;
 //!   no texture to make, upload or free. egui's blur is a straight ramp and at most the
 //!   rectangle's smallest side [documented: epaint 0.36.2, `tessellator.rs`], hence a
-//!   dialog's least width.
+//!   dialog's least width; one ramp read as a hard edge [observed: the PR pictures,
+//!   2026-12-08], so four, stepped outwards, add up to a soft S-shaped edge as Photo
+//!   Mode's smoothstep (look.rs, `SHEET_RINGS`).
 //! - **The panel keeps its size** [design]: it widens to fit its tabs (as Photo Mode's
 //!   does) and keeps the height of its tallest body seen while open, so switching tabs does
 //!   not make it jump [observed: photo_mode.rs keeps its longest tab's height]; a body
@@ -48,7 +50,7 @@ use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
 use super::theme::bold;
 use crate::interface;
-use bevy_egui::egui::{self, epaint::RectShape, Align2, Color32, FontId, Frame, Id, Label, Order, Rect, RichText, Sense, Shape, Stroke, Ui};
+use bevy_egui::egui::{self, epaint::RectShape, Align2, Color32, FontId, Frame, Id, Label, Order, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 
 /// The room left under a tool's body for its buttons and notice lines until the window has
 /// been laid out once (then what comes after each body is measured) [design].
@@ -230,9 +232,21 @@ pub fn modal<R>(ctx: &egui::Context, id: impl egui::AsId, add: impl FnOnce(&mut 
 }
 
 /// The soft sheet behind `content` (its margins included).
+/// [`SHEET_RINGS`] blurred rectangles, stepped outwards around [`REACH`]; each is dark
+/// enough that where all of them lie the sheet is [`BACKDROP`] dark, and their fades add up
+/// to a soft S-shaped edge (look.rs).
 fn sheet_shape(content: Rect) -> Shape {
-    let fill = Color32::from_black_alpha((BACKDROP * 255.0).round() as u8);
-    Shape::Rect(RectShape::filled(content.expand2(REACH), 0.0, fill).with_blur_width(FEATHER))
+    let each = 1.0 - (1.0 - BACKDROP).powf(1.0 / SHEET_RINGS as f32);
+    let fill = Color32::from_black_alpha((each * 255.0).round() as u8);
+    let mid = (SHEET_RINGS as f32 - 1.0) / 2.0;
+    Shape::Vec(
+        (0..SHEET_RINGS)
+            .map(|k| {
+                let out = REACH + Vec2::splat((k as f32 - mid) * RING_STEP);
+                Shape::Rect(RectShape::filled(content.expand2(out.max(Vec2::ZERO)), 0.0, fill).with_blur_width(FEATHER))
+            })
+            .collect(),
+    )
 }
 
 /// The window's focus state from egui's memory, its rows cleared for this frame.

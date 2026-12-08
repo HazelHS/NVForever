@@ -279,8 +279,9 @@ impl Rows<'_> {
         let n = options.len();
         let mut parts = Vec::new();
         let mut right = self.inside(row.rect, Layout::right_to_left(Align::Center));
-        right.spacing_mut().item_spacing.x = 0.0;
-        right.spacing_mut().button_padding.x = GAP;
+        // `< value >` spaced as Photo Mode's (a space's width between the arrows and the
+        // value) [observed: photo_mode.rs, its choices drawn as "< value >"].
+        right.spacing_mut().item_spacing.x = GAP;
         right.visuals_mut().override_text_color = Some(c);
         let step = |ui: &mut Ui, s: &str| ui.add(Button::new(RichText::new(s)).frame(false));
         let gt = step(&mut right, ">");
@@ -435,7 +436,9 @@ impl Rows<'_> {
         // egui's slider keeps the handle's half width off each end of the rail.
         let half = rr.height() / 2.5 * (TICK.x / TICK.y);
         let speed = (hi - lo) / (rr.width() - 2.0 * half).max(1.0);
-        let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed));
+        // Two decimals shown, as the editor showed them before the kit [observed: upstream
+        // main's editor, before-tone.png]; a drag also rounds to them.
+        let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed).fixed_decimals(2));
         // The box's id is the one read above [documented: egui 0.36.2 `drag_value.rs`, its
         // first id is `next_auto_id`]; a later egui that changes this would leave the row
         // unlit while typing, silently, so check it in debug builds.
@@ -474,8 +477,9 @@ impl Rows<'_> {
         })
     }
 
-    /// A bar of outlined buttons, wrapped onto more lines when it must; each usable or not.
-    /// The button clicked.
+    /// A bar of text buttons, wrapped onto more lines when it must; each usable or not. The
+    /// button clicked. No frames: as Photo Mode's rows, a button shows by its brightness
+    /// (brighter under the pointer and pressed, faded when it cannot be used) [design].
     pub fn buttons(&mut self, items: &[(&str, bool)]) -> Option<usize> {
         let label = items.iter().map(|(l, _)| *l).collect::<Vec<_>>().join(" ");
         let (i, focused) = self.nav.begin(RowKind::Buttons(items.len().min(255) as u8), &label, self.ui.is_enabled());
@@ -483,8 +487,11 @@ impl Rows<'_> {
         let mut out = None;
         let mut parts = Vec::with_capacity(items.len());
         let bar = self.ui.horizontal_wrapped(|ui| {
+            // In the text column, with room between the words of a bar.
+            ui.add_space(MARKER_W);
+            ui.spacing_mut().item_spacing.x = 3.0 * GAP;
             for (k, (text, on)) in items.iter().enumerate() {
-                let b = ui.add_enabled(*on, Button::new(RichText::new(*text)));
+                let b = ui.add_enabled(*on, Button::new(RichText::new(*text)).frame(false));
                 parts.push(b.rect);
                 if b.clicked() {
                     out = Some(k);
@@ -839,6 +846,27 @@ mod tests {
         let f = field.parts[0];
         assert!(f.is_positive() && f.left() >= field.rect.left() + MARKER_W && f.right() <= field.rect.right() + 8.5, "the field stays in its row: {f:?} in {:?}", field.rect);
         assert!(f.width() >= VALUE_W - 0.5, "and keeps a usable width: {f:?}");
+    }
+
+    #[test]
+    fn values_show_two_decimals() {
+        let h = Headless::new();
+        let mut v = [0.6_f32, 1.1, 0.3, 1.0, 0.0];
+        let mut draw = |ctx: &egui::Context| {
+            ToolWindow::new("decimals", "Tool").density(Density::Compact).show(ctx, |s| {
+                s.rows(|r| {
+                    for (k, x) in v.iter_mut().enumerate() {
+                        r.slider(&format!("Row {k}"), x, -1.0..=2.0);
+                    }
+                })
+            });
+        };
+        h.settle(&mut draw);
+        let texts = h.texts(&mut draw);
+        for want in ["0.60", "1.10", "0.30", "1.00", "0.00"] {
+            assert!(texts.iter().any(|t| t == want), "no {want:?} among {texts:?}");
+        }
+        assert!(!texts.iter().any(|t| t == "1.100" || t == "0.300" || t == "0.000"), "no third decimal: {texts:?}");
     }
 
     #[test]

@@ -53,6 +53,25 @@ impl Headless {
         kept.expect("egui kept no pass")
     }
 
+    /// The texts one frame drew (each laid-out text's string), for checking what a row
+    /// shows.
+    pub fn texts(&self, mut ui: impl FnMut(&egui::Context)) -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, VIEW)), ..Default::default() };
+        let output = self.ctx.run_ui(raw, |root| ui(root.ctx()));
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
+
     /// A few frames with no input, so windows are sized and placed; the last one's result.
     pub fn settle<R>(&self, mut ui: impl FnMut(&egui::Context) -> R) -> R {
         for _ in 0..4 {

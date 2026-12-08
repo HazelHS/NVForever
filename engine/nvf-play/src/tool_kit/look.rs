@@ -27,11 +27,17 @@ pub const DISABLED: f32 = 70.0;
 /// How dark the soft sheet behind a window is: the top menus' sheet
 /// ([`interface::TOP_MENU_SHADE`]) [documented: interface.rs].
 pub const BACKDROP: f32 = interface::TOP_MENU_SHADE;
-/// How wide the sheet's edge fades, in units [design: Photo Mode's soft image fades over
-/// 32 pixels drawn up to three times larger; to be tuned in the pictures].
-pub const FEATHER: f32 = 96.0;
-/// How far the sheet reaches past the window's content [design: Photo Mode's reaches 110
-/// and 80 units past its panel's edge; the kit's content already sits [`PAD`] inside].
+/// The sheet's soft edge: [`SHEET_RINGS`] blurred rectangles, each fading over this many
+/// units, set [`RING_STEP`] apart, so their straight ramps add up to an S-shaped fade some
+/// 160 units wide, near Photo Mode's smoothstep over 32 pixels drawn three times larger
+/// [design: Photo Mode's `soft_image`; egui's blur alone is a straight ramp, which read as
+/// a hard edge in the pictures].
+pub const FEATHER: f32 = 64.0;
+pub const SHEET_RINGS: usize = 4;
+pub const RING_STEP: f32 = 32.0;
+/// How far the sheet reaches past the window's content (the middle of its fade)
+/// [design: Photo Mode's reaches 110 and 80 units past its panel's edge; the kit's content
+/// already sits [`PAD`] inside].
 pub const REACH: Vec2 = Vec2::new(90.0, 60.0);
 /// The faint bar under a hovered or focused row, as an alpha of the HUD colour [design].
 pub const HOVER_ALPHA: f32 = 0.08;
