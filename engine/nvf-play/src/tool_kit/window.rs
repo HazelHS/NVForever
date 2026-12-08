@@ -67,6 +67,7 @@ pub struct ToolWindow<'a> {
     width: f32,
     top: f32,
     density: Density,
+    enabled: bool,
 }
 
 /// What a shown window gave back: the tool's own result, its rows as registered this
@@ -81,7 +82,7 @@ impl<'a> ToolWindow<'a> {
     /// A window under a fixed egui id (a translated title does not move it), Photo Mode's
     /// width and top, roomy rows.
     pub fn new(id: impl egui::AsId, title: &'a str) -> Self {
-        ToolWindow { id: Id::new(id), title, subtitle: None, width: PANEL_W, top: PANEL_TOP, density: Density::Roomy }
+        ToolWindow { id: Id::new(id), title, subtitle: None, width: PANEL_W, top: PANEL_TOP, density: Density::Roomy, enabled: true }
     }
 
     pub fn subtitle(self, s: &'a str) -> Self {
@@ -96,6 +97,14 @@ impl<'a> ToolWindow<'a> {
     /// The window's distance from the view's top in units.
     pub fn top(self, units: f32) -> Self {
         ToolWindow { top: units, ..self }
+    }
+
+    /// Whether the window answers at all: off while a dialog of the tool is up, so neither a
+    /// click in the dialog's first frame (egui hit-tests against the last frame's layers)
+    /// nor a key to a focused slider behind it reaches the window, and an open list of
+    /// its closes. Drawn as it is, not faded: the dialog's backdrop darkens it [design].
+    pub fn enabled(self, on: bool) -> Self {
+        ToolWindow { enabled: on, ..self }
     }
 
     pub fn density(self, d: Density) -> Self {
@@ -127,6 +136,14 @@ impl<'a> ToolWindow<'a> {
                     .inner_margin(PAD as i8)
                     .show(ui, |ui| {
                         let sheet = ui.painter().add(Shape::Noop);
+                        if !self.enabled {
+                            // No interaction, no fade of its own; rows switched off inside
+                            // still fade by the theme's amount.
+                            let fade = ui.visuals().disabled_alpha;
+                            ui.visuals_mut().disabled_alpha = 1.0;
+                            ui.disable();
+                            ui.visuals_mut().disabled_alpha = fade;
+                        }
                         let inner_w = width - 2.0 * PAD;
                         ui.set_width(inner_w);
                         // egui hands an area last frame's size as its room (400 units on the
@@ -168,7 +185,12 @@ impl<'a> ToolWindow<'a> {
 /// content as rows. Its rows are kept apart from any window's.
 pub fn modal<R>(ctx: &egui::Context, id: impl egui::AsId, add: impl FnOnce(&mut Rows) -> R) -> Shown<R> {
     let id = Id::new(id);
-    let (mut nav, _) = take_nav(ctx, id);
+    let (mut nav, opened) = take_nav(ctx, id);
+    if opened {
+        // egui shows a new area first in an unseen sizing pass: lay out again, so the
+        // dialog shows in the frame it opens.
+        ctx.request_discard("a tool dialog opened");
+    }
     let rgb = interface::hud_rgb();
     let shown = egui::Modal::new(id).frame(Frame::NONE.inner_margin(PAD as i8)).backdrop_color(Color32::from_black_alpha(MODAL_SHADE)).show(ctx, |ui| {
         let sheet = ui.painter().add(Shape::Noop);
@@ -395,19 +417,65 @@ mod tests {
 
     #[test]
     fn the_first_frame_after_a_reopen_is_already_settled() {
+        // Short tabs (no discard of their own) over a body that scrolls under a footer
+        // taller than the first-frame guess: only the reopen's own pass settles it.
         let h = Headless::new();
-        let long = ["A rather long first tab", "And a second tab, longer", "Third"];
-        let draw = |ctx: &egui::Context| {
-            ToolWindow::new("reopen-tabs", "Tool").show(ctx, |s| {
-                s.tabs(&long, 0);
-            })
-        };
-        let settled = h.settle(draw);
-        assert!(settled.rect.width() > PANEL_W + 50.0);
+        let mut v = 0.5;
+        let settled = h.settle(|ctx| tall_with_footer(ctx, "reopen", &mut v));
         // Closed for a frame, then the first frame shown (egui's kept pass) of the reopen.
         h.pass(Vec::new(), |_| ());
-        let first = h.pass(Vec::new(), draw);
-        assert_eq!(first.rect, settled.rect, "no frame at the narrow width or out of place");
+        let first = h.pass(Vec::new(), |ctx| tall_with_footer(ctx, "reopen", &mut v));
+        assert_eq!(first.rect, settled.rect, "no frame with the guessed footer room or out of place");
+    }
+
+    #[test]
+    fn a_fresh_contexts_first_window_is_settled() {
+        // Headless::new has run one empty pass, as the tool panel's font pass does: the
+        // window's first pass is not the context's first.
+        let h = Headless::new();
+        let mut v = 0.5;
+        let first = h.pass(Vec::new(), |ctx| tall_with_footer(ctx, "fresh", &mut v));
+        let settled = h.settle(|ctx| tall_with_footer(ctx, "fresh", &mut v));
+        assert_eq!(first.rect, settled.rect, "the first frame shown is already the settled one");
+    }
+
+    /// Two short tabs, a 40-row body and eight notice lines under it.
+    fn tall_with_footer(ctx: &egui::Context, id: &str, v: &mut f32) -> Shown<()> {
+        ToolWindow::new(id, "Tool").density(Density::Compact).show(ctx, |s| {
+            s.tabs(&["One", "Two"], 0);
+            s.rows(|r| {
+                for k in 0..40 {
+                    r.slider(&format!("Row {k}"), v, 0.0..=1.0);
+                }
+            });
+            for _ in 0..8 {
+                s.status("A notice line under the body.", Tone::Dim);
+            }
+        })
+    }
+
+    #[test]
+    fn a_switched_off_window_takes_no_keys() {
+        let h = Headless::new();
+        let mut v = 0.5;
+        let draw = |ctx: &egui::Context, v: &mut f32, on: bool| {
+            ToolWindow::new("keys", "Tool").density(Density::Compact).enabled(on).show(ctx, |s| {
+                s.rows(|r| {
+                    r.slider("Value", v, 0.0..=1.0);
+                })
+            })
+        };
+        h.settle(|ctx| draw(ctx, &mut v, true));
+        let key = |key: egui::Key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        h.pass(vec![key(egui::Key::Tab)], |ctx| draw(ctx, &mut v, true));
+        h.pass(Vec::new(), |ctx| draw(ctx, &mut v, true));
+        assert!(h.ctx.memory(|m| m.focused()).is_some(), "Tab gave the slider the keys");
+        // A dialog comes up: the window is switched off, its widget lets go of the keys and
+        // an arrow moves nothing.
+        h.pass(Vec::new(), |ctx| draw(ctx, &mut v, false));
+        assert_eq!(h.ctx.memory(|m| m.focused()), None, "the focus is let go");
+        h.pass(vec![key(egui::Key::ArrowRight)], |ctx| draw(ctx, &mut v, false));
+        assert_eq!(v, 0.5);
     }
 
     #[test]

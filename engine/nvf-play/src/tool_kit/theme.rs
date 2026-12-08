@@ -10,11 +10,11 @@
 //!   brightness ([`super::look::shade`]), the HUD colour under an alpha
 //!   ([`super::look::faint`]), black under an alpha, or nothing, so tooltips, popups and
 //!   any plain egui widget a tool still uses follow the HUD colour too.
-//! - **The style on a change only** [design]: [`keep`] compares the look with the last one
-//!   applied and sets the style only when the HUD colour, the menu scale or the view's
-//!   height changed. egui's pixels per point is asked for on every pass, since the desktop
-//!   scale egui zooms over may arrive late or change; asking for the value it has is a
-//!   no-op (a real change rebuilds egui's font atlas once).
+//! - **The style on a change only** [design]: [`keep`] sets the style only when the HUD
+//!   colour changed (the style uses nothing else). egui's pixels per point is asked for on
+//!   every pass, since the desktop scale egui zooms over may arrive late or change; asking
+//!   for the value it has is a no-op (a real change rebuilds egui's font atlas once, and
+//!   the pass drawn at the old scale is laid out again).
 
 use super::look::*;
 use crate::vector_font;
@@ -121,27 +121,35 @@ pub fn style(look: &Look) -> Style {
 /// Keeps the look of now on `ctx` for a view `physical_height` pixels high; call it on
 /// every pass.
 ///
-/// - egui's pixels per point is asked for on every pass (from the next pass on): egui
-///   makes it a zoom over the operating system's scale, and that scale may arrive after
-///   the first pass or change with the monitor, so a zoom set once would drift. Asking for
-///   the value egui already has changes nothing [documented: egui 0.36.2,
-///   `Context::set_pixels_per_point` and `set_zoom_factor` compare first].
+/// - egui's pixels per point is asked for on every pass: egui makes it a zoom over the
+///   operating system's scale, and that scale may arrive after the first pass or change
+///   with the monitor, so a zoom set once would drift. Asking for the value egui already
+///   has changes nothing [documented: egui 0.36.2, `Context::set_pixels_per_point` and
+///   `set_zoom_factor` compare first]. A new value takes effect at the next pass, so a pass
+///   drawn at another scale asks egui to discard it and lay out again at the new one
+///   (`request_discard`: at most one extra pass, egui's `max_passes` being 2; the next
+///   pass is at the scale asked for, so it does not ask again).
 /// - The style for both of egui's themes and no Ctrl +/- zoom of egui's own are set only
-///   when the look differs from `last` (none yet, another HUD colour, menu scale or view
-///   height). Whether they were; logs `tool kit: look for HUD colour <r>,<g>,<b> at <ppu> px
-///   per unit` when they were.
+///   when the HUD colour differs from `last`'s (the style uses nothing else of the look).
+///   Whether the look changed at all; logs `tool kit: look for HUD colour <r>,<g>,<b> at
+///   <ppu> px per unit` when it did.
 ///
-/// Unchanged, it costs a colour load, a multiply and two compares.
+/// Unchanged, it costs a colour load, a multiply and a few compares.
 pub fn keep(ctx: &egui::Context, physical_height: f32, last: &mut Option<Look>) -> bool {
     let look = Look::current(physical_height);
     ctx.set_pixels_per_point(look.ppu);
+    if (ctx.pixels_per_point() - look.ppu).abs() > 1e-3 {
+        ctx.request_discard("the tool kit's scale changed");
+    }
     if last.is_some_and(|l| l.same(&look)) {
         return false;
     }
-    let style = Arc::new(style(&look));
-    ctx.set_style_of(Theme::Dark, style.clone());
-    ctx.set_style_of(Theme::Light, style);
-    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    if last.is_none_or(|l| l.rgb != look.rgb) {
+        let style = Arc::new(style(&look));
+        ctx.set_style_of(Theme::Dark, style.clone());
+        ctx.set_style_of(Theme::Light, style);
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    }
     *last = Some(look);
     let [r, g, b] = look.rgb;
     bevy::log::info!("tool kit: look for HUD colour {r},{g},{b} at {:.3} px per unit", look.ppu);
@@ -230,20 +238,27 @@ mod tests {
         let want = 1.125 * interface::unit_scale();
         // A frame as the tool panel draws one: `keep` inside the pass, the operating
         // system's scale as bevy_egui hands it (none yet on the first pass).
+        // Returns whether the first pass applied the look and the scale of the frame's last
+        // pass (the one egui keeps).
         let frame = |native: Option<f32>, last: &mut Option<Look>| {
             let mut raw = egui::RawInput::default();
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = native;
             let mut applied = Vec::new();
-            let _ = ctx.run_ui(raw, |ui| applied.push(keep(ui.ctx(), 1080.0, last)));
-            applied[0]
+            let mut drawn_at = 0.0;
+            let _ = ctx.run_ui(raw, |ui| {
+                applied.push(keep(ui.ctx(), 1080.0, last));
+                drawn_at = ui.ctx().pixels_per_point();
+            });
+            (applied[0], drawn_at)
         };
-        assert!(frame(None, &mut last), "the first pass applies");
-        assert!(!frame(Some(1.5), &mut last), "nothing changed: the style is not set again");
-        frame(Some(1.5), &mut last);
-        assert!((ctx.pixels_per_point() - want).abs() < 1e-4, "a 150 % desktop scale arriving late is undone: {}", ctx.pixels_per_point());
-        frame(Some(1.0), &mut last);
-        frame(Some(1.0), &mut last);
-        assert!((ctx.pixels_per_point() - want).abs() < 1e-4, "and so is a move to a 100 % monitor");
+        let (applied, drawn_at) = frame(None, &mut last);
+        assert!(applied, "the first pass applies");
+        assert!((drawn_at - want).abs() < 1e-4, "and the frame is drawn at the kit's scale: {drawn_at}");
+        let (applied, drawn_at) = frame(Some(1.5), &mut last);
+        assert!(!applied, "nothing changed: the style is not set again");
+        assert!((drawn_at - want).abs() < 1e-4, "a 150 % desktop scale arriving late is undone in the frame it arrives: {drawn_at}");
+        let (_, drawn_at) = frame(Some(1.0), &mut last);
+        assert!((drawn_at - want).abs() < 1e-4, "and so is a move to a 100 % monitor: {drawn_at}");
         frame(Some(1.0), &mut last);
         assert!(!ctx.has_requested_repaint(), "settled, asking for the same scale every pass asks for no repaint");
         assert!(!ctx.options(|o| o.zoom_with_keyboard));
@@ -251,6 +266,8 @@ mod tests {
         let _green = interface::colours_at([26, 255, 128], interface::AMBER_RGB);
         assert!(keep(&ctx, 1080.0, &mut last), "a new HUD colour");
         assert_eq!(ctx.style_of(Theme::Dark).visuals.widgets.inactive.fg_stroke.color, shade([26, 255, 128], NORMAL));
+        let before = ctx.style_of(Theme::Dark);
         assert!(keep(&ctx, 720.0, &mut last), "a new view height");
+        assert!(Arc::ptr_eq(&before, &ctx.style_of(Theme::Dark)), "the style is not rebuilt for a new height");
     }
 }

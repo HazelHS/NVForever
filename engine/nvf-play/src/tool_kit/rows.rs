@@ -20,7 +20,7 @@
 use super::look::*;
 use super::theme::bold;
 use super::window::Density;
-use bevy_egui::egui::{self, Align, Align2, Button, Color32, DragValue, FontId, Label, Layout, Pos2, Rect, Response, RichText, Sense, Slider, SliderClamping, Stroke, TextEdit, TextStyle, Ui, UiBuilder};
+use bevy_egui::egui::{self, Align, Align2, Button, Color32, DragValue, FontId, Label, Layout, Pos2, Rect, Response, RichText, Sense, Shape, Slider, SliderClamping, Stroke, TextEdit, TextStyle, Ui, UiBuilder};
 use fnv_util::words::tr;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -85,8 +85,9 @@ pub struct Nav {
     /// in between is measured afresh [design].
     label_ws: HashMap<String, f32>,
     label_w: f32,
-    /// The egui pass the window was last drawn in: a gap means it was closed in between.
-    seen: u64,
+    /// The egui pass the window was last drawn in (none yet): none or a gap means it has
+    /// just opened.
+    seen: Option<u64>,
     /// The window's sizes kept while it is open (`super::window`): the width its widest
     /// tab strip wanted last pass and the widest so far this pass, the width its content
     /// ran to last pass when wider than the window, each body's tallest height and what
@@ -110,7 +111,7 @@ impl Nav {
     /// Whether it had opened again.
     pub(super) fn start(&mut self, pass: u64) -> bool {
         self.rows.clear();
-        let opened = pass != self.seen.wrapping_add(1);
+        let opened = self.seen.is_none_or(|seen| pass != seen.wrapping_add(1));
         // Last pass's widest tab strip is this pass's; this pass measures afresh.
         self.wanted_w = std::mem::take(&mut self.wanted_now);
         if opened {
@@ -121,7 +122,7 @@ impl Nav {
             self.tallest.clear();
             self.after.clear();
         }
-        self.seen = pass;
+        self.seen = Some(pass);
         opened
     }
 
@@ -149,11 +150,14 @@ impl Nav {
     }
 }
 
-/// A row's place: its index, rectangle and highlight.
+/// A row's place: its index, rectangle, whether the pointer or the focus is on it, and the
+/// two shapes its highlight is drawn into once the row knows it is lit ([`Rows::light`]).
 struct Placed {
     i: usize,
     rect: Rect,
     lit: bool,
+    bar: egui::layers::ShapeIdx,
+    mark: egui::layers::ShapeIdx,
 }
 
 /// What a tool lays its rows out with, top to bottom.
@@ -163,13 +167,17 @@ pub struct Rows<'a> {
     density: Density,
     width: f32,
     rgb: [u8; 3],
+    /// The styles of a slider's track (by its width) and value box (by its colour), made
+    /// once per body rather than once per row.
+    track_style: Option<(f32, std::sync::Arc<egui::Style>)>,
+    value_styles: Vec<(Color32, std::sync::Arc<egui::Style>)>,
 }
 
 impl<'a> Rows<'a> {
     /// Rows in `ui`, which they stack with no gap of egui's: each row carries its own air.
     pub(super) fn new(ui: &'a mut Ui, nav: &'a mut Nav, density: Density, width: f32, rgb: [u8; 3]) -> Self {
         ui.spacing_mut().item_spacing.y = 0.0;
-        Rows { ui, nav, density, width, rgb }
+        Rows { ui, nav, density, width, rgb, track_style: None, value_styles: Vec::new() }
     }
 }
 
@@ -182,17 +190,29 @@ impl Rows<'_> {
         self.color(if lit { BRIGHT } else { NORMAL })
     }
 
-    /// Takes a full-width row `h` high, registers it and draws its highlight.
+    /// Takes a full-width row `h` high and registers it; its highlight is drawn behind its
+    /// parts when the row is done ([`Rows::light`]), so a drag that left the row or a field
+    /// with the keys still lights it.
     fn place(&mut self, kind: RowKind, label: &str, h: f32) -> Placed {
         let enabled = self.ui.is_enabled();
         let (i, focused) = self.nav.begin(kind, label, enabled);
         let (rect, _) = self.ui.allocate_exact_size(egui::vec2(self.width, h), Sense::hover());
         let lit = enabled && (focused || self.ui.rect_contains_pointer(rect));
-        if lit {
-            self.ui.painter().rect_filled(rect, 0.0, faint(self.rgb, HOVER_ALPHA));
-            self.ui.painter().text(egui::pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, ">", FontId::proportional(ENTRY_EM), self.color(BRIGHT));
+        let bar = self.ui.painter().add(Shape::Noop);
+        let mark = self.ui.painter().add(Shape::Noop);
+        Placed { i, rect, lit, bar, mark }
+    }
+
+    /// Draws a row's highlight when `lit`: the faint bar and the `>` marker.
+    fn light(&self, row: &Placed, lit: bool) {
+        if !lit {
+            return;
         }
-        Placed { i, rect, lit }
+        let p = self.ui.painter();
+        p.set(row.bar, Shape::rect_filled(row.rect, 0.0, faint(self.rgb, HOVER_ALPHA)));
+        let c = self.color(BRIGHT);
+        let g = p.layout_no_wrap(">".to_string(), FontId::proportional(ENTRY_EM), c);
+        p.set(row.mark, Shape::galley(egui::pos2(row.rect.left(), row.rect.center().y - g.size().y / 2.0), g, c));
     }
 
     /// A Ui inside `rect` that leaves this one's cursor alone.
@@ -256,7 +276,6 @@ impl Rows<'_> {
     fn choice_row(&mut self, kind: RowKind, label: &str, options: &[&str], chosen: usize, popup: bool) -> Option<usize> {
         let row = self.place(kind, label, ROW_COMPACT);
         let c = self.row_color(row.lit);
-        self.label_at(row.rect, label, c);
         let n = options.len();
         let mut parts = Vec::new();
         let mut right = self.inside(row.rect, Layout::right_to_left(Align::Center));
@@ -265,10 +284,26 @@ impl Rows<'_> {
         right.visuals_mut().override_text_color = Some(c);
         let step = |ui: &mut Ui, s: &str| ui.add(Button::new(RichText::new(s)).frame(false));
         let gt = step(&mut right, ">");
-        // No option chosen (a name that is gone): an empty value, still a fair target.
+        // The value: at most its share of the row so the label keeps room (a duplicated
+        // preset's name may be 80 characters), cut short with the whole of it on hover; with
+        // no option chosen (a name that is gone) an empty value, still a fair target.
         let shown = options.get(chosen).copied().unwrap_or("");
-        let value = if shown.is_empty() { right.add(Button::new("").frame(false).min_size(egui::vec2(VALUE_W, 0.0))) } else { step(&mut right, shown) };
+        let cap = ((self.width - MARKER_W) * CHOICE_VALUE_SHARE).max(VALUE_W);
+        let value = right
+            .allocate_ui(egui::vec2(cap, row.rect.height()), |ui| {
+                if shown.is_empty() {
+                    ui.add(Button::new("").frame(false).min_size(egui::vec2(VALUE_W, 0.0)))
+                } else {
+                    ui.add(Button::new(RichText::new(shown)).frame(false).truncate())
+                }
+            })
+            .inner;
+        let full_w = right.painter().layout_no_wrap(shown.to_string(), FontId::proportional(ENTRY_EM), c).size().x;
+        let value = if full_w + 2.0 * GAP > value.rect.width() + 0.5 { value.on_hover_text(shown) } else { value };
         let lt = step(&mut right, "<");
+        // The label in what is left, cut short when long (egui shows all of it on hover).
+        let label_rect = Rect::from_min_max(egui::pos2(row.rect.left() + MARKER_W, row.rect.top()), egui::pos2((lt.rect.left() - GAP).max(row.rect.left() + MARKER_W), row.rect.bottom()));
+        self.inside(label_rect, Layout::left_to_right(Align::Center)).add(Label::new(RichText::new(label).color(c)).truncate());
         let at = (chosen < n).then_some(chosen);
         let mut out = None;
         if n > 0 {
@@ -308,6 +343,7 @@ impl Rows<'_> {
             }
         }
         parts.splice(0..0, [lt.rect, value.rect, gt.rect]);
+        self.light(&row, row.lit);
         self.nav.end(row.i, row.rect, parts, row.lit);
         out.filter(|&k| k != chosen)
     }
@@ -325,8 +361,14 @@ impl Rows<'_> {
         let (label_rect, track_rect, value_rect) = match self.density {
             Density::Compact => {
                 let label_w = self.nav.label_width(self.ui.painter(), label);
+                let column_of = |w: f32| (MARKER_W + w + GAP).clamp(self.width * LABEL_SHARE, self.width * LABEL_MAX_SHARE);
+                if column_of(label_w) > column_of(self.nav.label_w) + 0.5 {
+                    // A wider label than the rows above were laid out for (a tab with longer
+                    // labels): lay the pass out again, so no frame shows two columns.
+                    self.ui.ctx().request_discard("a wider slider label widened the label column");
+                }
                 self.nav.label_w = self.nav.label_w.max(label_w);
-                let column = (MARKER_W + self.nav.label_w + GAP).clamp(self.width * LABEL_SHARE, self.width * LABEL_MAX_SHARE);
+                let column = column_of(self.nav.label_w);
                 let lr = Rect::from_min_max(egui::pos2(x0, r.top()), egui::pos2(r.left() + column - GAP, r.bottom()));
                 let vr = Rect::from_min_max(egui::pos2(r.right() - VALUE_W, r.top()), r.max);
                 let tr = Rect::from_min_max(egui::pos2(lr.right() + GAP, r.top()), egui::pos2(vr.left() - GAP, r.bottom()));
@@ -343,16 +385,19 @@ impl Rows<'_> {
         let (lo, hi) = (*range.start(), *range.end());
 
         // The track: egui's slider for the input, drawn by the kit.
-        let mut track = self.inside(track_rect, Layout::left_to_right(Align::Center));
-        {
-            let s = track.style_mut();
-            s.spacing.slider_width = track_rect.width();
+        let track_w = track_rect.width();
+        if self.track_style.as_ref().is_none_or(|(w, _)| (w - track_w).abs() > 1e-3) {
+            let mut s = (**self.ui.style()).clone();
+            s.spacing.slider_width = track_w;
             s.spacing.interact_size.y = TICK.y + 4.0;
             s.text_styles.insert(TextStyle::Body, FontId::proportional(TICK.y));
             for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
                 (w.bg_fill, w.fg_stroke) = (Color32::TRANSPARENT, Stroke::NONE);
             }
+            self.track_style = Some((track_w, std::sync::Arc::new(s)));
         }
+        let style = self.track_style.as_ref().map(|(_, s)| s.clone()).expect("made above");
+        let mut track = self.ui.new_child(UiBuilder::new().max_rect(track_rect).layout(Layout::left_to_right(Align::Center)).style(style));
         let slid = track.add(Slider::new(v, range.clone()).show_value(false).clamping(SliderClamping::Always));
         let lit = row.lit || slid.dragged() || slid.has_focus();
         let c = self.row_color(lit);
@@ -373,12 +418,23 @@ impl Rows<'_> {
 
         // The value: egui's drag-or-type box with no frame, at the speed egui's slider
         // gives its own (value per point along the rail).
-        let mut value = self.inside(value_rect, Layout::right_to_left(Align::Center));
-        value.visuals_mut().button_frame = false;
-        value.visuals_mut().override_text_color = Some(c);
+        let style = match self.value_styles.iter().find(|(k, _)| *k == c) {
+            Some((_, s)) => s.clone(),
+            None => {
+                let mut s = (**self.ui.style()).clone();
+                s.visuals.button_frame = false;
+                s.visuals.override_text_color = Some(c);
+                let s = std::sync::Arc::new(s);
+                self.value_styles.push((c, s.clone()));
+                s
+            }
+        };
+        let mut value = self.ui.new_child(UiBuilder::new().max_rect(value_rect).layout(Layout::right_to_left(Align::Center)).style(style));
         let speed = (hi - lo) / (rr.width() - 2.0 * half).max(1.0);
         let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed));
 
+        let lit = lit || typed.has_focus();
+        self.light(&row, lit);
         self.nav.end(row.i, r, vec![rr, typed.rect], lit);
         slid.changed() || typed.changed()
     }
@@ -389,6 +445,7 @@ impl Rows<'_> {
             let row = rows.place(RowKind::Button, label, ROW_COMPACT);
             let resp = rows.ui.interact(row.rect, rows.ui.id().with(("nvf-button", row.i)), Sense::click());
             rows.label_at(row.rect, label, rows.row_color(row.lit));
+            rows.light(&row, row.lit);
             rows.nav.end(row.i, row.rect, vec![row.rect], row.lit);
             resp.clicked()
         })
@@ -442,12 +499,19 @@ impl Rows<'_> {
     pub fn text_field(&mut self, label: &str, text: &mut String) -> Response {
         let row = self.place(RowKind::TextField, label, ROW_COMPACT + 4.0);
         let font = FontId::proportional(ENTRY_EM);
-        let label_w = self.ui.painter().layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER).size().x;
-        let field = Rect::from_min_max(egui::pos2(row.rect.left() + MARKER_W + label_w + 2.0 * GAP, row.rect.top()), row.rect.max);
+        // The label takes at most its share of the row (a long translation is cut short,
+        // all of it on hover); the field the rest, never less than a value's width.
+        let measured = self.ui.painter().layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER).size().x;
+        let label_w = measured.min((self.width - MARKER_W) * TEXT_LABEL_SHARE);
+        let left = (row.rect.left() + MARKER_W + label_w + 2.0 * GAP).min(row.rect.right() - VALUE_W);
+        let field = Rect::from_min_max(egui::pos2(left, row.rect.top()), row.rect.max);
         let mut at = self.inside(field, Layout::left_to_right(Align::Center));
         let resp = at.add(TextEdit::singleline(text).desired_width(field.width()).font(TextStyle::Body));
         let lit = row.lit || resp.has_focus();
-        self.label_at(row.rect, label, self.row_color(lit));
+        let label_rect = Rect::from_min_max(egui::pos2(row.rect.left() + MARKER_W, row.rect.top()), egui::pos2(left - GAP, row.rect.bottom()));
+        let c = self.row_color(lit);
+        self.inside(label_rect, Layout::left_to_right(Align::Center)).add(Label::new(RichText::new(label).color(c)).truncate());
+        self.light(&row, lit);
         self.nav.end(row.i, row.rect, vec![resp.rect], lit);
         resp
     }
@@ -706,6 +770,52 @@ mod tests {
         let shown = h.settle(|ctx| draw(ctx, &mut v, too_long));
         let r = &shown.rows[1];
         assert!((r.parts[0].left() - r.rect.left() - 456.0 * LABEL_MAX_SHARE).abs() < 0.5, "held at the widest column, the track keeps the rest");
+    }
+
+    #[test]
+    fn a_longer_label_coming_in_never_shows_two_columns() {
+        // Open on a tab of short labels, then switch to one with a long label below a short
+        // one: the first frame of the switch has one column already.
+        let h = Headless::new();
+        let mut v = 0.0;
+        let draw = |ctx: &egui::Context, v: &mut f32, long: bool| {
+            ToolWindow::new("switch", "Tool").density(Density::Compact).width(500.0).show(ctx, |s| {
+                s.rows(|r| {
+                    r.slider("Short", v, 0.0..=1.0);
+                    if long {
+                        r.slider("Highlight Roll-off", v, 0.0..=1.0);
+                    }
+                })
+            })
+        };
+        h.settle(|ctx| draw(ctx, &mut v, false));
+        let first = h.pass(Vec::new(), |ctx| draw(ctx, &mut v, true));
+        assert_eq!(first.rows[0].parts[0].left(), first.rows[1].parts[0].left(), "one column in the first frame");
+    }
+
+    #[test]
+    fn long_values_and_labels_keep_inside_their_row() {
+        let h = Headless::new();
+        let name = "A duplicated look whose name runs to the full eighty characters allowed in it";
+        assert!(name.chars().count() <= 80);
+        let label = "A field label translated into something very long indeed";
+        let mut text = String::from("x");
+        let shown = h.settle(|ctx| {
+            ToolWindow::new("long", "Tool").density(Density::Compact).width(500.0).show(ctx, |s| {
+                s.rows(|r| {
+                    r.choice("Presets", &[name, "Default"], 0);
+                    r.text_field(label, &mut text);
+                })
+            })
+        });
+        let (choice, field) = (&shown.rows[0], &shown.rows[1]);
+        let inner = 456.0 - MARKER_W;
+        assert!(choice.parts[1].width() <= inner * CHOICE_VALUE_SHARE + 0.5, "the value is capped: {:?}", choice.parts[1]);
+        assert!(choice.parts[0].left() >= choice.rect.left() + MARKER_W + inner * (1.0 - CHOICE_VALUE_SHARE) - 70.0, "the label keeps room left of < value >: {:?}", choice.parts);
+        assert!(choice.parts[2].right() <= choice.rect.right() + 0.5);
+        let f = field.parts[0];
+        assert!(f.is_positive() && f.left() >= field.rect.left() + MARKER_W && f.right() <= field.rect.right() + 8.5, "the field stays in its row: {f:?} in {:?}", field.rect);
+        assert!(f.width() >= VALUE_W - 0.5, "and keeps a usable width: {f:?}");
     }
 
     #[test]

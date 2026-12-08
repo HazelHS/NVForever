@@ -17,9 +17,9 @@
 //!   draws at, so a tool window takes the same share of the screen at every resolution as
 //!   the interface does, and the kit's lengths are Photo Mode's constants as they are.
 //! - **The style on a change only** [design]: the style is set again only when the HUD
-//!   colour, the menu scale or the view's height changed; the pixels per point is asked
-//!   for on every pass (a no-op when egui has it), as the desktop scale under it may
-//!   arrive late or change.
+//!   colour changed; the pixels per point is asked for on every pass (a no-op when egui
+//!   has it), as the desktop scale under it may arrive late or change, and a pass drawn at
+//!   another scale is laid out again.
 //! - **Mouse only in slice 1, the focus model in place** [design]: every row registers in
 //!   order with its kind, rectangle and whether it can be used ([`Nav`], [`RowInfo`]);
 //!   slice 2 moves the focus with the keys and the pad and builds the help lines from the

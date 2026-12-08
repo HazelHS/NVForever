@@ -89,6 +89,12 @@ pub const VALUE_W: f32 = 72.0;
 /// shows the whole of it on hover [design].
 pub const LABEL_SHARE: f32 = 0.42;
 pub const LABEL_MAX_SHARE: f32 = 0.55;
+/// A choice's value: at most this share of the row right of the marker, so the label
+/// keeps room; a longer value is cut short, all of it on hover [design].
+pub const CHOICE_VALUE_SHARE: f32 = 0.55;
+/// A text field's label: at most this share of the row right of the marker, so the field
+/// keeps room [design].
+pub const TEXT_LABEL_SHARE: f32 = 0.45;
 /// The most items a choice's list shows before it scrolls [design].
 pub const CHOICE_LIST_ITEMS: f32 = 10.0;
 /// The least pixels per unit, for a view too small to read anyway [design].
