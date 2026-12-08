@@ -26,8 +26,13 @@
 //! - **No text of its own** [design]: the kit draws the words the tool gives it; a toggle
 //!   row's "On" and "Off" are words the language files already translate.
 
+pub mod headless;
 pub mod look;
+mod rows;
 pub mod theme;
+mod window;
 
 pub use look::{Look, Tone};
+pub use rows::{Nav, RowInfo, RowKind, Rows};
 pub use theme::{fonts, keep};
+pub use window::{modal, Density, Shell, Shown, ToolWindow};

@@ -1,0 +1,289 @@
+//! A tool's window ([`ToolWindow`]) and dialog ([`modal`]): the soft sheet, the title, the
+//! tabs, the body and the notice lines, in that order.
+//!
+//! - **An egui `Area`, not an egui `Window`** [design]: no title bar, frame, resize or
+//!   collapse to strip; anchored at the view's top right as Photo Mode's panel (70 units
+//!   from the right, 210 from the top unless the tool asks for another top) and not
+//!   movable.
+//! - **The sheet is one blurred rectangle** [design]: drawn behind the content through a
+//!   placeholder shape set once the content is laid out, so it fits this frame's content;
+//!   no texture to make, upload or free. egui's blur is a straight ramp and at most the
+//!   rectangle's smallest side [documented: epaint 0.36.2, `tessellator.rs`], hence a
+//!   dialog's least width.
+//! - **The panel keeps its size** [design]: it widens to fit its tabs (as Photo Mode's
+//!   does) and keeps the height of its tallest body seen while open, so switching tabs does
+//!   not make it jump [observed: photo_mode.rs keeps its longest tab's height]; a body
+//!   taller than the view scrolls.
+
+use super::look::*;
+use super::rows::{Nav, RowInfo, RowKind, Rows};
+use super::theme::bold;
+use crate::interface;
+use bevy_egui::egui::{self, epaint::RectShape, Align2, Color32, FontId, Frame, Id, Label, Order, Rect, RichText, Sense, Shape, Stroke, Ui};
+
+/// The room left under a tool's body for its buttons and notice lines [design].
+const FOOTER_RESERVE: f32 = 160.0;
+/// A dialog's width: Photo Mode's panel, more than the blur needs [design].
+const MODAL_W: f32 = PANEL_W;
+/// How dark the screen goes behind a dialog [design].
+const MODAL_SHADE: u8 = 96;
+
+/// How tall a tool's rows are: Photo Mode's (a label line with the track under it) or one
+/// line each (label, track and value side by side).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Density {
+    Roomy,
+    Compact,
+}
+
+/// A tool's window, before it is shown.
+pub struct ToolWindow<'a> {
+    id: Id,
+    title: &'a str,
+    subtitle: Option<&'a str>,
+    width: f32,
+    top: f32,
+    density: Density,
+}
+
+/// What a shown window gave back: the tool's own result, its rows as registered this
+/// frame (kind, label, rectangle, usable) and its rectangle.
+pub struct Shown<R> {
+    pub inner: R,
+    pub rows: Vec<RowInfo>,
+    pub rect: Rect,
+}
+
+impl<'a> ToolWindow<'a> {
+    /// A window under a fixed egui id (a translated title does not move it), Photo Mode's
+    /// width and top, roomy rows.
+    pub fn new(id: impl egui::AsId, title: &'a str) -> Self {
+        ToolWindow { id: Id::new(id), title, subtitle: None, width: PANEL_W, top: PANEL_TOP, density: Density::Roomy }
+    }
+
+    pub fn subtitle(self, s: &'a str) -> Self {
+        ToolWindow { subtitle: Some(s), ..self }
+    }
+
+    /// The window's width in units, margins included.
+    pub fn width(self, units: f32) -> Self {
+        ToolWindow { width: units, ..self }
+    }
+
+    /// The window's distance from the view's top in units.
+    pub fn top(self, units: f32) -> Self {
+        ToolWindow { top: units, ..self }
+    }
+
+    pub fn density(self, d: Density) -> Self {
+        ToolWindow { density: d, ..self }
+    }
+
+    /// Draws the window; `add` fills it through the [`Shell`].
+    pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Shell) -> R) -> Shown<R> {
+        let id = self.id;
+        let mut nav = take_nav(ctx, id);
+        let wanted = ctx.data(|d| d.get_temp::<f32>(id.with("nvf-tool-width"))).unwrap_or(0.0);
+        let width = self.width.max(wanted);
+        let rgb = interface::hud_rgb();
+        let shown = egui::Area::new(id)
+            .anchor(Align2::RIGHT_TOP, [-PANEL_RIGHT, self.top])
+            .movable(false)
+            .constrain(true)
+            .order(Order::Middle)
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .inner_margin(PAD as i8)
+                    .show(ui, |ui| {
+                        let sheet = ui.painter().add(Shape::Noop);
+                        let inner_w = width - 2.0 * PAD;
+                        ui.set_width(inner_w);
+                        ui.add(Label::new(RichText::new(self.title).font(bold(TITLE_EM)).color(shade(rgb, BRIGHT))).wrap());
+                        if let Some(sub) = self.subtitle {
+                            ui.add(Label::new(RichText::new(sub).font(FontId::proportional(SMALL_EM)).color(shade(rgb, DIM))).wrap());
+                        }
+                        let out = {
+                            let mut shell = Shell { ui, nav: &mut nav, id, density: self.density, width: inner_w, rgb, blocks: 0 };
+                            add(&mut shell)
+                        };
+                        ui.painter().set(sheet, sheet_shape(ui.min_rect().expand(PAD)));
+                        out
+                    })
+                    .inner
+            });
+        let rows = nav.rows().to_vec();
+        put_nav(ctx, id, nav);
+        Shown { inner: shown.inner, rows, rect: shown.response.rect }
+    }
+}
+
+/// A dialog over everything, centred, the screen darkened behind it: the same sheet, its
+/// content as rows. Its rows are kept apart from any window's.
+pub fn modal<R>(ctx: &egui::Context, id: impl egui::AsId, add: impl FnOnce(&mut Rows) -> R) -> Shown<R> {
+    let id = Id::new(id);
+    let mut nav = take_nav(ctx, id);
+    let rgb = interface::hud_rgb();
+    let shown = egui::Modal::new(id).frame(Frame::NONE.inner_margin(PAD as i8)).backdrop_color(Color32::from_black_alpha(MODAL_SHADE)).show(ctx, |ui| {
+        let sheet = ui.painter().add(Shape::Noop);
+        let inner_w = MODAL_W - 2.0 * PAD;
+        ui.set_width(inner_w);
+        let out = {
+            let mut rows = Rows::new(ui, &mut nav, Density::Compact, inner_w, rgb);
+            add(&mut rows)
+        };
+        ui.painter().set(sheet, sheet_shape(ui.min_rect().expand(PAD)));
+        out
+    });
+    let rows = nav.rows().to_vec();
+    put_nav(ctx, id, nav);
+    Shown { inner: shown.inner, rows, rect: shown.response.rect }
+}
+
+/// The soft sheet behind `content` (its margins included).
+fn sheet_shape(content: Rect) -> Shape {
+    let fill = Color32::from_black_alpha((BACKDROP * 255.0).round() as u8);
+    Shape::Rect(RectShape::filled(content.expand2(REACH), 0.0, fill).with_blur_width(FEATHER))
+}
+
+/// The window's focus state from egui's memory, its rows cleared for this frame.
+fn take_nav(ctx: &egui::Context, id: Id) -> Nav {
+    let mut nav = ctx.data(|d| d.get_temp::<Nav>(id)).unwrap_or_default();
+    nav.clear();
+    nav
+}
+
+fn put_nav(ctx: &egui::Context, id: Id, nav: Nav) {
+    ctx.data_mut(|d| d.insert_temp(id, nav));
+}
+
+/// What a tool fills its window through, top to bottom.
+pub struct Shell<'a> {
+    ui: &'a mut Ui,
+    nav: &'a mut Nav,
+    id: Id,
+    density: Density,
+    width: f32,
+    rgb: [u8; 3],
+    /// Bodies laid out so far this frame: each keeps its own scroll and height.
+    blocks: usize,
+}
+
+impl Shell<'_> {
+    /// A strip of tabs, spread by their widths with even gaps of at least [`TAB_GAP`]; the
+    /// chosen one bright and underlined, a rule under the strip. The tab clicked, if it is
+    /// not the chosen one. The window widens to fit them from the next frame on.
+    pub fn tabs(&mut self, labels: &[&str], chosen: usize) -> Option<usize> {
+        let font = FontId::proportional(ENTRY_EM);
+        let widths: Vec<f32> = labels.iter().map(|l| self.ui.painter().layout_no_wrap((*l).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).collect();
+        let total: f32 = widths.iter().sum();
+        let gaps = labels.len().saturating_sub(1) as f32;
+        self.ui.ctx().data_mut(|d| d.insert_temp(self.id.with("nvf-tool-width"), total + gaps * TAB_GAP + 2.0 * PAD));
+        let gap = if gaps > 0.0 { ((self.width - total) / gaps).max(TAB_GAP) } else { 0.0 };
+        let enabled = self.ui.is_enabled();
+        let (i, _) = self.nav.begin(RowKind::Tabs, &labels.join(" "), enabled);
+        let (strip, _) = self.ui.allocate_exact_size(egui::vec2(self.width, LIST_STEP + UNDERLINE + RULE + 4.0), Sense::hover());
+        let mut x = strip.left();
+        let mut out = None;
+        let mut parts = Vec::with_capacity(labels.len());
+        for (k, (label, w)) in labels.iter().zip(&widths).enumerate() {
+            let rect = Rect::from_min_max(egui::pos2(x, strip.top()), egui::pos2(x + w, strip.bottom() - RULE));
+            let resp = self.ui.interact(rect, self.ui.id().with(("nvf-tab", k)), Sense::click());
+            let lit = k == chosen || resp.hovered();
+            let c = shade(self.rgb, if lit { BRIGHT } else { DIM });
+            self.ui.painter().text(egui::pos2(x, strip.top() + LIST_STEP / 2.0), Align2::LEFT_CENTER, *label, font.clone(), c);
+            if k == chosen {
+                let bar = Rect::from_min_max(egui::pos2(x, rect.bottom() - UNDERLINE - 2.0), egui::pos2(x + w, rect.bottom() - 2.0));
+                self.ui.painter().rect_filled(bar, 0.0, c);
+            }
+            if resp.clicked() && k != chosen {
+                out = Some(k);
+            }
+            parts.push(rect);
+            x += w + gap;
+        }
+        self.ui.painter().hline(strip.x_range(), strip.bottom() - RULE / 2.0, Stroke::new(RULE, shade(self.rgb, DIM)));
+        self.nav.end(i, strip, parts, false);
+        out
+    }
+
+    /// A body of rows. It scrolls when it would run past the view (room left for the
+    /// buttons and notices under it) and keeps the height of the tallest body it has had.
+    pub fn rows<R>(&mut self, add: impl FnOnce(&mut Rows) -> R) -> R {
+        let block = self.blocks;
+        self.blocks += 1;
+        let tallest_id = self.id.with(("nvf-tool-tallest", block));
+        let tallest = self.ui.ctx().data(|d| d.get_temp::<f32>(tallest_id)).unwrap_or(0.0);
+        let view_h = self.ui.ctx().content_rect().height();
+        let room = (view_h - self.ui.cursor().top() - FOOTER_RESERVE).max(2.0 * LIST_STEP);
+        let (density, width, rgb) = (self.density, self.width, self.rgb);
+        let nav = &mut *self.nav;
+        let (out, height) = egui::ScrollArea::vertical()
+            .id_salt(("nvf-tool-body", block))
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(self.ui, |ui| {
+                ui.set_min_height(tallest.min(room));
+                let out = add(&mut Rows::new(ui, nav, density, width, rgb));
+                (out, ui.min_rect().height())
+            })
+            .inner;
+        if height > tallest {
+            self.ui.ctx().data_mut(|d| d.insert_temp(tallest_id, height));
+        }
+        out
+    }
+
+    /// A notice line (saved, refused, unsaved changes) in the small print, wrapped.
+    pub fn status(&mut self, line: &str, tone: Tone) {
+        self.ui.add(Label::new(RichText::new(line).font(FontId::proportional(SMALL_EM)).color(shade(self.rgb, tone.brightness()))).wrap());
+    }
+
+    /// The help lines, dim, last in the window.
+    pub fn help(&mut self, lines: &[&str]) {
+        self.ui.add_space(GAP);
+        for line in lines {
+            self.status(line, Tone::Dim);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool_kit::headless::Headless;
+
+    #[test]
+    fn tabs_widen_the_panel_for_long_labels() {
+        let h = Headless::new();
+        let short = ["One", "Two"];
+        let long = ["A rather long first tab", "And a second tab, longer", "Third"];
+        let show = |labels: &[&str]| {
+            h.settle(|ctx| {
+                ToolWindow::new(("t", labels.len()), "Tool").show(ctx, |s| {
+                    s.tabs(labels, 0);
+                })
+            })
+        };
+        let narrow = show(&short);
+        assert!((narrow.rect.width() - PANEL_W).abs() < 1.0, "{:?}", narrow.rect);
+        let wide = show(&long);
+        assert!(wide.rect.width() > PANEL_W + 50.0, "{:?}", wide.rect);
+        let tabs = &wide.rows[0];
+        assert_eq!(tabs.kind, RowKind::Tabs);
+        for w in tabs.parts.windows(2) {
+            assert!(w[1].left() - w[0].right() >= TAB_GAP - 0.5, "the tabs never run together");
+        }
+        assert!(wide.rect.right() <= 1280.0 - PANEL_RIGHT + 0.5, "anchored at the right");
+    }
+
+    #[test]
+    fn tab_click_returns_the_other_tab_only() {
+        let h = Headless::new();
+        let draw = |ctx: &egui::Context| ToolWindow::new("tabs", "Tool").show(ctx, |s| s.tabs(&["One", "Two"], 0));
+        let shown = h.settle(draw);
+        let parts = shown.rows[0].parts.clone();
+        assert_eq!(h.click(parts[1].center(), draw).inner, Some(1));
+        h.settle(draw);
+        assert_eq!(h.click(parts[0].center(), draw).inner, None, "the chosen tab");
+    }
+}
