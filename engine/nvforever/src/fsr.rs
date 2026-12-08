@@ -587,6 +587,10 @@ fn reference_sky_and_terrain_layers(
         label: Some("fsr_reactive_reference_sky_and_terrain_layers"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
         // Blended parts test against the depth buffer but write none; store keeps it.
+        // This pass runs before `main_transparent_pass_3d`; do not schedule any pass that
+        // reads `ViewDepthStencilTexture` after `main_transparent_pass_3d`, which may
+        // discard main depth on views opted into `DiscardUnusedMainPassAttachments`
+        // (`bevy_core_pipeline::core_3d::main_transparent_pass_3d_node`).
         depth_stencil_attachment: Some(depth.get_attachment(wgpu::StoreOp::Store)),
         timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
     });

@@ -3748,6 +3748,10 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         // On the current seamless doors place's slot (place_layers.rs).
         place_layers::SlotAware,
     )).id();
+    // Android's main path uses the prepass depth snapshot and resolved color after
+    // transparency. Terrain wireframe is an opaque material, not a late attachment pass.
+    #[cfg(target_os = "android")]
+    commands.entity(cam).insert(bevy::core_pipeline::core_3d::DiscardUnusedMainPassAttachments);
     if start.play {
         commands.entity(cam).insert(nvf_play::PlayerCamera);
     }
