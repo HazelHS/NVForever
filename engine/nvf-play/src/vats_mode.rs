@@ -454,6 +454,9 @@ pub struct VatsMode {
     kills_at_fire: Option<f64>,
     /// A firing exit, possibly recorded by read_keys before update runs.
     firing_exit: Option<FiringExit>,
+    /// Classic VATS playback ended this frame after `read_keys` already held
+    /// `control.aiming` true; cleared at the start of the next frame's `read_keys`.
+    classic_exit: bool,
     /// The AP regeneration factor last applied (Nerves of Steel, §18.4), for the log.
     regen_mult: Option<f64>,
     /// SOUN FormIDs by Editor ID, found on first use.
@@ -668,6 +671,33 @@ impl VatsMode {
     /// The style of the stay (the last one, when the mode is off).
     pub fn style(&self) -> VatsStyle {
         self.style
+    }
+
+    /// Classic VATS is playing back its queued attacks.
+    pub fn classic_firing(&self) -> bool {
+        self.style == VatsStyle::Classic && self.phase == Phase::Firing
+    }
+
+    /// Classic VATS is holding `control.aiming` for its playback animation clips,
+    /// including the remainder of the frame on which playback ends (`read_keys` already
+    /// set `control.aiming` before `update` called `end`).
+    pub fn classic_holds_aim(&self) -> bool {
+        self.classic_firing() || self.classic_exit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_classic(phase: Phase, selected: Option<u32>) -> Self {
+        Self { phase, style: VatsStyle::Classic, classic: ClassicState { selected, ..Default::default() }, ..Default::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_classic_exit() -> Self {
+        Self { phase: Phase::Off, style: VatsStyle::Classic, classic_exit: true, ..Default::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_dead_eye(phase: Phase) -> Self {
+        Self { phase, style: VatsStyle::DeadEye, ..Default::default() }
     }
 
     /// The classic style's header while targets are chosen (vats-classic.md §4): the
@@ -1190,9 +1220,9 @@ static SHIFT_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// The keys the mode takes (after the frame's input, test aids and script locks), and
 /// what it holds back from the rest of the game (§11.5): the trigger, reloading and Ammo
 /// Swap while it is on. Aiming down the sights is the player's while marking (a tap of
-/// Block unmarks instead) and, in first person, while firing; in third person the
-/// marked shots raise a gun's sights by the mark's distance. V with the weapon away
-/// draws it.
+/// Block unmarks instead) and, in Dead Eye first person, while firing; Dead Eye in third
+/// person raises a gun's sights by the mark's distance, and Classic VATS playback raises
+/// a sighted gun's sights from frame 1. V with the weapon away draws it.
 #[allow(clippy::too_many_arguments)]
 fn read_keys(
     input: ControlInput,
@@ -1208,6 +1238,7 @@ fn read_keys(
     menu_key: Option<ResMut<crate::flashlight::MenuKeyHold>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
+    vats.classic_exit = false;
     let playing = *state.get() == PlayState::Playing && !input.suppressed();
     SHIFT_HELD.store(input.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]), std::sync::atomic::Ordering::Relaxed);
     if vats.phase == Phase::Off {
@@ -1393,6 +1424,17 @@ fn read_keys(
                         info!("vats mode: fires from the hip (entered not aiming, tweak)");
                     }
                     control.aiming = false;
+                }
+                // Classic VATS playback raises a sighted gun's sights from frame 1,
+                // whatever the distance or camera perspective (`control.cinematic` is not
+                // set until `kill_cam::update` runs in `PlaySet::Activation`).
+                Some(fov) if vats.style == VatsStyle::Classic => {
+                    let up = fov > 0.0;
+                    if vats.sights_up != Some(up) {
+                        vats.sights_up = Some(up);
+                        info!("vats mode: classic playback, the sights {}", if up { "up" } else { "down (no Sight FOV)" });
+                    }
+                    control.aiming = up;
                 }
                 // The body's clips show it: a gun's sights up for a far mark, from the hip
                 // for a near one, as the NPCs fire (`crate::combat::aims_down_sights`).
@@ -1801,6 +1843,9 @@ fn end(v: &mut VatsMode, why: &str, sounds: &mut Sounds) {
     v.put_away = std::mem::take(&mut v.drew_weapon) && v.fired == 0;
     if was == Phase::Firing {
         v.firing_exit = Some(FiringExit { kill_baseline: v.kills_at_fire.take() });
+        if v.style == VatsStyle::Classic {
+            v.classic_exit = true;
+        }
     }
     v.run = None;
     v.shot = None;
@@ -3557,6 +3602,11 @@ fn report(mut exit: MessageReader<AppExit>, vats: Res<VatsMode>) {
     );
 }
 
+/// VATS mode's input pass (`read_keys`), for systems that hold player input before it
+/// sets playback state (`crate::kill_cam::hold_input`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VatsReadKeys;
+
 /// VATS mode's frame (`update`), for systems that read what it decided (`crate::kill_cam`).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VatsUpdate;
@@ -3569,7 +3619,7 @@ impl Plugin for VatsModePlugin {
         touch::install(app);
         app.init_resource::<VatsMode>()
             .add_systems(Startup, spawn_marks)
-            .add_systems(Update, read_keys.after(PlaySet::Input).after(crate::control::enforce_locks).after(crate::player::encumbered_walks).before(PlaySet::Physics))
+            .add_systems(Update, read_keys.in_set(VatsReadKeys).after(PlaySet::Input).after(crate::control::enforce_locks).after(crate::player::encumbered_walks).before(PlaySet::Physics))
             .add_systems(Update, update.in_set(PlaySet::Activation).in_set(VatsUpdate).before(crate::combat::fire))
             .add_systems(Update, (draw_marks, draw_labels, draw_previews.after(crate::tiles::vats_menu::write_system)).after(PlaySet::Activation))
             .add_systems(Last, report);
@@ -4130,6 +4180,113 @@ mod tests {
             assert_eq!(app.world().resource::<PlayerControl>().weapon_out, barrier == 0);
             assert_eq!(app.world().resource::<VatsMode>().stats.shots, 0, "gesture does not invent a shot/AP action");
         }
+    }
+
+    #[test]
+    fn kill_cam_hold_input_runs_before_vats_read_keys_and_preserves_classic_aiming() {
+        use crate::{bindings::InputDevice, control::LockStats, furniture::PlayerSeat, kill_cam::{KillCam, KillCamPlugin}, pad::device::tests::playing_app};
+        let gun = InHand { id: FormId(1), reach: REACH, style: AttackStyle::Single, melee_reach: 0.0, sight_fov: 55.0, skill: 50.0, hit: HitTuning::default(), special: None };
+        let mut vats = VatsMode { phase: Phase::Firing, style: VatsStyle::Classic, weapon: Some(gun), ..Default::default() };
+        vats.spots.push(Spot { point: [300.0, 0.0, 112.0], ..Default::default() });
+        let (mut app, _) = playing_app(InputDevice::KeyboardMouse);
+        app.add_plugins(KillCamPlugin)
+            .configure_sets(Update, (PlaySet::Input, PlaySet::Physics, PlaySet::Activation).chain())
+            .insert_resource(vats)
+            .init_resource::<ControlLocks>()
+            .init_resource::<LockStats>()
+            .init_resource::<MoveIntent>()
+            .init_resource::<PlayerSeat>()
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .add_message::<PlaySound>()
+            .add_message::<LoopSound>()
+            .add_message::<ActorFire>()
+            .add_systems(Update, crate::control::enforce_locks.after(crate::control::read_controls))
+            .add_systems(Update, read_keys.in_set(VatsReadKeys).after(PlaySet::Input).after(crate::control::enforce_locks).before(PlaySet::Physics));
+        app.world_mut().resource_mut::<PlayerControl>().weapon_out = true;
+        app.world_mut().resource_mut::<KillCam>().set_test_attack();
+        // With no player input pressed, hold_input runs before read_keys: it must neither
+        // wipe Classic VATS aiming nor falsely count VATS aiming as held player input.
+        for _ in 0..3 {
+            app.update();
+            assert!(app.world().resource::<PlayerControl>().aiming, "Classic VATS aiming survives kill_cam::hold_input");
+            assert_eq!(app.world().resource::<KillCam>().test_held(), Some(0), "no raw player input was held");
+        }
+        // Raw player movement during the attack camera is still stripped and counted by
+        // hold_input, while read_keys still sets Classic VATS aiming afterwards.
+        app.world_mut().resource_mut::<MoveIntent>().forward = 1.0;
+        app.update();
+        assert_eq!(app.world().resource::<MoveIntent>().forward, 0.0);
+        assert_eq!(app.world().resource::<KillCam>().test_held(), Some(1));
+        assert!(app.world().resource::<PlayerControl>().aiming);
+    }
+
+    #[test]
+    fn classic_firing_raises_sights_from_frame_one_within_20m_while_dead_eye_keeps_cutoff() {
+        use crate::{bindings::InputDevice, control::Pov, pad::device::tests::playing_app};
+        let weapon = |style, sight_fov| InHand { id: FormId(1), reach: REACH, style, melee_reach: 75.0, sight_fov, skill: 50.0, hit: HitTuning::default(), special: None };
+        let run = |style, hand, distance, pov, cinematic| {
+            let mut vats = VatsMode { phase: Phase::Firing, style, weapon: Some(hand), ..Default::default() };
+            vats.spots.push(Spot { point: [distance, 0.0, 112.0], ..Default::default() });
+            let (mut app, _) = playing_app(InputDevice::KeyboardMouse);
+            app.insert_resource(vats)
+                .init_resource::<ControlLocks>()
+                .init_resource::<MoveIntent>()
+                .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+                .add_message::<PlaySound>()
+                .add_message::<LoopSound>()
+                .add_message::<ActorFire>()
+                .add_systems(Update, read_keys.after(crate::control::read_controls));
+            {
+                let mut c = app.world_mut().resource_mut::<PlayerControl>();
+                c.weapon_out = true;
+                c.pov = pov;
+                c.cinematic = cinematic;
+            }
+            app.update();
+            app.world().resource::<PlayerControl>().aiming
+        };
+        // Classic VATS raises sights from frame 1 (cinematic still false, in either POV)
+        // even within 20 m (300 units) for sighted single and burst guns.
+        assert!(run(VatsStyle::Classic, weapon(AttackStyle::Single, 55.0), 300.0, Pov::First, false));
+        assert!(run(VatsStyle::Classic, weapon(AttackStyle::Single, 55.0), 300.0, Pov::Third, false));
+        assert!(run(VatsStyle::Classic, weapon(AttackStyle::Burst { shots: 3, interval: 0.1 }, 55.0), 300.0, Pov::First, false));
+        // Unsighted guns, melee, and thrown weapons do not raise sights in Classic VATS.
+        assert!(!run(VatsStyle::Classic, weapon(AttackStyle::Single, 0.0), 300.0, Pov::First, false));
+        assert!(!run(VatsStyle::Classic, weapon(AttackStyle::Melee, 55.0), 300.0, Pov::First, false));
+        assert!(!run(VatsStyle::Classic, weapon(AttackStyle::Thrown, 55.0), 300.0, Pov::First, false));
+        // Dead Eye in third person keeps the 20 m (1,400 units) hip-fire / sights cutoff.
+        assert!(!run(VatsStyle::DeadEye, weapon(AttackStyle::Single, 55.0), 300.0, Pov::Third, false));
+        assert!(run(VatsStyle::DeadEye, weapon(AttackStyle::Single, 55.0), 2000.0, Pov::Third, false));
+    }
+
+    #[test]
+    fn classic_exit_holds_aim_guard_for_remainder_of_exit_frame_only() {
+        use crate::{bindings::InputDevice, pad::device::tests::playing_app};
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, _) = playing_app(InputDevice::KeyboardMouse);
+        app.insert_resource(VatsMode::for_test_classic(Phase::Firing, None))
+            .init_resource::<ControlLocks>()
+            .init_resource::<MoveIntent>()
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .add_message::<PlaySound>()
+            .add_message::<LoopSound>()
+            .add_message::<ActorFire>()
+            .add_systems(Update, read_keys.after(crate::control::read_controls));
+        // Ending Classic playback sets classic_exit so classic_holds_aim stays true for the
+        // rest of the exit frame, then the next frame's read_keys clears it.
+        app.world_mut().run_system_once(|mut v: ResMut<VatsMode>, mut s: Sounds| end(&mut v, "done", &mut s)).unwrap();
+        assert!(!app.world().resource::<VatsMode>().classic_firing());
+        assert!(app.world().resource::<VatsMode>().classic_holds_aim());
+        app.update();
+        assert!(!app.world().resource::<VatsMode>().classic_holds_aim());
+
+        // Ending Dead Eye playback or Classic marking does not set classic_exit.
+        *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_dead_eye(Phase::Firing);
+        app.world_mut().run_system_once(|mut v: ResMut<VatsMode>, mut s: Sounds| end(&mut v, "done", &mut s)).unwrap();
+        assert!(!app.world().resource::<VatsMode>().classic_holds_aim());
+        *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_classic(Phase::Marking, None);
+        app.world_mut().run_system_once(|mut v: ResMut<VatsMode>, mut s: Sounds| end(&mut v, "cancel", &mut s)).unwrap();
+        assert!(!app.world().resource::<VatsMode>().classic_holds_aim());
     }
 
 }

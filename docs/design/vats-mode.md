@@ -384,7 +384,7 @@ not overlap.
   - Firing, first person: the player's own aim stays as it is: a scoped rifle keeps
     its scope up through the marked shots, or the player lets go and fires unaimed
     [design]. Melee and thrown weapons do not aim while firing.
-  - Firing, third person: the body follows the NPCs' 20 m rule (owner 2026-10-23: "the
+  - Firing, third person (Dead Eye): the body follows the NPCs' 20 m rule (owner 2026-10-23: "the
     player will play his aiming animation if the target is far away greater than 20
     metres but he hip fires if its close by"; docs/design/combat-ai.md §10.6): a gun
     with sights (Sight FOV above 0) aims down them for a mark beyond 1,400 units of the
@@ -394,6 +394,14 @@ not overlap.
     third-person zoom and the walk while aiming follow as for a held Block. Log:
     `vats mode: third person, mark k N units away: aims down the sights (beyond 20 m)`
     or `… fires from the hip (within 20 m)`.
+  - Firing, Classic VATS: sighted single-shot and burst guns raise the sights for the
+    aimed attack clips from frame 1 of playback at any distance and in either view
+    (unless the hip-fire tweak is on — entered not aiming, docs/design/tweaks.md),
+    without applying the 20 m hip-fire cutoff, weapon sight-FOV zoom (`aim_zoom`),
+    Spotter/Search and Mark highlights (`perk_marks`), crippled-arm sway (`arm_sway`),
+    or `GetPCUsingScope`/`GetPCUsingIronSights` script aim flags [design: #6906]. Melee,
+    thrown and unsighted guns do not raise sights. Log:
+    `vats mode: classic playback, the sights up` or `… down (no Sight FOV)`.
   - The zoom runs on real time (`aim_zoom.rs`), so the sights come up at their usual
     pace on the slowed clock; the arms' own aim clips run on the game clock and are
     slowed with the world [observed in code; with true iron sights on, the gun is put

@@ -1132,7 +1132,8 @@ pub fn move_during() -> bool {
 /// Strike from what the frame asked of the character (the keys, held already by
 /// `bindings::ControlInput`, and the test aids that stand in for them) what a playing
 /// kill camera holds (module notes): moving, jumping, the trigger, aiming, reload and
-/// ammo swap. After `control::enforce_locks`, before anything acts on it.
+/// ammo swap. After `control::enforce_locks`, before `vats_mode::VatsReadKeys` and
+/// anything else acts on it.
 pub fn hold_input(mut cam: ResMut<KillCam>, mut intent: ResMut<MoveIntent>, mut control: ResMut<PlayerControl>) {
     let Some(show) = cam.show.as_mut() else { return };
     let (mut i, mut c) = (*intent, *control);
@@ -1159,6 +1160,31 @@ fn report(mut exit: MessageReader<AppExit>, cam: Res<KillCam>) {
     }
 }
 
+impl KillCam {
+    #[cfg(test)]
+    pub(crate) fn set_test_attack(&mut self) {
+        self.show = Some(Show {
+            kind: Kind::Attack(CamStage::Shoot),
+            target: FormId(0x1234),
+            shots: Vec::new(),
+            next: 0,
+            playing: None,
+            real: 0.0,
+            held: 0,
+            angle: None,
+            fallback: None,
+            seen: None,
+            focus: 0.0,
+            moved: TargetMoved::default(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_held(&self) -> Option<u32> {
+        self.show.as_ref().map(|s| s.held)
+    }
+}
+
 pub struct KillCamPlugin;
 
 impl Plugin for KillCamPlugin {
@@ -1166,7 +1192,7 @@ impl Plugin for KillCamPlugin {
         app.init_resource::<KillCam>()
             .init_resource::<KillCamSetting>()
             .add_systems(Update, update.in_set(crate::PlaySet::Activation).after(crate::vats_mode::VatsUpdate).run_if(resource_exists::<PhysState>))
-            .add_systems(Update, hold_input.after(crate::control::enforce_locks).after(crate::PlaySet::Input).before(crate::PlaySet::Physics))
+            .add_systems(Update, hold_input.after(crate::control::enforce_locks).after(crate::PlaySet::Input).before(crate::vats_mode::VatsReadKeys).before(crate::PlaySet::Physics))
             .add_systems(PostUpdate, place.before(bevy::transform::TransformSystems::Propagate).run_if(resource_exists::<PhysState>))
             .add_systems(Last, report);
         crate::settings::add_choice_list(

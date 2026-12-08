@@ -1588,6 +1588,17 @@ impl Combat {
         self.weapon = Some(weapon);
         self.cycle = Some(cycle);
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_sighted_gun(weapon: FormId, sight_fov: f32) -> Self {
+        let mut forms = CombatForms::default();
+        forms.weapons.insert(weapon, WeaponStats { sight_fov, ..Default::default() });
+        let mut c = Self::from_forms(forms);
+        c.weapon = Some(weapon);
+        c.equipped = Some(Some(weapon));
+        c.melee = false;
+        c
+    }
 }
 
 impl Combat {
@@ -2915,14 +2926,24 @@ fn death_drops(
 /// crippling text, owner chat 2026-10-18, "the first-person weapon sways, which shows
 /// most through scopes"; design: the shape and size]. The view comes back when the arms
 /// heal or the player stops aiming.
-#[allow(clippy::type_complexity)]
-fn arm_sway(time: Res<Time>, c: Res<Combat>, limbs: Res<PlayerLimbs>, control: Res<PlayerControl>, anim: Res<WeaponAnim>, mut player: ResMut<Player>, mut sway: Local<(f32, [f32; 2], bool)>) {
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn arm_sway(
+    time: Res<Time>,
+    c: Res<Combat>,
+    limbs: Res<PlayerLimbs>,
+    control: Res<PlayerControl>,
+    anim: Res<WeaponAnim>,
+    vats: Option<Res<crate::vats_mode::VatsMode>>,
+    mut player: ResMut<Player>,
+    mut sway: Local<(f32, [f32; 2], bool)>,
+) {
     let amp = match limbs.arms() {
         (true, true) => c.tuning.arms_sway_deg,
         (false, false) => 0.0,
         _ => c.tuning.arm_sway_deg,
     };
-    let on = amp > 0.0 && control.aiming && anim.ready;
+    let classic_vats = vats.as_deref().is_some_and(crate::vats_mode::VatsMode::classic_holds_aim);
+    let on = amp > 0.0 && control.aiming && anim.ready && !control.cinematic && !classic_vats;
     let (t, last, was) = &mut *sway;
     if on != *was {
         info!("combat: the view {} (crippled arms)", if on { "sways while aiming" } else { "stops swaying" });

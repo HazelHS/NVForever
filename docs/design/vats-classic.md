@@ -132,10 +132,12 @@ The field of view narrows to frame the selected target whole, at
 number]. It is the conversation zoom's machinery (`dialogue_zoom::track`): the same
 ownership of the field of view, the same depth of field, the third-person camera
 travelling to the eye. Its ease runs in real time, since the world's clock may stand
-still: 0.5 s in (`VATS_IN_SECONDS`) and 0.5 s out (`VATS_OUT_SECONDS`) when the attacks
-start to play or the mode ends [design: the fork owner 2026-11-10, first "slow down the
-VATS zoom in/out animation by 50%", from 0.25 and 0.3 s, then "the same length 0.5sec";
-the view's turn was halved with it, `TURN_RATE` 7].
+still: 0.5 s in (`VATS_IN_SECONDS`) and 0.5 s out (`VATS_OUT_SECONDS`) when the mode
+ends without firing [design: the fork owner 2026-11-10, first "slow down the VATS zoom
+in/out animation by 50%", from 0.25 and 0.3 s, then "the same length 0.5sec"; the view's
+turn was halved with it, `TURN_RATE` 7]. When the attacks start to play or a cinematic
+camera takes the view, the field of view snaps back to the base view at once instead of
+carrying targeting zoom into the cut-away shoot camera [design: #6906].
 
 ## 6. What it shares with Dead Eye
 
