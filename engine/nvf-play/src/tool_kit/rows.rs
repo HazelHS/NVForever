@@ -56,8 +56,9 @@ pub struct RowInfo {
     pub rect: Rect,
     /// Whether it can be used (not inside a part that is switched off).
     pub enabled: bool,
-    /// Its click targets, left to right or top to bottom: a choice's `<`, value and `>`, a
-    /// bar's buttons, a list's items, the tabs.
+    /// Its click targets, left to right or top to bottom: a choice's `<`, value and `>`
+    /// (then, while its list is open, the list's items), a bar's buttons, a list's items,
+    /// the tabs.
     pub parts: Vec<Rect>,
     /// Drawn highlighted: under the pointer or focused.
     pub lit: bool,
@@ -69,6 +70,8 @@ pub struct Nav {
     /// The focused row's index in [`Nav::rows`]. Slice 1 never sets it.
     pub focused: Option<usize>,
     rows: Vec<RowInfo>,
+    /// The widest slider label seen while the window is open: the compact label column.
+    label_w: f32,
 }
 
 impl Nav {
@@ -203,6 +206,7 @@ impl Rows<'_> {
         let c = self.row_color(row.lit);
         self.label_at(row.rect, label, c);
         let n = options.len();
+        let mut parts = Vec::new();
         let mut right = self.inside(row.rect, Layout::right_to_left(Align::Center));
         right.spacing_mut().item_spacing.x = 0.0;
         right.spacing_mut().button_padding.x = GAP;
@@ -228,15 +232,20 @@ impl Rows<'_> {
             let widest = options.iter().map(|o| right.painter().layout_no_wrap((*o).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).fold(0.0, f32::max);
             let rgb = self.rgb;
             egui::Popup::from_toggle_button_response(&value).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (k, o) in options.iter().enumerate() {
-                    if list_item(ui, rgb, o, k == chosen, widest + MARKER_W + GAP).clicked() {
-                        out = Some(k);
+                egui::ScrollArea::vertical().max_height(CHOICE_LIST_ITEMS * LIST_STEP).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (k, o) in options.iter().enumerate() {
+                        let item = list_item(ui, rgb, o, k == chosen, widest + MARKER_W + GAP);
+                        parts.push(item.rect);
+                        if item.clicked() {
+                            out = Some(k);
+                        }
                     }
-                }
+                });
             });
         }
-        self.nav.end(row.i, row.rect, vec![lt.rect, value.rect, gt.rect], row.lit);
+        parts.splice(0..0, [lt.rect, value.rect, gt.rect]);
+        self.nav.end(row.i, row.rect, parts, row.lit);
         out.filter(|&k| k != chosen)
     }
 
@@ -250,9 +259,12 @@ impl Rows<'_> {
         let row = self.place(RowKind::Slider, label, h);
         let r = row.rect;
         let x0 = r.left() + MARKER_W;
+        let label_w = self.ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(ENTRY_EM), Color32::PLACEHOLDER).size().x;
+        self.nav.label_w = self.nav.label_w.max(label_w);
+        let column = (MARKER_W + self.nav.label_w + GAP).clamp(self.width * LABEL_SHARE, self.width * LABEL_MAX_SHARE);
         let (label_rect, track_rect, value_rect) = match self.density {
             Density::Compact => {
-                let lr = Rect::from_min_max(egui::pos2(x0, r.top()), egui::pos2(r.left() + self.width * LABEL_SHARE, r.bottom()));
+                let lr = Rect::from_min_max(egui::pos2(x0, r.top()), egui::pos2(r.left() + column - GAP, r.bottom()));
                 let vr = Rect::from_min_max(egui::pos2(r.right() - VALUE_W, r.top()), r.max);
                 let tr = Rect::from_min_max(egui::pos2(lr.right() + GAP, r.top()), egui::pos2(vr.left() - GAP, r.bottom()));
                 (lr, tr, vr)
@@ -536,8 +548,7 @@ mod tests {
         let mut st = state();
         let track = row(&h.settle(|ctx| tool(ctx, &mut st.v, &mut st.text, &mut st.on)), "Exposure").parts[0];
         let at = egui::pos2(track.left() + track.width() * 0.75, track.center().y);
-        let got = h.click(at, |ctx| tool(ctx, &mut st.v, &mut st.text, &mut st.on));
-        assert!(got.inner.slid || st.v != 0.0);
+        h.click(at, |ctx| tool(ctx, &mut st.v, &mut st.text, &mut st.on));
         assert!(st.v > 0.2 && st.v <= 1.0, "{}", st.v);
         let far = egui::pos2(track.right() + 400.0, track.center().y);
         let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
@@ -559,6 +570,39 @@ mod tests {
         let shown = h.pass(vec![], &mut draw);
         assert!(shown.rows[2].lit, "and stays so");
         assert_eq!(h.ctx.data(|d| d.get_temp::<Nav>(egui::Id::new("rows-test"))).and_then(|n| n.focused), Some(2));
+    }
+
+    #[test]
+    fn choice_list_opens_and_picks() {
+        let h = Headless::new();
+        let mut st = state();
+        let mut draw = |ctx: &egui::Context| tool(ctx, &mut st.v, &mut st.text, &mut st.on);
+        let value = row(&h.settle(&mut draw), "Curve").parts[1];
+        h.click(value.center(), &mut draw);
+        let parts = row(&h.settle(&mut draw), "Curve").parts.clone();
+        assert_eq!(parts.len(), 3 + 3, "the open list's items follow < value >");
+        assert_eq!(h.click(parts[5].center(), &mut draw).inner.choice, Some(2));
+        assert_eq!(row(&h.settle(&mut draw), "Curve").parts.len(), 3, "a click closes the list");
+    }
+
+    #[test]
+    fn the_label_column_fits_the_longest_label() {
+        let h = Headless::new();
+        let mut v = 0.0;
+        let long = "A label of some length";
+        let draw = |ctx: &egui::Context, v: &mut f32| {
+            ToolWindow::new("labels", "Tool").density(Density::Compact).width(500.0).show(ctx, |s| {
+                s.rows(|r| {
+                    r.slider("Short", v, 0.0..=1.0);
+                    r.slider(long, v, 0.0..=1.0);
+                })
+            })
+        };
+        let shown = h.settle(|ctx| draw(ctx, &mut v));
+        let want = h.ctx.fonts_mut(|f| f.layout_no_wrap(long.to_string(), FontId::proportional(ENTRY_EM), Color32::WHITE).size().x);
+        let (short, longer) = (&shown.rows[0], &shown.rows[1]);
+        assert_eq!(short.parts[0].left(), longer.parts[0].left(), "one column for every row");
+        assert!(longer.parts[0].left() - longer.rect.left() >= MARKER_W + want, "the long label is not cut short");
     }
 
     #[test]

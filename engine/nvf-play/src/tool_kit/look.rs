@@ -83,9 +83,14 @@ pub const PANEL_TOP: f32 = 210.0;
 pub const VIEW_UNITS: f32 = 960.0;
 /// A compact row's value column [design].
 pub const VALUE_W: f32 = 72.0;
-/// A compact row's label column, as a share of the inner width; a longer label is cut
-/// short, and egui shows the whole of it on hover [design].
+/// A compact row's label column, as a share of the inner width: at least
+/// [`LABEL_SHARE`], widened to the window's longest slider label up to
+/// [`LABEL_MAX_SHARE`] (the track keeps the rest); a longer label is cut short, and egui
+/// shows the whole of it on hover [design].
 pub const LABEL_SHARE: f32 = 0.42;
+pub const LABEL_MAX_SHARE: f32 = 0.55;
+/// The most items a choice's list shows before it scrolls [design].
+pub const CHOICE_LIST_ITEMS: f32 = 10.0;
 /// The least pixels per unit, for a view too small to read anyway [design].
 pub const MIN_PPU: f32 = 0.25;
 
