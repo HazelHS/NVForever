@@ -919,11 +919,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
         }
         // ---- Project Nevada (`pn_nvse`) clean-room shims ----
-        // Reuses the canonical `field_overrides` (`EXPL DATA/force`, `EXPL DATA/damage`,
-        // `PROJ DATA/explosion`), `edited_list`, and `condition_penalty` state shared
-        // with JIP/NVSE so overrides stay coherent and vanilla defaults remain unchanged
-        // when uncalled
-        // [design, #6755: source-compiled clean-room delegation to canonical projectile/explosion/list/condition-penalty state; GetCommandOpcode remains 0 until live probe; no third-party DLL or source consulted].
+        // The six command names (`PN_GetProjectileExplosion`, `PN_GetExplosionDamage`,
+        // `PN_GetExplosionForce`, `PN_SetExplosionForce`, `PN_ListClear`,
+        // `PN_SetConditionDamagePenalty`) and their argument counts/order are [observed:
+        // call sites in Project Nevada 2.5 Core/Rebalance compiled plugin scripts (no
+        // script text copied; pn_nvse.dll and plugin source were NOT consulted)]. No
+        // public GECK Wiki page exists for `pn_nvse`; mapping them onto NVForever's
+        // canonical `PROJ`/`EXPL`/`FLST`/condition-damage state (`field_overrides`,
+        // `edited_list`, `condition_penalty`) and return values (leaving vanilla defaults
+        // unchanged when uncalled and `GetCommandOpcode` at 0 until live probe) is
+        // [design] / [hypothesis] for owner review (#6755).
         "pn_getprojectileexplosion" => {
             let proj = resolve_base_of_sig(g, form(args, 0).or(subject), b"PROJ");
             XVal::Ref(proj.and_then(|p| g.projectile_traits(p)).and_then(|t| t.explosion).map_or(0, |e| e.0))
@@ -946,7 +951,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             zero
         }
         "pn_listclear" => {
-            if let Some(l) = form(args, 0) {
+            if let Some(l) = resolve_base_of_sig(g, form(args, 0), b"FLST") {
                 g.edited_list(l).clear();
             }
             zero

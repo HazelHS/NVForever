@@ -1601,8 +1601,13 @@ fn project_nevada_pn_nvse_shims_cover_expl_proj_list_and_condition_penalty() {
     q(&mut g, "SetExplosionTraitNumeric PnExpl 1 95");
     assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionDamage PnExpl)"), n(95.0));
 
-    // PN_ListClear clears the form list via the canonical edited_list state.
+    // PN_ListClear clears FLST forms via canonical edited_list state and rejects non-FLST forms.
     assert_eq!(q(&mut g, "SetFunctionValue (ListGetCount PnList)"), n(2.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_ListClear PnExpl)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_ListClear PnProj)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (ListGetCount PnList)"), n(2.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionForce PnExpl)"), n(210.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetProjectileExplosion PnProj)"), XVal::Ref(PN_EXPL_ALT));
     q(&mut g, "PN_ListClear PnList");
     assert_eq!(q(&mut g, "SetFunctionValue (ListGetCount PnList)"), n(0.0));
     q(&mut g, "ListAddForm PnList PnExpl");
