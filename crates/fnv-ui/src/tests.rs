@@ -1139,6 +1139,35 @@ fn a_shape_changed_before_every_update_is_told_once() {
 }
 
 #[test]
+fn the_reshape_warning_names_every_kind_of_change_in_the_run() {
+    // [design] A clean update resets the reshape tally; a run driven by one call with a
+    // second call also reshaping tiles reports both kinds sorted by count with their last
+    // affected tile paths.
+    let mut ui = loaded();
+    let menu = ui.menu("TestMenu").unwrap();
+    ui.set_trait(menu, "_before", Value::Num(1.0));
+    ui.update();
+    ui.update();
+    let src = MemSource::default();
+    let mut told = Vec::new();
+    for n in 0..130 {
+        assert!(ui.inject_text(&src, "TestMenu", &format!(r#"<rect name="Row{n}"/>"#)));
+        if n == 119 {
+            ui.set_trait(menu, "_last_change", Value::Num(1.0));
+        }
+        ui.update();
+        told.extend(ui.take_reshape_warning());
+    }
+    let [line] = told.as_slice() else { panic!("{told:?}") };
+    assert!(line.contains("last change: set_trait called at"), "{line}");
+    let kinds = line.split_once("changes in the run: ").unwrap().1;
+    let parts: Vec<&str> = kinds.split(", ").collect();
+    assert_eq!(parts.len(), 2, "{line}");
+    assert!(parts[0].starts_with("inject_text at") && parts[0].contains(" x120 (last on TestMenu/Row119)"), "{line}");
+    assert!(parts[1].starts_with("set_trait at") && parts[1].contains(" x1 (last on TestMenu)"), "{line}");
+}
+
+#[test]
 fn a_nested_loose_uio_include_counts_every_tile_it_adds() {
     // [design: #1061] The loose include includes an archived file, which includes another.
     let src = MemSource::default()
