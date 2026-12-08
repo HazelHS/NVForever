@@ -77,8 +77,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Link Linux test binaries with lld to reduce link time and peak memory (#6879) [design].
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v7
+      - name: Install lld linker
+        run: sudo apt-get update && sudo apt-get install -y lld
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
@@ -93,6 +98,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Link Linux test binaries with lld to reduce link time and peak memory (#6879) [design].
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v7
       # The engine's release target dir is large (it filled the disk with the root's
@@ -114,7 +122,7 @@ jobs:
           # (docs/adr/0002-engine-workspace-and-world-rendering.md).
           workspaces: engine -> target
       - name: Linux system libraries for Bevy
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev lld
       # On 2026-12-02, 9 of about 125 runs of this job lost their hosted runner at 57-65
       # minutes ("lost communication with the server"; the log is gone), while green runs
       # take 23-38 (build about 23, tests about 2). The same command on a 4-core, 15 GB
