@@ -21,12 +21,11 @@
 //! - **A body's room** [design]: the view below the window's anchored top, less what came
 //!   after that body in the last frame (its buttons and notices, measured), so a notice
 //!   line that appears or goes is counted a frame late; accepted rather than reserving
-//!   room for lines that may never come. On a view too short for the whole window, what
-//!   that looks like is egui's doing and [hypothesis] (no test or picture checks it): in
-//!   the line's first frame the window keeps last frame's size and the new line is cut off
-//!   below the view; in the next egui keeps the grown window on screen by moving it up
-//!   while the body has already shrunk, leaving a one-frame gap at the bottom; from the
-//!   frame after that it is settled at its anchor.
+//!   room for lines that may never come: on a view too short for the whole window, the new
+//!   line's first frame runs below the view's bottom edge. The window is not kept on screen
+//!   by egui (`constrain` off): egui would judge it by the size of the pass before, which
+//!   on an opening frame is the discarded pass's, and move a window that fits up for a
+//!   frame [observed: the reopen tests, 2026-12-08]; the kit's own sizing keeps it inside.
 //! - **Kept while open** [design]: the tabs' width (measured again every pass), the width
 //!   its content overflowed to in the last pass, the tallest body and what follows each
 //!   body live in the window's [`Nav`] and are forgotten when the window opens again (it
@@ -135,7 +134,9 @@ impl<'a> ToolWindow<'a> {
         let shown = egui::Area::new(id)
             .fixed_pos(egui::pos2(view.right() - PANEL_RIGHT - placed_w, view.top() + self.top))
             .movable(false)
-            .constrain(true)
+            // The kit places and sizes the window inside the view itself; egui's own
+            // keeping-on-screen uses the pass before's size and moved it on opening frames.
+            .constrain(false)
             .order(Order::Middle)
             .show(ctx, |ui| {
                 Frame::NONE
