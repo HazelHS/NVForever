@@ -918,9 +918,59 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 })
             }
         }
+        // ---- Project Nevada (`pn_nvse`) clean-room shims ----
+        // Reuses the canonical `field_overrides` (`EXPL DATA/force`, `EXPL DATA/damage`,
+        // `PROJ DATA/explosion`), `edited_list`, and `condition_penalty` state shared
+        // with JIP/NVSE so overrides stay coherent and vanilla defaults remain unchanged
+        // when uncalled
+        // [design, #6755: source-compiled clean-room delegation to canonical projectile/explosion/list/condition-penalty state; GetCommandOpcode remains 0 until live probe; no third-party DLL or source consulted].
+        "pn_getprojectileexplosion" => {
+            let proj = resolve_base_of_sig(g, form(args, 0).or(subject), b"PROJ");
+            XVal::Ref(proj.and_then(|p| g.projectile_traits(p)).and_then(|t| t.explosion).map_or(0, |e| e.0))
+        }
+        "pn_getexplosiondamage" => {
+            let expl = resolve_base_of_sig(g, form(args, 0).or(subject), b"EXPL");
+            XVal::Num(expl.and_then(|e| g.explosion_traits(e)).map_or(0.0, |t| f64::from(t.damage)))
+        }
+        "pn_getexplosionforce" => {
+            let expl = resolve_base_of_sig(g, form(args, 0).or(subject), b"EXPL");
+            XVal::Num(expl.and_then(|e| g.explosion_traits(e)).map_or(0.0, |t| f64::from(t.force)))
+        }
+        "pn_setexplosionforce" => {
+            let expl = resolve_base_of_sig(g, form(args, 1).or(subject), b"EXPL");
+            let val = args.first().and_then(|v| v.num().ok()).filter(|x| x.is_finite());
+            if let (Some(e), Some(x)) = (expl, val) {
+                let clamped = x.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+                g.field_overrides.insert((e, "DATA/force".into()), XVal::Num(clamped));
+            }
+            zero
+        }
+        "pn_listclear" => {
+            if let Some(l) = form(args, 0) {
+                g.edited_list(l).clear();
+            }
+            zero
+        }
+        "pn_setconditiondamagepenalty" => {
+            if let Some(m) = args.first().and_then(|v| v.num().ok()).filter(|m| m.is_finite()) {
+                g.other.jip11.condition_penalty = Some(m.max(0.0) as f32);
+            }
+            zero
+        }
         _ => return None,
     };
     Some(Ok(v))
+}
+
+/// Resolve a form or placed/spawned reference to a base form (or `TempCloneForm` clone)
+/// whose record signature matches `sig`.
+fn resolve_base_of_sig(g: &Game, raw: Option<FormId>, sig: &[u8; 4]) -> Option<FormId> {
+    let f = raw?;
+    if g.data.sig(g.unclone(f)) == Some(*sig) {
+        return Some(f);
+    }
+    let base = crate::functions::base_of(g, f)?;
+    (g.data.sig(g.unclone(base)) == Some(*sig)).then_some(base)
 }
 
 /// A form in a decoded field: a number or a "0x…" string.

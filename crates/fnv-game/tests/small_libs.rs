@@ -1494,3 +1494,137 @@ fn knvse_play_animation_path_pre_tick_neg_flt_max_and_frequency_scaled_delta() {
         assert!((last2 - (t1_l + dg)).abs() < 1e-6, "{path} lastTime must remain unscaled ({}), got {last2}", t1_l + dg);
     }
 }
+
+#[test]
+fn project_nevada_pn_nvse_shims_cover_expl_proj_list_and_condition_penalty() {
+    const PN_EXPL: u32 = 0x0900;
+    const PN_EXPL_ALT: u32 = 0x0901;
+    const PN_PROJ: u32 = 0x0902;
+    const PN_LIST: u32 = 0x0903;
+    const PN_CELL: u32 = 0x0904;
+    const PN_EXPL_REF: u32 = 0x0905;
+
+    let expl_data = |force: f32, damage: f32| -> Vec<u8> {
+        let mut b = Vec::with_capacity(52);
+        b.extend(force.to_le_bytes());
+        b.extend(damage.to_le_bytes());
+        b.extend(256.0f32.to_le_bytes()); // radius
+        b.extend(0u32.to_le_bytes()); // light
+        b.extend(0u32.to_le_bytes()); // sound_1
+        b.extend(0u32.to_le_bytes()); // flags
+        b.extend(0.0f32.to_le_bytes()); // is_radius
+        b.extend(0u32.to_le_bytes()); // impact_dataset
+        b.extend(0u32.to_le_bytes()); // sound_2
+        b.extend(0.0f32.to_le_bytes()); // rad_level
+        b.extend(0.0f32.to_le_bytes()); // rad_time
+        b.extend(0.0f32.to_le_bytes()); // rad_radius
+        b.extend(0u32.to_le_bytes()); // sound_level
+        b
+    };
+    let mut proj_data = vec![0u8; 84];
+    proj_data[36..40].copy_from_slice(&PN_EXPL.to_le_bytes()); // DATA/explosion
+
+    let cell = record(b"CELL", 0, PN_CELL, &[sub(b"EDID", z("PnCell")), sub(b"DATA", vec![1])]);
+    let expl_ref = record(b"REFR", 0, PN_EXPL_REF, &[sub(b"EDID", z("PnExplRef")), sub(b"NAME", PN_EXPL.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let children = group(PN_CELL.to_le_bytes(), 6, &group(PN_CELL.to_le_bytes(), 9, &expl_ref));
+
+    let bytes = [
+        tes4(),
+        top(
+            b"EXPL",
+            &[
+                record(b"EXPL", 0, PN_EXPL, &[sub(b"EDID", z("PnExpl")), sub(b"DATA", expl_data(120.0, 85.0))]),
+                record(b"EXPL", 0, PN_EXPL_ALT, &[sub(b"EDID", z("PnExplAlt")), sub(b"DATA", expl_data(50.0, 40.0))]),
+            ]
+            .concat(),
+        ),
+        top(b"PROJ", &record(b"PROJ", 0, PN_PROJ, &[sub(b"EDID", z("PnProj")), sub(b"DATA", proj_data)])),
+        top(
+            b"FLST",
+            &record(
+                b"FLST",
+                0,
+                PN_LIST,
+                &[
+                    sub(b"EDID", z("PnList")),
+                    sub(b"LNAM", PN_EXPL.to_le_bytes().to_vec()),
+                    sub(b"LNAM", PN_EXPL_ALT.to_le_bytes().to_vec()),
+                ],
+            ),
+        ),
+        top(b"NPC_", &record(b"NPC_", 0, FormId::PLAYER_BASE.0, &[sub(b"EDID", z("Player"))])),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+    ]
+    .concat();
+
+    let plugins = vec![Plugin::parse(&bytes, "PnTest.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let table = FunctionTable::load(&p).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let world = World::new(&forms, &refs, SimConfig::default());
+    let mut g = Game::new(&data, world, GameConfig { strict: true, ..GameConfig::default() });
+    g.player_entered(Some(FormId(PN_CELL)));
+
+    // Vanilla-unchanged defaults and unconfirmed native opcode remains 0 before any PN_* call.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetCommandOpcode "PN_GetProjectileExplosion")"#), n(0.0));
+    assert!((g.condition_damage_penalty() - 0.67).abs() < 1e-6);
+    assert!((g.weapon_condition_mult(0.5) - (1.0 - 0.25 * 0.67)).abs() < 1e-6);
+
+    // PN_GetProjectileExplosion reads authored PROJ DATA/explosion and respects JIP overrides.
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetProjectileExplosion PnProj)"), XVal::Ref(PN_EXPL));
+    q(&mut g, "SetProjectileExplosion PnProj PnExplAlt");
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetProjectileExplosion PnProj)"), XVal::Ref(PN_EXPL_ALT));
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetProjectileExplosion PnExpl)"), XVal::Ref(0));
+
+    // PN_GetExplosionDamage / PN_GetExplosionForce work on base forms AND placed EXPL references.
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionDamage PnExpl)"), n(85.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionForce PnExpl)"), n(120.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PnExplRef.PN_GetExplosionDamage)"), n(85.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PnExplRef.PN_GetExplosionForce)"), n(120.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionDamage PnProj)"), n(0.0));
+
+    // PN_SetExplosionForce updates the canonical DATA/force override shared with JIP & explosion_traits.
+    q(&mut g, "PN_SetExplosionForce 175 PnExpl");
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionForce PnExpl)"), n(175.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PnExplRef.PN_GetExplosionForce)"), n(175.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetExplosionTraitNumeric PnExpl 0)"), n(175.0));
+    assert_eq!(g.explosion_traits(FormId(PN_EXPL)).unwrap().force, 175.0);
+
+    // Reference-subject form of PN_SetExplosionForce and coherence with JIP damage setter.
+    q(&mut g, "PnExplRef.PN_SetExplosionForce 210");
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionForce PnExpl)"), n(210.0));
+    q(&mut g, "SetExplosionTraitNumeric PnExpl 1 95");
+    assert_eq!(q(&mut g, "SetFunctionValue (PN_GetExplosionDamage PnExpl)"), n(95.0));
+
+    // PN_ListClear clears the form list via the canonical edited_list state.
+    assert_eq!(q(&mut g, "SetFunctionValue (ListGetCount PnList)"), n(2.0));
+    q(&mut g, "PN_ListClear PnList");
+    assert_eq!(q(&mut g, "SetFunctionValue (ListGetCount PnList)"), n(0.0));
+    q(&mut g, "ListAddForm PnList PnExpl");
+    assert_eq!(q(&mut g, "SetFunctionValue (ListGetCount PnList)"), n(1.0));
+
+    // PN_SetConditionDamagePenalty updates the canonical condition damage penalty and weapon damage mult.
+    q(&mut g, "PN_SetConditionDamagePenalty 1.0");
+    assert!((g.condition_damage_penalty() - 1.0).abs() < 1e-6);
+    assert_eq!(q(&mut g, "SetFunctionValue (GetConditionDamagePenalty)"), n(1.0));
+    assert!((g.weapon_condition_mult(0.5) - 0.75).abs() < 1e-6);
+
+    // Negative penalty clamps to 0.0 (matching SetConditionDamagePenalty).
+    q(&mut g, "PN_SetConditionDamagePenalty -0.5");
+    assert_eq!(g.condition_damage_penalty(), 0.0);
+    assert!((g.weapon_condition_mult(0.5) - 1.0).abs() < 1e-6);
+
+    // Session-scoped state resets cleanly on a fresh Game.
+    let world_reloaded = World::new(&forms, &refs, SimConfig::default());
+    let mut g_reloaded = Game::new(&data, world_reloaded, GameConfig { strict: true, ..GameConfig::default() });
+    g_reloaded.player_entered(Some(FormId(PN_CELL)));
+    assert_eq!(q(&mut g_reloaded, "SetFunctionValue (PN_GetProjectileExplosion PnProj)"), XVal::Ref(PN_EXPL));
+    assert_eq!(q(&mut g_reloaded, "SetFunctionValue (PN_GetExplosionForce PnExpl)"), n(120.0));
+    assert_eq!(q(&mut g_reloaded, "SetFunctionValue (ListGetCount PnList)"), n(2.0));
+    assert!((g_reloaded.condition_damage_penalty() - 0.67).abs() < 1e-6);
+}
