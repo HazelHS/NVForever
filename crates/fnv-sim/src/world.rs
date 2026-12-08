@@ -3089,6 +3089,22 @@ impl<'a> World<'a> {
         self.activate_with(actor, target, ActivateOpts { scripted: true, ..ActivateOpts::default() })
     }
 
+    /// Whether an item base permits an ordinary pickup.
+    ///
+    /// A non-playable weapon or ammo lying in the world cannot be picked up
+    /// [documented: GECK wiki "Unplayable Items"; scripted activation is not
+    /// covered there and still gives it, hypothesis]. A placed book flagged
+    /// "Can't be Taken" stays where it is (skill-books.md §4) [hypothesis: by
+    /// the flag's name; the GECK wiki Book page calls the flag unused; scripted
+    /// activation still gives it, as for non-playable items].
+    pub fn can_take_item_by_hand(&self, item: FormId) -> bool {
+        let resolved = self.activation_base_id(item);
+        self.resolve_item(resolved).is_some_and(|it| {
+            !(it.cant_be_taken
+                || (matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) && self.effective_non_playable(resolved)))
+        })
+    }
+
     /// [`World::activate`] or [`World::activate_scripted`], as `opts` say.
     pub fn activate_with(&mut self, actor: FormId, target: FormId, opts: ActivateOpts) -> Result<Activation, SimError> {
         let scripted = opts.scripted;
@@ -3103,18 +3119,14 @@ impl<'a> World<'a> {
         // reference activated three times gave 1, 2, 3 stimpaks; a hand-taken one gave
         // another; a never-taken cap disabled with `Disable` still gave a cap and stayed
         // disabled; GetDisabled and GetParentCell do not change after a pick-up]
-        if let Some(BaseData::Item(it)) = base.map(|b| &b.data) {
-            // A non-playable weapon or ammo lying in the world cannot be picked up
-            // [documented: GECK wiki "Unplayable Items"; scripted activation is not
-            // covered there and still gives it, hypothesis].
-            if !scripted && self.effective_non_playable(t.base) && matches!(it.kind, ItemKind::Weapon | ItemKind::Ammo) {
-                return Ok(done(Outcome::NoDefault { sig: base.map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
-            }
-            // A placed book flagged "Can't be Taken" stays where it is (skill-books.md
-            // §4) [hypothesis: by the flag's name; the GECK wiki Book page calls the flag
-            // unused; scripted activation still gives it, as for non-playable items].
-            if !scripted && it.cant_be_taken {
-                return Ok(done(Outcome::NoDefault { sig: base.map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
+        if let Some(base) = base.filter(|b| matches!(&b.data, BaseData::Item(_))) {
+            // Non-playable weapons and ammo [documented: GECK wiki "Unplayable Items";
+            // scripted activation is not covered there and still gives it, hypothesis]
+            // and books flagged "Can't be Taken" (skill-books.md §4) [hypothesis: by
+            // the flag's name; the GECK wiki Book page calls the flag unused; scripted
+            // activation still gives it, as for non-playable items] stay in the world.
+            if !scripted && !self.can_take_item_by_hand(t.base) {
+                return Ok(done(Outcome::NoDefault { sig: String::from_utf8_lossy(&base.sig).into_owned() }, None));
             }
             let count = if scripted { t.count.min(1) } else { t.count };
             // A placed weapon's own ammo (XAMT, XAMC) comes with it the first time it is
