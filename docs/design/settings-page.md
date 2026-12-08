@@ -187,7 +187,9 @@ The table names every row the registry can hold [documented: `settings_layout.rs
 matching `KNOWN` in `engine/nvf-play/src/settings_layout.rs` and the per-row entries in
 `docs/settings-reference.md` (checked without building the engine by
 `tools/smoke/tests/test_settings_count.py`, and against `SECTIONS` by
-`settings_layout.rs::the_table_names_each_key_once_in_one_of_the_tabs`). Beyond the #1953
+`settings_layout.rs::the_table_names_each_key_once_in_one_of_the_tabs`). The default-off
+`menu-list-virtualization` row is included in `KNOWN` and shown under Tweaks › Menus › Pip-Boy Items.
+Beyond the #1953
 table above, added rows include #1966's `quality`, the overhaul's `menu-font` (#1966's `enhanced` is gone),
 #2014's nine `fps-counter-*` rows, #2242's `fps-counter-upscaling`, #2317's
 `frame-generation-frames`, #2550's `terrain-height-blend`, #2662's `grass-fire`, #2551's `terrain-anti-tiling`, #3322's `terrain-parallax`, #2688's `sound-cover`, the casino screens' `poker-tables` (NVF Features › Gameplay, after `sprint`: the owner's word, 2026-11-27) and `caravan-tips` (Display › Interface, after `sneak-gauges`), #2670's `cloud-shadows`, #2671's `terrain-shadows`, `light-shadows` (ALC shadows, once Lamp shadows, Graphics › Shadows after `terrain-shadows`; light_shadows.rs), #2910's `gore-shake`, #2149's `smooth-terrain` and `terrain-wireframe`, the Advanced Movement rows, #2843's `shadow-resolution` (under Graphics › Shadows after `shadow-filter`), #2661's `mesh-terrain-blend` (Graphics › Detail and Distance, after the terrain rows), the six `quick-loot` rows (#2933, NVF Features › Quick Loot), the heat haze prototype's `heat-haze` (Graphics › Lighting and Effects, after `light-shafts`), #2675's `desert-haze` (after `heat-haze`), #3000's `sprint` (NVF Features › Gameplay), #2993's `aerial-perspective` (after `desert-haze`), #2995's `night-sky-detail` (after `aerial-perspective`), #3032's `volumetric-clouds`, `volumetric-light` and `volumetric-light-strength` (Graphics › Lighting and Effects), #3016's `tree-distance`, #2981's

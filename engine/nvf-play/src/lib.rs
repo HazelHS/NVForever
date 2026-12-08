@@ -204,6 +204,7 @@ pub mod space;
 pub mod stance;
 pub mod terminal;
 pub mod tiles;
+pub mod book_menu;
 pub mod tutorial_menu;
 pub mod tweaks;
 pub mod ui_pointer;
@@ -576,6 +577,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(terminal::TerminalPlugin)
             .add_plugins((coop_hold::CoopHoldPlugin, coop_downed::CoopDownedPlugin, coop_mates::CoopMatesPlugin, coop_subtitles::CoopSubtitlesPlugin))
             .add_plugins(tutorial_menu::TutorialMenuPlugin)
+            .add_plugins(book_menu::BookMenuPlugin)
             .add_plugins(credits::CreditsPlugin)
             .add_plugins(lockpick::LockpickPlugin)
             .add_plugins(roulette::RoulettePlugin)

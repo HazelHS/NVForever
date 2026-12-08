@@ -50,6 +50,16 @@ keeps three text files in the home:
   Tags column and its Tags window read it; that window writes it, and so does a
   rename, which carries the mod's tags to its new name [design] (code:
   `fnv_install::mod_tags`, `App::write_mod_tags`).
+- `tools.txt`: the Tools tab's outside programs, one a line:
+  `name<TAB>path<TAB>arguments<TAB>folder`. A path inside the game folder is
+  stored relative to it, forward slashes and all; arguments are split where
+  whitespace is outside double quotes [design] (code: `crate::tools`,
+  `App::run_tool`).
+- `tools-ack.txt`: the programs whose first Run showed the notice that they may
+  change files in the game's `Data` folder and then started, one stored path (as
+  in `tools.txt`) a line, sorted. A program not listed, or one whose path
+  changed, is asked about again [design] (code: `tools::read_acks`,
+  `App::tool_ask_window`).
 
 The home also keeps the Downloads tab's archives in `downloads/`: a copy of each archive
 (or single file, such as a plugin, installed by itself) whose install succeeded, so it can

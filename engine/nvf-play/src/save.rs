@@ -797,6 +797,12 @@ pub fn plugin_list(d: &crate::PlayData) -> Vec<PluginEntry> {
     d.lo.plugins.iter().map(|p| PluginEntry { name: p.name.clone(), size: p.file_size }).collect()
 }
 
+/// A followed save taken now, at quit or load, for [`flush_on_exit`] to write
+/// (`coop_progress`).
+pub(crate) fn save_now_for_exit(world: &mut World, r: &SaveRequest) -> Result<(), String> {
+    save_now(world, r)
+}
+
 fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
     let t0 = std::time::Instant::now();
     let cfg = world.resource::<SaveConfig>().clone();
@@ -1285,7 +1291,7 @@ fn report_written(world: &mut World) {
 
 /// Quitting (or starting again for a load) while saves are not on disk: write those still
 /// waiting for their picture without one and wait for the writer threads.
-fn flush_on_exit(world: &mut World) {
+pub(crate) fn flush_on_exit(world: &mut World) {
     if world.resource::<Messages<AppExit>>().is_empty() || !world.resource::<SaveWrites>().busy() {
         return;
     }

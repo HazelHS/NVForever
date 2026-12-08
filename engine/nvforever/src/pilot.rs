@@ -588,7 +588,7 @@ enum Errand {
     Search(FormId),
     /// Take an item from a holder, or where it lies (`from` is then the item's own
     /// reference).
-    Take { from: FormId, item: FormId, count: i32, lying: bool },
+    Take { from: FormId, item: FormId, collection: bool, lying: bool },
     /// Use the entry of a terminal that works a locked door.
     Terminal { reference: FormId, base: FormId, item: usize, door: u32 },
     /// Switch off a speaker whose noise sets the player's collar counting down: Dead
@@ -858,8 +858,10 @@ struct Pilot {
     woke: u8,
     /// Attackers the player could not kill: left alone for the rest of the chain.
     given_up: Vec<FormId>,
-    /// How many of an `add_item`'s item the player had when the step began.
-    mark_items: i32,
+    /// Items from the chain's initial inventory and items already credited to a step.
+    collection_stock: CollectionStock,
+    /// How many units the current collection step still needs.
+    collection_left: i32,
     /// For a `say_info` kept company: how many lines had been begun when the chain (in
     /// a campaign, the first chain) began, and since when the speaker has stood where it stands.
     mark: u64,
@@ -983,7 +985,8 @@ impl Pilot {
             known_seen: Vec::new(),
             woke: 0,
             given_up: Vec::new(),
-            mark_items: 0,
+            collection_stock: CollectionStock::default(),
+            collection_left: 0,
             mark: 0,
             completed_mark: 0,
             step_lines: 0,
@@ -1121,6 +1124,24 @@ impl Pilot {
         self.retalk = None;
         self.trigger_rewalks = 0;
         self.near_since = None;
+    }
+
+    /// Seed `collection_stock` from the player's current inventory after given-state setup.
+    fn init_collection_stock(&mut self, world: &mut fnv_sim::World) {
+        let inventory = world.inventory_mut(FormId::PLAYER_REF).ok();
+        self.collection_stock = inventory.map_or_else(CollectionStock::default, |inv| CollectionStock::new(inv.iter()));
+    }
+
+    /// Lower credited counts whenever the player's inventory shrinks (e.g. handover or drop).
+    fn reconcile_collection_stock(&mut self, world: &fnv_sim::World) {
+        let inventory = world.peek(FormId::PLAYER_REF).and_then(|state| state.inventory.as_ref());
+        self.collection_stock.reconcile(inventory);
+    }
+
+    /// Credit newly acquired units and return the current step's remaining count.
+    fn claim_collection(&mut self, item: FormId, have: i32) -> i32 {
+        self.collection_left -= self.collection_stock.claim(item, have, self.collection_left);
+        self.collection_left
     }
 
     /// A step, or a fallback, done as the headless run does it: counted.
@@ -3549,7 +3570,7 @@ fn fetch_key(p: &mut Pilot, poked: &mut Vec<(u32, u32)>, errand: &mut Option<(Er
         Some((from, cell, pos, lying)) => {
             let space = cell.and_then(|c| crate::nav::space_of_cell(world, c.0)).unwrap_or(space_of(h.location));
             info!("pilot: step {}: door {door:08X} wants {name} ({key:08X}): the player goes for it", p.i);
-            *errand = Some((Errand::Take { from, item: FormId(key), count: 1, lying }, Place { space, pos }));
+            *errand = Some((Errand::Take { from, item: FormId(key), collection: false, lying }, Place { space, pos }));
             true
         }
         None => {
@@ -6246,12 +6267,10 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             });
             let Some(Some((it, have, found))) = state else { return Some(Some(format!("{item}: no such item"))) };
             if p.part == 0 {
-                // What the player had when the step began decides when it has enough.
-                p.mark_items = have;
+                p.collection_left = (*count).max(0);
                 p.part = 1;
             }
-            let remaining = add_item_shortfall(p.mark_items, have, *count);
-            if remaining == 0 || (p.part == 1 && have >= *count && find_item_none(&found)) {
+            if p.claim_collection(it, have) == 0 {
                 info!("pilot: step {}: the player carries {have} {item}", p.i);
                 return Some(None);
             }
@@ -6259,7 +6278,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 Some((from, cell, pos, lying)) if p.part == 1 => {
                     let space = cell.and_then(|c| crate::nav::space_of_cell(world, c.0)).unwrap_or(space_of(h.location));
                     info!("pilot: step {}: {item} is to be found: the player goes for it", p.i);
-                    p.errand = Some((Errand::Take { from, item: it, count: *count, lying }, walk_to(Place { space, pos }, None, NEAR_TARGET, p.now, feet), p.now, 0));
+                    p.errand = Some((Errand::Take { from, item: it, collection: true, lying }, walk_to(Place { space, pos }, None, NEAR_TARGET, p.now, feet), p.now, 0));
                     p.part = 2;
                     None
                 }
@@ -6273,9 +6292,16 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     if matches!(&p.errand, Some((Errand::Take { item: i, .. }, ..)) if *i == it) {
                         p.errand = None;
                     }
-                    let fallback = Action::AddItem { to: to.clone(), item: item.clone(), count: remaining };
                     let mut applier = std::mem::take(&mut p.applier);
-                    let r = h.game(|g| runner::apply_now(g, &mut applier, &fallback));
+                    let grant = Action::AddItem { to: to.clone(), item: item.clone(), count: p.collection_left };
+                    let r = h.game(|g| {
+                        let result = runner::apply_now(g, &mut applier, &grant);
+                        if result.is_ok() {
+                            let have = g.world.item_count(FormId::PLAYER_REF, it).unwrap_or(0);
+                            p.claim_collection(it, have);
+                        }
+                        result
+                    });
                     p.applier = applier;
                     Some(r.and_then(|r| r.err()))
                 }
@@ -6606,10 +6632,15 @@ fn worth_taking(g: &Game, body: FormId) -> Vec<(FormId, i32)> {
 
 /// Transfer a stack taken by an errand and run its item script before
 /// `Runtime::player_action` snapshots the player's inventory.
-fn take_from_inventory(g: &mut Game, from: FormId, item: FormId, count: i32) -> i32 {
+///
+/// When `per_unit_on_add` is true (collection errands), `OnAdd` fires once per
+/// transferred unit so any quest, mod, or DLC counter maintained in an item's
+/// `OnAdd` block advances for every unit even when taken as a stack (`[design]`).
+fn take_from_inventory(g: &mut Game, from: FormId, item: FormId, count: i32, per_unit_on_add: bool) -> i32 {
     let player = FormId::PLAYER_REF;
     let moved = g.world.transfer(from, player, item, count).unwrap_or(0);
-    if moved > 0 {
+    let acquisitions = if per_unit_on_add { moved } else { moved.min(1) };
+    for _ in 0..acquisitions {
         g.item_event(player, item, fnv_game::game::event::ON_ADD, Some(fnv_script::vm::Value::Ref(player.0)));
     }
     moved
@@ -6708,7 +6739,7 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
             let taken = h.game(|g| {
                 let take = worth_taking(g, body);
                 take.into_iter().filter_map(|(item, count)| {
-                    let moved = take_from_inventory(g, body, item, count);
+                    let moved = take_from_inventory(g, body, item, count, false);
                     (moved > 0).then(|| format!("{moved} {}", g.data.name(item)))
                 }).collect::<Vec<_>>()
             });
@@ -6719,14 +6750,25 @@ fn run_errand(p: &mut Pilot, h: &mut Hands) -> bool {
             }
             true
         }
-        Errand::Take { from, item, count, lying } => {
-            let (from, item, count, lying) = (*from, *item, *count, *lying);
-            let name = h.game(|g| g.data.name(item)).unwrap_or_default();
+        Errand::Take { from, item, collection, lying } => {
+            let (from, item, collection, lying) = (*from, *item, *collection, *lying);
+            let (name, left, moved) = h.game(|g| {
+                let left = if collection {
+                    let have = g.world.item_count(FormId::PLAYER_REF, item).unwrap_or(0);
+                    p.claim_collection(item, have)
+                } else {
+                    1
+                };
+                let moved = if lying || left == 0 { 0 } else { take_from_inventory(g, from, item, left, collection) };
+                (g.data.name(item), left, moved)
+            }).unwrap_or_default();
+            if left == 0 {
+                return true;
+            }
             if lying {
                 let done = h.activate(from);
                 info!("pilot: step {}: picks up {name} where it lies: {}", p.i, outcome(done.as_ref()));
             } else {
-                let moved = h.game(|g| take_from_inventory(g, from, item, count.max(1))).unwrap_or(0);
                 let holder = h.game(|g| g.data.name(from)).unwrap_or_default();
                 info!("pilot: step {}: takes {name} from {holder}: {}", p.i, if moved > 0 { "taken" } else { "not there any more" });
             }
@@ -7489,36 +7531,29 @@ fn shoot_object(p: &mut Pilot, h: &mut Hands, name: &str, weapon: &str, a: &Acti
     None
 }
 
-/// The deficit against the pre-step inventory plus the requested count.
-fn add_item_shortfall(before: i32, have: i32, count: i32) -> i32 {
-    let deficit = i64::from(before) + i64::from(count) - i64::from(have);
-    deficit.clamp(0, i64::from(i32::MAX)) as i32
-}
+/// Units in the player's current inventory that cannot satisfy another collection.
+#[derive(Default)]
+struct CollectionStock(std::collections::BTreeMap<FormId, i32>);
 
-#[cfg(test)]
-mod add_item_tests {
-    use super::add_item_shortfall;
-
-    #[test]
-    fn no_take_leaves_the_entire_requested_count() {
-        assert_eq!(add_item_shortfall(5, 5, 15), 15);
+impl CollectionStock {
+    fn new(initial: impl IntoIterator<Item = (FormId, i32)>) -> Self {
+        Self(initial.into_iter().filter(|&(_, count)| count > 0).collect())
     }
 
-    #[test]
-    fn a_partial_take_leaves_only_the_deficit() {
-        assert_eq!(add_item_shortfall(5, 6, 15), 14);
+    fn reconcile(&mut self, inventory: Option<&fnv_sim::inventory::Inventory>) {
+        self.0.retain(|&item, credited| {
+            *credited = (*credited).min(inventory.map_or(0, |inv| inv.count(item)));
+            *credited > 0
+        });
     }
 
-    #[test]
-    fn a_full_take_or_surplus_leaves_nothing_to_add() {
-        assert_eq!(add_item_shortfall(5, 20, 15), 0);
-        assert_eq!(add_item_shortfall(5, 21, 15), 0);
+    fn claim(&mut self, item: FormId, have: i32, requested: i32) -> i32 {
+        let credited = self.0.entry(item).or_default();
+        *credited = (*credited).min(have);
+        let claimed = (have - *credited).min(requested);
+        *credited += claimed;
+        claimed
     }
-}
-
-/// Whether nothing was found (for the `add_item` rule's reading).
-fn find_item_none(found: &Option<(FormId, Option<FormId>, [f32; 3], bool)>) -> bool {
-    found.is_none()
 }
 
 fn wait_for(p: &mut Pilot, seconds: f64) -> Option<Option<String>> {
@@ -8012,6 +8047,7 @@ fn drive(
             }
         }
         let errors = h.game(|g| runner::apply_given_entries(g, &given)).unwrap_or_default();
+        p.init_collection_stock(&mut h.sim.world);
         // A chain played in Hardcore (its top-level `hardcore`, as the headless run's
         // SimConfig takes it): turned on as a player turns it on. Left off, Boulder City's
         // Hardcore chain played a normal game (round 13 [observed]).
@@ -8305,6 +8341,7 @@ fn drive(
         p.guest_waited = true;
     }
     check_ai_due(p, &mut h, false);
+    p.reconcile_collection_stock(&h.sim.world);
     // Steps that take no time follow one another within the frame.
     for _ in 0..64 {
         if p.i >= p.actions.len() {
@@ -8665,6 +8702,10 @@ fn story_log(real: Res<Time<Real>>, script: Res<ScriptState>, coop: Option<Res<c
 }
 
 #[cfg(test)]
+#[path = "pilot/collection_loot_tests.rs"]
+mod collection_loot_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -8774,6 +8815,36 @@ mod tests {
         game.world.set_enabled(FormId(enabled), false).unwrap();
         assert!(!say_info_speaker_disabled(game, "0x821"));
         assert!(say_info_speaker_disabled(game, "0x822"));
+    }
+
+    #[test]
+    fn collection_stock_credits_each_new_unit_only_once() {
+        let tag = FormId(1);
+        let mut stock = CollectionStock::new([(tag, 2)]);
+        assert_eq!(stock.claim(tag, 2, 1), 0, "initial inventory is already accounted for");
+
+        // Five tags recovered before the first collection step.
+        for _ in 0..5 {
+            assert_eq!(stock.claim(tag, 7, 1), 1);
+        }
+        assert_eq!(stock.claim(tag, 7, 1), 0, "the sixth step needs another tag");
+        assert_eq!(stock.claim(tag, 8, 1), 1, "a newly recovered tag counts");
+        assert_eq!(stock.claim(tag, 8, 1), 0, "a subsequent step cannot reuse it");
+    }
+
+    #[test]
+    fn collection_stock_accounts_for_partial_pickups_and_handover() {
+        let tag = FormId(1);
+        let mut stock = CollectionStock::default();
+        assert_eq!(stock.claim(tag, 2, 3), 2);
+        assert_eq!(stock.claim(tag, 2, 1), 0, "one unit is still missing");
+        assert_eq!(stock.claim(tag, 3, 1), 1, "only the remaining unit is credited");
+
+        let mut inventory = fnv_sim::inventory::Inventory::default();
+        inventory.add(tag, 1);
+        stock.reconcile(Some(&inventory));
+        assert_eq!(stock.claim(tag, 1, 1), 0, "the retained unit was already used");
+        assert_eq!(stock.claim(tag, 2, 1), 1, "a replacement gained after handover is new");
     }
 
     #[test]

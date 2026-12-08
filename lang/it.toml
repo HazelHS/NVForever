@@ -6,6 +6,8 @@
 name = "Italiano"
 
 [words]
+"Virtualize long menu lists" = "Virtualizza gli elenchi lunghi dei menu"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "Sì: gli elenchi lunghi creano solo le righe visibili e vicine. Le mod che leggono le righe potrebbero non funzionare. No: tutte le righe restano disponibili."
 # Load Game: original save import
 "Import original game save" = "Importa un salvataggio originale"
 "Browse for save file..." = "Scegli un file..."
@@ -1178,6 +1180,13 @@ name = "Italiano"
 "Kick {name}" = "Espelli {name}"
 "Ban {name}" = "Banna {name}"
 "Close Lobby" = "Chiudi lobby"
+# [design; engine/nvf-play/src/lobby.rs and engine/nvforever/src/coop.rs] Split screen's lobby: opened to online players, and closed again.
+"This lobby is for player 2 on this PC only. Open it to online players and friends can join with a code." = "Questa lobby è solo per il giocatore 2 su questo PC. Aprila ai giocatori online e gli amici potranno unirsi con un codice."
+"Open to online players" = "Apri ai giocatori online"
+"Close to online players" = "Chiudi ai giocatori online"
+"Co-op connection is set to LAN only: change it in Settings to open this lobby to online players." = "La connessione cooperativa è impostata su «solo LAN»: cambiala nelle Impostazioni per aprire questa lobby ai giocatori online."
+"This lobby cannot be opened to online players." = "Questa lobby non può essere aperta ai giocatori online."
+"No online code: {why}" = "Nessun codice online: {why}"
 "Join Lobby" = "Unisciti a una lobby"
 "Type the host's lobby code, or its address (ip:port):" = "Scrivi il codice della lobby dell'host, o il suo indirizzo (ip:porta):"
 "Looking for the host..." = "Ricerca dell'host…"

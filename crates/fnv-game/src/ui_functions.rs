@@ -58,9 +58,16 @@ fn default_visibility_tile(g: &Game<'_>, path: &str, count: Count) -> Option<Til
         .filter(|&tile| crate::ui_loading::accepts_default_visibility(g, g.ui_tree.root_of(tile)))
 }
 
+fn structural_childcount(g: &Game<'_>, path: &str, count: Count) -> Option<f64> {
+    g.ui_tree.missing_childcount_target(path, count)
+        .filter(|&(tile, _)| crate::ui_loading::accepts_default_visibility(g, g.ui_tree.root_of(tile)))
+        .map(|(_, children)| children as f64)
+}
+
 fn get_float(g: &mut Game<'_>, path: &str, count: Count) -> Option<f64> {
     g.ui_tree.get_counted(path, count).map(Value::num)
         .or_else(|| default_visibility_tile(g, path, count).map(|_| 1.0))
+        .or_else(|| structural_childcount(g, path, count))
 }
 
 fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) -> bool {
@@ -70,10 +77,10 @@ fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) ->
         return true;
     }
     let Some((tile, name)) = g.ui_tree.missing_user_trait_target(path, count)
-        .or_else(|| {
-            matches!(value, Value::Num(_))
-                .then(|| g.ui_tree.missing_builtin_numeric_trait_target(path, count))
-                .flatten()
+        .or_else(|| match &value {
+            Value::Num(_) => g.ui_tree.missing_builtin_numeric_trait_target(path, count),
+            Value::Str(_) => g.ui_tree.missing_builtin_string_trait_target(path, count),
+            _ => None,
         })
         .filter(|&(tile, _)| accepts_missing_trait(g, tile))
     else {

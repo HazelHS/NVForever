@@ -853,15 +853,32 @@ fn dispatch_quantity_ok_click(
     )
 }
 
-/// After making `recipe` the ready recipes may have moved (they are listed first): the
-/// choice stays on it, kept in view.
+/// After making `recipe` the ready recipes may have moved (they are listed first). While
+/// the recipe can still be made the choice stays on it, kept in view. When that was the
+/// last of it, the recipe has dropped among those that cannot be made: the choice keeps
+/// its place in the list instead, so the next ready recipe is under it and the list does
+/// not jump to the bottom (#6523; our own rule [design], the original's is not observed).
 fn follow_made(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &mut Open, recipe: FormId) {
     let v = view(rt, sim, open);
-    if let Some(i) = v.rows.iter().position(|r| r.recipe == recipe) {
+    let rows: Vec<(FormId, bool)> = v.rows.iter().map(|r| (r.recipe, r.ready)).collect();
+    if let Some(i) = choice_after_made(&rows, open.selected, recipe) {
         open.selected = i;
         open.pointer_pick = false;
-        open.first = keep_in_view(open.first, i, v.rows.len(), ROWS);
+        open.first = keep_in_view(open.first, i, rows.len(), ROWS);
     }
+}
+
+/// The row chosen after `recipe` was made, in the rebuilt list (`rows`: recipe and whether
+/// it can be made, the ready ones first): the recipe's own row while it is ready, else
+/// the place the choice had, held among the ready rows when there are any. `None` when
+/// the list is empty.
+fn choice_after_made(rows: &[(FormId, bool)], selected: usize, recipe: FormId) -> Option<usize> {
+    if let Some(i) = rows.iter().position(|&(id, ready)| id == recipe && ready) {
+        return Some(i);
+    }
+    let ready = rows.iter().filter(|r| r.1).count();
+    let last = if ready > 0 { ready } else { rows.len() }.checked_sub(1)?;
+    Some(selected.min(last))
 }
 
 /// Make `recipe` `times` times: the ingredients go, the outputs come, an "added" line
@@ -1651,6 +1668,24 @@ mod tests {
         let after = view(rt, &mut sim, &open);
         assert_eq!(after.rows.iter().map(|r| (r.recipe, r.ready)).collect::<Vec<_>>(), vec![(FormId(RCPE_A), true), (FormId(RCPE_B), true)]);
         assert_eq!(after.rows[after.selected].recipe, FormId(RCPE_B));
+    }
+
+    #[test]
+    fn making_the_last_of_a_recipe_keeps_the_choice_among_the_ready_ones() {
+        let (a, b, c, d) = (FormId(1), FormId(2), FormId(3), FormId(4));
+        // Still ready: the choice follows the recipe to where it sorts now.
+        assert_eq!(choice_after_made(&[(a, true), (b, true), (c, false)], 0, b), Some(1));
+        // The last of `a` was made, it dropped below the ready ones: the choice keeps its
+        // place, the next ready recipe is under it.
+        assert_eq!(choice_after_made(&[(b, true), (c, true), (a, false), (d, false)], 0, a), Some(0));
+        // It was the last ready row: the choice steps to the ready row above.
+        assert_eq!(choice_after_made(&[(a, true), (b, true), (c, false), (d, false)], 2, c), Some(1));
+        // Nothing can be made any more: the place holds, within the list.
+        assert_eq!(choice_after_made(&[(a, false), (b, false)], 0, b), Some(0));
+        assert_eq!(choice_after_made(&[(a, false), (b, false)], 5, b), Some(1));
+        // The recipe is no longer listed (a filter): the place holds too.
+        assert_eq!(choice_after_made(&[(a, true), (b, true)], 1, d), Some(1));
+        assert_eq!(choice_after_made(&[], 0, a), None);
     }
 
     #[test]

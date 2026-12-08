@@ -320,7 +320,7 @@ impl<'a> Game<'a> {
     }
 
     /// The definition supplying `r`'s base data: its name and the configuration flags
-    /// (Essential, Respawn, No Low Level Processing, Invulnerable) (template flag "Base
+    /// (Essential, Respawn, No Low Level Processing) (template flag "Base
     /// Data") [documented: GECK wiki Category:NPC, Template Data, "Base Data does not
     /// include the Quest Item, No Knockdowns, No VATS Melee, Is CharGen Face Preset, or
     /// Can Be All Races flags"].

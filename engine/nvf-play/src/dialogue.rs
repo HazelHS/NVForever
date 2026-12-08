@@ -275,14 +275,14 @@ pub fn speech_challenge_tag(name: &str, chance: f64) -> String {
 // ---- reading the conversation -----------------------------------------------------------
 
 /// A dialogue text as it is shown (the dialogue menu's line and choices, subtitles):
-/// without the acting notes in braces, "{Sadly - her dog died}Okay." reading "Okay."
-/// [owner statement 2026-10-11: the original shows no `{…}` content, Ringo's caravan
-/// question shows no "{questioning}"; observed: 5,634 of FalloutNV.esm's response
-/// texts carry such a note, 4,617 of them at the start]. A note the data closes with
-/// ")" instead of "}" ("{KAI-zar)Caesar awaits!", 4 texts) ends there, one never closed
-/// runs to the end, and a stray "}" goes [design]. Square brackets stay: "[SUCCEEDED]",
-/// "[FAILED]" and "[You hear static.]" are shown by the original [owner statement
-/// 2026-10-11 names only braces]. The spaces left around a note are closed up.
+/// without the acting notes in braces, "{Gloomy}Fine." reading "Fine." (an example of
+/// our own) [owner statement 2026-10-11: the original shows no `{…}` content, the
+/// acting note on Ringo's caravan question is not shown; observed: 5,634 of
+/// FalloutNV.esm's response texts carry such a note, 4,617 of them at the start]. A note
+/// the data closes with ")" instead of "}" (4 texts) ends there, one never closed runs
+/// to the end, and a stray "}" goes [design]. Square brackets stay: the "[SUCCEEDED]"
+/// and "[FAILED]" tags and bracketed stage lines are shown by the original [owner
+/// statement 2026-10-11 names only braces]. The spaces left around a note are closed up.
 pub fn shown_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1245,21 +1245,21 @@ mod tests {
 
     #[test]
     fn acting_notes_in_braces_are_not_shown() {
-        assert_eq!(shown_text("{questioning}You know how to play Caravan?"), "You know how to play Caravan?");
-        assert_eq!(shown_text("{Sadly - her dog died}Okay. Well... good luck to you."), "Okay. Well... good luck to you.");
+        assert_eq!(shown_text("{curious}Seen any geckos lately?"), "Seen any geckos lately?");
+        assert_eq!(shown_text("{Tired - long walk}Right. See you around."), "Right. See you around.");
         // In the middle and at the end; the spaces around a note close up.
-        assert_eq!(shown_text("Look alive, {beat} guys. {Stern}"), "Look alive, guys.");
-        assert_eq!(shown_text("[FAILED] {Angered, cutting the player off}Enough."), "[FAILED] Enough.");
+        assert_eq!(shown_text("Keep moving, {pause} folks. {Firm}"), "Keep moving, folks.");
+        assert_eq!(shown_text("[FAILED] {Annoyed, interrupting}No."), "[FAILED] No.");
         // A note closed by a parenthesis, a stray brace, a note never closed.
-        assert_eq!(shown_text("{Angered}What are you doing standing around, whelp? {KAI-zar)Caesar awaits!"), "What are you doing standing around, whelp? Caesar awaits!");
-        assert_eq!(shown_text("{thrilled}}It is? It will?"), "It is? It will?");
+        assert_eq!(shown_text("{Gruff}Where's the shipment, pal? {SHIP-ment)Bring it here!"), "Where's the shipment, pal? Bring it here!");
+        assert_eq!(shown_text("{pleased}}Really? Truly?"), "Really? Truly?");
         assert_eq!(shown_text("Wait {unfinished"), "Wait");
         // Square brackets stay; text without notes is unchanged but for its ends.
-        assert_eq!(shown_text("[You hear static.]"), "[You hear static.]");
-        assert_eq!(shown_text("  Howdy.  "), "Howdy.");
-        assert_eq!(shown_text("{Laughs}"), "");
+        assert_eq!(shown_text("[A radio hums.]"), "[A radio hums.]");
+        assert_eq!(shown_text("  Hello there.  "), "Hello there.");
+        assert_eq!(shown_text("{Coughs}"), "");
         // A choice's row reads without its note too.
-        assert_eq!(row_label("{lie} I'm with the NCR.", "TopicLie", None), "I'm with the NCR.");
+        assert_eq!(row_label("{lie} I sell brooms.", "TopicLie", None), "I sell brooms.");
     }
 
     fn list(lines: u32, topics: &[u32]) -> ListId {

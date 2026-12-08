@@ -125,6 +125,41 @@ fn level_abbreviation_has_a_string_default_and_accepts_overrides() {
     query(&mut g, "SetStringSetting \"sLevelAbbrev\" \"Lv\"").unwrap();
     assert_eq!(value(&mut g, "GetStringSetting \"sLevelAbbrev\""), XVal::Str("Lv".into()));
 }
+
+#[test]
+fn onscreen_builtin_string_gmsts_resolve_when_omitted_and_accept_overrides() {
+    let mut f = fixture();
+    // Remove the fixture's explicit sTargetTypeTalk record to verify the built-in default.
+    f.forms.settings.remove("stargettypetalk");
+    let mut g = game(&f);
+    for (edid, expected) in [
+        ("sHelp", "Help"),
+        ("sTargetTypeTalk", "Talk"),
+        ("sTargetTypeOpen", "Open"),
+        ("sTargetTypeActivate", "Activate"),
+        ("sSneakHidden", "[HIDDEN]"),
+        ("sSneakDetected", "[DETECTED]"),
+    ] {
+        assert_eq!(
+            value(&mut g, &format!("GetStringSetting \"{edid}\"")),
+            XVal::Str(expected.into()),
+            "default for {edid}"
+        );
+    }
+    // Runtime SetStringSetting overrides built-in defaults cleanly.
+    query(&mut g, "SetStringSetting \"sHelp\" \"Manual\"").unwrap();
+    assert_eq!(value(&mut g, "GetStringSetting \"sHelp\""), XVal::Str("Manual".into()));
+    query(&mut g, "SetStringSetting \"sTargetTypeTalk\" \"Trade\"").unwrap();
+    assert_eq!(value(&mut g, "GetStringSetting \"sTargetTypeTalk\""), XVal::Str("Trade".into()));
+
+    // Explicit plugin GMST record wins over built-in default.
+    f.forms.settings.insert("shelp".into(), Setting::Str("Topics".into()));
+    f.forms.settings.insert("ssneakdetected".into(), Setting::Str("[SEEN]".into()));
+    let mut g_plugin = game(&f);
+    assert_eq!(value(&mut g_plugin, "GetStringSetting \"sHelp\""), XVal::Str("Topics".into()));
+    assert_eq!(value(&mut g_plugin, "GetStringSetting \"sSneakDetected\""), XVal::Str("[SEEN]".into()));
+    assert_eq!(value(&mut g_plugin, "GetStringSetting \"sTargetTypeOpen\""), XVal::Str("Open".into()));
+}
 #[test]
 fn source_driver_and_local_values_preserve_case_empty_and_percent_strings() {
     let f = fixture();

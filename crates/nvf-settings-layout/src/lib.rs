@@ -888,6 +888,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-show-poison-effects",
             "tweak-book-effects",
             "tweak-usable-ammo-first",
+            "menu-list-virtualization",
         ],
     ),
     group_section(
@@ -1188,6 +1189,11 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("tweak-breath-activate", "tweak-hold-breath", "Needs Hold Breath Through a Scope."),
     ("tweak-sync-categories-keep-empty", "tweak-sync-categories", "Needs Matching Categories."),
     ("tweak-revive-on-cell-change", "tweak-revive-companions", "Needs Revive Unconscious Companions."),
+    // The three Hardcore rules are read only with their master switch on
+    // (`teammates_unprotected` and the like); off, the Hardcore setting decides (#6328).
+    ("tweak-hardcore-ammo-weight", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
+    ("tweak-hardcore-essential-companions", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
+    ("tweak-hardcore-sleep-heals", "tweak-hardcore-tweaks", "Needs Hardcore Rules One by One."),
     ("tweak-no-self-explosion-non-hostiles", "tweak-no-self-explosion-damage", "Needs Own Blasts Spare the Player."),
     ("tweak-grabbing-is-theft-min-value", "tweak-grabbing-is-theft", "Needs Grabbing Is Stealing."),
     ("tweak-marker-name-units", "tweak-hud-marker-name", "Needs Place Name on the HUD."),

@@ -56,6 +56,23 @@ through player 1's game, #3910's relay, which is not ported yet (coop-networking
 load's restart hands a network lobby to the new run (`connect::hand_over`) but never split
 screen's: `split.rs` opens it again itself with the secret it kept [design].
 
+### Opening it to online players [design]
+
+Split screen's lobby is local and asks the matchmaking service for nothing: its Co-op page
+(`Hosting::Local`) shows no code and no "asking for a code". Its own action, Open to online
+players (`LobbyRequest::OpenOnline`, which carries the page's visibility, title and
+password), asks for a code the normal online way (`connect::network_side`: an encrypted
+`Stack` with `go_online`; join approval as the host's choices say) and
+`Session::open_network` puts it beside player 2's loopback side (`seam::Together` and
+`seam::TogetherAdmission`: a peer is answered on the side it was heard on, and the loopback
+secret admits only a Hello from this PC). The page then shows the code (also written to
+lobby-code.txt) and Close to online players (`LobbyRequest::CloseOnline`): online guests are
+told, the code is given back, the file removed, and player 2 stays. If the service cannot be
+reached the page says why and the lobby stays local; no address code is tried for split
+screen. Online guests and player 2 share the lobby's six places. A load's restart still
+keeps only the loopback lobby: it comes back closed to online players. The wire is
+unchanged. Single player and an ordinary hosted lobby are unchanged.
+
 ## Input
 
 - This PC's keyboard and mouse are player 1's. Player 2's game drops them before anything

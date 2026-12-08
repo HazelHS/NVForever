@@ -241,7 +241,7 @@ impl SceneMirror {
         std::mem::take(&mut self.attachment_changes)
     }
 
-    fn attachment_change(&mut self, r: FormId, view: ModelView, target: &str, model: &str, mode: u8) {
+    pub(crate) fn attachment_change(&mut self, r: FormId, view: ModelView, target: &str, model: &str, mode: u8) {
         let captured = self.target_for(view, &SceneEdit::Attach { r, target: target.into(), model: model.into() });
         self.attachment_changes.push(AttachmentChange {
             reference: r, view: self.resolve_view(r, view), target: target.into(), model: model.into(), mode, captured,
@@ -1037,10 +1037,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "getchildblocks" | "getnifblockparentnodes" | "getnifblockscale" | "removenifblock" => 1,
         "getnifblocktranslation" | "getnifblockrotation" => if axis(args.get(1)).is_some() { 3 } else { 2 },
         "getnifblocktranslationalt" | "getnifblockrotationalt" | "getnifblockflag"
-        | "setnifblockscale" | "renamenifblock" => 2,
+        | "setnifblockscale" | "renamenifblock" | "getmaterialpropertyvalue" => 2,
         "setnifblocktranslation" => 4,
         "setnifblockrotation" => 5,
-        "setnifblockflag" => 3,
+        "setnifblockflag" | "setmaterialpropertyvalue" => 3,
         _ => usize::MAX,
     };
     let view = match num(args, selector, 0.0) {
@@ -1212,7 +1212,20 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let mode = num(args, 1, 1.0);
             let add = mode as i64 & 1 == 1;
             let spec = text(args, 2);
-            let Some((target, what)) = spec.split_once('|') else { return Some(Ok(zero)) };
+            // [hypothesis: bare model path without nodeName| used by base-WEAP attachments;
+            // GECK Wiki AttachModel documents only nodeName|path]. Restrict the bare-path
+            // arm to base WEAP forms so non-weapon references without `nodeName|` preserve
+            // the existing `0` no-op behavior.
+            let (target, what) = match spec.split_once('|') {
+                Some(pair) => pair,
+                None if name == "attachmodel"
+                    && !spec.trim().is_empty()
+                    && g.data.sig(target_ref).as_ref() == Some(b"WEAP") =>
+                {
+                    ("", spec.trim())
+                }
+                None => return Some(Ok(zero)),
+            };
             // JIPPPLN's runtime node lists (`crate::nvse_jippp`) keep every well-formed call.
             crate::nvse_jippp::record(g, target_ref, name == "attachmodel", &spec, mode);
             let player_both = target_ref == FormId::PLAYER_REF && g.scene.uses_separate_player_models();
@@ -1229,6 +1242,11 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                     }
                 } else {
                     g.scene.attachment_change(target_ref, view, target, what, mode as u8);
+                    if target_ref != FormId::PLAYER_REF
+                        && crate::functions::items::equipped_weapon(g, FormId::PLAYER_REF) == Some(target_ref)
+                    {
+                        g.sync_equipped_weapon_attachments();
+                    }
                 }
             }
             if !add {
@@ -1257,15 +1275,20 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             if player_both {
                 let mut any = false;
                 for player_view in [ModelView::ThirdPerson, ModelView::FirstPerson] {
-                    if g.scene.tree_for(target_ref, player_view).is_some_and(|t| find(t, target).is_some()) {
+                    if g.scene.tree_for(target_ref, player_view).is_some_and(|t| target.is_empty() || find(t, target).is_some()) {
                         g.scene.queue_for(player_view, SceneEdit::Attach { r: target_ref, target: target.to_string(), model: what.to_string() });
                         any = true;
                     }
                 }
                 return Some(Ok(XVal::Num(f64::from(u8::from(any)))));
             }
+            if target_ref != FormId::PLAYER_REF
+                && crate::functions::items::equipped_weapon(g, FormId::PLAYER_REF) == Some(target_ref)
+            {
+                return Some(Ok(XVal::Num(1.0)));
+            }
             let Some(t) = g.scene.tree_for(target_ref, view) else { return Some(Ok(zero)) };
-            if find(t, target).is_none() {
+            if !target.is_empty() && find(t, target).is_none() {
                 return Some(Ok(zero));
             }
             g.scene.queue_for(view, SceneEdit::Attach { r: target_ref, target: target.to_string(), model: what.to_string() });

@@ -16,6 +16,28 @@ use rapier3d::control::{CharacterAutostep, CharacterCollision, CharacterLength, 
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastOptions};
 use rapier3d::prelude::*;
+use std::cell::RefCell;
+
+#[derive(Default)]
+struct ContactScratch {
+    collisions: Vec<CharacterCollision>,
+    step_hits: Vec<CharacterCollision>,
+    touched: Vec<ColliderHandle>,
+    walls: Vec<[f32; 2]>,
+    manifolds: Vec<ContactManifold>,
+}
+
+thread_local! {
+    // Plans never return borrows into this scratch. Each worker retains its own
+    // ordered contact buffers across the characters it plans.
+    static CONTACT_SCRATCH: RefCell<ContactScratch> = const { RefCell::new(ContactScratch {
+        collisions: Vec::new(),
+        step_hits: Vec::new(),
+        touched: Vec::new(),
+        walls: Vec::new(),
+        manifolds: Vec::new(),
+    }) };
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct CharacterParams {
@@ -675,6 +697,18 @@ impl PhysWorld {
         if let Some(held) = self.held_move(c, &input) {
             return held;
         }
+        CONTACT_SCRATCH.with_borrow_mut(|scratch| {
+            self.plan_sweeps(c, input, scratch, #[cfg(test)] false)
+        })
+    }
+
+    fn plan_sweeps(
+        &self,
+        c: &mut Character,
+        input: CharacterInput,
+        scratch: &mut ContactScratch,
+        #[cfg(test)] fresh_views: bool,
+    ) -> (CharacterStep, Push) {
         let start_feet = c.feet;
         let dt = self.params.dt;
         let g = self.params.gravity;
@@ -720,12 +754,23 @@ impl PhysWorld {
         let passes = c.passes_characters;
         let solid = solid_for(ignore, passes);
         let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
+        // No cast or contact callback writes the physics world. All sweeps
+        // below can borrow the same immutable view and character filter.
+        let q = self.w.query_pipeline_with_filter(filter);
+        // The differential fixture can reconstruct the old per-stage view.
+        #[cfg(test)]
+        macro_rules! view {
+            () => {
+                if fresh_views { self.w.query_pipeline_with_filter(filter) } else { q }
+            };
+        }
         let walkable = c.params.max_slope_deg.to_radians().cos();
 
         // The support and the gap to keep from it.
         let reach = c.params.step_height + 2.0 * TERRAIN_SHELL + (-fall).max(0.0);
         let support = {
-            let q = self.w.query_pipeline_with_filter(filter);
+            #[cfg(test)]
+            let q = view!();
             let opts = ShapeCastOptions {
                 max_time_of_impact: reach * k,
                 target_distance: 0.0,
@@ -740,7 +785,8 @@ impl PhysWorld {
             let want = c.gap / n.z.max(walkable);
             if n.z >= walkable && c.vertical_speed <= 0.0 && toi < want - 1e-3 {
                 let mut lift = want - toi;
-                let q = self.w.query_pipeline_with_filter(filter);
+                #[cfg(test)]
+                let q = view!();
                 let opts = ShapeCastOptions {
                     max_time_of_impact: lift * k,
                     target_distance: c.params.skin * k,
@@ -798,7 +844,12 @@ impl PhysWorld {
         }
         let pos = Pose::from_translation(c.center(k));
         let kcc = c.controller(k);
-        let mut collisions: Vec<CharacterCollision> = Vec::new();
+        let ContactScratch { collisions, step_hits, touched: touched_handles, walls, manifolds } = scratch;
+        collisions.clear();
+        step_hits.clear();
+        touched_handles.clear();
+        walls.clear();
+        manifolds.clear();
         // Off walkable ground the vertical motion does not slide: a falling player that
         // meets a branch or an edge stays where it touched, at any steepness [observed:
         // the B11 tree drops and `mv_diag_fence_edge` kept their x and y within 0-5 units,
@@ -808,67 +859,86 @@ impl PhysWorld {
         // Hits of the controller's first move (one a sweep), for `Held`.
         let sweeps;
         let mut moved = if two_phase {
-            let q = self.w.query_pipeline_with_filter(filter);
+            #[cfg(test)]
+            let q = view!();
             let air = KinematicCharacterController { snap_to_ground: None, ..kcc };
             let h = air.move_shape(dt, &q, c.shape.as_ref(), &pos, Vector::new(desired.x, desired.y, 0.0) * k, |hit| collisions.push(hit));
             sweeps = collisions.len();
             let fall = KinematicCharacterController { slide: false, autostep: None, ..air };
             let from = Pose::from_translation(pos.translation + h.translation);
-            let mut hits = Vec::new();
-            let v = fall.move_shape(dt, &q, c.shape.as_ref(), &from, Vector::Z * desired.z * k, |hit| hits.push(hit));
+            #[cfg(test)]
+            let mut fall_hits = Vec::new();
+            let v = fall.move_shape(dt, &q, c.shape.as_ref(), &from, Vector::Z * desired.z * k, |hit| {
+                #[cfg(test)]
+                if fresh_views {
+                    fall_hits.push(hit);
+                    return;
+                }
+                collisions.push(hit);
+            });
+            #[cfg(test)]
+            let fall_contacts = if fresh_views { fall_hits.as_slice() } else { &collisions[sweeps..] };
+            #[cfg(not(test))]
+            let fall_contacts = &collisions[sweeps..];
             // Moving down and stopped short by something facing up: it holds the character.
-            let perched = desired.z < 0.0 && v.translation.z / k > desired.z + 1e-3 && hits.iter().any(|h| h.hit.normal1.z > 0.0);
-            collisions.extend(hits);
+            let perched = desired.z < 0.0 && v.translation.z / k > desired.z + 1e-3
+                && fall_contacts.iter().any(|h| h.hit.normal1.z > 0.0);
+            #[cfg(test)]
+            collisions.extend(fall_hits);
             rapier3d::control::EffectiveCharacterMovement {
                 translation: h.translation + v.translation,
                 grounded: v.grounded || perched,
                 is_sliding_down_slope: false,
             }
         } else {
-            let q = self.w.query_pipeline_with_filter(filter);
+            #[cfg(test)]
+            let q = view!();
             let m = kcc.move_shape(dt, &q, c.shape.as_ref(), &pos, desired * k, |hit| collisions.push(hit));
             sweeps = collisions.len();
             m
         };
-        let mut touched_handles: Vec<ColliderHandle> = collisions.iter().map(|h| h.handle).collect();
-        // Walls hit while sliding, and walls the capsule already touches (within its gap
-        // and a margin): a step's slide does not always reach both faces of a corner.
-        let wall = |n: Vector| {
-            let l = n.x.hypot(n.y);
-            (n.z < walkable && n.z > -walkable && l > 1e-3).then(|| [n.x / l, n.y / l])
-        };
-        let mut walls: Vec<[f32; 2]> = collisions.iter().filter_map(|h| wall(h.hit.normal1)).collect();
+        touched_handles.extend(collisions.iter().map(|h| h.handle));
         let mut horizontal = [desired.x, desired.y];
-        // `walls` is read only by `wedged` below, which is not asked in two phases, requires
-        // hitting at least one wall during the sweep, and answers no for a motion under its
-        // own 1e-6 floor: the contact-manifold scan is skipped otherwise [observed: the code;
-        // issue #1086].
-        let may_wedge = !two_phase && !walls.is_empty() && horizontal[0].hypot(horizontal[1]) >= WEDGE_MIN_SPEED;
-        if may_wedge {
-            let q = self.w.query_pipeline_with_filter(filter);
-            let reach = (c.gap.max(c.params.skin) + WALL_MARGIN) * k;
-            let aabb = c.shape.compute_aabb(&pos).loosened(reach);
-            let mut manifolds: Vec<ContactManifold> = Vec::new();
-            for (_, co) in q.intersect_aabb_conservative(aabb) {
-                let pos12 = pos.inv_mul(co.position());
-                manifolds.clear();
-                let _ = DefaultQueryDispatcher.contact_manifolds(&pos12, c.shape.as_ref(), co.shape(), reach, &mut manifolds, &mut None);
-                for m in &manifolds {
-                    if m.points.iter().any(|p| p.dist <= reach) {
-                        // `local_n1` points from the capsule towards the obstacle.
-                        walls.extend(wall(-(pos.rotation * m.local_n1)));
+        let mut wedged_from = None;
+        // A wedge needs a horizontal move and at least one wall hit during the sweep.
+        // Only then do the other walls already touching the capsule matter.
+        let wedged_now = if !two_phase && horizontal[0].hypot(horizontal[1]) >= WEDGE_MIN_SPEED {
+            let wall = |n: Vector| {
+                let l = n.x.hypot(n.y);
+                (n.z < walkable && n.z > -walkable && l > 1e-3).then(|| [n.x / l, n.y / l])
+            };
+            walls.extend(collisions.iter().filter_map(|h| wall(h.hit.normal1)));
+            if walls.is_empty() {
+                false
+            } else {
+                #[cfg(test)]
+                let q = view!();
+                let reach = (c.gap.max(c.params.skin) + WALL_MARGIN) * k;
+                let aabb = c.shape.compute_aabb(&pos).loosened(reach);
+                for (_, co) in q.intersect_aabb_conservative(aabb) {
+                    let pos12 = pos.inv_mul(co.position());
+                    manifolds.clear();
+                    let _ = DefaultQueryDispatcher.contact_manifolds(&pos12, c.shape.as_ref(), co.shape(), reach, manifolds, &mut None);
+                    for m in manifolds.iter() {
+                        if m.points.iter().any(|p| p.dist <= reach) {
+                            // `local_n1` points from the capsule towards the obstacle.
+                            walls.extend(wall(-(pos.rotation * m.local_n1)));
+                        }
                     }
                 }
+                wedged(horizontal, walls)
             }
-        }
+        } else {
+            false
+        };
         // The motion a wedged step gave up, for the step-up below: a wedge of a door jamb
         // and a threshold's lip is a step, not a corner (issue #2494).
-        let mut wedged_from = None;
-        if may_wedge && wedged(horizontal, &walls) {
+        if wedged_now {
             wedged_from = Some(horizontal);
             horizontal = [0.0, 0.0];
             collisions.clear();
-            let q = self.w.query_pipeline_with_filter(filter);
+            #[cfg(test)]
+            let q = view!();
             moved = kcc.move_shape(dt, &q, c.shape.as_ref(), &pos, Vector::new(0.0, 0.0, desired.z) * k, |hit| collisions.push(hit));
             touched_handles.extend(collisions.iter().map(|h| h.handle));
         }
@@ -886,7 +956,8 @@ impl PhysWorld {
             }
             collisions.clear();
             let from = Pose::from_translation(pos.translation + moved.translation);
-            let q = self.w.query_pipeline_with_filter(filter);
+            #[cfg(test)]
+            let q = view!();
             let more = kcc.move_shape(dt, &q, c.shape.as_ref(), &from, missing, |hit| collisions.push(hit));
             touched_handles.extend(collisions.iter().map(|h| h.handle));
             moved.translation += more.translation;
@@ -908,7 +979,8 @@ impl PhysWorld {
         };
         let may_step = !c.swimming && !jumping && c.vertical_speed <= 0.0 && (c.grounded || on_walkable) && c.params.step_height > 0.0;
         if may_step && blocked && (wedged_from.is_some() || collisions.iter().any(|h| h.hit.normal1.z < walkable && h.hit.normal1.z > -walkable)) {
-            let q = self.w.query_pipeline_with_filter(filter);
+            #[cfg(test)]
+            let q = view!();
             // Lifted by the headroom above the head, at most `step_height`: a doorway's
             // lintel or a roof's edge leaves less.
             let offset = c.gap.min(WALL_GAP).max(c.params.skin);
@@ -921,17 +993,24 @@ impl PhysWorld {
             let lift = q
                 .cast_shape(&pos, Vector::Z, c.shape.as_ref(), opts)
                 .map_or(c.params.step_height, |(_, hit)| (hit.time_of_impact / k - STEP_UP_MARGIN).clamp(0.0, c.params.step_height));
-            let want = Vector::new(desired.x, desired.y, 0.0) * k;
-            let base = crest_base(&q, c, walkable, k);
-            if let Some((t, hits)) = (lift >= MIN_STEP_UP).then(|| step_up_move(&q, &kcc, c, &pos, want, lift, walkable, base, k, dt)).flatten() {
-                if t.x * want.x + t.y * want.y > moved.translation.x * want.x + moved.translation.y * want.y + 1e-3 * k {
-                    collisions = hits;
-                    touched_handles.extend(collisions.iter().map(|h| h.handle));
-                    moved.translation = t;
-                    moved.grounded = true;
-                    c.stepped += 1;
-                    c.perch_base.get_or_insert(base);
+            if lift >= MIN_STEP_UP {
+                let want = Vector::new(desired.x, desired.y, 0.0) * k;
+                let base = crest_base(&q, c, walkable, k);
+                if let Some(t) = step_up_move(&q, &kcc, c, &pos, want, lift, walkable, base, k, dt, step_hits) {
+                    if t.x * want.x + t.y * want.y > moved.translation.x * want.x + moved.translation.y * want.y + 1e-3 * k {
+                        std::mem::swap(collisions, step_hits);
+                        touched_handles.extend(collisions.iter().map(|h| h.handle));
+                        moved.translation = t;
+                        moved.grounded = true;
+                        c.stepped += 1;
+                        c.perch_base.get_or_insert(base);
+                    }
                 }
+            }
+            #[cfg(test)]
+            if fresh_views && lift < MIN_STEP_UP {
+                // The fresh-view oracle still performs the discarded read.
+                let _ = crest_base(&q, c, walkable, k);
             }
         }
         // Settle on the support: the feet rest its contact shell above it (`rest_gap`,
@@ -953,7 +1032,8 @@ impl PhysWorld {
         let walked_off = c.walked_off_z.filter(|_| !c.swimming && !jumping && c.vertical_speed <= 0.0);
         if !c.swimming && c.vertical_speed <= 0.0 && (on_walkable || moved.grounded || walked_off.is_some()) {
             let at = Pose::from_translation(pos.translation + moved.translation);
-            let q = self.w.query_pipeline_with_filter(filter);
+            #[cfg(test)]
+            let q = view!();
             let opts = ShapeCastOptions {
                 max_time_of_impact: (c.params.step_height + 2.0 * TERRAIN_SHELL) * k,
                 target_distance: 0.0,
@@ -991,14 +1071,17 @@ impl PhysWorld {
         }
         // Bodies heavier than `PUSH_MAX_MASS` do not give way to a character (the
         // cars, physics.md §6.10).
-        {
+        // Push outlives the scratch borrow and keeps its own ordered contacts.
+        let push_collisions = if c.params.push_mass > 0.0 {
             let w = &self.w;
-            collisions.retain(|h| {
+            collisions.iter().filter(|h| {
                 let body = w.colliders.get(h.handle).and_then(|col| col.parent()).and_then(|b| w.bodies.get(b));
                 body.is_none_or(|b| !b.is_dynamic() || b.mass() <= PUSH_MAX_MASS)
-            });
-        }
-        let push = Push { kcc, dt, ignore, passes, collisions: if c.params.push_mass > 0.0 { collisions } else { Vec::new() } };
+            }).copied().collect()
+        } else {
+            Vec::new()
+        };
+        let push = Push { kcc, dt, ignore, passes, collisions: push_collisions };
         // Downward speed where the feet met the ground, for a landing. The speed at the
         // step's end comes up to a step's gravity (g·dt) after the touchdown, and where a
         // step's end falls in rapier's grounded band depends on the step, so both differed
@@ -1368,7 +1451,7 @@ const STEP_PROBE: f32 = 19.0;
 /// wedge rule stopped ([`wedged`]) is tried too: a door jamb and the lip beside it wedged
 /// the character in the doorway's corner. Actors and creatures walk with the same rules
 /// (`plan_move`).
-/// Returns the translation (rapier units) and the contacts.
+/// Returns the translation (rapier units), writing the sweep contacts into `hits`.
 #[allow(clippy::too_many_arguments)]
 fn step_up_move(
     q: &rapier3d::pipeline::QueryPipeline,
@@ -1381,11 +1464,12 @@ fn step_up_move(
     base: f32,
     k: f32,
     dt: f32,
-) -> Option<(Vector, Vec<CharacterCollision>)> {
+    hits: &mut Vec<CharacterCollision>,
+) -> Option<Vector> {
     let flat = KinematicCharacterController { autostep: None, snap_to_ground: None, ..*kcc };
     let up = Vector::Z * lift * k;
     let lifted = Pose::from_translation(pos.translation + up);
-    let mut hits = Vec::new();
+    hits.clear();
     let h = flat.move_shape(dt, q, c.shape.as_ref(), &lifted, want, |hit| hits.push(hit));
     let across = Vector::new(h.translation.x, h.translation.y, 0.0);
     if across.length() < 1e-3 * k {
@@ -1433,7 +1517,7 @@ fn step_up_move(
     }
     let lowered = Vector::new(across.x, across.y, lift * k - drop);
     // The step's contacts, for pushing and the touched list.
-    Some((lowered, hits))
+    Some(lowered)
 }
 
 /// Whether the shape [`step_up_move`] put down rests on a crest: an edge with no walkable
@@ -1542,11 +1626,11 @@ pub fn wedged(v: [f32; 2], walls: &[[f32; 2]]) -> bool {
     }
     let eps = 1e-3 * speed;
     let dot = |a: [f32; 2], b: [f32; 2]| a[0] * b[0] + a[1] * b[1];
-    let pushed: Vec<[f32; 2]> = walls.iter().copied().filter(|&n| dot(v, n) < -eps).collect();
-    if pushed.len() < 2 {
+    let mut pushed = walls.iter().copied().filter(|&n| dot(v, n) < -eps);
+    if pushed.clone().nth(1).is_none() {
         return false;
     }
-    pushed.iter().all(|&a| {
+    pushed.all(|a| {
         let d = dot(v, a);
         let slid = [v[0] - d * a[0], v[1] - d * a[1]];
         walls.iter().any(|&b| dot(a, b) < 0.999 && dot(slid, b) < -eps)
@@ -1636,6 +1720,172 @@ mod tests {
         assert!((rise + max / 60.0).abs() < 1e-5 && end == -max, "{rise} {end}");
         // No gravity: the speed carries the feet.
         assert_eq!(gravity_step(-10.0, 0.0, 0.5, Some(max)), (-5.0, -10.0));
+    }
+
+    #[test]
+    fn reused_contact_buffers_match_fresh_plans_and_ordered_pushes() {
+        use crate::water::WaterArea;
+        use crate::world::{PhysParams, RefPose};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+
+        let fixture = || {
+            let mut world = PhysWorld::new(PhysParams::default());
+            let mut add = |id, position, half_extents, rotation, motion| {
+                world.add_ref(&RefPose { form_id: id, position, rotation, scale: 1.0 }, &[CollisionObject {
+                    node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY,
+                    motion, layer: 1, mass: 4.0, friction: 0.5, restitution: 0.0,
+                    shape: Shape::Box { half_extents }.into(), shell: 0.0, material: None, wind: false,
+                }]);
+            };
+            let level = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            let (sin, cos) = 18.0_f32.to_radians().sin_cos();
+            add(1, [0.0, 0.0, -10.0], [150.0, 230.0, 10.0], level, Motion::Static);
+            add(2, [65.0, 0.0, 58.0], [4.0, 36.0, 60.0], level, Motion::Static);
+            add(3, [10.0, 45.0, 58.0], [60.0, 4.0, 60.0], level, Motion::Static);
+            add(4, [-25.0, -90.0, 0.0], [60.0, 30.0, 5.0], [cos, 0.0, -sin, 0.0, 1.0, 0.0, sin, 0.0, cos], Motion::Static);
+            add(5, [48.0, 85.0, 12.0], [10.0, 10.0, 12.0], level, Motion::Dynamic);
+            add(6, [260.0, 85.0, -120.0], [110.0, 145.0, 10.0], level, Motion::Static);
+            let mut characters = [
+                world.add_character(11, CharacterParams::default(), [3.0, -5.0, 2.0]),
+                world.add_character(12, CharacterParams::default(), [-100.0, -90.0, 2.0]),
+                world.add_character(13, CharacterParams::default(), [0.0, 85.0, 2.0]),
+                world.add_character(14, CharacterParams::default(), [-110.0, 130.0, 1.0]),
+            ];
+            characters[0].hold_when_stuck_same_input = true;
+            characters[3].hold_when_idle_static = true;
+            world.step();
+            (world, characters)
+        };
+
+        let (mut world, mut characters) = fixture();
+        let (mut oracle, mut expected) = fixture();
+        let mut touched = false;
+        let mut landed = false;
+        for frame in 0..190 {
+            if frame == 145 {
+                world.set_water(WaterArea::Interior, Some(60.0));
+                oracle.set_water(WaterArea::Interior, Some(60.0));
+            }
+            world.update_queries_for(crate::world::QueryConsumer::Controller);
+            oracle.update_queries_for(crate::world::QueryConsumer::Controller);
+            for (i, (actual, expected)) in characters.iter_mut().zip(&mut expected).enumerate() {
+                let input = CharacterInput {
+                    velocity: match i {
+                        0 => [120.0, 120.0],
+                        1 => [120.0, 0.0],
+                        2 => [170.0, 0.0],
+                        _ => [0.0, 0.0],
+                    },
+                    jump: i == 2 && frame == 34,
+                    ..Default::default()
+                };
+                let (step, push) = world.plan_move(actual, input);
+                let (reference, reference_push) = oracle.held_move(expected, &input)
+                    .unwrap_or_else(|| oracle.plan_sweeps(expected, input, &mut ContactScratch::default(), true));
+                assert_eq!(step, reference, "frame {frame}, character {i}");
+                assert_eq!(actual.vertical_speed, expected.vertical_speed);
+                assert_eq!(actual.ground_gap, expected.ground_gap);
+                assert_eq!(actual.stepped, expected.stepped);
+                assert_eq!(actual.held_steps, expected.held_steps);
+                assert_eq!(push.collisions.len(), reference_push.collisions.len());
+                for (a, b) in push.collisions.iter().zip(&reference_push.collisions) {
+                    assert_eq!(a.handle, b.handle);
+                    assert_eq!(a.character_pos, b.character_pos);
+                    assert_eq!(a.translation_applied, b.translation_applied);
+                    assert_eq!(a.translation_remaining, b.translation_remaining);
+                    assert_eq!(a.hit.time_of_impact, b.hit.time_of_impact);
+                    assert_eq!(a.hit.normal1, b.hit.normal1);
+                    assert_eq!(a.hit.normal2, b.hit.normal2);
+                    assert_eq!(a.hit.witness1, b.hit.witness1);
+                    assert_eq!(a.hit.witness2, b.hit.witness2);
+                    assert_eq!(a.hit.status, b.hit.status);
+                }
+                touched |= !step.touched.is_empty();
+                landed |= step.landed_speed.is_some();
+                world.apply_move(actual, push);
+                oracle.apply_move(expected, reference_push);
+            }
+            world.step();
+            oracle.step();
+            let bodies = |world: &PhysWorld| world.w.bodies.iter().filter(|(_, body)| body.is_dynamic())
+                .map(|(handle, body)| (handle, body.linvel(), body.angvel())).collect::<Vec<_>>();
+            assert_eq!(bodies(&world), bodies(&oracle));
+        }
+        assert!(touched && landed);
+    }
+
+    #[test]
+    fn reused_step_hits_match_fresh_plans_at_a_crest_with_and_without_headroom() {
+        use crate::world::{PhysParams, RefPose};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        use fnv_world::land::SIDE;
+
+        fn fixture(low: bool) -> (PhysWorld, Character) {
+            let mut world = PhysWorld::new(PhysParams::default());
+            let params = CharacterParams::default();
+            let heights = vec![0.0; SIDE * SIDE];
+            for y in -1..=0 {
+                world.add_terrain((0, y), &heights);
+            }
+
+            let mut add = |form_id, position, shape: Shape| {
+                world.add_ref(&RefPose {
+                    form_id, position, rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0,
+                }, &[CollisionObject {
+                    node: None, node_block: 0, node_transform: Iso::IDENTITY, body_transform: Iso::IDENTITY,
+                    motion: Motion::Static, layer: 1, mass: 0.0, friction: 0.5, restitution: 0.0,
+                    shape: shape.into(), shell: 0.0, material: None, wind: false,
+                }]);
+            };
+            add(1, [-100.0, 0.0, 25.0], Shape::Box { half_extents: [200.0, 200.0, 25.0] });
+            add(2, [0.0; 3], Shape::TriMesh {
+                vertices: vec![[100.0, -200.0, 50.0], [100.0, 200.0, 50.0], [100.0, 200.0, 68.0], [100.0, -200.0, 68.0]],
+                triangles: vec![[0, 1, 2], [0, 2, 3]], materials: vec![0; 2],
+            });
+            for (id, y) in [(3, 55.0), (4, -55.0)] {
+                add(id, [100.0, y, 125.0], Shape::Box { half_extents: [20.0, 10.0, 75.0] });
+            }
+            if low {
+                let bottom = 50.0 + params.height + params.skin + 0.25;
+                add(5, [65.0, 0.0, bottom + 5.0], Shape::Box { half_extents: [65.0, 45.0, 5.0] });
+            }
+            let character = world.add_character(11, params, [0.0, 0.0, 50.0 + params.skin]);
+            (world, character)
+        }
+
+        for low in [false, true] {
+            let (mut world, mut character) = fixture(low);
+            let (mut oracle, mut expected) = fixture(low);
+            for frame in 0..180 {
+                let velocity = if frame < 30 { [0.0; 2] } else { [115.5, 0.0] };
+                let input = CharacterInput { velocity, ..Default::default() };
+                world.update_queries_for(crate::world::QueryConsumer::Controller);
+                oracle.update_queries_for(crate::world::QueryConsumer::Controller);
+                let (step, push) = world.plan_move(&mut character, input);
+                let (reference, reference_push) = oracle.plan_sweeps(&mut expected, input, &mut ContactScratch::default(), true);
+                assert_eq!(step, reference, "low headroom {low}, frame {frame}");
+                assert_eq!(step.feet.map(f32::to_bits), reference.feet.map(f32::to_bits));
+                assert_eq!(step.gap.to_bits(), reference.gap.to_bits());
+                assert_eq!(step.landed_speed.map(f32::to_bits), reference.landed_speed.map(f32::to_bits));
+                assert_eq!(character.perch_base.map(f32::to_bits), expected.perch_base.map(f32::to_bits));
+                assert_eq!(character.stepped, expected.stepped);
+                assert_eq!(
+                    push.collisions.iter().map(|hit| (hit.handle, hit.hit.time_of_impact.to_bits())).collect::<Vec<_>>(),
+                    reference_push.collisions.iter().map(|hit| (hit.handle, hit.hit.time_of_impact.to_bits())).collect::<Vec<_>>(),
+                );
+                world.apply_move(&character, push);
+                oracle.apply_move(&expected, reference_push);
+                world.step();
+                oracle.step();
+            }
+            if low {
+                assert!(character.feet[0] < 100.0, "{:?}", character.feet);
+                assert_eq!(character.stepped, 0);
+            } else {
+                assert!(character.feet[0] > 130.0, "{:?}", character.feet);
+                assert!(character.stepped > 0);
+            }
+        }
     }
 
     #[test]

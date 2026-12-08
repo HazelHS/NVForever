@@ -655,7 +655,14 @@ An aid item's EFFECTS card (pipboy.md §5) is what using it would do to the play
 - With the item's potency (§4) [hypothesis: the original's Stimpak shows "HP +40" on the
   owner's screenshot, its record's instant effect 30, which fits a Medicine potency near
   1.33].
-- Without the scripts' game the record's effects are listed as before (no conditions).
+- A value that grows (rads, Hardcore's dehydration, hunger and sleep deprivation, §3) is
+  written the way it moves: a "Damage Rads" item reads `+`, a "Restore Rads" item `-`
+  (`fnv_game::aid::written_minus`), and the rads figure carries the perks' Modify
+  Radiation Consumed as the use does (§10) [design: the card says what the value will
+  do; a player read the earlier "Rads -10" on a Nuka-Cola as rads taken away, report
+  R-8E5EREHW, #6599; hypothesis: the original's card is not captured for these].
+- Without the scripts' game the record's effects are listed as before (no conditions),
+  with the same signs.
 
 ### Wave 6D-7 Confirmed Aid & Hardcore Observations (2026-11-25)
 - **Potency rounding and detrimental effect exclusion** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_13_aid_potency_rounding_detrimental_and_dual_flag`]: Stimpak Medicine scaling floors each effect (`stim(m33=58.00,m100=90.00,bh=95.00)`); `Beer` at Survival `100` scales beneficial STR/CHA to `+3` while leaving detrimental INT at `-1.00` (`beerSrv100(dS=3.00,dC=3.00,dI=-1.00)`).

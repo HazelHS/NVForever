@@ -263,6 +263,7 @@ pub struct TweakSettings {
     pub repair_all_threshold: f32,
     /// `bHideEquippedItemsInBarter`: equipped items are not offered in barter.
     pub hide_equipped_barter: bool,
+    pub menu_list_virtualization: bool,
     /// `bHideEquippedItemsInContainers`: equipped items are not listed in containers.
     pub hide_equipped_containers: bool,
     /// `bNoCapitaliseContainerCategories`: category titles in title case.
@@ -915,6 +916,7 @@ impl Default for TweakSettings {
             repair_all_confirm: false,
             repair_all_threshold: 0.0,
             hide_equipped_barter: false,
+            menu_list_virtualization: false,
             hide_equipped_containers: false,
             title_case_categories: false,
             no_right_click_drop: false,
@@ -1752,6 +1754,20 @@ impl Plugin for TweaksPlugin {
         switch!(app, "repair-all-confirm", "Repair All Confirmation", "Repair All at a vendor asks first; press it again to pay. (Stewie's Tweaks bRepairAllConfirmation)", repair_all_confirm);
         amount!(app, "repair-all-threshold", "Repair All Confirmation: From This Price", "Repair All asks only when it costs at least this many caps. (Stewie's Tweaks bRepairAllConfirmation, iPriceThreshold)", 5000.0, f32, repair_all_threshold);
         switch!(app, "take-all-stays", "Take All Stays Open", "Take All leaves the container open. (Stewie's Tweaks bContainerTakeAllDoesntCloseMenu)", take_all_stays);
+        add_setting(app, Setting {
+            key: "menu-list-virtualization",
+            group: GROUP,
+            label: "Virtualize long menu lists",
+            note: "On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available.",
+            switches: "",
+            get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.menu_list_virtualization),
+            set: |w, on| {
+                if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                    t.menu_list_virtualization = on;
+                }
+            },
+            slider: None,
+        });
         switch!(app, "hide-equipped-barter", "Hide Worn Items in Barter", "Equipped items are not offered in barter. (Stewie's Tweaks bHideEquippedItemsInBarter)", hide_equipped_barter);
         switch!(app, "hide-equipped-containers", "Hide Worn Items in Containers", "Equipped items are not listed on the player's side of a container. (Stewie's Tweaks bHideEquippedItemsInContainers)", hide_equipped_containers);
         switch!(app, "title-case-categories", "Quiet Category Titles", "Container category titles in title case, not capitals. (Stewie's Tweaks bNoCapitaliseContainerCategories)", title_case_categories);
@@ -2430,7 +2446,7 @@ fn trigger_dead_zones(tweaks: Res<TweakSettings>, mut pads: Query<&mut bevy::inp
 /// The Last Weapon key: the weapon the player held before the one now is equipped
 /// again (put away, as a hotkey's new weapon is) [design: docs/design/tweaks.md]. The weapons are followed
 /// each frame: `(now, before)`.
-fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut control: ResMut<crate::control::PlayerControl>, mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>) {
+fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut control: ResMut<crate::control::PlayerControl>, mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     use fnv_sim::FormId;
     let forms = sim.forms;
     let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
@@ -2448,6 +2464,9 @@ fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         info!("tweaks: Last Weapon: none to go back to");
         return;
     };
+    crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+        game.itr_before_weapon_equip(FormId::PLAYER_REF, before, fnv_sim::inventory::Pick::ANY, false);
+    });
     match sim.world.equip(FormId::PLAYER_REF, before) {
         Ok(_) => {
             control.weapon_out = false;
@@ -2478,7 +2497,7 @@ fn radio_volume_keys(input: crate::bindings::ControlInput, volumes: Option<Res<c
 /// The Drop Weapon key: the equipped weapon falls in front of the player as the
 /// Pip-Boy's Drop puts it (a new reference turned as the player faces, `RefChanged`)
 /// [design: docs/design/tweaks.md]. Not one that can't be dropped (a quest's).
-fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut changed: MessageWriter<crate::RefChanged>) {
+fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut changed: MessageWriter<crate::RefChanged>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     use fnv_sim::FormId;
     if *state.get() != crate::PlayState::Playing || !input.just_pressed(crate::bindings::Control::DropWeapon) {
         return;
@@ -2493,6 +2512,9 @@ fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         info!("tweaks: Drop Weapon: {item} can't be dropped");
         return;
     }
+    crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+        game.itr_before_weapon_drop(FormId::PLAYER_REF, item);
+    });
     match sim.world.drop_equipped(FormId::PLAYER_REF, item) {
         Ok(refs) => {
             let heading = sim.world.peek(FormId::PLAYER_REF).map_or(0.0, |p| p.rot[2]);
@@ -2539,9 +2561,9 @@ fn objectives_on_arrival(
         .objectives
         .iter()
         .filter(|(_, o)| o.displayed && !o.completed)
-        .filter_map(|(i, _)| rt.game.objective_text(fnv_sim::FormId(q), *i).map(|t| rt.game.expand_codes(&t)))
-        .filter(|t| !t.trim().is_empty())
-        .map(|t| crate::script_events::Objective { quest: q, text: t.trim().to_string(), completed: false })
+        .filter_map(|(i, _)| rt.game.objective_text(fnv_sim::FormId(q), *i).map(|t| (*i, rt.game.expand_codes(&t))))
+        .filter(|(_, t)| !t.trim().is_empty())
+        .map(|(index, t)| crate::script_events::Objective { quest: q, index, text: t.trim().to_string(), completed: false })
         .collect();
     if !list.is_empty() {
         last.1 = now;

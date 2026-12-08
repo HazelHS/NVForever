@@ -142,6 +142,11 @@ pub struct Row {
     /// A live explosive planted in this pocket (`Extra::live`): a row of its own, named
     /// with [`LIVE_NOTE`], that no command takes, moves or puts up (#1640).
     pub live: bool,
+    /// Inventory container holding this row's units (for example the player, a merchant's
+    /// main stock container, or an extra `also_from` merchant container) so `GetSelectedItemRef`
+    /// resolves the true owner across multi-container merchants and staged barter offers
+    /// [design, #6788].
+    pub source: Option<FormId>,
     /// Resolved ySI sorting tag, icon texture path, and XML template when ySI is active
     /// (`None` in vanilla sessions without ySI) [design: `docs/spec-notes/ysi-filename.md`].
     pub ysi: Option<fnv_game::ui_ysi::YsiItemDisplay>,
@@ -215,7 +220,7 @@ impl Row {
             FolderRow::Open(f) => f.name().to_string(),
             FolderRow::Back => BACK.to_string(),
         };
-        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, ysi: None }
+        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, source: None, ysi: None }
     }
 
     /// A clickable ySI category or subfolder row carrying its resolved display name, member
@@ -243,6 +248,7 @@ impl Row {
             folder: Some(FolderRow::Open(Folder::Ysi(id))),
             reference: None,
             live: false,
+            source: None,
             ysi: Some(fnv_game::ui_ysi::YsiItemDisplay {
                 tag: Some(cat.tag.clone()),
                 icon: cat.row_icon.clone(),
@@ -486,6 +492,7 @@ pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimErro
             folder: None,
             reference: None,
             live: extra.live,
+            source: Some(holder),
             ysi: None,
         });
     }
@@ -531,6 +538,7 @@ fn add_dropped_beside(world: &World<'_>, holder: FormId, l: &mut Listing) {
             folder: None,
             reference: Some(r),
             live: false,
+            source: None,
             ysi: None,
         };
         l.weight += f64::from(row.weight.unwrap_or(0.0)) * f64::from(row.count);
@@ -828,6 +836,11 @@ pub struct Trade {
     /// Items hidden by `HideItemBarterEx` for this merchant (`1` hidden on vendor's side,
     /// `2` hidden on player's side, `3` hidden on both) [documented: HideItemBarterEx].
     pub hidden: BTreeMap<FormId, i64>,
+    /// Other containers whose goods the merchant sells beside its stock ([`owned_stock`],
+    /// #6167: owned by an Allow Sell faction of the merchant's, or by the merchant and moved
+    /// there by a script): listed in its column and bought from after the stock. What the player
+    /// sells still goes into [`Trade::stock`].
+    pub also_from: Vec<FormId>,
 }
 
 /// Whether the merchant sells an item: `None` when it does, else the name of the service
@@ -1141,6 +1154,77 @@ pub fn owned_loose(world: &World<'_>, merchant: FormId) -> Vec<FormId> {
         .collect()
 }
 
+/// The containers besides its stock whose goods a merchant sells (#6167): container
+/// references now in the merchant's cell, enabled and not deleted, the stock and the
+/// merchant themselves left out, that are
+/// - owned by one of `factions` (the merchant's factions with the Allow Sell flag)
+///   [documented: GECK Category:Factions, Allow Sell, "vendors of the faction may sell
+///   items the faction owns" (docs/spec-notes/actor-behaviour.md §3)]; or
+/// - owned by the merchant (its base or its reference) and in a cell other than the one
+///   the plugin places them in: a script moved them there (MoveTo), as Gun Runners'
+///   Arsenal moves Mick's chest (`NVDLC05VendorContainerMickAndRalphREF`, owned by
+///   VFSMick, placed in the holding cell `NVDLC05VendorChestsCell`) to his shop
+///   [observed: fnvtool on the owner's GunRunnersArsenal.esm, 2026-12-06]. The cell now
+///   is the reference's saved state, so it holds after a save and load.
+///
+/// A container the merchant owns that is still in its authored cell (Blake's stand
+/// boxes) is not sold from: taking from it stays a theft [hypothesis: maintainer decision
+/// 2026-12-06 on #6193, until question 3 of observer check 6167-allow-sell-containers
+/// answers]. The reach, the merchant's cell, is as for [`owned_loose`] [hypothesis: the
+/// same observer check].
+pub fn owned_stock(world: &World<'_>, merchant: FormId, stock: FormId, factions: &[FormId]) -> Vec<FormId> {
+    let placed = world.placed;
+    let (cell, base) = match world.peek(merchant) {
+        Some(s) => (s.cell, s.base),
+        None => match placed.get(merchant) {
+            Some(p) => (p.cell, p.base),
+            None => return Vec::new(),
+        },
+    };
+    let Some(cell) = cell else { return Vec::new() };
+    let mut here: Vec<FormId> = placed.by_cell.get(&cell).into_iter().flatten().copied().filter(|&r| world.peek(r).is_none_or(|s| s.cell == Some(cell))).collect();
+    world.changed_in_cell(cell, &mut here);
+    here.sort();
+    here.dedup();
+    here.retain(|&r| {
+        if r == stock || r == merchant {
+            return false;
+        }
+        let (item, gone, owner) = match world.peek(r) {
+            Some(s) => (s.base, s.deleted(), s.extra.owner),
+            None => match placed.get(r) {
+                Some(p) => (p.base, false, p.owner),
+                None => return false,
+            },
+        };
+        // Moved: its cell now is not the one the plugin places it in.
+        let moved = placed.get(r).is_some_and(|p| p.cell != Some(cell));
+        let sold = owner.is_some_and(|o| factions.contains(&o) || (moved && (o == base || o == merchant)));
+        sold && !gone && world.forms.sig(item) == Some(*b"CONT") && world.is_enabled(r).unwrap_or(false)
+    });
+    here
+}
+
+/// Add `container`'s rows ([`listing`]) to the merchant's column: each to a row of the
+/// same units if there is one.
+fn add_listing(world: &mut World<'_>, container: FormId, l: &mut Listing) -> Result<(), SimError> {
+    let more = listing(world, container)?;
+    if more.rows.is_empty() {
+        return Ok(());
+    }
+    l.weight += more.weight;
+    l.value += more.value;
+    l.hidden += more.hidden;
+    for r in more.rows {
+        match l.rows.iter_mut().find(|row| row.item == r.item && row.at == r.at && row.mods == r.mods && row.reference.is_none() && r.reference.is_none()) {
+            Some(row) => row.count += r.count,
+            None => l.rows.push(r),
+        }
+    }
+    sort_rows(&mut l.rows);
+    Ok(())
+}
+
 /// Add the merchant's owned loose items ([`owned_loose`]) to its column: one row per
 /// item, its units added to a row of the same units (stock or loose) if there is one
 /// [observed: Blake's eight loose beers are one row, observer follow-up to check 256].
@@ -1186,6 +1270,7 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
             folder: None,
             reference: Some(r),
             live: false,
+            source: None,
             ysi: None,
         });
         added = true;
@@ -1340,10 +1425,19 @@ impl MenuModel {
             withheld: Vec::new(),
             mult_set: [None; 2],
             hidden: BTreeMap::new(),
+            also_from: Vec::new(),
         });
         m.focus = Side::Player;
         m.refresh(world)?;
         Ok(m)
+    }
+
+    /// Sell from `containers` too ([`owned_stock`]), and list the trade again.
+    pub fn set_also_from(&mut self, world: &mut World<'_>, containers: Vec<FormId>) -> Result<(), SimError> {
+        if let Some(t) = self.trade.as_mut() {
+            t.also_from = containers;
+        }
+        self.refresh(world)
     }
 
     /// Limit the merchant's rows to what it sells, and list the trade again.
@@ -1906,6 +2000,9 @@ impl MenuModel {
             let i = side as usize;
             let mut l = listing(world, t.holder(side))?;
             if side == Side::Container {
+                for &c in &t.also_from {
+                    add_listing(world, c, &mut l)?;
+                }
                 add_owned_loose(world, t.merchant, &mut l);
             }
             weights[i] = l.weight;
@@ -2024,6 +2121,7 @@ impl MenuModel {
                             folder: None,
                             reference: None,
                             live: false,
+                            source: None,
                             ysi: None,
                         }),
                     }
@@ -2066,6 +2164,7 @@ impl MenuModel {
                                 folder: None,
                                 reference: None,
                                 live: false,
+                                source: None,
                                 ysi: None,
                             }),
                         }
@@ -2373,6 +2472,29 @@ impl MenuModel {
         })
     }
 
+    /// The weapon units an inventory drop is about to commit, if any.
+    pub(super) fn itr_inventory_drop(&self, world: &World<'_>, cmd: Command) -> Option<(FormId, i32, Pick)> {
+        if self.mode != Mode::Inventory {
+            return None;
+        }
+        let (row, count) = if let Some(q) = self.quantity {
+            if cmd != Command::AmountOk || q.cmd != Command::Drop {
+                return None;
+            }
+            (self.lists[q.side as usize].rows.get(q.row)?, q.amount)
+        } else {
+            if !matches!(cmd, Command::Drop | Command::DropSingle | Command::DropStack)
+                || self.asks_quantity(world, cmd).is_some()
+            {
+                return None;
+            }
+            let row = self.selected_row(self.focus)?;
+            (row, if cmd == Command::DropStack { row.count } else { 1 })
+        };
+        (row.kind == Some(ItemKind::Weapon) && !world.is_quest_item(row.item))
+            .then(|| (row.item, count, row.pick()))
+    }
+
     /// A command while the prompt is open: only the prompt's own (and Close, as Cancel).
     fn apply_quantity(&mut self, world: &mut World<'_>, cmd: Command) -> Applied {
         let Some(q) = self.quantity.as_mut() else { return Applied::default() };
@@ -2611,8 +2733,15 @@ impl MenuModel {
             world.transfer_at(PLAYER, t.stock, u.0, n, units_pick(u))?;
         }
         for (u, &n) in &t.offered[merchant] {
-            // From its stock first, then from its owned loose items (`owned_loose`).
-            let moved = world.transfer_at(t.stock, PLAYER, u.0, n, units_pick(u))?;
+            // From its stock first, then from its other containers (`owned_stock`), then
+            // from its owned loose items (`owned_loose`).
+            let mut moved = world.transfer_at(t.stock, PLAYER, u.0, n, units_pick(u))?;
+            for &c in &t.also_from {
+                if moved >= n {
+                    break;
+                }
+                moved += world.transfer_at(c, PLAYER, u.0, n - moved, units_pick(u))?;
+            }
             if moved < n && u.1.is_none() && u.2 == 0 {
                 buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.bought)?;
             }
@@ -2762,6 +2891,7 @@ pub fn report_progress_fixture(mode: Mode, step: usize) -> MenuModel {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         })
         .collect();
@@ -2814,6 +2944,7 @@ pub fn report_trade_progress_fixture(step: usize) -> MenuModel {
         withheld: vec![],
         mult_set: [None; 2],
         hidden: BTreeMap::new(),
+        also_from: Vec::new(),
     };
     if step >= 1 {
         t.offered[0].insert((FormId(100), None, 0), 1);

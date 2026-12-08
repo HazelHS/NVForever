@@ -6,6 +6,8 @@
 name = "Русский"
 
 [words]
+"Virtualize long menu lists" = "Виртуализация длинных списков меню"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "Вкл.: создаются только видимые и соседние строки длинных списков. Моды, читающие строки, могут перестать работать. Выкл.: доступны все строки."
 # Load Game: original save import
 "Import original game save" = "Импорт сохранения оригинала"
 "Browse for save file..." = "Выбрать файл сохранения..."
@@ -1201,6 +1203,13 @@ name = "Русский"
 "Kick {name}" = "Выгнать: {name}"
 "Ban {name}" = "Забанить: {name}"
 "Close Lobby" = "Закрыть лобби"
+# [design; engine/nvf-play/src/lobby.rs and engine/nvforever/src/coop.rs] Split screen's lobby: opened to online players, and closed again.
+"This lobby is for player 2 on this PC only. Open it to online players and friends can join with a code." = "Это лобби только для игрока 2 на этом ПК. Откройте его для онлайн-игроков, и друзья смогут присоединиться по коду."
+"Open to online players" = "Открыть для онлайн-игроков"
+"Close to online players" = "Закрыть для онлайн-игроков"
+"Co-op connection is set to LAN only: change it in Settings to open this lobby to online players." = "Совместная игра настроена только на локальную сеть: измените это в настройках, чтобы открыть лобби для онлайн-игроков."
+"This lobby cannot be opened to online players." = "Это лобби нельзя открыть для онлайн-игроков."
+"No online code: {why}" = "Нет онлайн-кода: {why}"
 "Join Lobby" = "Войти в лобби"
 "Type the host's lobby code, or its address (ip:port):" = "Введите код лобби хоста или его адрес (ip:порт):"
 "Looking for the host..." = "Поиск хоста…"
