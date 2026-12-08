@@ -1145,6 +1145,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let (Some(a), Some(item)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
             let n = g.world.item_count(a, item).unwrap_or(0).min(num(args, 1, 1.0).max(1.0) as i32);
             if n > 0 {
+                g.itr_before_weapon_stack_drop(a, item, n, fnv_sim::inventory::Pick::ANY);
                 if let Ok(made) = g.world.drop_item(a, item, n) {
                     g.emit(crate::trace::EventKind::ItemRemoved { from: a, item, count: n, silent: false });
                     for r in made {

@@ -87,8 +87,9 @@ publication (`Game::set_sequence_info` from `anim_state.rs` and `script_sequence
   folder [hypothesis: a replacement is named as the clip it replaces, as the mods'
   folders do]. A change clears the rig's chosen clips. [design] Newly selected replacement
   paths start reading and parsing on the asset read pool. Completed reads are cached for
-  the next pick. An immediate pick can still read synchronously, and the rig reuses
-  parsed clip metadata by normalized path when an override returns.
+  the next pick. Each view keeps its last complete map until the replacement reads
+  settle, then activates the new map as a unit. The rig reuses parsed clip metadata by
+  normalized path when an override returns.
 - **Seen in Blue Moon:** Enhanced Movement's sprint plays `EM_SprintM\mtfastforward.kf`
   (third person) and `EM_Sprint_1stPerson\mtfastforward.kf` (first) while sprinting, the
   vanilla ones otherwise; Titans of the New West's power armour puts 408 third-person

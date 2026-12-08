@@ -3312,4 +3312,15 @@ End
         assert_eq!(ui_num(game, "_kb"), 1.0);
         assert_eq!(ui_num(game, "_kbMenu"), 1002.0);
     }
+
+    #[test]
+    fn inventory_list_rows_receive_builtin_tile_id_29_when_template_omits_id() {
+        let mut ui = tree();
+        let mut t = InventoryTiles::default();
+        run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
+        let row0 = t.view.rows[Side::Player as usize].first().expect("row 0");
+        let row1 = t.view.rows[Side::Player as usize].get(1).expect("row 1");
+        assert_eq!(ui.tile(row0.tile).get("id").map(Value::num), Some(29.0));
+        assert_eq!(ui.tile(row1.tile).get("id").map(Value::num), Some(29.0));
+    }
 }

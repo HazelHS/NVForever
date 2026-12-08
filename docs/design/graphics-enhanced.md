@@ -1911,7 +1911,9 @@ weight fields, then the census (`stat-shapes`, `excluded-shapes`,
 `-bias`, `-decal`, `-mask`, `-alpha-cut`, then `scol-shapes`) and round 10a's ` detail=layers
 detail-quadrants=N` (the publication supplies layer detail) or ` detail=colour`, printed at
 each publication
-and refreshed at most once per 60 frames; `census-shape ref=... base=... model=... shape=...
+and refreshed at most once per 60 frames. With
+`RUST_LOG=info,nvforever::mesh_terrain_blend=debug`, the log also includes
+`census-shape ref=... base=... model=... shape=...
 status=eligible|excluded first-reason=... reasons=... base-type=STAT|SCOL`, one per distinct
 base, shape and reason mask, at most 2048 a run; `stop restored-shapes=... tracked-shapes=...
 released-cells=... kept-producer-materials=...` (`restored-shapes` counts every converted

@@ -2384,6 +2384,29 @@ impl MenuModel {
         })
     }
 
+    /// The weapon units an inventory drop is about to commit, if any.
+    pub(super) fn itr_inventory_drop(&self, world: &World<'_>, cmd: Command) -> Option<(FormId, i32, Pick)> {
+        if self.mode != Mode::Inventory {
+            return None;
+        }
+        let (row, count) = if let Some(q) = self.quantity {
+            if cmd != Command::AmountOk || q.cmd != Command::Drop {
+                return None;
+            }
+            (self.lists[q.side as usize].rows.get(q.row)?, q.amount)
+        } else {
+            if !matches!(cmd, Command::Drop | Command::DropSingle | Command::DropStack)
+                || self.asks_quantity(world, cmd).is_some()
+            {
+                return None;
+            }
+            let row = self.selected_row(self.focus)?;
+            (row, if cmd == Command::DropStack { row.count } else { 1 })
+        };
+        (row.kind == Some(ItemKind::Weapon) && !world.is_quest_item(row.item))
+            .then(|| (row.item, count, row.pick()))
+    }
+
     /// A command while the prompt is open: only the prompt's own (and Close, as Cancel).
     fn apply_quantity(&mut self, world: &mut World<'_>, cmd: Command) -> Applied {
         let Some(q) = self.quantity.as_mut() else { return Applied::default() };

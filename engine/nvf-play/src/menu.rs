@@ -1170,6 +1170,47 @@ pub(crate) fn publish_active_menu_picks(m: &MenuModel, game: &mut fnv_game::Game
     }
 }
 
+fn pipboy_sub_menu_picks(
+    repairing: Option<&crate::pipboy::repair::PipRepair>,
+    modding: Option<&crate::pipboy::item_mod::PipItemMod>,
+) -> [(u16, fnv_game::game::MenuPicks); 2] {
+    use fnv_game::game::{menus, MenuPick, MenuPicks};
+    let player = FormId::PLAYER_REF;
+    let item = |id| Some(MenuPick::Item { owner: player, item: id });
+    let repair = repairing
+        .and_then(|r| r.0.as_ref())
+        .map(|s| {
+            let chosen = s.selected.checked_sub(1).and_then(|i| s.offer.parts.get(i)).map_or(s.offer.item, |p| p.item);
+            MenuPicks { target: item(s.offer.item), selected: item(chosen) }
+        })
+        .unwrap_or_default();
+    let item_mod = modding
+        .and_then(|r| r.0.as_ref())
+        .map(|s| {
+            let chosen = s.selected.checked_sub(1).and_then(|i| s.offer.choices.get(i)).map_or(s.offer.item, |c| c.item);
+            MenuPicks { target: item(s.offer.item), selected: item(chosen) }
+        })
+        .unwrap_or_default();
+    [(menus::REPAIR, repair), (menus::ITEM_MOD, item_mod)]
+}
+
+/// [design] Publish Pip-Boy sub-menu (`RepairMenu` 1035 / `ItemModMenu` 1061) target and selected
+/// item references into `Game`. Called before `Game::set_pipboy_menu` with `clear_closed = false`
+/// so `OnMenuOpen` sees the newly opened target/selected refs while `OnMenuClose` still sees the
+/// closing menu's refs, and again afterwards with `clear_closed = true` to clear closed menus.
+pub(crate) fn publish_pipboy_sub_menu_picks(
+    game: &mut fnv_game::Game<'_>,
+    repairing: Option<&crate::pipboy::repair::PipRepair>,
+    modding: Option<&crate::pipboy::item_mod::PipItemMod>,
+    clear_closed: bool,
+) {
+    for (code, picks) in pipboy_sub_menu_picks(repairing, modding) {
+        if clear_closed || picks.target.is_some() || picks.selected.is_some() {
+            game.set_menu_picks(code, picks);
+        }
+    }
+}
+
 /// Tell the scripts' game what the open item menus are about and have highlighted, for
 /// GetMenuTargetRef and GetSelectedItemRef (`fnv_game::game::MenuPicks`, #983): the
 /// container or merchant and the focused column's row (container 1008, inventory 1002,
@@ -1181,11 +1222,9 @@ fn publish_menu_picks(
     repairing: Option<Res<crate::pipboy::repair::PipRepair>>,
     script: Option<ResMut<crate::script::ScriptState>>,
 ) {
-    use fnv_game::game::{MenuPick, MenuPicks};
+    use fnv_game::game::MenuPicks;
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
-    let player = FormId::PLAYER_REF;
-    let item = |owner, item| Some(MenuPick::Item { owner, item });
-    let mut picks: Vec<(u16, MenuPicks)> = [crate::script::MENU_CONTAINER, crate::script::MENU_INVENTORY, crate::script::MENU_BARTER, fnv_game::game::menus::REPAIR, fnv_game::game::menus::ITEM_MOD]
+    let mut picks: Vec<(u16, MenuPicks)> = [crate::script::MENU_CONTAINER, crate::script::MENU_INVENTORY, crate::script::MENU_BARTER]
         .into_iter()
         .map(|c| (c, MenuPicks::default()))
         .collect();
@@ -1198,17 +1237,10 @@ fn publish_menu_picks(
         let (code, p) = active_menu_picks(m);
         put(code, p);
     }
-    if let Some(s) = modding.as_ref().and_then(|r| r.0.as_ref()) {
-        let chosen = s.selected.checked_sub(1).and_then(|i| s.offer.choices.get(i)).map_or(s.offer.item, |c| c.item);
-        put(fnv_game::game::menus::ITEM_MOD, MenuPicks { target: item(player, s.offer.item), selected: item(player, chosen) });
-    }
-    if let Some(s) = repairing.as_ref().and_then(|r| r.0.as_ref()) {
-        let chosen = s.selected.checked_sub(1).and_then(|i| s.offer.parts.get(i)).map_or(s.offer.item, |p| p.item);
-        put(fnv_game::game::menus::REPAIR, MenuPicks { target: item(player, s.offer.item), selected: item(player, chosen) });
-    }
     for (code, p) in picks {
         rt.game.set_menu_picks(code, p);
     }
+    publish_pipboy_sub_menu_picks(&mut rt.game, repairing.as_deref(), modding.as_deref(), true);
 }
 
 /// Pull script-set barter price multipliers and hidden-item lists into the open barter
@@ -1441,6 +1473,21 @@ fn apply_input(
             let asking = m.quantity.is_some();
             let quantity_before=m.quantity;
             let folder_before = m.folder;
+            crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+                if inv_activating {
+                    let player = FormId::PLAYER_REF;
+                    if let Some(row) = m.selected_row(m.focus).filter(|r| r.kind == Some(fnv_sim::forms::ItemKind::Weapon)) {
+                        if row.equipped {
+                            game.itr_before_weapon_unequip(player, row.item);
+                        } else {
+                            game.itr_before_weapon_equip(player, row.item, row.pick(), false);
+                        }
+                    }
+                }
+                if let Some((item, count, pick)) = m.itr_inventory_drop(&game.world, cmd) {
+                    game.itr_before_weapon_stack_drop(FormId::PLAYER_REF, item, count, pick);
+                }
+            });
             let a = m.apply(&mut sim.world, cmd);
             let refreshed_rows = a.changed
                 || m.folder != folder_before

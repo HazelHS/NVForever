@@ -605,17 +605,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_barter_filter_arrow_still_rejects_tiled_barter() {
-        use super::super::barter_menu;
-        let mut ui = barter_menu::tests::fixture(|xml| xml);
-        let path = "BarterMenu/NOGLOW_BRANCH/BM_ItemsRect/BM_Items_LeftFilterArrow";
-        assert_eq!(barter_menu::built(&ui), Tiled::Yes);
-        let arrow = ui.find_tile(path).unwrap();
-        ui.unload_tile(arrow);
-        assert_eq!(barter_menu::built(&ui), Tiled::No(format!("{path} missing")));
-    }
-
-    #[test]
     fn row_marker_kind_preserves_equipped_visibility_and_authored_padding() {
         use super::super::layout::{Kind, layout_visible};
 

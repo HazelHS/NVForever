@@ -390,6 +390,17 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   (`fnv_ui::input::mark_clip_windows`, the private trait `_NVFClipWindow`): today the
   tutorial menu alone, while drawn from tiles. Off, every menu lays out and takes the
   pointer as before. Reading it everywhere is a follow-up, with the other menus' checks.
+  - [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+    FalloutNV.esm + BSAs, xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 528, 1280x720 windowed,
+    isolated staging copy, zero third-party mods] Under a `<clipwindow>1</clipwindow>`
+    parent in `hud_main_menu.xml`, an in-bounds child (`IN_BOX`, white) and an
+    out-of-bounds child **without** `<clips>` (`OUT_NOCLIPS`, bright green `(0, 255, 0)`,
+    `1078` non-black text px / `1650` image px) both draw visibly, whereas an identical
+    out-of-bounds child **with** `<clips>1</clips>` (`OUT_CLIPS1`) is clipped (`0` image
+    px). This matches `Vanilla UI Plus (New Vegas)` v9.48
+    (`menus/Main/map_menu.xml:1039-1085`), where `MM_DataTextRect` sets
+    `<clipwindow>1</clipwindow>` and its outboard child `MM_TextScrollbar` omits
+    `<clips>1</clips>` and renders unclipped.
 - [design] `menu` and `hotrect` contribute layout to children but emit no drawing item;
   hotrect input is T8 (§3.2). `rect`, `image`, `text`, `nif`, `radial` and `window` retain
   distinct kinds; producing a layout item does not implement model or radial drawing.
@@ -922,6 +933,25 @@ pages]
   existing-slot reads and writes during a close callback. Bulk setters operate
   only on existing slots, and template declarations and the three pseudo-tiles
   have no default.
+- [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
+  + JohnnyGuitarNVSE 528, 2026-12-08, `GSDocMitchellHouse`, `FalloutNV.esm` only,
+  isolated staging copy, `tools/capture/nvse/catalogs/wave4_ui_string_omitted_traits.json`;
+  stock XML omission verified via Python BSA inspection of `Fallout - Misc.bsa`
+  `menus\main\hud_main_menu.xml` (`<text name="XPAmount">` authors `<visible>` and omits
+  `<string>`, `<alpha>`, and `<brightness>`) and `menus\main\inventory_menu.xml`
+  (`<image name="IM_ItemIcon">` authors `<visible>` and omits `<filename>`, `<alpha>`,
+  and `<brightness>`): `<text>` omitted `string` `"" -> "probe_txt_1" -> "probe_txt_2"`,
+  `IM_ItemIcon/filename` `SetUIString`/`SetUIStringAlt` updates
+  `"Interface\\Shared\\empty.dds" -> "Interface\\Icons\\Glow_Pipboy_Icons\\Items\\items_caps.dds" -> "Interface\\Icons\\Glow_Pipboy_Icons\\Items\\items_stimpak.dds"`,
+  while omitted `texatlas`, `clicksound`, mismatched kinds, and unknown traits (`bogustrait`)
+  remain `""` (no-op); hypothesis: materializing omitted `<image>` `filename` when initially
+  absent (since `IM_ItemIcon/filename` already held a runtime value when probed), and
+  `SetUIStringEx` sharing the same setter path as `SetUIString` / `SetUIStringAlt`]
+  `SetUIString` / `SetUIStringAlt` (and `SetUIStringEx` [hypothesis]) materialize an
+  omitted `string` trait on `<text>` tiles and an omitted `filename` trait on `<image>`
+  tiles [hypothesis] on a single complete live tile match, while leaving omitted
+  `texatlas`, `clicksound`, mismatched tile kinds, and unknown trait names as no-ops
+  (`#6741`).
 - [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
   `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
   and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.
@@ -939,6 +969,15 @@ pages]
   being appended and leaf slot plus `traits_shape` catching removals, so any future tile
   rename, reparent, or sibling reorder MUST call `bump_topology` to invalidate cached
   paths.
+- [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 +
+  JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated
+  staging copy, read-only, `tools/capture/nvse/catalogs/wave4_inventory_row_id29.json`
+  (`w4_p6789_inventory_row_id29`), printed output
+  `PROBE|w4_p6789_inventory_row_id29|vis=1|list=4|row0=29|row1=29|idx0=0`] Opening
+  `InventoryMenu` via `TogglePipBoy 1002` yields `IM_InventoryList/id = 4` and
+  instantiated row tiles `IM_InventoryListTemplateRect:0` and `:1` with built-in tile
+  `id = 29` (even though the stock XML template omits `<id>`) and `listindex = 0` on
+  row 0.
 
 ## 6. Updates
 

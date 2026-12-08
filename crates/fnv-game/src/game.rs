@@ -1190,8 +1190,8 @@ impl MessageBox {
 
     /// Whether the player can pick `button`: one the box shows. A hidden button is
     /// refused (the headless runner's `press_button` once pressed it all the same: the
-    /// Lucky 38 mainframe's "Bug the Lucky 38 Network", hidden until Emily Ortal gives the
-    /// bug, set The Moon Comes Over the Tower's stage 20 without it).
+    /// Lucky 38 mainframe's button for planting Emily Ortal's bug, hidden until she gives
+    /// the bug, set The Moon Comes Over the Tower's stage 20 without it).
     pub fn can_press(&self, button: i32) -> Result<(), String> {
         if usize::try_from(button).is_ok_and(|b| self.hidden.contains(&b)) {
             return Err(format!("button {button} is not shown (its conditions fail)"));
@@ -2546,6 +2546,9 @@ pub struct Game<'a> {
     /// A farewell's end result script is running ([`Speech::farewell`], `Game::end_line`).
     /// Not saved: a save never lands inside a script.
     pub(crate) farewell_ending: bool,
+    /// A line whose end script opened a menu, as (speaker, topic, info): the conversation
+    /// goes on once the menu is closed ([`Game::finish_line`]). Not saved.
+    pub(crate) line_after_menu: Option<(FormId, FormId, FormId)>,
     /// A force greet (`StartConversation player`) asked for by that end script, as
     /// (speaker, topic): it starts after the line's Add Topics
     /// ([`Game::hold_force_greet`]). Both are set and put back by each `end_line`, so
@@ -2932,6 +2935,11 @@ pub struct GameSnapshot {
     /// ModExtraMiscStat, "Stats and their values are stored in the save"].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_misc_stats: BTreeMap<String, f64>,
+    /// ShowOff's persistent aux timers (`!name.starts_with('*')`), re-anchored to the
+    /// restored clock/frame counter on load [documented: GECK wiki `AuxTimerStart` /
+    /// `Auxiliary Variables`; design: `SavedAuxTimer`]. Absent in older saves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aux_timers: Vec<crate::nvse_jip2::SavedAuxTimer>,
     /// JIP's variables added at run time and the references' extra data [documented:
     /// AddScriptVariable, SetRefExtraData, "saved with the game"] (`crate::nvse_jip10`).
     #[serde(default, skip_serializing_if = "crate::nvse_jip10::Jip10Saved::is_empty")]
@@ -3086,7 +3094,7 @@ impl PlayerLead {
 /// `fnv_save::remap_json_with`: in a save's JSON such a tuple looks like a list of form
 /// IDs, and the remap must not shorten it when a plugin is gone (#1981). Every such
 /// field is listed, saved or not (`tests/save_pairs.rs` reads the sources for them).
-pub const SAVE_PAIR_FIELDS: [&str; 11] = ["trespassing", "then", "tape_playing", "talking_through", "farewell_then", "farewell_said", "set_climate", "recipe_menu", "item_running", "poison_asked", "set_aside"];
+pub const SAVE_PAIR_FIELDS: [&str; 12] = ["trespassing", "then", "tape_playing", "talking_through", "farewell_then", "farewell_said", "set_climate", "recipe_menu", "item_running", "poison_asked", "set_aside", "line_after_menu"];
 
 /// What the default action of the player's own activation did
 /// ([`Game::default_activation_by_hand`]).
@@ -3751,6 +3759,7 @@ impl<'a> Game<'a> {
             talking_through: None,
             player_lead: None,
             farewell_ending: false,
+            line_after_menu: None,
             farewell_then: None,
             farewell_said: None,
             voice: None,
@@ -7932,9 +7941,9 @@ impl<'a> Game<'a> {
     /// line, the two go on as a conversation between actors once it ends: the line's next
     /// speaker answers with a follow-up or a line of a topic it leads to, until a Goodbye
     /// line or none ([`Game::next_conversation_line`]) [hypothesis, from the data: TTW's
-    /// CG04MaryHoldenTalkToTom says "We should just go back to our quarters" to Tom
-    /// (atrium stage 1, choice CG04AtriumConv1, next speaker Target), and only Tom's
-    /// answer from that topic ("It's our only chance", Goodbye) sets the stage 3 his
+    /// CG04MaryHoldenTalkToTom has Mary speak to Tom (atrium stage 1, choice
+    /// CG04AtriumConv1, next speaker Target), and only Tom's answer from that topic (a
+    /// Goodbye line) sets the stage 3 his
     /// CG04TomHoldenDeathRun waits for; issue #2229]. Scripted SayTo lines do not go on:
     /// scripts chain those themselves through SayToDone.
     pub fn say_package_line(&mut self, speaker: FormId, target: FormId, topic: FormId) -> Option<FormId> {
@@ -9707,6 +9716,7 @@ impl<'a> Game<'a> {
             form_instances: self.pp.instances.iter().map(|(k, v)| (*k, v.clone())).collect(),
             object_groups: self.anims.asked_all().clone(),
             extra_misc_stats: self.jip2.misc_stats.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            aux_timers: self.saved_aux_timers(),
             jip10: self.jip10_saved(),
             script_worn: self.script_worn.clone(),
             coop_checked: self.coop_checked.clone(),
@@ -9830,6 +9840,7 @@ impl<'a> Game<'a> {
         g.pp_restore_instances(&s.form_instances);
         g.anims.restore_asked(s.object_groups.clone());
         g.jip2.misc_stats = s.extra_misc_stats.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        g.restore_aux_timers(&s.aux_timers);
         g.restore_jip10(&s.jip10);
         g.awareness.actors = s.awareness.clone();
         g.awareness.forced = s.forced_combat.clone();

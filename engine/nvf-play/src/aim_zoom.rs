@@ -245,9 +245,10 @@ pub(crate) fn zoom(
         z.applied = None;
     }
     let playing = *state.get() == PlayState::Playing && !free.is_some_and(|f| f.on) && !photo.as_deref().is_some_and(|p| p.on);
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     // A reload or a jam holds the sights down (`combat::sights_held_down`): the zoom and a
     // scope go, and come back after it while Block is still held.
-    let sight = combat.as_deref().filter(|c| !c.player_sights_held_down()).and_then(Combat::sight_fov).filter(|_| playing && control.aiming && control.weapon_out && anim.ready);
+    let sight = combat.as_deref().filter(|c| !c.player_sights_held_down()).and_then(|c| c.sight_fov_with(game)).filter(|_| playing && control.aiming && control.weapon_out && anim.ready);
     // The player's tweak: the wheel zooms a scope in (up) and out, from half to double
     // its Sight FOV; set again each time the scope comes up [design: docs/design/tweaks.md].
     if !scope.on {
@@ -302,7 +303,6 @@ pub(crate) fn zoom(
         z.settled_on = settled.is_some();
     }
     // The scope: up at full zoom in first person, down as soon as the aim is let go.
-    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let scoped = sight.filter(|_| !control.third_person_view()).and_then(|(w, deg)| {
         let scope = combat.as_deref()?.player_scope(w, game);
         let capable = scope.as_ref().is_some_and(|(_, night_vision)| *night_vision);

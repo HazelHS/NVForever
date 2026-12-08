@@ -1100,7 +1100,11 @@ found for them.
 Tab 0, the last of #1513, as §5.1.2. Which sub-page: `stats_status_container/user0`, 0 CND, 1 RAD,
 2 EFF, 3 H2O, 4 FOD, 5 SLP; each button's `_selected` and each page's tiles follow it by the file
 [observed: the runs]. The display is left empty. Also on the root: `user1` the meter's value, the
-rads [observed: the runs, 0, then 450; hypothesis: a need's on its own page], `user2` 1000, the maximum;
+rads [observed: the runs, 0, then 450]; `user11`, `user12`, `user13` dehydration, hunger and sleep
+deprivation, which the arrows of H2O, FOD and SLP read (`stats_h20_arrow`, `stats_hunger_arrow`,
+`stats_sleep_arrow`: their track times `StatsMenu/user11`..`user13` over `user2`) [observed:
+`menus\main\stats_menu.xml`, 2026-12-07, #6524; before, a need was written to `user1` on its own
+page and its arrow stayed at 0]; `user2` 1000, the maximum;
 `user3`, `user4`, `user9`, `user10`, `_meter_height` stay the file's.
 
 | Tile and trait | Code writes | From [design] |

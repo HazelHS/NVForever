@@ -30,8 +30,11 @@
 //! `LEAVES_READ_AMBIENT_OCCLUSION`).
 
 use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::pbr::NvfPrimaryKeyLight;
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
+use bevy::render::sync_world::RenderEntity;
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
 use bevy::shader::Shader;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -211,6 +214,30 @@ pub struct SsaoLightingPlugin;
 impl Plugin for SsaoLightingPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "ssao_lighting.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/ssao_lighting.wesl"));
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(ExtractSchedule, extract_primary_key_light);
+        }
+    }
+}
+
+/// Extract [`NvfPrimaryKeyLight`] onto the render-world entity of [`crate::sky::Sun`]
+/// (the outdoor sun/moon or interior key light, never `ArmsShade` or auxiliary directional
+/// lights) so Physical lighting's screen-space contact shadow selects it by GPU flag bit
+/// rather than assuming index 0 (#6217).
+fn extract_primary_key_light(
+    mut commands: Commands,
+    suns: Extract<Query<RenderEntity, With<crate::sky::Sun>>>,
+    marked: Query<Entity, With<NvfPrimaryKeyLight>>,
+) {
+    for e in &marked {
+        if !suns.iter().any(|s| s == e) {
+            commands.entity(e).try_remove::<NvfPrimaryKeyLight>();
+        }
+    }
+    for e in &suns {
+        if !marked.contains(e) {
+            commands.entity(e).try_insert(NvfPrimaryKeyLight);
+        }
     }
 }
 
@@ -973,5 +1000,16 @@ mod tests {
         assert!(up_n < up_half && up_half < up_full, "{up_n} {up_half} {up_full}");
         // Without Physical lighting's channels nothing bends.
         assert_eq!(bent_normal(&BentTexels::plane(8, 6, Vec4::new(0.0, 500.0, 0.0, 1.0), bent), frag, 500.0, n, &uniform(), true), n);
+    }
+
+    #[test]
+    fn primary_key_contact_shadow_uses_flag_bit_not_index_zero() {
+        let types = vendored("mesh_view_types.wesl");
+        let light_rs = vendored("light.rs");
+        assert!(types.contains("const DIRECTIONAL_LIGHT_FLAGS_NVF_PRIMARY_KEY_BIT: u32"), "WGSL primary key flag defined");
+        assert!(types.contains("= 1u << 5u;"), "WGSL primary key flag is bit 5");
+        assert!(light_rs.contains("const NVF_PRIMARY_KEY") && light_rs.contains("= 1 << 5;"), "Rust bitflag matches bit 5");
+        assert!(PHYSICAL_CONTACT_SHADOW_TEXT.contains("DIRECTIONAL_LIGHT_FLAGS_NVF_PRIMARY_KEY_BIT"));
+        assert!(!PHYSICAL_CONTACT_SHADOW_TEXT.contains("i == 0u"));
     }
 }
