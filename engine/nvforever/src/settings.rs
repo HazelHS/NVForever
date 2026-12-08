@@ -26,6 +26,7 @@ use crate::head_look::HeadLookSettings;
 use crate::lips::LipState;
 use crate::lod::LodState;
 use crate::nav::NavState;
+use crate::npc_diagonal::NpcDiagonalSettings;
 use crate::perf_overlay::{FpsCounter, Low};
 use crate::player_body::PlayerBody;
 use crate::sky::SkyState;
@@ -69,6 +70,7 @@ pub fn register(app: &mut App) {
     let has_lips = app.world().contains_resource::<LipState>();
     let has_heads = app.world().contains_resource::<HeadLookSettings>();
     let has_feet = app.world().contains_resource::<FootIkSettings>();
+    let has_npc_diagonal = app.world().contains_resource::<NpcDiagonalSettings>();
     let has_nav = app.world().contains_resource::<NavState>();
     let has_body = app.world().contains_resource::<PlayerBody>();
     if has_lips {
@@ -112,6 +114,21 @@ pub fn register(app: &mut App) {
                 switches: "--no-foot-ik",
                 get: |w| w.resource::<FootIkSettings>().enabled,
                 set: |w, on| w.resource_mut::<FootIkSettings>().enabled = on,
+                slider: None,
+            },
+        );
+    }
+    if has_npc_diagonal {
+        add_setting(
+            app,
+            Setting {
+                key: "npc-diagonal-movement",
+                group: GROUP_WORLD,
+                label: "NPC diagonal movement",
+                note: "On: NPCs going at an angle while facing a target turn their legs toward where they go; the upper body stays on the target. Off: their feet slide.",
+                switches: "--npc-diagonal-movement --no-npc-diagonal-movement",
+                get: |w| w.resource::<NpcDiagonalSettings>().on,
+                set: |w, on| w.resource_mut::<NpcDiagonalSettings>().on = on,
                 slider: None,
             },
         );
@@ -407,7 +424,8 @@ fn register_picture_rows(app: &mut App) {
 /// the sliders, in NVF Features › Visual Only after Camera Motion; every row but the main
 /// switch greyed while it is off (`nvf_settings_layout::NEEDS`) [design: owner 2026-12-07, #6536:
 /// that place, the main switch off by default]. A strength slider's part 0..1 is 0-200%
-/// (100% the default); Lower camera indoors' is 0-16 units.
+/// (100% the default); Lower camera indoors' is 0-16 units. Then the Detached camera's lean
+/// into starts, stops and turns, which the motion draws but which sits with that camera.
 fn register_third_motion(app: &mut App) {
     use crate::third_motion::{HeadLook, ThirdMotionSettings};
     fn motion(w: &World) -> &ThirdMotionSettings {
@@ -438,7 +456,7 @@ fn register_third_motion(app: &mut App) {
             key: "third-person-motion",
             group: GROUP_PICTURE,
             label: "Third-person body motion",
-            note: "On: in third person your body leans into a run, trails its movement, turns into diagonals and sways on quick turns, and the camera follows softly. Off by default. Visual only.",
+            note: "On: in third person your body leans into a run, trails its movement, turns into diagonals and sways on quick turns; the camera follows softly.",
             switches: "--third-person-motion --no-third-person-motion",
             get: |w| motion(w).on,
             set: |w, on| motion_mut(w).third_motion.on = on,
@@ -522,6 +540,23 @@ fn register_third_motion(app: &mut App) {
     ] {
         add_setting(app, Setting::slider(key, GROUP_PICTURE, label, note, slider));
     }
+    // The Detached camera's lean into starts, stops and turns: in Gameplay › Camera after
+    // `detached-camera-idles`, greyed while `detached-camera` is off
+    // (`nvf_settings_layout::NEEDS`), on by default; kept with the body motion it is drawn
+    // with, but needing none of its rows [design: owner 2026-12-08, #6536].
+    add_setting(
+        app,
+        Setting {
+            key: "detached-camera-lean",
+            group: GROUP_MENUS,
+            label: "Lean into starts, stops and turns",
+            note: "On: with 360-degree movement your body leans forward as you set off at a run, back as you stop, and into your turns, with your weapon away.",
+            switches: "",
+            get: |w| motion(w).accel_lean,
+            set: |w, on| motion_mut(w).third_motion.accel_lean = on,
+            slider: None,
+        },
+    );
 }
 
 /// The group the flashlight's rows register with (Tweaks › Quality of Life › Flashlight,
@@ -1060,6 +1095,7 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("quality", "it reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI"),
     ("head-tracking", "actors' animation, not the picture"),
     ("foot-ik", "actors' animation, not the picture"),
+    ("npc-diagonal-movement", "actors' animation, not the picture"),
     ("sky-clock", "a benchmark's clock stands still"),
     ("monitor", "the window is the benchmark's own (--size)"),
     ("resolution", "the window is the benchmark's own (--size)"),

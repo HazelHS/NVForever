@@ -132,6 +132,7 @@ mod hdr_calibrate;
 mod aerial;
 mod fly;
 mod foot_ik;
+mod npc_diagonal;
 mod upright;
 mod foreign_modules;
 mod anti_lag;
@@ -1199,6 +1200,15 @@ struct Args {
     /// the animation as it is (foot_ik.rs, docs/spec-notes/actors.md §13).
     #[arg(long)]
     no_foot_ik: bool,
+    /// NPC diagonal movement: an NPC going at an angle while it faces its target turns its
+    /// legs toward where it goes, the upper body staying on the target (npc_diagonal.rs);
+    /// off unless given (owner 2026-12-08, #6536); a switch of the settings page.
+    #[arg(long, conflicts_with = "no_npc_diagonal_movement")]
+    npc_diagonal_movement: bool,
+    /// No NPC diagonal movement (npc_diagonal.rs), the default; a switch of the settings
+    /// page.
+    #[arg(long)]
+    no_npc_diagonal_movement: bool,
     /// Test aid without --play: the free camera stands in for the player, so actors near
     /// it look at it.
     #[arg(long, conflicts_with_all = ["play", "no_head_tracking"])]
@@ -2854,6 +2864,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(turret_aim::TurretAimPlugin);
         // Also with --no-foot-ik: the settings page can switch it on.
         app.add_plugins(foot_ik::FootIkPlugin { enabled: !args.no_foot_ik });
+        // Off unless --npc-diagonal-movement: the settings page can switch it on.
+        app.add_plugins(npc_diagonal::NpcDiagonalPlugin { on: args.npc_diagonal_movement });
         app.add_plugins(upright::UprightPlugin);
         // DLLs other programs put into the game from its folder, named in the log (#6058).
         app.add_plugins(foreign_modules::ForeignModulesPlugin);

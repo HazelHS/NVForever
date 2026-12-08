@@ -194,6 +194,13 @@ the bullet and note the ruling in the spec it links to.
 
 ## Tier 2: movement and controls feel
 
+- **The closer aiming camera and how fast the camera moves between spots (#6799).**
+  [design, #6799] Gameplay › Camera's `aim-shoulder-camera` (the third-person camera
+  coming in over the shoulder while you aim) is a choice to make: ship it on or off?
+  And the camera's move between its spots (behind you, over the shoulder, the aiming
+  spot) now takes about 2 frames, close to a cut; about 0.4 s would glide instead, but
+  lag behind a quick aim. Which do you want?
+
 - **Harmless authored drops without Allow Falls (#2532).** [design, #2532]
   Use `fJumpFallHeightMin` (`SAFE_DROP_HEIGHT` fallback 600) as the per-link safety
   limit when the ordinary route is unavailable; no invented ledge links. A lower

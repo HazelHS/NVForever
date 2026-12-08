@@ -76,8 +76,11 @@
 //! ([`turn_upper_body`]); down the sights the upper body stays the clips' own, square to
 //! the view. It stands aside wherever the body is not the player's own to move (furniture,
 //! an idle, a conversation's close-up, the Pip-Boy, a script's sequence), and while a
-//! script moves the body by nodes of its own above the spine or the neck
-//! ([`script_moves_body`]).
+//! script moves the upper body by nodes, its own put above the spine or the neck or the
+//! rig's own turned or moved by the script ([`script_moves_body`]). Going to the left with
+//! no weapon drawn, where the original's own left clip is no mirror image of the right one
+//! (the unarmed walk and run), the body plays the right one mirrored, the arms their own
+//! (`mirror_legs`).
 
 use crate::actors::{part_uses, ActorWorld};
 use crate::idles::{IdleSlot, PlayerIdles};
@@ -566,6 +569,13 @@ enum ClipKey {
     Idle(Stance, bool, bool),
     /// Posture, female, running, direction, the weapon drawn; limping; toddler.
     Move(Stance, bool, bool, Dir, Option<&'static str>, bool, bool),
+    /// The clip of `Move` with the way mirrored left for right, played mirrored but for the
+    /// arms: its hips, legs, spine, neck, head and root's travel go to the other side, its
+    /// arms stay its own (`mirror_legs`; the third-person body motion's way to the left).
+    /// Only with no weapon drawn, for a set whose own clips to the left and the right are no
+    /// mirror images of each other (`mirror_legs::NOT_MIRRORED`); else `None`, and the set's
+    /// own clips play.
+    MoveMirrored(Stance, bool, bool, Dir, Option<&'static str>, bool, bool),
     Aim(Stance, &'static str, Aim, bool),
     Block(Stance, &'static str),
     Holster(Stance, &'static str),
@@ -605,6 +615,7 @@ impl ClipKey {
             ClipKey::Move(Stance::Stand, female, fast, d, w, _, true) => toddler_move_clips(Stance::Stand, female, fast, d, w),
             ClipKey::Move(Stance::Stand, female, fast, d, w, true, false) => limping_move_clips(female, fast, d, w),
             ClipKey::Move(s, female, fast, d, w, _, _) => move_clips(s, female, fast, d, w),
+            ClipKey::MoveMirrored(s, female, fast, d, w, limping, toddler) => ClipKey::Move(s, female, fast, other_side(d), w, limping, toddler).candidates(),
             ClipKey::Aim(s, p, a, sights) => aim_clips(s, p, a, sights),
             ClipKey::Block(s, p) => block_clips(s, p),
             ClipKey::Holster(s, p) => holster_clips(s, p),
@@ -629,6 +640,15 @@ impl ClipKey {
                 own.into_iter().chain(["locomotion\\male\\pipboy.kf".to_string()]).collect()
             }
         }
+    }
+}
+
+/// The way mirrored left for right: left for right and back, ahead and back as they are.
+fn other_side(d: Dir) -> Dir {
+    match d {
+        Dir::Left => Dir::Right,
+        Dir::Right => Dir::Left,
+        d => d,
     }
 }
 
@@ -1342,8 +1362,45 @@ impl Rig {
     /// The first existing file of a clip choice in this rig's folder (cached, failures
     /// too).
     fn clip(&mut self, ctx: &mut ActorCtx, key: ClipKey) -> Option<Arc<ClipInfo>> {
+        self.clip_for(ctx, key, false)
+    }
+
+    /// [`Self::clip`], `measuring` when read only to measure a mirrored way's own clips
+    /// (its log line says so rather than that it plays).
+    fn clip_for(&mut self, ctx: &mut ActorCtx, key: ClipKey, measuring: bool) -> Option<Arc<ClipInfo>> {
         if let Some(c) = self.clips.get(&key) {
             return c.clone();
+        }
+        // The clip of the mirrored way, mirrored but for the arms, made once: with no weapon
+        // drawn (the arms hold one under the clip's own chest; under the mirrored chest it
+        // swung across the body), for a set whose own clips to the left and the right, as
+        // they resolve, are no mirror images of each other (`mirror_legs::NOT_MIRRORED`). Any
+        // other set plays its own.
+        if let ClipKey::MoveMirrored(s, female, fast, dir, w, limping, toddler) = key {
+            let set = |d| ClipKey::Move(s, female, fast, d, w, limping, toddler);
+            let apart = if w.is_some() {
+                None
+            } else {
+                let (left, right) = (self.clip_for(ctx, set(Dir::Left), true), self.clip_for(ctx, set(Dir::Right), true));
+                left.zip(right).and_then(|(l, r)| Some((mirror_legs::hips_apart(&l.clip, &r.clip, &self.animator.skel)?, l.path.clone())))
+            };
+            let found = match &apart {
+                Some((a, left)) if *a > mirror_legs::NOT_MIRRORED => self.clip(ctx, set(other_side(dir))).and_then(|c| {
+                    let clip = mirror_legs::mirrored_clip(&c.clip, &self.animator.skel)?;
+                    info!("player {:?} rig: {key:?} plays {} mirrored, the arms its own ({left} faces {a:.0}° off its mirror image)", self.view, c.path);
+                    Some(Arc::new(ClipInfo::new(c.path.clone(), Arc::new(clip), c.speed)))
+                }),
+                _ => None,
+            };
+            if found.is_none() {
+                match (&apart, w) {
+                    (_, Some(_)) => info!("player {:?} rig: {key:?}: a weapon drawn, the way's own plays", self.view),
+                    (Some((a, left)), None) if *a <= mirror_legs::NOT_MIRRORED => info!("player {:?} rig: {key:?}: {left} faces within {a:.0}° of the way to the right mirrored: the way's own plays", self.view),
+                    _ => info!("player {:?} rig: {key:?}: no mirrored clip, the way's own plays", self.view),
+                }
+            }
+            self.clips.insert(key, found.clone());
+            return found;
         }
         // A kNVSE replacement of a candidate's file comes first [documented:
         // SetActorAnimationPath, "the anim group that is overridden is specified in the
@@ -1394,6 +1451,7 @@ impl Rig {
             info
         });
         match &found {
+            Some(c) if measuring => info!("player {:?} rig: {key:?} read to measure the mirrored way: {}", self.view, c.path),
             Some(c) if key.limping() => info!("player {:?} rig: limping {key:?} plays {}", self.view, c.path),
             Some(c) if matches!(key, ClipKey::Grip(..)) => info!("player {:?} rig: hand grip {}", self.view, c.path),
             Some(c) if matches!(key, ClipKey::Move(..) | ClipKey::PipBoy(_) | ClipKey::PipBoyCheck) => info!("player {:?} rig: {key:?} plays {}", self.view, c.path),
@@ -1594,7 +1652,7 @@ struct Motion {
     third_told: Option<bool>,
     /// Seconds since the motion's last debug line.
     third_log: f32,
-    /// A script's nodes above the spine or the neck hold the motion back
+    /// A script moving the upper body by nodes holds the motion back
     /// ([`script_moves_body`]); logged as that starts.
     third_stood_down: bool,
 }
@@ -2134,6 +2192,9 @@ fn collect_footsteps(mut steps: MessageReader<crate::anim_sounds::PlayerFootstep
 #[path = "player_sequence_pose_aid.rs"]
 mod sequence_pose_aid;
 
+#[path = "player_body/mirror_legs.rs"]
+mod mirror_legs;
+
 pub struct PlayerBodyPlugin {
     /// `--first-person-body`.
     pub first_person_body: bool,
@@ -2360,6 +2421,12 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
             info!(
                 "third-person motion summary: {} frames, most lean {:.1} degrees, most diagonal {:.1} degrees, most turn sway {:.1} degrees, most lag {:.1} units, most camera offset {:.1} units, most head pitch {:.1} degrees, {} bobs",
                 p.frames, p.lean_deg, p.diagonal_deg, p.turn_sway_deg, p.lag_units, p.camera_units, p.head_pitch_deg, p.bobs
+            );
+        }
+        if p.accel_frames > 0 {
+            info!(
+                "detached camera lean summary: {} frames, most lean ahead {:.1} degrees, back {:.1} degrees, to the side {:.1} degrees",
+                p.accel_frames, p.accel_ahead_deg, p.accel_back_deg, p.accel_side_deg
             );
         }
     }
@@ -3224,6 +3291,10 @@ struct Frame {
     dt: f32,
     stance: Stance,
     dirs: Option<[(Dir, f32); 2]>,
+    /// Third-person body motion on, in third person: the third-person rig going to the left
+    /// may play the clips of the way to the right mirrored ([`ClipKey::MoveMirrored`]: with no
+    /// weapon drawn, where the set's own left clip is no mirror image of its right one).
+    mirror_left: bool,
     fast: bool,
     female: bool,
     /// A leg is crippled and the weapon not drawn: standing, the body limps
@@ -3508,11 +3579,14 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             want.push((c, TAG_JUMP, 1.0, Mode::Loop));
         }
     } else if let Some(w) = f.dirs {
+        let mirrored = f.mirror_left && rig.view == View::Third && w[1].0 == Dir::Left;
         for (i, (dir, weight)) in w.into_iter().enumerate() {
             if weight <= 0.0 {
                 continue;
             }
-            if let Some(c) = rig.clip(ctx, ClipKey::Move(f.stance, f.female, f.fast, dir, f.drawn, f.limping, f.toddler)) {
+            let key = ClipKey::Move(f.stance, f.female, f.fast, dir, f.drawn, f.limping, f.toddler);
+            let c = if mirrored { rig.clip(ctx, ClipKey::MoveMirrored(f.stance, f.female, f.fast, dir, f.drawn, f.limping, f.toddler)).or_else(|| rig.clip(ctx, key)) } else { rig.clip(ctx, key) };
+            if let Some(c) = c {
                 expected_speed += weight * c.speed.unwrap_or(0.0);
                 want.push((c, TAG_MOVE + i as u32, weight, Mode::Synced));
             }
@@ -4203,15 +4277,29 @@ mod upper_body_tests {
     }
 }
 
-/// Whether a script put a node of its own (a script's InsertNode: `nif_mirror::InsertedNode`)
-/// above `Bip01 Spine` or `Bip01 Neck1` of the third-person rig `rig`: a script moving the
-/// body by such nodes (SetNifBlockRotation, SetNifBlockTranslation) does the third-person
-/// body motion's work itself, so the motion stands down rather than stack on it [design].
-fn script_moves_body(rig: &Rig, parents: &Query<&ChildOf>, inserted: &Query<(), With<crate::nif_mirror::InsertedNode>>) -> bool {
-    let a = &rig.animator;
-    ["Bip01 Spine", "Bip01 Neck1"].into_iter().filter_map(|n| a.nodes.get(*a.skel.by_name.get(n)?)).any(|&bone| {
-        // Up through the skeleton, the rig's root and what it hangs from.
-        let mut e = bone;
+/// The bones whose turn or place a script holding stands the third-person body motion
+/// down ([`script_moves_body`]), with every node of the rig above them.
+const SCRIPT_HELD_BONES: [&str; 6] = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck", "Bip01 Neck1", "Bip01 Head"];
+
+/// The script's own nodes in the world: the nodes a script put (InsertNode) and those whose
+/// turn or place a script holds ([`script_moves_body`]).
+type ScriptNodes<'w, 's> = (Query<'w, 's, (), With<crate::nif_mirror::InsertedNode>>, Query<'w, 's, (), With<crate::nif_mirror::ScriptHeldNode>>);
+
+/// Whether a script moves the upper body of the third-person rig posed by `a` by nodes, and
+/// so does the third-person body motion's work itself: the motion stands down rather than
+/// stack on it [design]. Either a node the script put above `Bip01 Spine` or `Bip01 Neck1`
+/// (a script's InsertNode: `nif_mirror::InsertedNode`), or a turn or a place the script
+/// holds (SetNifBlockRotation, SetNifBlockTranslation: `nif_mirror::ScriptHeldNode`) on a
+/// bone of [`SCRIPT_HELD_BONES`] or a node of the rig above one (a custom skeleton's
+/// spine- and head-tracking nodes between the root and the spine or the head). Only the
+/// nodes from those bones up are looked at.
+fn script_moves_body(a: &Animator, parents: &Query<&ChildOf>, (inserted, held): &ScriptNodes) -> bool {
+    let bone = |n: &str| a.nodes.get(*a.skel.by_name.get(n)?).copied();
+    let root = a.nodes.first().copied();
+    // A node of the script's own above the spine or the neck: up through the skeleton,
+    // the rig's root and what it hangs from.
+    let put_above = |from: Entity| {
+        let mut e = from;
         for _ in 0..256 {
             let Ok(p) = parents.get(e) else { return false };
             e = p.parent();
@@ -4220,7 +4308,64 @@ fn script_moves_body(rig: &Rig, parents: &Query<&ChildOf>, inserted: &Query<(), 
             }
         }
         false
-    })
+    };
+    // A held turn or place on the bone or above it, up to the rig's root.
+    let held_on = |from: Entity| {
+        let mut e = from;
+        for _ in 0..256 {
+            if held.contains(e) {
+                return true;
+            }
+            let Some(p) = parents.get(e).ok().filter(|_| Some(e) != root) else { return false };
+            e = p.parent();
+        }
+        false
+    };
+    ["Bip01 Spine", "Bip01 Neck1"].into_iter().filter_map(bone).any(put_above) || SCRIPT_HELD_BONES.into_iter().filter_map(bone).any(held_on)
+}
+
+#[cfg(test)]
+mod script_moves_body_tests {
+    use super::*;
+    use crate::nif_mirror::{InsertedNode, ScriptHeldNode};
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn a_script_holding_the_spine_the_neck_the_head_or_a_node_above_stands_the_motion_down() {
+        // A custom skeleton's tracking node between the root and the spine; an arm off the
+        // chest; the rig hung in the world.
+        let mut world = World::new();
+        let outside = world.spawn_empty().id();
+        let root = world.spawn(ChildOf(outside)).id();
+        let tracking = world.spawn(ChildOf(root)).id();
+        let spine = world.spawn(ChildOf(tracking)).id();
+        let neck = world.spawn(ChildOf(spine)).id();
+        let head = world.spawn(ChildOf(neck)).id();
+        let arm = world.spawn(ChildOf(spine)).id();
+        let names = ["Scene Root", "Bip01 SpineTracking", "Bip01 Spine", "Bip01 Neck1", "Bip01 Head", "Bip01 L UpperArm"];
+        let skel = PreparedSkeleton {
+            names: names.iter().map(|n| Some(n.to_string())).collect(),
+            parents: vec![None, Some(0), Some(1), Some(2), Some(3), Some(2)],
+            locals: vec![Transform::IDENTITY; names.len()],
+            by_name: names.iter().enumerate().map(|(i, n)| (n.to_string(), i)).collect(),
+            ..default()
+        };
+        let a = Arc::new(Animator::new(Arc::new(skel), vec![root, tracking, spine, neck, head, arm], None));
+        let moves = |world: &mut World| {
+            let a = a.clone();
+            world.run_system_once(move |parents: Query<&ChildOf>, nodes: ScriptNodes| script_moves_body(&a, &parents, &nodes)).unwrap()
+        };
+        assert!(!moves(&mut world));
+        for (node, stands_down) in [(head, true), (neck, true), (spine, true), (tracking, true), (root, true), (arm, false), (outside, false)] {
+            world.entity_mut(node).insert(ScriptHeldNode);
+            assert_eq!(moves(&mut world), stands_down, "a turn held on node {node:?}");
+            world.entity_mut(node).remove::<ScriptHeldNode>();
+        }
+        // A node of the script's own put above the neck, as before.
+        let put = world.spawn((InsertedNode, ChildOf(spine))).id();
+        world.entity_mut(neck).insert(ChildOf(put));
+        assert!(moves(&mut world));
+    }
 }
 
 /// Draw the first-person rig `k` times as big across the view about the eye (along the
@@ -4872,7 +5017,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, mut toddler, inserted, location): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Option<ResMut<nvf_play::player::PlayerToddler>>, Query<(), With<crate::nif_mirror::InsertedNode>>, Option<Res<nvf_play::Location>>),
+    (mut driven, parents, mut toddler, script_nodes, location, free_turn): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -4973,16 +5118,18 @@ fn drive_body(
         m.third.reset();
     }
     if dt > 0.0 && !placed {
+        // The step's speed, velocity and turn rate, smoothed alike at any frame rate.
+        let follow = |tau: f32| 1.0 - (-dt / tau).exp();
         let step = m.last_feet.map_or(Vec2::ZERO, |l| Vec2::new(feet[0] - l[0], feet[1] - l[1]) / dt);
         let moved = step.length();
-        m.speed += (moved - m.speed) * (dt / 0.15).min(1.0);
+        m.speed += (moved - m.speed) * follow(0.15);
         // In the view's frame: the heading is clockwise from +y.
         let (sin, cos) = player.heading.sin_cos();
         let local = Vec2::new(step.x * cos - step.y * sin, step.x * sin + step.y * cos);
-        m.velocity += (local - m.velocity) * (dt / 0.1).min(1.0);
+        m.velocity += (local - m.velocity) * follow(0.1);
         if let Some(h) = m.last_heading {
             let dh = (player.heading - h + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-            m.turn_rate += (dh / dt - m.turn_rate) * (dt / 0.1).min(1.0);
+            m.turn_rate += (dh / dt - m.turn_rate) * follow(0.1);
         }
     }
     m.last_feet = Some(feet);
@@ -5279,6 +5426,7 @@ fn drive_body(
         dt,
         stance,
         dirs: direction_weights(forward, right),
+        mirror_left: motion_on && advanced && third_view,
         fast,
         female: body.female,
         // No limp with the weapon drawn: its own walk plays (`locomotion::Locomotion::
@@ -5340,11 +5488,14 @@ fn drive_body(
     // fades in and out, and drawn on the body in third person only. It stands aside where
     // the body is not the player's own to move: an idle playing on it or holding the view, a
     // conversation's close-up, the Pip-Boy (on the arm, or checked on the body), a script's
-    // sequence posing it, the character creator, and a script moving it by nodes of its own
-    // ([`script_moves_body`]); and with Advanced Movement's Global Toggle off, as every row
-    // under it. Furniture, lying down, death and a knockdown leave before this.
+    // sequence posing it, the character creator, and a script moving its upper body by
+    // nodes ([`script_moves_body`]); and with Advanced Movement's Global Toggle off, as every row
+    // under it. Furniture, lying down, death and a knockdown leave before this. The Detached
+    // camera's lean into starts, stops and turns stands aside the same way but for the main
+    // switch and the Global Toggle (`ThirdMotionInput::body_own`).
     let settings = state.third_motion;
-    let stood_down = settings.on && script_moves_body(&body.third, &parents, &inserted);
+    let scripted = (settings.on || settings.accel_lean) && script_moves_body(&body.third.animator, &parents, &script_nodes);
+    let stood_down = settings.on && scripted;
     if stood_down != m.third_stood_down {
         m.third_stood_down = stood_down;
         if stood_down {
@@ -5370,21 +5521,30 @@ fn drive_body(
             // The forward clip leads the blend (a diagonal mixes it with a sideways one) and
             // no jump plays; a strafe, its sideways clip leading, keeps the hips square.
             diagonal_allowed: !m.falling && frame.dirs.is_some_and(|[(along, ahead), (_, aside)]| along == Dir::Forward && ahead >= aside),
-            // Detached, with the weapon away, the body already turns to the way it goes.
-            holstered_free: control.orbit.free && m.hands.phase == WeaponPhase::Holstered,
+            // The Detached camera's 360-degree movement already turns the body to the way it
+            // goes, the weapon away or out (not while it holds still for a special idle).
+            turns_to_travel: free_turn.is_some_and(|t| t.mode == nvf_play::control::FreeMode::Travel),
+            running: fast,
+            body_own: third_view && own && !scripted,
             footstep: third_step,
         },
     );
     let body_motion = if third_view { body_motion } else { ThirdMotionPose::NONE };
-    if m.third.gain() > 0.0 {
+    let (motion_gain, lean_gain) = (m.third.gain(), m.third.accel_gain());
+    if motion_gain > 0.0 || lean_gain > 0.0 {
         m.third_log += dt;
         if m.third_log >= THIRD_LOG_SECONDS {
             m.third_log = 0.0;
             let r = m.third.readout();
-            debug!(
-                "third-person motion: lean {:.1} {:.1} deg, diagonal {:.1} deg, sway {:.1} deg, lag {:.1} units, camera {:.1} units, head {:.1} deg",
-                r.lean_forward_deg, r.lean_side_deg, r.diagonal_deg, r.turn_sway_deg, r.lag_units, r.camera_units, r.head_deg
-            );
+            if motion_gain > 0.0 {
+                debug!(
+                    "third-person motion: lean {:.1} {:.1} deg, diagonal {:.1} deg, sway {:.1} deg, lag {:.1} units, camera {:.1} units, head {:.1} deg",
+                    r.lean_forward_deg, r.lean_side_deg, r.diagonal_deg, r.turn_sway_deg, r.lag_units, r.camera_units, r.head_deg
+                );
+            }
+            if lean_gain > 0.0 {
+                debug!("detached camera lean: {:.1} deg ahead, {:.1} deg to the right", r.accel_forward_deg, r.accel_side_deg);
+            }
         }
     } else {
         m.third_log = 0.0;

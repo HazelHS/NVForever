@@ -120,7 +120,9 @@ fn install_screen_and_pointer(app: &mut App) {
         (claim_screen, follow_pointer).chain()
             .in_set(nvf_play::pipboy::PointerSet)
             .before(nvf_play::pipboy::flat_pointer),
-    );
+    )
+    // Before the body is posed, on the screen the last frame posed with the turn as it stands (`face_eye`).
+    .add_systems(Update, face_eye.before(nvf_play::player::BodySet));
 }
 
 impl Plugin for PipBoyArmPlugin {
@@ -838,10 +840,76 @@ impl DeviceVisibility<'_, '_> {
 type PointerPoseInputs<'w, 's> = (Query<'w, 's, Ref<'static, GlobalTransform>>, DeviceVisibility<'w, 's>);
 type TouchPointerInput<'w> = (Option<Res<'w,nvf_play::pipboy::PointerPresentationChanged>>, Option<Res<'w,nvf_play::pad::pointer::PadPointer>>, Option<ResMut<'w,nvf_play::pipboy::touch_items::TouchItems>>, Option<Res<'w,nvf_play::ui_pointer::TouchUiCapture>>);
 
+/// The live Pip-Boy's arm is turned until its screen faces the eye (`GlanceFace`): the screen's posed normal
+/// against the ray to the eye, a step each frame, logged now and then. It turns while the arm comes up too, all
+/// the way each frame, so that the screen already faces the eye when the arm is in view.
+///
+/// Run before the body is posed (`nvf_play::player::BodySet`), on the screen as the last frame's propagation
+/// placed it: that pose was made with the turn as it stands, so each step answers the turn it measured. Read
+/// after the body was posed (in `PointerSet`), the screen was a frame behind the turn, and the arm coming up,
+/// turned all the way each frame on a reading a frame old, swung between the ends of its range: the first
+/// reading up was anywhere from 9 to 56 degrees off, the arm thrown out of the view as it came up
+/// [observed: smoke pipboy-glance-equip-holds-arm, 2026-12-08, a reading each frame].
+#[allow(clippy::too_many_arguments)]
+fn face_eye(
+    pip: Res<PipBoy>,
+    face: Option<ResMut<nvf_play::pipboy::glance::GlanceFace>>,
+    glance: Option<Res<nvf_play::pipboy::glance::Glance>>,
+    screen: Option<Res<PipBoyScreen>>,
+    cams: Query<&GlobalTransform, With<PlayerCamera>>,
+    parts: PointerParts<'_, '_>,
+    (globals, visibility): PointerPoseInputs<'_, '_>,
+    binds: Res<Assets<SkinnedMeshInverseBindposes>>,
+    mut settle: Local<FaceSettle>,
+) {
+    let (Some(mut face), Some(screen)) = (face, screen) else { return };
+    // As the pointer: the model's screen only, while the Pip-Boy or the glance is open.
+    if nvf_play::pipboy::pointer_source(pip.frame, screen.on_model) != nvf_play::pipboy::PointerSource::Device || (!pip.open() && !glance.as_deref().is_some_and(|g| g.open())) {
+        return;
+    }
+    let Ok(at) = cams.single() else { return };
+    let up = pip.phase == nvf_play::pipboy::Phase::Up;
+    let turning = pip.live && (up || pip.phase == nvf_play::pipboy::Phase::Raising);
+    let mask = visibility.mask();
+    let screen = parts.iter().find(|(_, p, ..)| **p == PipBoyPart::Screen);
+    let screen_shape = screen.filter(|(.., shape)| !shape.is_some_and(|s| s.hidden(mask))).and_then(|(_, _, mesh, gt, skin, _)| {
+        let joints: Option<Vec<Mat4>> = skin.and_then(|s| {
+            let inv = binds.get(&s.inverse_bindposes)?;
+            s.joints.iter().zip(inv.iter()).map(|(j, ib)| globals.get(*j).ok().map(|g| g.to_matrix() * *ib)).collect()
+        });
+        Posed::new(&mesh.0, joints.as_deref(), gt.to_matrix())
+    });
+    // A screen spawned since the last look (the arm rebuilt for a change of clothes, `player_body::ensure_body`)
+    // has not been placed yet: its transform and its bones' are the identity until the frame's propagation, so
+    // its triangles lie about the world's origin. It is not measured until it is posed (`FaceSettle`).
+    let fresh = screen.is_some_and(|(_, _, _, gt, skin, ..)| gt.is_added() || skin.is_some_and(|s| s.joints.iter().any(|j| globals.get(*j).is_ok_and(|g| g.is_added()))));
+    let admitted = settle.admit(screen.map(|(e, ..)| e), screen_shape.is_some() && !fresh);
+    match screen_shape.filter(|_| turning && admitted).and_then(|s| Some((s.middle()?, s.normal()))) {
+        Some((centre, normal)) if normal.length_squared() > 1e-12 && centre.distance(at.translation()) < FACE_REACH => {
+            let to_eye = (at.translation() - centre).normalize_or_zero();
+            let normal = if normal.dot(to_eye) < 0.0 { -normal } else { normal };
+            let rot = at.rotation();
+            let view = |v: Vec3| [v.dot(rot * Vec3::X), v.dot(rot * Vec3::Y), v.dot(rot * Vec3::Z)];
+            let (mut next, angle) = if up { nvf_play::pipboy::glance::face_step(*face, view(normal), view(to_eye), 0.35) } else { nvf_play::pipboy::glance::face_step_within(*face, view(normal), view(to_eye), 1.0, 1.3) };
+            // The screen's middle in the arm's frame about the eye: x right, y ahead (the view's -z), z up.
+            let c = view(centre - at.translation());
+            next.centre = [c[0], -c[2], c[1]];
+            if next != *face {
+                *face = next;
+            }
+            static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if up && FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(90) {
+                info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch; the view looks {:.0} degrees up; the screen's middle {:.0} right, {:.0} ahead, {:.0} up)", face.yaw.to_degrees(), face.pitch.to_degrees(), (at.rotation() * Vec3::NEG_Z).y.clamp(-1.0, 1.0).asin().to_degrees(), next.centre[0], next.centre[1], next.centre[2]);
+            }
+        }
+        _ if !turning && *face != nvf_play::pipboy::glance::GlanceFace::default() => *face = default(),
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn follow_pointer(
     pip: Res<PipBoy>,
-    face: Option<ResMut<nvf_play::pipboy::glance::GlanceFace>>,
     glance: Option<Res<nvf_play::pipboy::glance::Glance>>,
     screen: Option<ResMut<PipBoyScreen>>,
     cams: Query<(Entity, &Camera, &GlobalTransform, &bevy::camera::RenderTarget), With<PlayerCamera>>,
@@ -851,7 +919,7 @@ fn follow_pointer(
     binds: Res<Assets<SkinnedMeshInverseBindposes>>,
     mouse: nvf_play::pad::ActionButtons<MouseButton>,
     mut aid: ResMut<PipBoyAid>,
-    (mut aid_over, mut settle): (Local<Option<Page>>, Local<FaceSettle>),
+    mut aid_over: Local<Option<Page>>,
     mut out: MessageWriter<PipBoyInput>,
     (changed, pad_pointer, mut touch, overlay): TouchPointerInput<'_>,
     #[cfg(any(target_os = "android", test))] mut geometry: Option<ResMut<crate::touch::pipboy_model::Geometry>>,
@@ -935,41 +1003,6 @@ fn follow_pointer(
             Some((*p, shape, touch_visible))
         })
         .collect();
-    // The live Pip-Boy's arm is turned until its screen faces the eye (`GlanceFace`): the screen's posed normal
-    // against the ray to the eye, a step each frame, logged now and then.
-    if let Some(mut face) = face {
-        // It turns while the arm comes up too, so that the screen already faces the eye when the arm is in view.
-        let up = pip.phase == nvf_play::pipboy::Phase::Up;
-        let turning = pip.live && (up || pip.phase == nvf_play::pipboy::Phase::Raising);
-        let screen_shape = posed.iter().find(|(p, ..)| *p == PipBoyPart::Screen).map(|(_, s, _)| s);
-        // A screen spawned since the last look (the arm rebuilt for a change of clothes, `player_body::ensure_body`)
-        // has not been placed yet: its transform and its bones' are the identity until the frame's propagation, so
-        // its triangles lie about the world's origin. It is not measured until it is posed (`FaceSettle`).
-        let screen = parts.iter().find(|(_, p, ..)| **p == PipBoyPart::Screen);
-        let fresh = screen.is_some_and(|(_, _, _, gt, skin, ..)| gt.is_added() || skin.is_some_and(|s| s.joints.iter().any(|j| globals.get(*j).is_ok_and(|g| g.is_added()))));
-        let admitted = settle.admit(screen.map(|(e, ..)| e), screen_shape.is_some() && !fresh);
-        match screen_shape.filter(|_| turning && admitted).and_then(|s| Some((s.middle()?, s.normal()))) {
-            Some((centre, normal)) if normal.length_squared() > 1e-12 && centre.distance(at.translation()) < FACE_REACH => {
-                let to_eye = (at.translation() - centre).normalize_or_zero();
-                let normal = if normal.dot(to_eye) < 0.0 { -normal } else { normal };
-                let rot = at.rotation();
-                let view = |v: Vec3| [v.dot(rot * Vec3::X), v.dot(rot * Vec3::Y), v.dot(rot * Vec3::Z)];
-                let (mut next, angle) = if up { nvf_play::pipboy::glance::face_step(*face, view(normal), view(to_eye), 0.35) } else { nvf_play::pipboy::glance::face_step_within(*face, view(normal), view(to_eye), 1.0, 1.3) };
-                // The screen's middle in the arm's frame about the eye: x right, y ahead (the view's -z), z up.
-                let c = view(centre - at.translation());
-                next.centre = [c[0], -c[2], c[1]];
-                if next != *face {
-                    *face = next;
-                }
-                static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if up && FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(90) {
-                    info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch; the view looks {:.0} degrees up; the screen's middle {:.0} right, {:.0} ahead, {:.0} up)", face.yaw.to_degrees(), face.pitch.to_degrees(), (at.rotation() * Vec3::NEG_Z).y.clamp(-1.0, 1.0).asin().to_degrees(), next.centre[0], next.centre[1], next.centre[2]);
-                }
-            }
-            _ if !turning && *face != nvf_play::pipboy::glance::GlanceFace::default() => *face = default(),
-            _ => {}
-        }
-    }
     #[cfg(any(target_os = "android", test))]
     if let Some(geometry) = geometry.as_deref_mut() {
         use crate::touch::pipboy_model::ButtonTarget;

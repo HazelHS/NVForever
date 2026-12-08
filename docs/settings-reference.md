@@ -166,13 +166,198 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `detached-camera`: Detached third-person camera
 
-- On the page: On: in third person with your weapon away the mouse turns the camera around
-  you and you run whichever way you push. Off: the camera stays behind you.
-- In full: On: in third person with your weapon away the mouse turns the camera around you,
-  not your character, and your character turns to run whichever way you push, as the camera
-  sees it. Drawing your weapon turns you to where the camera looks. Off: the camera stays
-  behind you, as in the original.
+- On the page: On: 360-degree movement in third person: the mouse turns the camera around you
+  and you turn to run whichever way you push. Off: the camera stays behind you.
+- In full: On: 360-degree movement in third person. The mouse turns the camera around you, not
+  your character, and your character turns to whichever way you push, as the camera sees it,
+  and goes straight ahead: every way plays the forward walk, run, sneak and crippled-leg
+  clips, and a jump turns in the air too. Drawing your weapon or aiming turns you to face
+  where the camera looks (the rows below say when and how quickly), and the camera is behind
+  you again until you put it away. Off by default: the camera stays behind you, as in the
+  original.
+- Registered in `engine/nvf-play/src/control.rs`
+
+### `detached-camera-sneak`: 360 while sneaking
+
+- On the page: Full: sneaking, you turn to the way you go, the weapon out or away. Not with
+  the weapon out: only with it away. Off: you face where the camera looks.
+- In full: Which sneaking turns to the way you go. Full (the default): sneaking with the
+  weapon away or out; with it out the weapon points the way you go until you aim. Not with
+  the weapon out: only with it away; drawing it turns you to face where the camera looks.
+  Off: crouching turns you to face the camera's way, and you sneak sideways and back as in
+  the original. Greyed while Detached third-person camera is off.
+- Registered in `engine/nvf-play/src/control.rs`
+
+### `detached-camera-weapon-out`: 360 with the weapon out
+
+- On the page: Experimental. On: with your weapon out you turn to run whichever way you push
+  too, and face the camera's way to aim. Off: you face where the camera looks.
+- In full: Experimental, off by default. On: standing with your weapon out you also turn to
+  walk or run whichever way you push, the weapon pointing the way you go; aiming turns you
+  to face where the camera looks first, and letting go turns you back to the way you go.
+  The original's clips for a drawn weapon are made for facing the aim, so this can look
+  odd, and firing without aiming does not turn you. Off: with the weapon out you face where
+  the camera looks and walk sideways and back as in the original. Greyed while Detached
+  third-person camera is off.
+- Registered in `engine/nvf-play/src/control.rs`
+
+### `detached-camera-idles`: Pause 360 during special idles
+
+- On the page: On: while an idle animation plays on you (drinking at a tap, a script's), you
+  keep your facing and move as you push. Off: you turn to the way you move.
+- In full: On by default: while an idle animation plays on you (whatever a script's
+  IsIdlePlaying sees on the player: a script's PlayIdle, drinking at a tap, a fidget), you do
+  not turn to the way you go; you keep facing as you are and the keys still move you the way
+  the camera sees them, to the side or back as needed. Off: you turn to the way you go even
+  then, so an idle that has its own movement turns with you. Greyed while Detached
+  third-person camera is off.
+- Registered in `engine/nvf-play/src/control.rs`
+
+### `detached-camera-lean`: Lean into starts, stops and turns
+
+- On the page: On: with 360-degree movement your body leans forward as you set off at a run,
+  back as you stop, and into your turns, with your weapon away.
+- In full: On by default: while the Detached camera turns you to the way you go and your
+  weapon is away, your body leans about your feet with how your movement changes: forward as
+  you set off at a run and back as you stop (by how quickly your speed changes, at most 50
+  degrees forward and 35 back; a start shows about 29 and a stop about 21), and into a turn
+  at any pace (by your speed and how quickly you turn, at most 25 degrees: about 6 for an
+  eighth of a turn at a run, 13 for a quarter turn, 24 for a half turn). Walking leans only
+  into turns. It works with Third-person body motion off too. Not in the original. Greyed
+  while Detached third-person camera is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `detached-camera-turn`: Turn speed while moving
+
+- On the page: How quickly you turn to the way you move: the share of the turn left made each
+  60th of a second, at any frame rate. 100% turns at once.
+- In full: How quickly you turn to the way you go: the share of the turn still to make that
+  is made each 60th of a second, worked out from the time that has passed, so you turn the
+  same at any frame rate. From standing the turn first speeds up for up to a tenth of a
+  second, then slows into the way you go. 10% by default: a quarter turn comes within 3
+  degrees in about 0.57 s, a half turn in 0.7 s. A slider, 2% to 100% in steps of 1%; 100%
+  turns at once. Greyed while Detached third-person camera is off.
+- Registered in `engine/nvf-play/src/control.rs`
+
+### `detached-camera-face-turn`: Turn speed, weapon out or aiming
+
+- On the page: How quickly you turn to face the camera's way as you draw your weapon, aim or
+  use Auto Move: the share of the turn left made each 60th of a second.
+- In full: How quickly you turn to face where the camera looks when you draw your weapon,
+  aim (with 360 with the weapon out on), or crouch where 360 while sneaking leaves sneaking
+  out, and to the camera's way on Auto Move: the same kind of share as Turn speed while
+  moving. 20% by default: a half turn comes within 3 degrees in about 0.33 s. Once you face
+  it the camera is behind you again. A slider, 2% to 100% in steps of 1%. Greyed while
+  Detached third-person camera is off.
+- Registered in `engine/nvf-play/src/control.rs`
+
+### `holstered-camera`: Holstered camera spot
+
+- On the page: On: in third person with your weapon away the camera sits at a spot of its
+  own, set below, and moves back over your shoulder as you draw. Off: one spot.
+- In full: On: in third person with your weapon away the camera sits at its own spot,
+  straight behind you by default (sideways 0, height −10), and with the weapon drawn over
+  your right shoulder as before (40 to the right, −10). Drawing or putting the weapon away
+  moves it from one spot to the other, at most 25 units every sixtieth of a second, so the
+  move takes as long at any frame rate. The crosshair stays on the camera's line, so what
+  you activate or shoot is what it shows. Off: the camera keeps the drawn shoulder spot.
+  Not in the original.
+- Off by default (owner decision 2026-12-07, #6536).
 - Registered in `engine/nvf-play/src/player.rs`
+
+### `holstered-camera-x`: Holstered camera sideways
+
+- On the page: How far right of you the camera sits with your weapon away, in game units: 0
+  straight behind you, below 0 to your left (the drawn shoulder is 40).
+- A slider: −60 to 60 in steps of 5; 0 by default. Greyed while Holstered camera spot is off.
+- Registered in `engine/nvf-play/src/player.rs`
+
+### `holstered-camera-z`: Holstered camera height
+
+- On the page: How high the camera sits with your weapon away, in game units: -10 is the
+  drawn shoulder's height; higher numbers raise it over your head.
+- A slider: −40 to 40 in steps of 5; −10 by default. Greyed while Holstered camera spot is
+  off.
+- Registered in `engine/nvf-play/src/player.rs`
+
+### `aim-shoulder-camera`: Closer camera while aiming
+
+- On the page: On: in third person, aiming a gun brings the camera in close behind your right
+  shoulder, set below; letting go takes it back. Off: it stays where it is.
+- In full: On: in third person, holding Block (aim) with a gun drawn brings the camera in
+  close behind your right shoulder, looking past it: 35 to the right, 5 up and 70 behind by
+  default (not aiming: 40, −10 and the mouse wheel's distance, 170 at the start), never
+  farther than the wheel has it. Letting go takes it back. It moves at most 25 units every
+  sixtieth of a second, so as fast at any frame rate. The crosshair is the camera's line
+  there too, so shots still go where it shows. Blocking with fists or a melee weapon leaves
+  the camera where it is. Off: the camera stays put while you aim. Not in the original.
+- Off by default until the owner settles it (owner decision 2026-12-08, #6536).
+- Registered in `engine/nvf-play/src/player.rs`
+
+### `aim-shoulder-camera-x`: Aiming camera sideways
+
+- On the page: How far right of you the camera sits while you aim, in game units (the camera
+  over your shoulder sits at 40 when you do not aim).
+- A slider: −60 to 60 in steps of 5; 35 by default. Greyed while Closer camera while aiming
+  is off.
+- Registered in `engine/nvf-play/src/player.rs`
+
+### `aim-shoulder-camera-z`: Aiming camera height
+
+- On the page: How high the camera sits while you aim, in game units: -10 is the shoulder
+  camera's height when you do not aim; higher numbers raise it.
+- A slider: −40 to 40 in steps of 5; 5 by default. Greyed while Closer camera while aiming is
+  off.
+- Registered in `engine/nvf-play/src/player.rs`
+
+### `aim-shoulder-camera-distance`: Aiming camera distance
+
+- On the page: How far behind you the camera sits while you aim, in game units, never farther
+  than the mouse wheel has it (170 at the start).
+- A slider: 40 to 170 in steps of 5; 70 by default. Greyed while Closer camera while aiming is
+  off.
+- Registered in `engine/nvf-play/src/player.rs`
+
+### `vanity-camera-key`: Vanity camera on a key
+
+- On the page: On: in third person, double-tap the Vanity Camera key (Z, Grab's) to orbit the
+  camera around you with the mouse; holding Z still grabs. Off: Z only grabs.
+- In full: On: in third person, a double tap of the Vanity Camera key (Controls › Actions; Z by
+  default, the same key as Grab) starts a free orbit around you: the mouse swings the camera
+  around you and up and down without turning you, as far as the two sliders below say, and the
+  camera stays within the distance below. Another double tap ends it, and so do moving,
+  Toggle POV, a menu and another camera taking the view; the camera swings back behind you.
+  While the key works (this on, in third person) a single tap of Z picks nothing up, and Grab
+  picks up on a hold of Z, from 0.3 s on; in first person, or with this off, Z grabs at once,
+  as in the original. Not in the original.
+- Off by default (owner decision 2026-12-07, #6536).
+- More: docs/design/player-body.md §1.4
+- Registered in `engine/nvf-play/src/vanity.rs`
+
+### `vanity-camera-swing-x`: Vanity camera turn speed
+
+- On the page: How far the mouse swings the vanity camera around you, as a multiple of how far
+  it turns the view.
+- A slider: 0.5x to 10x in steps of 0.5; 5x by default. Greyed while Vanity camera on a key
+  is off.
+- Registered in `engine/nvf-play/src/vanity.rs`
+
+### `vanity-camera-swing-y`: Vanity camera tilt speed
+
+- On the page: How far the mouse swings the vanity camera up and down, as a multiple of how
+  far it turns the view.
+- A slider: 0.5x to 10x in steps of 0.5; 3x by default. Greyed while Vanity camera on a key
+  is off.
+- Registered in `engine/nvf-play/src/vanity.rs`
+
+### `vanity-camera-distance`: Vanity camera distance
+
+- On the page: The vanity camera stays within this many units of you, however far the mouse
+  wheel zoomed out.
+- A slider: 100 to 450 game units in steps of 25; 300 by default. The wheel's zoom is kept: past
+  this distance it comes back when the vanity camera ends. Greyed while Vanity camera on a key
+  is off.
+- Registered in `engine/nvf-play/src/vanity.rs`
 
 ### `true-iron-sights`: True iron sights
 
@@ -1287,7 +1472,12 @@ below cover them all.
   is off; its note says so. It has no key until the player binds one, and Run keeps Left
   Shift whether Sprint is on or off; a key bound to Sprint that another control has is
   swapped as for any two controls (`sprint` under NVF Features › Gameplay below; #3000, the
-  maintainer's decision on #3002).
+  maintainer's decision on #3002). Vanity Camera (NVForever's own, under Actions after Toggle
+  POV) acts on a double tap of its key and is greyed the same way while Gameplay › Camera ›
+  Vanity camera on a key is off. Its key is Grab's, Z, until it is bound elsewhere: binding
+  Grab elsewhere takes it along, the two never swap with each other, and binding Vanity Camera
+  away from Grab's key leaves the control that had the new key with none (`vanity-camera-key`
+  above; #6536).
 
 ### A control (controller)
 
@@ -2030,6 +2220,23 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Command-line switches: `--no-foot-ik`
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `npc-diagonal-movement`: NPC diagonal movement
+
+- On the page: On: NPCs going at an angle while facing a target turn their legs toward where
+  they go; the upper body stays on the target. Off: their feet slide.
+- In full: An NPC plays one walk or run clip of four ways (ahead, back, left, right), the
+  one within 45 degrees of where it goes, so a fighter moving at an angle while it faces its
+  target stepped up to 45 degrees off its way and its feet slid. With this on, its hips and
+  legs turn toward where it goes, at most 40 degrees, easing in and out over about a fifth
+  of a second of game time (slower in VATS and slow motion), and its upper body turns back
+  as far, so its chest, arms and weapon stay on the target. Only actors with a human-type
+  skeleton: people (humans and ghouls), super mutants and feral ghouls; never the player.
+  Not in the original.
+- Command-line switches: `--npc-diagonal-movement`, `--no-npc-diagonal-movement`
+- Off by default (owner decision 2026-12-08, #6536).
+- More: docs/design/combat-ai.md §12.6.3
+- Registered in `engine/nvforever/src/settings.rs`
+
 ### `sky-clock`: Sky follows the game clock
 
 - On the page: On: the sky shows the game's time of day as it passes. Off: the sky keeps its
@@ -2155,8 +2362,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 ### `third-person-motion`: Third-person body motion
 
 - On the page: On: in third person your body leans into a run, trails its movement, turns
-  into diagonals and sways on quick turns, and the camera follows softly. Off by default.
-  Visual only.
+  into diagonals and sways on quick turns; the camera follows softly.
 - In full: On: in third person your body tilts toward the way you run, trails a little behind
   as you start, stop and turn, turns its legs into a diagonal run while the upper body keeps
   facing your aim, and sways against a quick turn of the view; the camera trails a climb or a

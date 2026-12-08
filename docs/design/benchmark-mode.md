@@ -355,7 +355,7 @@ and `--graphics enhanced` over every row a look sets (`--benchmark-presets` is n
 | Left out | Why |
 | --- | --- |
 | Quality preset | It reads the rows it covers and sets none at the start; its Steam Deck first start writes the INI |
-| Head tracking, feet follow the ground, sky follows the game clock | Animation and the clock, not the picture; a benchmark's clock stands still |
+| Head tracking, feet follow the ground, NPC diagonal movement, sky follows the game clock | Animation and the clock, not the picture; a benchmark's clock stands still |
 | Head tracking, feet follow the ground with `--benchmark-actors` | They cost processor time there, and keep the command line's state (`--no-head-tracking`, `--no-foot-ik`) |
 | Monitor, resolution, full screen, split layout, HDR output | The window is the benchmark's own (`--size`) |
 | Display sync, frame rate limit | Every benchmark presents its frames uncapped |

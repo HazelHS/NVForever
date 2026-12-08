@@ -20,13 +20,21 @@
 //! - **Head follows the view** ([`ThirdMotionSettings::head_look`]): with the weapon away
 //!   the head tilts up and down with the camera; with the weapon out the chest leads a
 //!   fast look up or down instead.
-//! - **Free-turning camera** ([`ThirdMotionInput::holstered_free`]): when the body already
-//!   turns toward where it walks (Detached camera, weapon holstered), the diagonal turn
-//!   and the body's lag are off.
+//! - **Free-turning camera** ([`ThirdMotionInput::turns_to_travel`]): while the body already
+//!   turns toward where it goes (the Detached camera's 360-degree movement, the weapon away
+//!   or out), the diagonal turn and the body's lag are off.
+//! - **Lean into starts, stops and turns** ([`ThirdMotionSettings::accel_lean`], the
+//!   Detached camera's `detached-camera-lean` row, on by default: owner 2026-12-08, #6536):
+//!   while the Detached camera turns the body toward travel with the weapon away, the body
+//!   leans forward into a start at a run and back against a stop (by how fast the run's
+//!   speed changes, at most 50° and 35°), and into a turn at any gait (by the forward speed
+//!   times the turn, at most 25°), about the feet.
 //!
 //! Everything runs only in third person with the main switch on; otherwise it all fades
 //! out through one gain that ends at exactly nothing ([`GAIN_FLOOR`], as `view_sway.rs`
-//! and `head_bob.rs` do), so switched off the pose is the clips' own, as before.
+//! and `head_bob.rs` do), so switched off the pose is the clips' own, as before. The lean
+//! into starts, stops and turns has a gain of its own, faded the same way, which needs the
+//! player's own body in third person but not the main switch.
 //! Every smoothed value follows its target by `1 - exp(-dt/tau)` a frame, exact for any
 //! split of time into frames, so the motion is the same at any frame rate.
 //!
@@ -105,6 +113,17 @@ const HEAD_SECONDS: f32 = 0.33;
 const MAX_HEAD_PITCH: f32 = 45.0;
 const LEAD_PER_RATE: f32 = 0.05;
 const MAX_CHEST_LEAD: f32 = 10.0;
+/// Lean into starts, stops and turns: the change of the smoothed forward speed (motion
+/// units/s²) that leans fully (a standing start to a full run peaks at 67), the most lean
+/// ahead and back (degrees); the pull of a turn (forward speed in motion units times the
+/// turn in radians/s) that leans fully and the most lean to the side (degrees); each lean's
+/// smoothing (seconds). The smoothing holds the peaks to about 29° ahead and 21° back.
+const ACCEL_FULL: f32 = 100.0;
+const ACCEL_MAX_AHEAD: f32 = 50.0;
+const ACCEL_MAX_BACK: f32 = 35.0;
+const TURN_PULL_FULL: f32 = 150.0;
+const ACCEL_MAX_SIDE: f32 = 25.0;
+const ACCEL_SECONDS: f32 = 0.05;
 
 /// When the head follows the view's pitch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -146,11 +165,14 @@ pub struct ThirdMotionSettings {
     pub head_bob: f32,
     /// 0–1 of [`INTERIOR_DROP_FULL`] units (0.5: 8 units).
     pub interior_drop: f32,
+    /// The lean into starts, stops and turns (`detached-camera-lean`), which does not need
+    /// [`ThirdMotionSettings::on`].
+    pub accel_lean: bool,
 }
 
 impl Default for ThirdMotionSettings {
     fn default() -> Self {
-        ThirdMotionSettings { on: false, head_look: HeadLook::Always, diagonal: true, lean: 0.5, lag: 0.5, turn_sway: 0.5, head_bob: 0.5, interior_drop: 0.5 }
+        ThirdMotionSettings { on: false, head_look: HeadLook::Always, diagonal: true, lean: 0.5, lag: 0.5, turn_sway: 0.5, head_bob: 0.5, interior_drop: 0.5, accel_lean: true }
     }
 }
 
@@ -177,8 +199,15 @@ pub struct ThirdMotionInput {
     pub interior: bool,
     /// The forward movement clip is playing (not a strafe run or a jump).
     pub diagonal_allowed: bool,
-    /// Detached camera on and weapon holstered: the body already turns toward travel.
-    pub holstered_free: bool,
+    /// The body already turns toward travel: the Detached camera's 360-degree movement
+    /// (`nvf_play::control::FreeMode::Travel`).
+    pub turns_to_travel: bool,
+    /// Running (the run gait, not a walk).
+    pub running: bool,
+    /// Third person and the player's own body to move: no furniture, idle, close-up,
+    /// Pip-Boy or script's sequence, no script moving it by nodes (the lean into starts,
+    /// stops and turns needs this, not [`ThirdMotionInput::active`]).
+    pub body_own: bool,
     /// A player footstep landed since the last update.
     pub footstep: bool,
 }
@@ -227,6 +256,12 @@ pub struct ThirdMotionPeaks {
     pub head_pitch_deg: f32,
     /// Footsteps that started a bob.
     pub bobs: u32,
+    /// Frames the lean into starts, stops and turns showed (its gain above 0), and its most
+    /// lean ahead, back and to the side, degrees.
+    pub accel_frames: u32,
+    pub accel_ahead_deg: f32,
+    pub accel_back_deg: f32,
+    pub accel_side_deg: f32,
 }
 
 /// The last update's effects, signed, after strength and gain (all 0 while nothing
@@ -247,6 +282,10 @@ pub struct ThirdMotionReadout {
     pub camera_units: f32,
     /// `neck_pitch`, degrees (positive looking up).
     pub head_deg: f32,
+    /// The lean into a start (positive) or back from a stop, and into a turn (positive to
+    /// the right), degrees, after its own gain.
+    pub accel_forward_deg: f32,
+    pub accel_side_deg: f32,
 }
 
 /// The motion's state across frames.
@@ -283,6 +322,12 @@ pub struct ThirdMotion {
     pose: Option<ThirdMotionPose>,
     peaks: ThirdMotionPeaks,
     readout: ThirdMotionReadout,
+    /// The lean into starts, stops and turns: its own share (0–1), its lean ahead (positive)
+    /// and to the right (positive), degrees, and last frame's smoothed forward speed.
+    accel_gain: f32,
+    accel_forward: f32,
+    accel_side: f32,
+    last_ahead: Option<f32>,
 }
 
 impl ThirdMotion {
@@ -312,20 +357,40 @@ impl ThirdMotion {
         self.yaw_rate += (yaw_rate - self.yaw_rate) * follow(RATE_SECONDS);
         self.pitch_rate += (pitch_rate - self.pitch_rate) * follow(RATE_SECONDS);
 
-        // Lean and lag, from the smoothed velocity.
+        // Lean and lag, from the smoothed velocity. From rest (a placement) the input's at
+        // once: the player's own speed carries through a door, and smoothed up from still it
+        // read as a start (the lean into one about 36° ahead at a run).
         self.velocity += (i.velocity / MOTION_UNIT - self.velocity) * follow(VELOCITY_SECONDS);
+        if fresh {
+            self.velocity = i.velocity / MOTION_UNIT;
+        }
         self.vertical += (i.vertical_speed / MOTION_UNIT - self.vertical) * follow(VERTICAL_SECONDS);
         let v = self.velocity;
         let lean = 2.0 * s.lean;
         let lean_forward = soft_clamp(LEAN_FORWARD * v.y * lean, MAX_LEAN);
         let lean_side = soft_clamp(LEAN_SIDE * v.x * lean, MAX_LEAN);
         let lag = 2.0 * s.lag;
-        self.lag_share = ease_share(self.lag_share, !i.holstered_free, follow(DIAGONAL_SECONDS));
+        self.lag_share = ease_share(self.lag_share, !i.turns_to_travel, follow(DIAGONAL_SECONDS));
         let offset = Vec3::new(soft_clamp(-LAG_SIDE * v.x * lag, MAX_LAG), soft_clamp(-LAG_FORWARD * v.y * lag, MAX_LAG), 0.0) * self.lag_share;
         let vertical_lag = soft_clamp(-LAG_VERTICAL * self.vertical * lag, MAX_VERTICAL_LAG);
 
+        // Lean into starts, stops and turns, with its own share: while the Detached camera
+        // turns the body to travel with the weapon away, the body leans into the change of
+        // the smoothed forward speed (at a run only) and into a turn (at any gait).
+        let accel_on = s.accel_lean && i.body_own && i.turns_to_travel && !i.weapon_out;
+        self.accel_gain = ease_share(self.accel_gain, accel_on, follow(FADE_SECONDS));
+        // Seeded from the frame's speed on the first update after a reset (`fresh`): no
+        // change of speed that frame.
+        let speed_change = self.last_ahead.map_or(0.0, |last| (v.y - last) / dt);
+        self.last_ahead = Some(v.y);
+        let start_stop = if i.running { (speed_change / ACCEL_FULL).clamp(-1.0, 1.0) } else { 0.0 };
+        let start_stop = start_stop * if start_stop >= 0.0 { ACCEL_MAX_AHEAD } else { ACCEL_MAX_BACK };
+        let into_turn = (v.y * self.yaw_rate.to_radians() / TURN_PULL_FULL).clamp(-1.0, 1.0) * ACCEL_MAX_SIDE;
+        self.accel_forward += (start_stop - self.accel_forward) * follow(ACCEL_SECONDS);
+        self.accel_side += (into_turn - self.accel_side) * follow(ACCEL_SECONDS);
+
         // Diagonal turn: forward at an angle, on the ground, in the forward clip.
-        let diagonal = s.diagonal && i.diagonal_allowed && !i.airborne && !i.holstered_free && v.y > DIAGONAL_FROM;
+        let diagonal = s.diagonal && i.diagonal_allowed && !i.airborne && !i.turns_to_travel && v.y > DIAGONAL_FROM;
         let target = if diagonal { (v.x / (v.y * 0.5)).clamp(-DIAGONAL_RATIO, DIAGONAL_RATIO) * DIAGONAL_STEP } else { 0.0 };
         self.diagonal += (target - self.diagonal) * follow(DIAGONAL_SECONDS);
 
@@ -377,14 +442,17 @@ impl ThirdMotion {
         let head_pitch = self.head_weight * (i.pitch.to_degrees().clamp(-MAX_HEAD_PITCH, MAX_HEAD_PITCH) + lead);
         let chest_pitch = self.chest_weight * soft_clamp(lead, MAX_CHEST_LEAD);
 
-        let g = self.gain;
-        let pose = if g == 0.0 {
+        let (g, ga) = (self.gain, self.accel_gain);
+        let pose = if g == 0.0 && ga == 0.0 {
             ThirdMotionPose::NONE
         } else {
-            // The lean is about the heading's frame, where the velocity is; the hips' yaw
-            // (the diagonal turn to the right, the sway back against a turn) under it.
+            // The lean is about the heading's frame, where the velocity is, the lean into
+            // starts, stops and turns with it; the hips' yaw (the diagonal turn to the right,
+            // the sway back against a turn) under it.
             let yaw = (sway - self.diagonal).to_radians() * g;
-            let root_rotation = Quat::from_rotation_x(-lean_forward.to_radians() * g) * Quat::from_rotation_y(lean_side.to_radians() * g) * Quat::from_rotation_z(yaw);
+            let ahead = lean_forward * g + self.accel_forward * ga;
+            let aside = lean_side * g + self.accel_side * ga;
+            let root_rotation = Quat::from_rotation_x(-ahead.to_radians()) * Quat::from_rotation_y(aside.to_radians()) * Quat::from_rotation_z(yaw);
             ThirdMotionPose {
                 root_rotation,
                 root_offset: offset * g,
@@ -408,8 +476,15 @@ impl ThirdMotion {
                 p.bobs += 1;
             }
         }
+        if ga > 0.0 {
+            let p = &mut self.peaks;
+            p.accel_frames += 1;
+            p.accel_ahead_deg = p.accel_ahead_deg.max(self.accel_forward * ga);
+            p.accel_back_deg = p.accel_back_deg.max(-self.accel_forward * ga);
+            p.accel_side_deg = p.accel_side_deg.max(self.accel_side.abs() * ga);
+        }
         let lag_units = pose.root_offset.length();
-        self.readout = if g == 0.0 {
+        let motion = if g == 0.0 {
             ThirdMotionReadout::default()
         } else {
             ThirdMotionReadout {
@@ -420,18 +495,22 @@ impl ThirdMotion {
                 lag_units: if pose.root_offset.y < 0.0 { -lag_units } else { lag_units },
                 camera_units: pose.pivot_z,
                 head_deg: pose.neck_pitch.to_degrees(),
+                ..ThirdMotionReadout::default()
             }
         };
+        self.readout = if ga == 0.0 { motion } else { ThirdMotionReadout { accel_forward_deg: self.accel_forward * ga, accel_side_deg: self.accel_side * ga, ..motion } };
         self.pose = Some(pose);
         pose
     }
 
-    /// Snap to rest (a teleport, a load): the smoothed motion starts again from still; the
+    /// Snap to rest (a teleport, a load): the smoothed motion starts again, the velocity
+    /// from the next update's input as it is (a run kept through a door is no start); the
     /// fade, the peaks and the head's and chest's weights in following the view carry on, so
     /// the head keeps the view's pitch through a door instead of starting level.
     pub fn reset(&mut self) {
         *self = ThirdMotion {
             gain: self.gain,
+            accel_gain: self.accel_gain,
             peaks: self.peaks,
             head_weight: self.head_weight,
             chest_weight: self.chest_weight,
@@ -451,6 +530,11 @@ impl ThirdMotion {
     /// How much of the motion shows, 0–1.
     pub fn gain(&self) -> f32 {
         self.gain
+    }
+
+    /// How much of the lean into starts, stops and turns shows, 0–1.
+    pub fn accel_gain(&self) -> f32 {
+        self.accel_gain
     }
 }
 
@@ -617,16 +701,50 @@ mod tests {
         let off = ThirdMotionSettings { diagonal: false, ..on() };
         for (s, i) in [
             (off, running(Vec2::new(150.0, 300.0))),
-            (on(), ThirdMotionInput { holstered_free: true, ..running(Vec2::new(150.0, 300.0)) }),
+            (on(), ThirdMotionInput { turns_to_travel: true, ..running(Vec2::new(150.0, 300.0)) }),
             (on(), ThirdMotionInput { airborne: true, ..running(Vec2::new(150.0, 300.0)) }),
             (on(), ThirdMotionInput { diagonal_allowed: false, ..running(Vec2::new(150.0, 300.0)) }),
         ] {
             let pose = run(&mut ThirdMotion::default(), &s, &mut { i }, 3.0);
             assert!(pose.spine_yaw == 0.0 && (pose.root_rotation * Vec3::Y).x.abs() < 1e-6, "{i:?} {pose:?}");
-            if i.holstered_free {
+            if i.turns_to_travel {
                 assert!(pose.root_offset.length() < 1e-6, "no lag either: {pose:?}");
             }
         }
+    }
+
+    /// A turn mirrored left for right (x to −x): about the mirrored axis, the other way.
+    fn mirrored(q: Quat) -> Quat {
+        Quat::from_xyzw(q.x, -q.y, -q.z, q.w)
+    }
+
+    #[test]
+    fn going_left_is_the_mirror_image_of_going_right() {
+        // Every effect at once and past the soft clamps (200 %, a fast run ahead and to the
+        // side while turning that way): the input mirrored left for right gives the pose's
+        // mirror image, so no sign, clamp or guard favours a side.
+        let s = ThirdMotionSettings { lean: 1.0, lag: 1.0, turn_sway: 1.0, head_bob: 1.0, ..on() };
+        let settle = |side: f32| {
+            let (mut m, mut pose) = (ThirdMotion::default(), ThirdMotionPose::NONE);
+            let mut i = ThirdMotionInput { pitch: -0.3, vertical_speed: 150.0, ..running(Vec2::new(side * 2.0 * RUN, 1.5 * RUN)) };
+            for k in 0..240 {
+                i.heading += side * 3.0 * i.dt;
+                i.footstep = k % 20 == 0;
+                pose = m.update(&s, &i);
+            }
+            (pose, m.readout(), m.peaks())
+        };
+        let ((right, right_said, right_most), (left, left_said, left_most)) = (settle(1.0), settle(-1.0));
+        assert!(right_said.diagonal_deg > 39.0 && right_said.turn_sway_deg > 7.5 && right_said.lean_side_deg > 6.0, "past the clamps' knees: {right_said:?}");
+        assert!(left.root_rotation.abs_diff_eq(mirrored(right.root_rotation), 1e-5), "{left:?} {right:?}");
+        assert!((left.root_offset - right.root_offset * Vec3::new(-1.0, 1.0, 1.0)).length() < 1e-4, "{left:?} {right:?}");
+        for (l, r) in [(left.spine_yaw, -right.spine_yaw), (left.neck_yaw, -right.neck_yaw), (left.spine2_pitch, right.spine2_pitch), (left.neck_pitch, right.neck_pitch), (left.pivot_z, right.pivot_z)] {
+            assert!((l - r).abs() < 1e-5, "{left:?} {right:?}");
+        }
+        for (l, r) in [(left_said.lean_side_deg, -right_said.lean_side_deg), (left_said.diagonal_deg, -right_said.diagonal_deg), (left_said.turn_sway_deg, -right_said.turn_sway_deg), (left_said.lean_forward_deg, right_said.lean_forward_deg), (left_said.lag_units, right_said.lag_units)] {
+            assert!((l - r).abs() < 1e-3, "{left_said:?} {right_said:?}");
+        }
+        assert!((left_most.lean_deg - right_most.lean_deg).abs() < 1e-3 && (left_most.turn_sway_deg - right_most.turn_sway_deg).abs() < 1e-3 && left_most.bobs == right_most.bobs, "{left_most:?} {right_most:?}");
     }
 
     #[test]
@@ -767,6 +885,119 @@ mod tests {
         // Switched off, it fades to nothing with the pose.
         run(&mut m, &ThirdMotionSettings::default(), &mut i, 3.0);
         assert_eq!(m.readout(), ThirdMotionReadout::default());
+    }
+
+    /// The Detached camera turning the body to travel, the weapon away, the player's own
+    /// body: the lean into starts, stops and turns applies (the main switch need not be on).
+    fn free(running: bool) -> ThirdMotionInput {
+        ThirdMotionInput { running, body_own: true, turns_to_travel: true, moving: true, ..input() }
+    }
+
+    /// `phases` of (seconds, game units/s ahead) at `fps`, the input velocity smoothed as the
+    /// body's is (`player_body`, 0.1 s); for each phase, each frame's (seconds into it, lean
+    /// ahead in degrees from the readout).
+    fn free_run(m: &mut ThirdMotion, s: &ThirdMotionSettings, i: &mut ThirdMotionInput, fps: f32, phases: &[(f32, f32)]) -> Vec<Vec<(f32, f32)>> {
+        i.dt = 1.0 / fps;
+        let mut speed = i.velocity.y;
+        let mut out = Vec::new();
+        for &(seconds, to) in phases {
+            let mut phase = Vec::new();
+            for k in 1..=(seconds * fps).round() as usize {
+                speed += (to - speed) * (1.0 - (-i.dt / 0.1).exp());
+                i.velocity = Vec2::new(0.0, speed);
+                m.update(s, i);
+                phase.push((k as f32 * i.dt, m.readout().accel_forward_deg));
+            }
+            out.push(phase);
+        }
+        out
+    }
+
+    #[test]
+    fn a_start_and_a_stop_at_a_run_lean_the_body_ahead_and_back_then_upright_at_any_frame_rate() {
+        let s = ThirdMotionSettings::default();
+        assert!(!s.on && s.accel_lean, "the lean is on by default, the main switch is not");
+        let mut peaks = Vec::new();
+        for fps in [30.0, 60.0, 120.0] {
+            let mut m = ThirdMotion::default();
+            let phases = free_run(&mut m, &s, &mut free(true), fps, &[(1.0, 0.0), (2.0, RUN), (2.0, 0.0)]);
+            let (start, stop) = (&phases[1], &phases[2]);
+            let ahead = start.iter().map(|&(_, a)| a).fold(0.0, f32::max);
+            let back = stop.iter().map(|&(_, a)| a).fold(0.0, f32::min);
+            // A share of the most, the smoothings taking the edge off; upright again once
+            // the run's speed settles (the two smoothings before the change leave about 4°
+            // half a second in).
+            assert!((0.5..=0.7).contains(&(ahead / ACCEL_MAX_AHEAD)), "{fps} fps: {ahead}° ahead");
+            assert!((0.5..=0.7).contains(&(-back / ACCEL_MAX_BACK)), "{fps} fps: {back}° back");
+            for (phase, what) in [(start, "running"), (stop, "standing")] {
+                assert!(phase.iter().filter(|&&(t, _)| t >= 0.8).all(|&(_, a)| a.abs() < 1.0), "{fps} fps: still leaning {what}");
+            }
+            let p = m.peaks();
+            assert!((p.accel_ahead_deg - ahead).abs() < 1e-4 && (p.accel_back_deg + back).abs() < 1e-4 && p.accel_frames > 0, "{p:?}");
+            peaks.push((ahead, back));
+        }
+        for &(ahead, back) in &peaks {
+            assert!((ahead - peaks[1].0).abs() < 0.5 && (back - peaks[1].1).abs() < 0.5, "the same at any frame rate: {peaks:?}");
+        }
+        // Walking, no lean ahead or back.
+        let mut m = ThirdMotion::default();
+        let phases = free_run(&mut m, &s, &mut free(false), 60.0, &[(1.0, 0.0), (2.0, 150.0), (2.0, 0.0)]);
+        assert!(phases.iter().flatten().all(|&(_, a)| a == 0.0), "{phases:?}");
+    }
+
+    #[test]
+    fn a_turn_leans_the_body_into_it_at_any_gait_within_25_degrees() {
+        let s = ThirdMotionSettings::default();
+        for (running, speed) in [(true, RUN), (false, 150.0)] {
+            for turn in [6.0f32, -6.0, 20.0, -20.0] {
+                let mut m = ThirdMotion::default();
+                let mut i = ThirdMotionInput { velocity: Vec2::new(0.0, speed), ..free(running) };
+                run(&mut m, &s, &mut i, 2.0);
+                let pose = run_turning(&mut m, &s, &mut i, 0.5, 60.0, turn, 0.0);
+                let side = m.readout().accel_side_deg;
+                assert!(side * turn > 0.0 && side.abs() <= ACCEL_MAX_SIDE, "{running} {turn}: {side}°");
+                assert!((tilt(pose.root_rotation).1 - side).abs() < 0.05, "into the turn about the feet: {pose:?}");
+                if running {
+                    // At a run a quick turn leans near the most, a slower one less.
+                    let want = if turn.abs() > 10.0 { 24.0..=25.0 } else { 18.0..=21.0 };
+                    assert!(want.contains(&side.abs()), "{turn}: {side}°");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_lean_with_the_row_off_the_weapon_out_the_body_facing_the_camera_or_not_the_players_own() {
+        let row = ThirdMotionSettings::default();
+        for (s, i) in [
+            (ThirdMotionSettings { accel_lean: false, ..row }, free(true)),
+            (row, ThirdMotionInput { weapon_out: true, ..free(true) }),
+            (row, ThirdMotionInput { turns_to_travel: false, ..free(true) }),
+            (row, ThirdMotionInput { body_own: false, ..free(true) }),
+        ] {
+            let mut m = ThirdMotion::default();
+            let mut i = i;
+            for (seconds, to) in [(1.0, RUN), (1.0, 0.0), (1.0, RUN)] {
+                i.velocity = Vec2::new(0.0, to);
+                assert!(run_turning(&mut m, &s, &mut i, seconds, 60.0, 4.0, 0.0).is_none(), "{i:?}");
+            }
+            assert_eq!((m.accel_gain(), m.peaks().accel_frames), (0.0, 0), "{i:?}");
+        }
+    }
+
+    #[test]
+    fn a_reset_at_a_run_leans_no_start() {
+        // Running at full speed, the lean shown (a start leans it), then placed through a
+        // door with the run held: the speed it keeps is no start, at any frame rate.
+        let s = ThirdMotionSettings::default();
+        for fps in [30.0, 60.0, 144.0] {
+            let (mut m, mut i) = (ThirdMotion::default(), free(true));
+            let start = free_run(&mut m, &s, &mut i, fps, &[(0.5, 0.0), (2.0, RUN)]);
+            assert!(start[1].iter().any(|&(_, a)| a > 1.0) && m.accel_gain() == 1.0, "{fps} fps: the start leans it and the lean shows");
+            m.reset();
+            let after = free_run(&mut m, &s, &mut i, fps, &[(2.0, RUN)]);
+            assert!(after[0].iter().all(|&(_, a)| a.abs() < 1.0), "{fps} fps: {:?}", after[0]);
+        }
     }
 
     #[test]

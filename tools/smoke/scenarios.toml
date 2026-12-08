@@ -2003,6 +2003,29 @@ forbid = [
 ]
 
 [[scenario]]
+name = "third-person-motion-left"
+source = "owner 2026-12-07 and 2026-12-08, #6536 (engine/nvforever/src/player_body.rs, player_body/mirror_legs.rs, third_motion.rs; docs/design/player-body.md §1.4a.5): with Third-person body motion on, going to the left is the mirror image of going to the right. The original's unarmed walk and run left turn the whole body a quarter turn and the right ones step sideways square (91 degrees apart, measured as the clips' hips face), so going left unarmed the body plays the right clips mirrored, the arms unmirrored; a weapon drawn plays its own clips (the rifle's run left is already the mirror image of its run right, 5 degrees apart); a strafe to the left at a run leans the body 4 degrees to the left, and a run ahead and to the left turns the legs (at most 40 degrees)"
+note = "the varmint rifle is given at the start and stays away until 10.5 s; the view goes to third person at 3 s; the run is to the left from 5 s, ahead and to the left from 7.5 s, a stop at 10 s, the rifle drawn at 10.5 s and a run to the left again 12-14.5 s. Shots mid-strafe, mid-diagonal and mid-strafe with the rifle (third_motion_left_strafe.png, third_motion_left_diagonal.png, third_motion_left_rifle.png), to compare flipped with a strafe to the right and with third-person-motion's third_motion_diagonal.png"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/player_body/mirror_legs.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "3:view,10.5:weapon", NVF_PLAY_TEST_LOOK = "4:0:0", NVF_PLAY_TEST_MOVE = "5:0:-1,7.5:1:-1,10:0:0,12:0:-1,14.5:0:0", NVF_PLAY_TEST_SHOTS = "7:third_motion_left_strafe.png,9.5:third_motion_left_diagonal.png,13.5:third_motion_left_rifle.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--third-person-motion"]
+run_seconds = 16
+expect = [
+  { text = "third-person motion: on", label = "the main switch is on from the command line" },
+  { re = 'player Third rig: MoveMirrored\(Stand, false, true, Left, None, false, false\) plays \S+\\mtfastright\.kf mirrored, the arms its own \(\S+\\mtfastleft\.kf faces (?P<n>\d+)° off its mirror image\)', range = [80, 100], label = "unarmed, the strafe to the left runs on the strafe to the right, mirrored but for the arms: the run left's hips face 91 degrees off the run right's mirror image" },
+  { re = 'player Third rig: MoveMirrored\(Stand, false, true, Forward, None, false, false\) plays \S+\\mtfastforward\.kf mirrored, the arms its own', label = "ahead and to the left the forward run is mirrored too: the blend is the mirror image of ahead and to the right" },
+  { re = 'player Third rig: MoveMirrored\(Stand, false, true, Left, Some\("2hr"\), false, false\): a weapon drawn, the way.s own plays', label = "with the rifle drawn the run to the left is the rifle's own" },
+  { re = 'third-person motion: lean -?[\d.]+ -(?P<n>[\d.]+) deg, diagonal 0\.0 deg', range = [3.5, 4.5], label = "strafing to the left at a run the body leans 4 degrees to the left, as a strafe to the right leans it 4 to the right" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [100, 1e9], label = "the motion was active in third person going to the left" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the runs to the left, within the 12 degree limit" },
+  { re = 'third-person motion summary: .*most diagonal (?P<n>[\d.]+) degrees', range = [5, 40.01], label = "the run ahead and to the left turns the legs, within the 40 degree limit" },
+]
+forbid = [
+  { re = 'MoveMirrored\(.*Some\("2hr"\).* plays \S+ mirrored', label = "no rifle clip is mirrored: the arms would swing the rifle across the body" },
+]
+
+[[scenario]]
 name = "first-person-pistol-step-rate"
 source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace; docs/spec-notes/animation.md §9.5): with the 9mm Pistol out, the first-person movement clips step at the original's rate, 1.94 a second walking forward and 2.81-2.91 running; the exit summary counts the arms rig's steps (the start is on the main street clear of the rough ground by the west houses, so the run is one steady stretch)"
 areas = ["player-body"]
@@ -2441,7 +2464,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
   { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 36$', label = "thirty-six lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance and Third-person body motion's eight); lines 1 to 11 drawn (the note)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 37$', label = "thirty-seven lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance, Third-person body motion's eight and Seamless doors, #6118); lines 1 to 11 drawn (the note)" },
   { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
@@ -7369,6 +7392,188 @@ run_seconds = 24
 expect = [
   "crosshair: the third-person camera's line",
   { re = 'world sounds summary:.*impacts by material: glass 3 \(0 on collision without a material\)', label = "the three bottles hit (glass 3)" },
+]
+
+[[scenario]]
+name = "third-person-shots-close"
+source = "owner 2026-12-07, #6536 (the third-person aim check; engine/nvf-play/src/control.rs Crosshair::ray, aim_from; combat.rs fire; crates/fnv-combat/src/shot.rs leaving): in third person with the camera over the right shoulder the player's shots land under the crosshair at close range too: Sunny's bottles shot from about 110 units (third-person-shots shoots them from about 260)"
+note = "At 110 units the eye's line to a bottle is 20 degrees off the camera's line, so a shot along the eye's own view would pass each bottle about 40 units to its left. The debug line gives each shot's aim distance: what the line from the eye to the point under the crosshair meets first, the bottle itself when nothing stands between. Tracers stay 3 s; the shot at 11 s shows the first one, from the muzzle to the crosshair"
+areas = ["combat", "controls"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/combat.rs", "crates/fnv-combat/src/shot.rs"]
+env = { RUST_LOG = "info,nvf_play::combat=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_TRACERS = "3", NVF_PLAY_TEST_GOTO = "1:-68375:4946:8600", NVF_PLAY_TEST_SCRIPT = "3:start:VCG02,4:info:0x0010A1E6:SunnyRef", NVF_PLAY_TEST_CONTROL = "6:view,7:weapon,10:aimref=0010A202,10.5:fire,10.7:fire,13:aimref=0010A203,13.5:fire,13.7:fire,16:aimref=0010A204,16.5:fire,16.7:fire", NVF_PLAY_TEST_SHOTS = "11:third_person_shots_close.png" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4946,8700", "--no-messages"]
+run_seconds = 24
+expect = [
+  { re = "crosshair: the third-person camera's line \\(shoulder \\[(?P<n>[-\\d.e]+),", range = [39, 41], label = "the crosshair is the camera's line, 40 units right of the pivot" },
+  { re = 'combat: shot aimed from the eye \([^)]*\) at \([^)]*\) \((?P<n>\d+) units\)', range = [80, 160], all = true, label = "each shot aims at the point under the crosshair 110-140 units off, nothing between the eye and the bottle" },
+  { re = 'world sounds summary:.*impacts by material: glass 3 \(0 on collision without a material\)', label = "the three bottles hit (glass 3)" },
+]
+
+[[scenario]]
+name = "holstered-camera"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/control.rs place_camera, ease_spot; player.rs; Gameplay › Camera): with Holstered camera spot on, the third-person camera sits straight behind the player (sideways 0, height -10) with the weapon away and over the right shoulder (40, -10) with it drawn, moving between the two as the weapon is drawn and put away"
+note = "In a home of its own so the shared one keeps the switch off: on from the start (NVF_PLAY_TEST_START_SETTINGS, so a run cut short before its end leaves nothing to undo), off on the settings page at 17 s. Third person at 6 s; the 9mm pistol drawn at 9 s and put away at 13 s. Shots: holstered_camera_holstered.png at 8 s (behind the player), holstered_camera_drawn.png at 12 s (over the right shoulder), holstered_camera_again.png at 15.5 s"
+areas = ["controls", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "holstered-camera-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "holstered-camera", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_PAUSE = "16:18", NVF_PLAY_TEST_SETTINGS = "17:holstered-camera", NVF_PLAY_TEST_CONTROL = "6:view,9:weapon,13:weapon", NVF_PLAY_TEST_SHOTS = "8:holstered_camera_holstered.png,12:holstered_camera_drawn.png,15.5:holstered_camera_again.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 21
+order = [[
+  { re = 'settings: holstered-camera on|NVF_PLAY_TEST_START_SETTINGS: holstered-camera is on already', label = "the switch is on from the start" },
+  { re = "crosshair: the third-person camera's line \\(shoulder \\[(?P<n>[-\\d.e]+),", range = [-1, 1], label = "third person with the weapon away: the camera's line passes straight behind the pivot" },
+  "camera: shoulder eased to drawn (40, -10)",
+  "camera: shoulder eased to holstered (0, -10)",
+  "settings: holstered-camera off",
+  "camera: shoulder eased to drawn (40, -10)",
+]]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "aim-shoulder-camera"
+source = "owner 2026-12-08, #6536 (engine/nvf-play/src/control.rs place_camera, wanted_spot, ease_spot; player.rs; Gameplay › Camera): with Closer camera while aiming on, aiming a gun in third person brings the camera in close behind the right shoulder (35 right, 5 up, 70 behind) and letting go takes it back over the shoulder (40, -10, the wheel's 170); the crosshair is the camera's line there, so a shot with no spread lands on the man under it; off, the camera stays put while aiming"
+note = "The 9mm pistol at Easy Pete, held 500 units (7 m) north. In a home of its own: the switch on from the start (NVF_PLAY_TEST_START_SETTINGS), off on the settings page at 11.5 s and on again at 16.5 s. Third person at 4 s, drawn at 5 s; aimed at 8 s with a shot at 9.3 s, let go at 10 s; aimed with the switch off 13-14.5 s; aimed again 18-19.5 s. Shots: aim_shoulder_pistol_drawn.png (7.5 s, not aiming), aim_shoulder_pistol_on.png (9 s, the aiming spot), aim_shoulder_pistol_off.png (14 s, aiming as before), aim_shoulder_pistol_on_again.png (19 s)"
+areas = ["controls", "combat", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "aim-shoulder-camera-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NO_SPREAD = "1", NVF_PLAY_TEST_START_SETTINGS = "aim-shoulder-camera", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_GIVE = "0008ED03:20", NVF_PLAY_TEST_SCRIPT = "2.5:call:EasyPeteRef:SetRestrained:1,3:moveto:EasyPeteRef:player:0:500:0", NVF_PLAY_TEST_CONTROL = "4:view,5:weapon,6.5:aimnpc,8:aim,8.4:aimnpc,9.3:fire,9.5:fire,10:aim,13:aim,13.4:aimnpc,14.5:aim,18:aim,18.4:aimnpc,19.5:aim", NVF_PLAY_TEST_PAUSE = "11:12.5,16:17.5", NVF_PLAY_TEST_SETTINGS = "11.5:aim-shoulder-camera,16.5:aim-shoulder-camera", NVF_PLAY_TEST_SHOTS = "7.5:aim_shoulder_pistol_drawn.png,9:aim_shoulder_pistol_on.png,14:aim_shoulder_pistol_off.png,19:aim_shoulder_pistol_on_again.png" }
+args = ["--cell", "Goodsprings", "--play", "--hour", "12", "--no-voice", "--no-messages", "--size", "1920x1080"]
+run_seconds = 21
+order = [[
+  "camera: shoulder eased to aiming (35, 5), 70 behind",
+  { re = "test aid: aiming at actor 00104C80 \\(\\d+ units away, the third-person crosshair's line (?P<n>\\d+) right and 5 up of the pivot\\)", range = [34, 36], label = "the crosshair is built from the aiming spot: its line 35 right and 5 up of the pivot (pistol)" },
+  { re = 'combat: hit 0x00104C80 on ', label = "the shot with no spread lands on the man under the crosshair (pistol)" },
+  "camera: shoulder eased to drawn (40, -10), 170 behind",
+  "settings: aim-shoulder-camera off",
+  { re = "test aid: aiming at actor 00104C80 \\(\\d+ units away, the third-person crosshair's line (?P<n>\\d+) right and -10 up of the pivot\\)", range = [39, 41], label = "with the switch off the camera stays over the shoulder while aiming (pistol)" },
+  "settings: aim-shoulder-camera on",
+  "camera: shoulder eased to aiming (35, 5), 70 behind",
+]]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood (pistol)" },
+  { re = 'panicked', label = "nothing panics (pistol)" },
+]
+
+[[scenario]]
+name = "aim-shoulder-camera-rifle"
+source = "owner 2026-12-08, #6536 (engine/nvf-play/src/control.rs place_camera, wanted_spot, ease_spot): as aim-shoulder-camera with the varmint rifle, whose sights zoom the view further: the aiming spot frames the head, the shoulder and the rifle at the lower left with the crosshair clear of them"
+note = "The varmint rifle at Easy Pete, held 500 units north, in aim-shoulder-camera's home: the switch on from the start, off at 11.5 s, on again at 16.5 s. Third person at 4 s, drawn at 5 s; aimed 8-10 s, aimed with the switch off 13-14.5 s. Shots: aim_shoulder_rifle_drawn.png (7.5 s), aim_shoulder_rifle_on.png (9 s, the aiming spot), aim_shoulder_rifle_off.png (14 s, aiming as before)"
+areas = ["controls", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "aim-shoulder-camera-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "aim-shoulder-camera", NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_SCRIPT = "2.5:call:EasyPeteRef:SetRestrained:1,3:moveto:EasyPeteRef:player:0:500:0", NVF_PLAY_TEST_CONTROL = "4:view,5:weapon,6.5:aimnpc,8:aim,8.4:aimnpc,10:aim,13:aim,13.4:aimnpc,14.5:aim", NVF_PLAY_TEST_PAUSE = "11:12.5,16:17.5", NVF_PLAY_TEST_SETTINGS = "11.5:aim-shoulder-camera,16.5:aim-shoulder-camera", NVF_PLAY_TEST_SHOTS = "7.5:aim_shoulder_rifle_drawn.png,9:aim_shoulder_rifle_on.png,14:aim_shoulder_rifle_off.png" }
+args = ["--cell", "Goodsprings", "--play", "--hour", "12", "--no-voice", "--no-messages", "--size", "1920x1080"]
+run_seconds = 19
+order = [[
+  "camera: shoulder eased to aiming (35, 5), 70 behind",
+  { re = "test aid: aiming at actor 00104C80 \\(\\d+ units away, the third-person crosshair's line (?P<n>\\d+) right and 5 up of the pivot\\)", range = [34, 36], label = "the crosshair is built from the aiming spot: its line 35 right and 5 up of the pivot (rifle)" },
+  "camera: shoulder eased to drawn (40, -10), 170 behind",
+  "settings: aim-shoulder-camera off",
+  "settings: aim-shoulder-camera on",
+]]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood (rifle)" },
+  { re = 'panicked', label = "nothing panics (rifle)" },
+]
+
+[[scenario]]
+name = "free-turn-sneak"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/control.rs detach_camera, free_mode; player.rs; Gameplay › Camera): with Detached third-person camera on, sneaking with the weapon away turns the body to the way it sneaks (360 while sneaking is Full by default), so sneaking back towards the camera and to the right plays the forward sneak; set to Off on the page, crouched, the body turns to face where the camera looks, the camera goes behind it, and sneaking back plays the backward sneak"
+note = "In a home of its own: the page changes a row there (set to Full first, in case an earlier run left Off). Detached third-person camera on from the start; third person at 4 s, crouched at 5 s; sneaking back from 6 s, to the right from 9 s, stopped at 11 s; 360 while sneaking Off at 12.5 s; back again from 15 s to 17.5 s. Shots: free_turn_sneak_back.png at 8.5 s (facing the camera, sneaking towards it), free_turn_sneak_right.png at 10.5 s (side on), free_turn_sneak_off.png at 17 s (its back to the camera, sneaking backwards)"
+areas = ["controls", "player-body", "settings"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVFOREVER_HOME = "free-turn-sneak-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "detached-camera", NVF_PLAY_TEST_PAUSE = "2:3.5,12:14", NVF_PLAY_TEST_SETTINGS = "2.5:detached-camera-sneak=Full,12.5:detached-camera-sneak=Off", NVF_PLAY_TEST_CONTROL = "4:view,5:sneak", NVF_PLAY_TEST_MOVE = "6:-1:0,9:0:1,11:0:0,15:-1:0,17.5:0:0", NVF_PLAY_TEST_SHOTS = "8.5:free_turn_sneak_back.png,10.5:free_turn_sneak_right.png,17:free_turn_sneak_off.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 19
+order = [[
+  "third-person camera: detached, the player turns to the way they move",
+  { re = 'player Third rig: Move\(Sneak, \w+, \w+, Forward, None, false, false\) plays', label = "sneaking back and to the right plays the forward sneak" },
+  "settings: detached-camera-sneak Off",
+  { text = "detached camera: the body turns to face where the camera looks (sneaking, weapon away)", label = "360 while sneaking Off: crouched, the body turns to the camera's way" },
+  { re = "detached camera: the body faces the camera's way after (?P<n>[\\d.]+) s", range = [0.15, 0.9], label = "a quarter turn at a fifth each 60th of a second (about 0.4 s)" },
+  "third-person camera: behind the player again",
+  { re = 'player Third rig: Move\(Sneak, \w+, \w+, Backward, None, false, false\) plays', label = "the backward sneak is first wanted now: with 360 every way played the forward one" },
+]]
+expect = [
+  { re = 'detached camera summary: travel turns \d+ frames \(sneaking (?P<n>\d+),', range = [120, 1e9], label = "crouched, the body turned to the way it went (Full)" },
+  { re = "detached camera summary: .*most off the camera's way while moving \\d+ degrees \\(sneaking (?P<n>\\d+),", range = [170, 181], label = "sneaking back towards the camera the body faced it" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'NVF_PLAY_TEST_SETTINGS: \S+ is greyed now', label = "the detached camera is on before its list is set" },
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "free-turn-weapon-out"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/control.rs detach_camera, free_mode; Gameplay › Camera): with Detached third-person camera on and 360 with the weapon out off (the default), drawing the 9mm pistol while running back towards the camera turns the body to face where the camera looks (Turn speed, weapon out or aiming: a fifth of the turn left each 60th of a second, a half turn in about half a second) and the camera goes behind it; with the pistol out the body keeps facing the aim and runs back with the pistol's backward run; put away, the body turns to the way it runs again"
+note = "In a home of its own (the start's switch is kept in the INI). Detached third-person camera on from the start; third person at 3 s; running back towards the camera from 5 s (the body turns to face it), the pistol drawn at 7 s, put away at 11 s, stopped at 13 s. Shots: free_turn_weapon_away.png at 6.5 s (running back, facing the camera), free_turn_weapon_out.png at 9.5 s (running back with the pistol, its back to the camera), free_turn_weapon_away_again.png at 12.5 s (facing the camera again)"
+areas = ["controls", "player-body"]
+paths = ["engine/nvf-play/src/control.rs", "engine/nvf-play/src/player.rs"]
+env = { NVFOREVER_HOME = "free-turn-weapon-out-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_START_SETTINGS = "detached-camera", NVF_PLAY_TEST_CONTROL = "3:view,7:weapon,11:weapon", NVF_PLAY_TEST_MOVE = "5:-1:0,13:0:0", NVF_PLAY_TEST_SHOTS = "6.5:free_turn_weapon_away.png,9.5:free_turn_weapon_out.png,12.5:free_turn_weapon_away_again.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 15
+order = [[
+  "third-person camera: detached, the player turns to the way they move",
+  { text = "detached camera: the body turns to face where the camera looks (standing, weapon out)", label = "drawn, the body turns to the camera's way" },
+  { re = "detached camera: the body faces the camera's way after (?P<n>[\\d.]+) s \\(a turn of (17\\d|18\\d) degrees\\)", range = [0.25, 0.9], label = "a half turn at a fifth each 60th of a second (about 0.5 s)" },
+  "third-person camera: behind the player again",
+  { text = "detached camera: 360-degree movement, the body turns to the way it moves (standing, weapon away)", label = "put away, the body turns to the way it runs again" },
+]]
+expect = [
+  { re = 'player Third rig: Move\(Stand, \w+, \w+, Backward, Some\("1hp"\), false, false\) plays', label = "with the pistol out the backward run plays: the body faces the aim" },
+  { re = 'detached camera summary: travel turns \d+ frames \(sneaking \d+, weapon out (?P<n>\d+)\)', range = [0, 0], label = "never turned to the way it ran with the pistol out" },
+  { re = 'detached camera summary: .*camera behind \d+ frames \(weapon out (?P<n>\d+)\)', range = [60, 1e9], label = "with the pistol out the camera was behind the player" },
+  { re = "detached camera summary: .*while moving \\d+ degrees \\(sneaking \\d+, weapon out (?P<n>\\d+)\\)", range = [0, 1], label = "running with the pistol out the body faced where the camera looks" },
+  { re = "detached camera summary: .*while moving (?P<n>\\d+) degrees", range = [170, 181], label = "running back with the weapon away the body faced the camera" },
+]
+forbid = [
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "free-turn-lean"
+source = "owner 2026-12-08, #6536 (engine/nvforever/src/third_motion.rs accel lean; player_body.rs; settings.rs detached-camera-lean; docs/design/player-body.md §1.4; Gameplay › Camera): with Detached third-person camera on and Lean into starts, stops and turns on (its default), Third-person body motion left off, the third-person body running with the weapon away leans forward into a start (at most 50 degrees, about 29 shown), back against a stop (at most 35, about 21 shown), and into the half turn of a reversal (at most 25, about 24 shown)"
+note = "In a home of its own (the start's switches are kept in the INI). Detached third-person camera on from the start; third person at 3 s, the camera zoomed to 250 at 3.2 s; a run to the camera's right from 5 s (the body turns a quarter turn to it, so the camera sees its side), a stop at 7 s, the run to the right again from 8.5 s, reversed to the left at 10 s (a half turn), a stop at 12 s. Shots mid-lean: free_turn_lean_start.png at 5.25 s, free_turn_lean_stop.png at 7.2 s, free_turn_lean_turn.png at 10.3 s"
+areas = ["player-body", "controls", "settings"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/control.rs"]
+env = { NVFOREVER_HOME = "free-turn-lean-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "detached-camera,detached-camera-lean", RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view,3.2:zoom=250", NVF_PLAY_TEST_MOVE = "5:0:1,7:0:0,8.5:0:1,10:0:-1,12:0:0", NVF_PLAY_TEST_SHOTS = "5.25:free_turn_lean_start.png,7.2:free_turn_lean_stop.png,10.3:free_turn_lean_turn.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 13.5
+expect = [
+  { text = "detached camera: 360-degree movement, the body turns to the way it moves (standing, weapon away)", label = "the body turns to travel with the weapon away" },
+  { re = 'detached camera lean summary: (?P<n>\d+) frames', range = [100, 1e9], label = "the lean showed with Third-person body motion off" },
+  { re = 'detached camera lean summary: .*most lean ahead (?P<n>[\d.]+) degrees', range = [20, 40], label = "a start at a run leans the body forward, within the 50 degree most" },
+  { re = 'detached camera lean summary: .*back (?P<n>[\d.]+) degrees', range = [12, 30], label = "a stop leans it back, within the 35 degree most" },
+  { re = 'detached camera lean summary: .*to the side (?P<n>[\d.]+) degrees', range = [15, 25.01], label = "the half turn of the reversal leans it into the turn, within the 25 degree most" },
+]
+forbid = [
+  { re = 'third-person motion summary', label = "Third-person body motion stays off: the lean needs no main switch" },
+  { re = 'panicked', label = "nothing panics" },
+]
+
+[[scenario]]
+name = "vanity-camera-key"
+source = "owner 2026-12-07, #6536 (engine/nvf-play/src/vanity.rs key; bindings.rs KeyTaps; control.rs place_camera; Gameplay › Camera): with Vanity camera on a key on, in third person a double tap of the Vanity Camera key (Z, shared with Grab) starts the vanity camera, the circling camera held, no farther from the player than Vanity camera distance (300 by default) however far the wheel zoomed; a second double tap ends it, the camera behind the player again at the wheel's zoom; a single tap does nothing, and Z held past the double tap's window (0.3 s) grabs"
+note = "In a home of its own (the start's switch is kept in the INI). Vanity camera on a key on from the start; third person at 3 s, the wheel's zoom at its farthest (450) at 4 s; a single tap of Z at 4.5 s (nothing), a double tap at 6 s (the vanity camera on), the orbit aid swings it round to 160 degrees, 10 down, at 9 s, a double tap at 14 s (off), Z held 0.6 s at 16 s (Grab). The mouse's swing (the turn and tilt speed rows) is not driven: the look aid turns the view, not the orbit. Shots: vanity_camera_key_orbit.png at 11 s (the player seen from nearly in front, 300 units off), vanity_camera_key_after.png at 15.5 s (behind the player again, 450 units off)"
+areas = ["controls"]
+paths = ["engine/nvf-play/src/vanity.rs", "engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/control.rs", "engine/nvf-play/src/grab.rs"]
+env = { NVFOREVER_HOME = "vanity-camera-key-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "vanity-camera-key", NVF_PLAY_TEST_CONTROL = "3:view,4:zoom=450,9:orbit=160:-10", NVF_PLAY_TEST_KEYS = "4.5:z:0.05,6:z:0.05,6.15:z:0.05,14:z:0.05,14.15:z:0.05,16:z:0.6", NVF_PLAY_TEST_SHOTS = "11:vanity_camera_key_orbit.png,15.5:vanity_camera_key_after.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 19
+order = [[
+  { text = "vanity: on (key): no farther than 300 units (the zoom at 450)", label = "a double tap of Z starts the vanity camera, no farther than 300 units with the wheel's zoom at 450" },
+  { text = "vanity: off (key)", label = "a second double tap ends it" },
+  { re = 'grab: (nothing under the crosshair to pick up|picked up |.* is too heavy to pick up)', label = "Z held past the double tap's window grabs" },
+]]
+expect = [
+  { text = "vanity: on (key)", count = 1, label = "the single tap starts nothing" },
+  { re = 'vanity: (off|not on) ', count = 1, label = "the vanity camera ends once, by its key" },
+  { re = 'grab: (nothing under the crosshair to pick up|picked up |.* is too heavy to pick up)', count = 1, label = "only the hold grabs: neither the single tap nor the double taps" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_START_SETTINGS: (no row|.* is not a switch)', label = "the switch is understood" },
+  { re = 'panicked', label = "nothing panics" },
 ]
 
 [[scenario]]
@@ -15975,7 +16180,8 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
+  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -16394,7 +16600,7 @@ order = [[
   { text = "pause menu: list Changed; selected difficulty", label = "the Changed list opens on its first row" },
   { text = "pause menu: changed 3 row(s); keys difficulty,crosshair-style,god-mode", label = "exactly the three rows set, in the page's order" },
   "pause menu: inspect: Changed, keys on the rows, selected difficulty, lines 1-8 of 8",
-  { text = "pause menu: inspect: shown [Gameplay > Game], difficulty, , [Display > Interface], crosshair-style, , [Debug], god-mode", label = "each under where it lives, an empty line between places" },
+  { text = "pause menu: inspect: shown [Gameplay > Game], difficulty, , [Display > Crosshair], crosshair-style, , [Debug], god-mode", label = "each under where it lives, an empty line between places (crosshair-style under Display > Crosshair since #6663)" },
   { text = "pause menu: changed defaults; keys difficulty,crosshair-style,god-mode", label = "Defaults on the list puts back those rows" },
   "settings: difficulty Normal",
   "settings: crosshair-style Cross",
@@ -16619,7 +16825,8 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
+  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -16693,7 +16900,8 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  # 158 lines: the Vanity Camera control adds two INI lines (#6799).
+  { re = 'controls: 158 of 158 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -17644,6 +17852,43 @@ expect = [
   { text = "foot ik: … actors stood on uneven ground (the player)", label = "the player's feet placed on the hillside" },
   { re = 'foot ik: .*largest body drop (?P<n>[\d.]+) units', range = [0.5, 28.0], label = "the body lowered, within the limit" },
   { re = 'foot ik: .*foot raise (?P<n>[\d.]+) units', range = [0.5, 40.0], label = "a foot raised, within the limit" },
+]
+
+[[scenario]]
+name = "npc-diagonal-movement"
+source = "owner decision 2026-12-08, #6536 (engine/nvforever/src/npc_diagonal.rs; Graphics › World and Animation; docs/design/combat-ai.md §12.6.3): an NPC plays one walk or run clip of four ways, so a fighter going at an angle while it faces its target stepped up to 45° off its way and its feet slid; with NPC diagonal movement on its hips and legs turn toward its way (at most 40°, eased over 0.2 s of game time) and its upper body stays on the target. Off by default; the row is switched on the page mid-run"
+note = "the Searchlight Airport runway (melee-chases-backing-player's spot, the radscorpions killed first), god mode, a 30° field of view; four NCR troopers with their guns are put 750-850 units along the runway at 3 s and set on the player at 5 s, who strafes left and right every 2.5 s so they move round; the row is off from the command line (the shared test home's INI may hold it on), turned on on the page at 25 s and off again at 42.7 s, so the INI is left off. Each shot follows an aim at one trooper (0015CE0A, 000F36F6 in turn), npc_diag_off_* with the row off, npc_diag_on_* with it on; the debug lines `npc diagonal movement: … at <t> s goes …° to the … of its … clip's way, its legs turned …°` say which shots caught a trooper going at an angle and how far its legs were turned"
+areas = ["animation", "combat", "settings"]
+paths = ["engine/nvforever/src/npc_diagonal.rs", "engine/nvforever/src/locomotion.rs", "crates/fnv-actor/src/locomotion.rs"]
+env = { RUST_LOG = "info,nvforever::npc_diagonal=debug", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "1:killall;1.3:close", NVF_PLAY_TEST_LOOK = "2:75:0", NVF_PLAY_TEST_SCRIPT = "3:moveto:0x000F36F5:player:831:-10:0,3:moveto:0x000F36F6:player:792:135:0,3:moveto:0x0015CE0A:player:754:279:0,3:moveto:0x0015CE08:player:715:424:0,5:combat:0x000F36F5:player,5:combat:0x000F36F6:player,5:combat:0x0015CE0A:player,5:combat:0x0015CE08:player", NVF_PLAY_TEST_MOVE = "9:0:1,11.5:0:-1,14:0:1,16.5:0:-1,19:0:1,21.5:0:-1,24:0:0,27:0:1,29.5:0:-1,32:0:1,34.5:0:-1,37:0:1,39.5:0:-1,42:0:0", NVF_PLAY_TEST_PAUSE = "24.5:26,42.4:43.2", NVF_PLAY_TEST_SETTINGS = "25:npc-diagonal-movement,42.7:npc-diagonal-movement", NVF_PLAY_TEST_CONTROL = "9.9:aimnpc=0.5:0015CE0A,10.9:aimnpc=0.5:000F36F6,11.9:aimnpc=0.5:0015CE0A,12.9:aimnpc=0.5:000F36F6,13.9:aimnpc=0.5:0015CE0A,14.9:aimnpc=0.5:000F36F6,15.9:aimnpc=0.5:0015CE0A,16.9:aimnpc=0.5:000F36F6,17.9:aimnpc=0.5:0015CE0A,18.9:aimnpc=0.5:000F36F6,19.9:aimnpc=0.5:0015CE0A,20.9:aimnpc=0.5:000F36F6,21.9:aimnpc=0.5:0015CE0A,22.9:aimnpc=0.5:000F36F6,27.9:aimnpc=0.5:0015CE0A,28.9:aimnpc=0.5:000F36F6,29.9:aimnpc=0.5:0015CE0A,30.9:aimnpc=0.5:000F36F6,31.9:aimnpc=0.5:0015CE0A,32.9:aimnpc=0.5:000F36F6,33.9:aimnpc=0.5:0015CE0A,34.9:aimnpc=0.5:000F36F6,35.9:aimnpc=0.5:0015CE0A,36.9:aimnpc=0.5:000F36F6,37.9:aimnpc=0.5:0015CE0A,38.9:aimnpc=0.5:000F36F6,39.9:aimnpc=0.5:0015CE0A,40.9:aimnpc=0.5:000F36F6", NVF_PLAY_TEST_SHOTS = "10:npc_diag_off_01.png,11:npc_diag_off_02.png,12:npc_diag_off_03.png,13:npc_diag_off_04.png,14:npc_diag_off_05.png,15:npc_diag_off_06.png,16:npc_diag_off_07.png,17:npc_diag_off_08.png,18:npc_diag_off_09.png,19:npc_diag_off_10.png,20:npc_diag_off_11.png,21:npc_diag_off_12.png,22:npc_diag_off_13.png,23:npc_diag_off_14.png,28:npc_diag_on_01.png,29:npc_diag_on_02.png,30:npc_diag_on_03.png,31:npc_diag_on_04.png,32:npc_diag_on_05.png,33:npc_diag_on_06.png,34:npc_diag_on_07.png,35:npc_diag_on_08.png,36:npc_diag_on_09.png,37:npc_diag_on_10.png,38:npc_diag_on_11.png,39:npc_diag_on_12.png,40:npc_diag_on_13.png,41:npc_diag_on_14.png" }
+args = ["--cell", "Goodsprings", "--pos=39511,-116487,6180", "--play", "--god", "--hour", "12", "--no-voice", "--no-messages", "--fov", "30", "--no-grass", "--no-npc-diagonal-movement"]
+run_seconds = 44
+manual = "npc_diag_off_*.png against npc_diag_on_*.png, at the shots the debug lines put a trooper 15° or more off its clip's way: with the row off the hips and legs stay square to the torso whatever way it goes; with it on they are turned toward its way while the chest and the gun still face the camera (the player, its target)"
+order = [[
+  "npc diagonal movement: off (--npc-diagonal-movement)",
+  "settings: npc-diagonal-movement on",
+  "npc diagonal movement: on (--npc-diagonal-movement)",
+  "settings: npc-diagonal-movement off",
+  "npc diagonal movement: off (--npc-diagonal-movement)",
+]]
+expect = [
+  { text = 'npc diagonal movement: meshes\characters\_male\skeleton.nif: turns Bip01 NonAccum (the hips and the legs) and Bip01 Spine back (a person)', label = "the people's skeleton turns its hips and legs at NonAccum and its spine back" },
+  { re = 'fight move summary: .* moved [\d.]+ s forward, (?P<n>[\d.]+) s sideways', range = [5, 100000], label = "the troopers strafe, facing the player" },
+  { re = "npc diagonal movement: Actor \\S+ LvlNCRTrooper\\S* goes \\d+° to the (left|right) of its \\w+ clip's way: its feet slide \\(the row is off\\)", label = "with the row off a trooper goes at an angle to its clip's way: its feet slide" },
+  { re = 'npc diagonal movement: Actor \S+ LvlNCRTrooper\S* turns its legs toward its way, (?P<n>\d+)° to the', range = [10, 40], label = "with the row on a trooper turns its legs toward its way, within the 40° limit" },
+  { re = 'npc diagonal movement summary: .*while off (?P<n>[\d.]+) s at an angle', range = [1, 100000], label = "the troopers went at an angle with the row off" },
+  { re = 'npc diagonal movement summary: .*while off [\d.]+ s at an angle \([^)]*\), the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', range = [12, 45], label = "with the row off the feet go as far off the way as the clips: they slide (25° on average in the runs of 2026-12-08)" },
+  { re = 'npc diagonal movement summary: .*while on (?P<n>[\d.]+) s,', range = [1, 100000], label = "the troopers went at an angle with the row on" },
+  { re = 'npc diagonal movement summary: .*while on [\d.]+ s, the clips (?P<n>[\d.]+)° off it', above = 'npc diagonal movement summary: .*while on [\d.]+ s, the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', label = "with the row on the feet are nearer the way than the clips (9.4° against 25.9° on 2026-12-08)" },
+  { re = 'npc diagonal movement summary: .*while off [\d.]+ s at an angle \([^)]*\), the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', above = 'npc diagonal movement summary: .*while on [\d.]+ s, the clips [\d.]+° off it, the feet (?P<n>[\d.]+)°', label = "the feet are nearer the way with the row on than with it off" },
+  { re = 'npc diagonal movement summary: .*legs turned in (?P<n>\d+) actors, at most', range = [1, 10], label = "the troopers' legs turned" },
+  { re = 'npc diagonal movement summary: .*legs turned in \d+ actors, at most (?P<n>[\d.]+)°', range = [10, 40.01], label = "at most 40° (the limit)" },
+  { re = 'npc diagonal movement summary: .*the standing foot slid [\d.]+ units/s going straight along the clip.s way, (?P<n>[\d.]+) at an angle with the row off', above = 'npc diagonal movement summary: .*at an angle with the row off, (?P<n>[\d.]+) with it on', label = "measured on the drawn skeleton, the standing foot slides faster at an angle with the row off than with it on (148 against 127 units/s on 2026-12-08, 128 going straight)" },
+  { re = 'npc diagonal movement summary: .*; (?P<n>[\d.]+) µs a frame', range = [0, 100], label = "cheap: microseconds a frame for every actor" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'the player died', label = "the player dies" },
 ]
 
 [[scenario]]
