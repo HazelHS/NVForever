@@ -837,7 +837,36 @@ marked]:
 | `strings()` | 10 | interface strings (`_weapons`, `_apparel`, `_button`, …); which ones, and from where, is not known |
 | a bare name | ~1100 | the first tile of that name in the same menu, else the menu of that name (`StatsMenu`, `MM_Tabline`) |
 
-A trait that is not there reads 0 [hypothesis].
+A trait that is not there reads 0 [hypothesis], except omitted built-in `alpha`,
+`brightness`, and `visible` on real UI tiles (excluding `screen`, `strings`, and
+`globals`), which follow per-tile-kind defaults while preserving
+`StructDep::MissingTrait` invalidation and keeping `red`/`green`/`blue` at 0 for
+`<systemcolor>` inheritance (#6742). Applying the live `GetUIFloat` observations below
+to XML `<copy>` expression reads (`read_trait`) is [hypothesis]. Stock XML trait
+omissions were verified with `fnvtool bsa extract` on `Fallout - Misc.bsa`
+(`menus\main\hud_main_menu.xml`: `XPMeter`, `HitPoints`, and `RadiationMeter` `<rect>`
+tiles omit `<alpha>`, `<brightness>`, and `<visible>`; `XPAmount` `<text>` omits
+`<alpha>` and `<brightness>` and authors `<visible>`; `HUDMainMenu` `<menu>` omits
+`<brightness>` and authors `<alpha>` and `<visible>`; `menus\main\inventory_menu.xml`:
+`IM_HeadlineRect` `<rect>` omits `<alpha>`, `<brightness>`, and `<visible>`):
+- `<text>`: `alpha=255`, `brightness=255` [observed: Fallout: New Vegas 1.4.0.525
+  (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528, 2026-12-08,
+  `GSDocMitchellHouse`, `FalloutNV.esm` only, isolated staging copy, read-only,
+  `tools/capture/nvse/catalogs/wave4_ui_trait_defaults.json`: `HUDMainMenu/XPMeter/XPAmount`
+  `alpha=255`, `brightness=255`], `visible=1` [design: `XPAmount` explicitly authors
+  `<visible>` in `menus\main\hud_main_menu.xml` so its live `0` reading is not an
+  omitted-trait default; `1.0` matches NVForever's existing visible-by-default
+  rendering for unauthored `<text>` tiles].
+- `<menu>`: `brightness` absent (`-999` -> `0`) [observed: same catalog: `HUDMainMenu`
+  `brightness=-999`]; omitted `alpha` and `visible` stay unchanged at `0` (absent)
+  until a live `<menu>` omitted-trait probe runs (`HUDMainMenu` authors `<alpha>` and
+  `<visible>` in stock XML).
+- `<rect>`: `visible=1`, `alpha`/`brightness` absent (`-999` -> `0`) [observed: same
+  catalog: `HitPoints`/`XPMeter`/`RadiationMeter` `alpha=-999`, `brightness=-999`;
+  `InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_HeadlineRect` `visible=1`].
+- `<image>`: stays unchanged at `0` (omitted) until a live `<image>` omitted-trait
+  probe runs.
+- `screen`, `strings`, `globals`: all absent (`-999` -> `0`) [observed: same catalog].
 
 When `sibling(name)` names the tile's own case-insensitive name, NVForever searches only
 preceding siblings in reverse child order (so the first tile of that name resolves to

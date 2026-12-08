@@ -2891,12 +2891,48 @@ impl Ui {
                 *deps = (*deps).max(tile.children_changed);
                 Value::Num(tile.children.len() as f64)
             }
-            // A trait not there reads 0 [hypothesis].
+            // A trait not there reads 0 [hypothesis], except omitted built-in
+            // visibility/opacity/brightness traits on real UI tiles (excluding
+            // `screen`, `strings`, and `globals`), per tile kind (applying `GetUIFloat`
+            // observations to XML `<copy>` reads is [hypothesis]):
+            // - `<text>`: `alpha=255`, `brightness=255` [observed: Fallout: New Vegas
+            //   1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE
+            //   528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated staging
+            //   copy, read-only, tools/capture/nvse/catalogs/wave4_ui_trait_defaults.json;
+            //   `fnvtool bsa extract` on `Fallout - Misc.bsa` `menus\main\hud_main_menu.xml`
+            //   confirms `XPAmount` omits `<alpha>`/`<brightness>` and authors `<visible>`],
+            //   `visible=1` [design: matches NVForever's visible-by-default rendering for
+            //   unauthored `<text>` tiles]
+            // - `<menu>`: `brightness` missing (-999 -> 0) [observed: same catalog;
+            //   `fnvtool bsa extract` confirms `HUDMainMenu` omits `<brightness>` and
+            //   authors `<alpha>`/`<visible>`]; omitted `alpha` and `visible` stay at 0
+            //   (absent) until a live `<menu>` omitted-trait probe runs
+            // - `<rect>`: `visible=1`, `alpha`/`brightness` missing (-999 -> 0)
+            //   [observed: same catalog; `fnvtool bsa extract` confirms `HitPoints`,
+            //   `XPMeter`, `RadiationMeter`, and `IM_HeadlineRect` omit all three]
+            // - `<image>`: stays at 0 (absent) until an `<image>` omitted-trait probe runs
+            // - `screen`/`strings`/`globals`: all missing (-999 -> 0) [observed: same catalog]
+            // Keeps `red`/`green`/`blue` at 0 for `<systemcolor>` inheritance (#6742).
             None => {
                 let tile = self.tile(t);
                 Self::record_dep(&mut struct_deps, StructDep::MissingTrait { tile: t, seen_traits: tile.traits_shape });
                 if *src == Src::Strings && name.starts_with('&') && expr::PLAYER_TEXT_CODES.contains(&name) {
                     Value::Str(name.into())
+                } else if ![self.screen, self.strings, self.globals].contains(&Some(t)) {
+                    let kind = tile.kind.as_str();
+                    let is_alpha_255 = name.eq_ignore_ascii_case("alpha")
+                        && kind.eq_ignore_ascii_case("text");
+                    let is_brightness_255 = name.eq_ignore_ascii_case("brightness")
+                        && kind.eq_ignore_ascii_case("text");
+                    if kind.eq_ignore_ascii_case("image") || kind.eq_ignore_ascii_case("menu") {
+                        Value::default()
+                    } else if is_alpha_255 || is_brightness_255 {
+                        Value::Num(255.0)
+                    } else if name.eq_ignore_ascii_case("visible") {
+                        Value::Num(1.0)
+                    } else {
+                        Value::default()
+                    }
                 } else {
                     Value::default()
                 }
