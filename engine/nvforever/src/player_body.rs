@@ -1028,11 +1028,14 @@ struct Rig {
     casing: Option<Vec<(Option<usize>, Transform)>>,
     casing_entity: Option<Entity>,
     /// The way down to the weapon model's `##SightingNode`, as `muzzle`
-    /// (`iron_sights.rs`).
+    /// (`iron_sights.rs`), and its entity (for live script-inserted parents via
+    /// `InsertNode` and `SetNifBlockTranslation`/`Rotation` edits) [design].
     sighting: Option<Vec<(Option<usize>, Transform)>>,
+    sighting_entity: Option<Entity>,
     /// The way down to a second sighting node, `##SightingNode2`, which the player's
-    /// Toggle Sighting Node key switches to (docs/design/tweaks.md).
+    /// Toggle Sighting Node key switches to (docs/design/tweaks.md), and its entity.
     sighting2: Option<Vec<(Option<usize>, Transform)>>,
+    sighting2_entity: Option<Entity>,
     /// The weapon model's scope eyepiece, when `scope_lens` knows the model (3D scopes),
     /// and the entity the lens is drawn on (`scope_lens::LensMount`, under the model).
     scope_eye: Option<crate::scope_lens::Eyepiece>,
@@ -1106,6 +1109,74 @@ struct SightsLine {
     /// than they are held, and the gun was kept out instead (`keep_sights_ahead`); logged
     /// as the clip ends.
     kept_out: Option<f32>,
+}
+
+type ScriptEditedQuery<'w, 's> = Query<'w, 's, (), Or<(With<crate::nif_mirror::InsertedNode>, With<crate::nif_mirror::ScriptTransformedNode>)>>;
+type SightingChangedQuery<'w, 's> = Query<'w, 's, (), Or<(Changed<Name>, Added<crate::nif_mirror::InsertedNode>, Added<crate::nif_attachments::AttachedNode>)>>;
+
+/// Live transform of a weapon child `node` relative to the rig's `weapon_root` entity
+/// by walking Bevy's parent chain, so script-inserted parents (`InsertNode`) and
+/// `SetNifBlockTranslation`/`Rotation` edits applied by `nif_mirror` take effect on true
+/// iron sights. When `require_script_edit` is true, returns `None` unless at least one
+/// node on the chain carries `InsertedNode` or `ScriptTransformedNode`, keeping unedited
+/// vanilla weapons on the zero-lag static animator path (`extra_local`). Returns `None`
+/// if `node` is not under `weapon_root` [design].
+fn live_weapon_node_local(
+    weapon_root: Entity,
+    node: Entity,
+    parents: &Query<&ChildOf>,
+    transforms: &Query<&mut Transform>,
+    script_edited: &ScriptEditedQuery,
+    require_script_edit: bool,
+) -> Option<Affine3A> {
+    let mut e = node;
+    let mut m = Affine3A::IDENTITY;
+    let mut edited = false;
+    for _ in 0..256 {
+        if e == weapon_root {
+            return (!require_script_edit || edited).then_some(m);
+        }
+        if script_edited.contains(e) {
+            edited = true;
+        }
+        m = affine(*transforms.get(e).ok()?) * m;
+        e = parents.get(e).ok()?.parent();
+    }
+    None
+}
+
+/// Find the first entity under `weapon_root` matching any name in `names` (preserving
+/// `names` priority order, matching `nvf_assets::model::node_path`) [design].
+fn find_under_weapon(
+    weapon_root: Entity,
+    nodes: &Query<(Option<&Name>, Option<&Children>)>,
+    names: &[&str],
+) -> Option<Entity> {
+    let mut best: Option<(usize, Entity)> = None;
+    let mut stack = vec![weapon_root];
+    let mut visited = 0usize;
+    while let Some(e) = stack.pop() {
+        visited += 1;
+        if visited > 512 {
+            break;
+        }
+        if let Ok((name, children)) = nodes.get(e) {
+            if let Some(n) = name {
+                if let Some(rank) = names.iter().position(|want| n.as_str().eq_ignore_ascii_case(want)) {
+                    if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+                        best = Some((rank, e));
+                        if rank == 0 {
+                            return Some(e);
+                        }
+                    }
+                }
+            }
+            if let Some(ch) = children {
+                stack.extend(ch.iter().rev());
+            }
+        }
+    }
+    best.map(|(_, e)| e)
 }
 
 /// What nodes a script put above skeleton node `c` (JIP's InsertNode, moved by
@@ -1234,20 +1305,97 @@ impl Rig {
 
     /// The point the true iron sights put on the eye (a 3D scope's point behind the
     /// eyepiece, else the sighting node), the barrel's axis, and whether they are iron
-    /// sights, in model space.
-    fn sight_point(&self) -> Option<(Vec3, Vec3, bool)> {
-        let second = nvf_play::tweaks::SECOND_SIGHT.load(std::sync::atomic::Ordering::Relaxed) && self.sighting2.is_some();
-        let sighting = if second { self.sighting2.as_deref() } else { self.sighting.as_deref() };
+    /// sights, in model space. Walks the sighting node's live Bevy parent chain up to
+    /// `Weapon` so script-inserted parents (`InsertNode`) and `SetNifBlockTranslation` /
+    /// `SetNifBlockRotation` edits move the sight point, falling back to the static NIF
+    /// node path when unavailable, and also resolving from a live `sighting_entity` even
+    /// when the base weapon lacks a static sighting path [design].
+    fn sight_point(&self, live: (&Query<&ChildOf>, &Query<&mut Transform>, &ScriptEditedQuery)) -> Option<(Vec3, Vec3, bool)> {
+        let second = nvf_play::tweaks::SECOND_SIGHT.load(std::sync::atomic::Ordering::Relaxed) && (self.sighting2.is_some() || self.sighting2_entity.is_some());
+        let (sighting, entity) = if second {
+            (self.sighting2.as_deref(), self.sighting2_entity)
+        } else {
+            (self.sighting.as_deref(), self.sighting_entity)
+        };
         match (self.use_lens.then_some(self.scope_eye).flatten(), sighting) {
             (Some(e), _) => {
                 let model = self.weapon_node_at(Transform::IDENTITY, &[])?;
                 Some((model.transform_point3(crate::scope_lens::eye_point(&e)), model.transform_vector3(Vec3::X), false))
             }
             (None, Some(path)) => {
-                let (sight, model) = (self.weapon_node_at(Transform::IDENTITY, path)?, self.weapon_node_at(Transform::IDENTITY, &path[..path.len() - 1])?);
+                let model = self.weapon_node_at(Transform::IDENTITY, &path[..path.len() - 1])?;
+                let live_sight = entity.and_then(|node| {
+                    let weapon_node = self.weapon_node?;
+                    let weapon_root = *self.animator.nodes.get(weapon_node)?;
+                    let local = live_weapon_node_local(weapon_root, node, live.0, live.1, live.2, true)?;
+                    let base = self.animator.model_space(self.weapon_parent?) * affine(self.animator.locals[weapon_node]);
+                    Some(base * local)
+                });
+                let sight = live_sight.or_else(|| self.weapon_node_at(Transform::IDENTITY, path))?;
                 Some((sight.translation.into(), model.transform_vector3(Vec3::X), true))
             }
-            (None, None) => None,
+            (None, None) => {
+                let node = entity?;
+                let weapon_node = self.weapon_node?;
+                let weapon_root = *self.animator.nodes.get(weapon_node)?;
+                let local = live_weapon_node_local(weapon_root, node, live.0, live.1, live.2, false)?;
+                let base = self.animator.model_space(self.weapon_parent?) * affine(self.animator.locals[weapon_node]);
+                let sight = base * local;
+                Some((sight.translation.into(), base.transform_vector3(Vec3::X), true))
+            }
+        }
+    }
+
+    /// Re-resolve `sighting_entity` (`iron_sights::SIGHTING_NODES`) and `sighting2_entity`
+    /// (`##SightingNode2`) under `Weapon` if missing or renamed away (e.g. via
+    /// `RenameNifBlock`), clearing both the cached entity and its stale static path when
+    /// renamed away or despawned [design].
+    #[cfg(test)]
+    fn refresh_sighting_entity(&mut self, nodes: &Query<(Option<&Name>, Option<&Children>)>) {
+        self.refresh_sighting_entity_gated(nodes, true);
+    }
+
+    /// Like [`Self::refresh_sighting_entity`], but only scans `Weapon`'s subtree for a
+    /// currently-`None` sighting slot when `rescan_missing` is true (an ECS `Name`,
+    /// `InsertedNode`, or `AttachedNode` change occurred), so steady frames on weapons
+    /// lacking `##SightingNode2` or any sighting node perform zero DFS walks [design].
+    fn refresh_sighting_entity_gated(&mut self, nodes: &Query<(Option<&Name>, Option<&Children>)>, rescan_missing: bool) {
+        let Some(weapon_root) = self.weapon_node.and_then(|i| self.animator.nodes.get(i).copied()) else {
+            self.sighting = None;
+            self.sighting_entity = None;
+            self.sighting2 = None;
+            self.sighting2_entity = None;
+            return;
+        };
+        let matches_any = |entity: Entity, names: &[&str]| {
+            nodes
+                .get(entity)
+                .ok()
+                .and_then(|(n, _)| n)
+                .is_some_and(|n| names.iter().any(|want| n.as_str().eq_ignore_ascii_case(want)))
+        };
+        match self.sighting_entity {
+            Some(e) if !matches_any(e, &crate::iron_sights::SIGHTING_NODES) => {
+                // Renamed away or despawned: drop the stale static path so `sight_point`
+                // uses the replacement's live transform (or `None`) instead of falling back
+                // to the old static node.
+                self.sighting = None;
+                self.sighting_entity = find_under_weapon(weapon_root, nodes, &crate::iron_sights::SIGHTING_NODES);
+            }
+            None if rescan_missing => {
+                self.sighting_entity = find_under_weapon(weapon_root, nodes, &crate::iron_sights::SIGHTING_NODES);
+            }
+            _ => {}
+        }
+        match self.sighting2_entity {
+            Some(e) if !matches_any(e, &["##SightingNode2"]) => {
+                self.sighting2 = None;
+                self.sighting2_entity = find_under_weapon(weapon_root, nodes, &["##SightingNode2"]);
+            }
+            None if rescan_missing => {
+                self.sighting2_entity = find_under_weapon(weapon_root, nodes, &["##SightingNode2"]);
+            }
+            _ => {}
         }
     }
 
@@ -1262,14 +1410,14 @@ impl Rig {
     /// [`crate::iron_sights::KICK_BACK`]. A shot's clip and the sway's recoil pull the gun
     /// back; the Service Rifle's rear sight came through the camera with each shot (the
     /// owner, 2026-11-30). The clip's turn and its moves up and aside still play.
-    fn keep_sights_ahead(&mut self, t: usize, view: Vec3) {
+    fn keep_sights_ahead(&mut self, t: usize, view: Vec3, live: (&Query<&ChildOf>, &Query<&mut Transform>, &ScriptEditedQuery)) {
         if !self.clip_moves_gun() {
             if let Some(k) = self.sights_line.kept_out.take() {
                 info!("true iron sights: a clip's kick kept {k:.1} units off the eye");
             }
             return;
         }
-        let (Some(camera), Some((sight, _, iron))) = (self.camera, self.sight_point()) else { return };
+        let (Some(camera), Some((sight, _, iron))) = (self.camera, self.sight_point(live)) else { return };
         let Some(view) = view.try_normalize() else { return };
         let a = &self.animator;
         let eye: Vec3 = a.model_space(camera).translation.into();
@@ -1295,7 +1443,7 @@ impl Rig {
     /// they are drawn, so the sights meet the eye the view is drawn from [hypothesis:
     /// B42 True Leaning and ISControl move them while aiming; observed: their
     /// `ln_B42Leaning.txt`, `ln_ISControl.txt`].
-    fn line_up_sights(&mut self, t: usize, share: f32, view: Vec3, (parents, transforms): (&Query<&ChildOf>, &Query<&mut Transform>)) {
+    fn line_up_sights(&mut self, t: usize, share: f32, view: Vec3, (parents, transforms, script_edited): (&Query<&ChildOf>, &Query<&mut Transform>, &ScriptEditedQuery)) {
         let (Some(camera), Some(hand)) = (self.camera, self.weapon_parent) else { return };
         let a = &self.animator;
         let mut up = Some(hand);
@@ -1306,7 +1454,7 @@ impl Rig {
             return;
         }
         // A 3D scope: the point behind the eyepiece (`scope_lens`); else the sighting node.
-        let Some((sight, barrel, iron)) = self.sight_point() else { return };
+        let Some((sight, barrel, iron)) = self.sight_point((parents, transforms, script_edited)) else { return };
         let a = &self.animator;
         let eye: Vec3 = a.model_space(camera).translation.into();
         // Iron sights: the gun pushed on along the line of sight so the gripping hand is
@@ -1932,10 +2080,10 @@ impl PlayerBody {
                 weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
                 weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(),
                 idle_logged: false, sights_turned: None, muzzle: None, muzzle_entity: None,
-                casing: None, casing_entity: None, sighting: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
+                casing: None, casing_entity: None, sighting: None, sighting_entity: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
                 use_lens: false, drawn: Vec::new(), spawned_forms: Vec::new(), shown: Some(false), seen: None,
                 furniture: None, furniture_over: None, since_attack: f32::INFINITY, attack_loop: None,
-                wound_up: None, wound_hit: None, sighting2: None, attack_eject: None, ejected: false, carry: None,
+                wound_up: None, wound_hit: None, sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
             }
         }
         Self {
@@ -2598,7 +2746,9 @@ fn ensure_body(
         rig.casing = None;
         rig.casing_entity = None;
         rig.sighting = None;
+        rig.sighting_entity = None;
         rig.sighting2 = None;
+        rig.sighting2_entity = None;
         rig.scope_eye = None;
         rig.sight_relief = None;
         rig.sights_line = SightsLine::default();
@@ -2668,8 +2818,12 @@ fn ensure_body(
                 let casing = nvf_assets::model::node_path(&pm.nodes, &["ShellCasingNode", "##ShellCasingNode"]);
                 rig.casing_entity = casing.as_ref().and_then(|path| path.last()).map(|&i| part_nodes[i]);
                 rig.casing = casing.map(|path| path.into_iter().map(|i| (extra_of[i], local(&pm.nodes[i].local))).collect());
-                rig.sighting = nvf_assets::model::node_path(&pm.nodes, &crate::iron_sights::SIGHTING_NODES).map(|path| path.into_iter().map(|i| (extra_of[i], local(&pm.nodes[i].local))).collect());
-                rig.sighting2 = nvf_assets::model::node_path(&pm.nodes, &["##SightingNode2"]).map(|path| path.into_iter().map(|i| (extra_of[i], local(&pm.nodes[i].local))).collect());
+                let sighting = nvf_assets::model::node_path(&pm.nodes, &crate::iron_sights::SIGHTING_NODES);
+                rig.sighting_entity = sighting.as_ref().and_then(|path| path.last()).map(|&i| part_nodes[i]);
+                rig.sighting = sighting.map(|path| path.into_iter().map(|i| (extra_of[i], local(&pm.nodes[i].local))).collect());
+                let sighting2 = nvf_assets::model::node_path(&pm.nodes, &["##SightingNode2"]);
+                rig.sighting2_entity = sighting2.as_ref().and_then(|path| path.last()).map(|&i| part_nodes[i]);
+                rig.sighting2 = sighting2.map(|path| path.into_iter().map(|i| (extra_of[i], local(&pm.nodes[i].local))).collect());
                 // A new weapon starts on its first sight (the Toggle Sighting Node key).
                 nvf_play::tweaks::SECOND_SIGHT.store(false, std::sync::atomic::Ordering::Relaxed);
                 if rig.view == View::First {
@@ -3194,7 +3348,9 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         casing: None,
         casing_entity: None,
         sighting: None,
+        sighting_entity: None,
         sighting2: None,
+        sighting2_entity: None,
         scope_eye: None,
         use_lens: false,
         sight_relief: None,
@@ -3414,7 +3570,7 @@ fn back_share(dirs: Option<[(Dir, f32); 2]>) -> f32 {
 /// the rig's other clips are not played: a special idle takes the place of what the body
 /// would do by itself [hypothesis: the clips of the opening share track priorities with
 /// the standing idle, so both cannot play; idles.md §4].
-fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &mut ActorCtx, (transforms, parents): (&mut Query<&mut Transform>, &Query<&ChildOf>)) -> Option<(Vec3, Option<IdleView>)> {
+fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &mut ActorCtx, (transforms, parents, script_edited): (&mut Query<&mut Transform>, &Query<&ChildOf>, &ScriptEditedQuery)) -> Option<(Vec3, Option<IdleView>)> {
     let Posed { root, look_pitch, special, sequences, sequence_dt, pipboy_dt, pipboy, check, sway, sights, motion } = posed;
     let motion = motion.filter(|_| rig.view == View::Third);
     rig.carry = None;
@@ -4055,7 +4211,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // This frame's measures start at nothing; the hold lasts while the sights are up.
     rig.sights_line = SightsLine { held: rig.sights_line.held, held_turn: rig.sights_line.held_turn, kept_out: rig.sights_line.kept_out, ..default() };
     match (sights.filter(|(s, _)| *s > 0.0), rig.translate) {
-        (Some((share, view)), Some(t)) => rig.line_up_sights(t, share, view, (parents, &*transforms)),
+        (Some((share, view)), Some(t)) => rig.line_up_sights(t, share, view, (parents, &*transforms, script_edited)),
         _ => rig.sights_line.held = None,
     }
     let a = &mut rig.animator;
@@ -4069,7 +4225,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     }
     // Fully down the sights, a shot's kick keeps the sights off the eye.
     if let (Some((_, view)), Some(t)) = (sights.filter(|(s, _)| *s >= 1.0), rig.translate) {
-        rig.keep_sights_ahead(t, view);
+        rig.keep_sights_ahead(t, view, (parents, &*transforms, script_edited));
     }
     let a = &mut rig.animator;
     a.apply(transforms);
@@ -4909,7 +5065,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, mut toddler, inserted, location): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Option<ResMut<nvf_play::player::PlayerToddler>>, Query<(), With<crate::nif_mirror::InsertedNode>>, Option<Res<nvf_play::Location>>),
+    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, inserted, script_edited, location): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, Query<(), With<crate::nif_mirror::InsertedNode>>, ScriptEditedQuery, Option<Res<nvf_play::Location>>),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -5458,7 +5614,7 @@ fn drive_body(
     let heading_turn = Quat::from_rotation_z(-player.heading);
     let root = Transform { translation: Vec3::from_array(feet) - sink + heading_turn * body_motion.root_offset, rotation: heading_turn * lean * body_motion.root_rotation, scale: Vec3::splat(body.scale * script_scale) };
     let third = Posed { root, look_pitch: player.pitch, special: &idles.third, sequences: &sequences.third, sequence_dt: dt, pipboy_dt: 0.0, pipboy: None, check: Some((want, &mut check.0)), sway: SwayPose::NONE, sights: None, motion: (!body_motion.is_none()).then_some((body_motion, m.third_square)) };
-    let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents)).map(|(e, _)| e + eye_sink);
+    let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents, &script_edited)).map(|(e, _)| e + eye_sink);
     // The third-person body's melee attack clip carries the player by its root's travel
     // (actors.md §8.13), turned by the heading and scaled with the body.
     if let Some(d) = body.third.carry.filter(|_| dt > 0.0) {
@@ -5631,8 +5787,9 @@ fn drive_body(
     let lens_aim = lens3d.as_deref().is_some_and(|l| l.on) && has_lens && combat.as_deref().is_some_and(|c| c.player_weapon_scoped(game));
     if let Some(f) = body.first.as_mut() {
         f.use_lens = lens_aim;
+        f.refresh_sighting_entity_gated(&sighting_nodes, !sighting_changed.is_empty());
     }
-    let sights_can = !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && combat.as_deref().is_some_and(|c| c.sight_fov().is_some()) && (lens_aim || (state.true_iron_sights && body.first.as_ref().is_some_and(|f| f.sighting.is_some())));
+    let sights_can = !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && combat.as_deref().is_some_and(|c| c.sight_fov().is_some()) && (lens_aim || (state.true_iron_sights && body.first.as_ref().is_some_and(|f| f.sighting.is_some() || f.sighting_entity.is_some())));
     // With movement inertia the gun's way up to the eye takes the aim clips' cross-over time
     // (`Frame::aim_fade`).
     let aimed = zoom.as_deref().is_some_and(|z| z.aimed);
@@ -5684,7 +5841,7 @@ fn drive_body(
     if let Some(f) = body.first.as_mut() {
         f.animator.smooth_seams(smooth.then_some(SEAM_SECONDS));
     }
-    let first = body.first.as_mut().and_then(|f| pose_rig(f, &frame, &events, first, &mut ctx, (&mut transforms, &parents)));
+    let first = body.first.as_mut().and_then(|f| pose_rig(f, &frame, &events, first, &mut ctx, (&mut transforms, &parents, &script_edited)));
     if let Some(clip) = body.first.as_ref().and_then(|f| f.clips.get(&ClipKey::PipBoy(body.female))).and_then(|c| c.as_ref()) {
         let next_timing = pipboy_clip_timing(&clip.clip);
         if pip.timing != next_timing {
@@ -6520,10 +6677,10 @@ mod tests {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
-            sighting2: None, attack_eject: None, ejected: false, carry: None,
+            sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         let mut first_rig = Rig {
             view: View::First, root, lens: Some([outer, inner]), folder: String::new(), skeleton: String::new(),
@@ -6535,10 +6692,10 @@ mod tests {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown: Some(false), seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
-            sighting2: None, attack_eject: None, ejected: false, carry: None,
+            sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         first_rig.clips.insert(ClipKey::Idle(Stance::Stand, false, false), Some(Arc::new(ClipInfo::new("idle".into(), idle, None))));
 
@@ -6606,10 +6763,10 @@ mod tests {
             script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
-            sighting: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
+            sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
             spawned_forms: Vec::new(), shown, seen: None, furniture: None, furniture_over: None,
             since_attack: f32::INFINITY, attack_loop: None, wound_up: None, wound_hit: None,
-            sighting2: None, attack_eject: None, ejected: false, carry: None,
+            sighting2: None, sighting2_entity: None, attack_eject: None, ejected: false, carry: None,
         };
         let pb = PlayerBody {
             body: Some(Body {
@@ -7239,6 +7396,247 @@ mod tests {
             weapon_zero_shapes_warning(View::Third, r"meshes\weapons\empty.nif", 0).as_deref(),
             Some(r"player weapon model (Third person): meshes\weapons\empty.nif spawned 0 drawn shapes")
         );
+    }
+    #[test]
+    fn live_weapon_node_local_gates_on_script_edits_and_walks_inserted_or_moved_parents() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let weapon_root = world.spawn(Transform::IDENTITY).id();
+        let holder = world.spawn((Transform::IDENTITY, ChildOf(weapon_root))).id();
+        let plain_parent = world.spawn((Transform::from_translation(Vec3::new(0.0, -0.25, 0.06)), ChildOf(holder))).id();
+        let sighting = world.spawn((Transform::from_translation(Vec3::new(-10.0, 7.5, 0.0)), ChildOf(plain_parent))).id();
+        let unrelated = world.spawn(Transform::from_translation(Vec3::new(1.0, 2.0, 3.0))).id();
+
+        // Untouched vanilla chain returns None when require_script_edit=true (keeps static animator path).
+        let (unedited, missing) = world
+            .run_system_once(move |parents: Query<&ChildOf>, transforms: Query<&mut Transform>, edited: ScriptEditedQuery| {
+                (
+                    live_weapon_node_local(weapon_root, sighting, &parents, &transforms, &edited, true),
+                    live_weapon_node_local(weapon_root, unrelated, &parents, &transforms, &edited, false),
+                )
+            })
+            .unwrap();
+        assert!(unedited.is_none(), "untouched vanilla chain must defer to static animator path");
+        assert!(missing.is_none(), "node outside weapon_root must return None");
+
+        // Marking parent as InsertedNode enables live walk and includes parent offset.
+        world.entity_mut(plain_parent).insert(crate::nif_mirror::InsertedNode);
+        let inserted = world
+            .run_system_once(move |parents: Query<&ChildOf>, transforms: Query<&mut Transform>, edited: ScriptEditedQuery| {
+                live_weapon_node_local(weapon_root, sighting, &parents, &transforms, &edited, true)
+            })
+            .unwrap();
+        let pos: Vec3 = inserted.expect("InsertedNode parent enables live walk").translation.into();
+        assert!((pos - Vec3::new(-10.0, 7.25, 0.06)).length() < 1e-4, "expected inserted parent offset, got {pos:?}");
+
+        // Replacing with ScriptTransformedNode (SetNifBlockTranslation/Rotation) also enables live walk.
+        world.entity_mut(plain_parent).remove::<crate::nif_mirror::InsertedNode>();
+        world.entity_mut(plain_parent).insert(crate::nif_mirror::ScriptTransformedNode);
+        let moved = world
+            .run_system_once(move |parents: Query<&ChildOf>, transforms: Query<&mut Transform>, edited: ScriptEditedQuery| {
+                live_weapon_node_local(weapon_root, sighting, &parents, &transforms, &edited, true)
+            })
+            .unwrap();
+        let pos_moved: Vec3 = moved.expect("ScriptTransformedNode parent enables live walk").translation.into();
+        assert!((pos_moved - Vec3::new(-10.0, 7.25, 0.06)).length() < 1e-4, "expected moved parent offset, got {pos_moved:?}");
+    }
+
+    #[test]
+    fn refresh_sighting_entity_handles_both_sighting_names_sighting2_and_clears_when_renamed_away() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let parent_bone = world.spawn((Name::new("WeaponParent"), Transform::IDENTITY)).id();
+        let weapon_root = world.spawn((Name::new("Weapon"), Transform::IDENTITY, ChildOf(parent_bone))).id();
+        let old_sight = world.spawn((Name::new("##SightingNode"), Transform::from_translation(Vec3::new(1.0, 2.0, 3.0)), ChildOf(weapon_root))).id();
+        let alt_sight = world.spawn((Name::new("AltSightNode"), Transform::from_translation(Vec3::new(4.0, 5.0, 6.0)), ChildOf(weapon_root))).id();
+        let second_sight = world.spawn((Name::new("##SightingNode2"), Transform::from_translation(Vec3::new(7.0, 8.0, 9.0)), ChildOf(weapon_root))).id();
+        let third_root = world.spawn(Transform::IDENTITY).id();
+
+        let mk_rig = |root: Entity, nodes: Vec<Entity>, parents: Vec<Option<usize>>| (root, crate::limbs::ActorRig {
+            reference: FormId::PLAYER_REF.0, base: FormId::PLAYER_BASE.0, body: FormId::PLAYER_BASE.0,
+            skeleton: String::new(), skel: Arc::new(PreparedSkeleton { parents, ..Default::default() }), nodes, base_scale: 1.0,
+        });
+        let mut pb = PlayerBody::synthetic_script_models(
+            mk_rig(third_root, vec![third_root], vec![None]),
+            Some(mk_rig(parent_bone, vec![parent_bone, weapon_root], vec![None, Some(0)])),
+        );
+        {
+            let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+            rig.weapon_parent = Some(0);
+            rig.weapon_node = Some(1);
+            rig.animator.locals = vec![Transform::IDENTITY, Transform::IDENTITY];
+            // Base weapon lacks a static sighting path; only live sighting_entity is resolved.
+            rig.sighting = None;
+            rig.sighting_entity = None;
+            rig.sighting2 = None;
+            rig.sighting2_entity = None;
+        }
+        world.insert_resource(pb);
+
+        // Initial refresh discovers `##SightingNode` and `##SightingNode2`.
+        let (ent1, ent2_init, pt1) = world
+            .run_system_once(
+                |mut pb: ResMut<PlayerBody>,
+                 nodes: Query<(Option<&Name>, Option<&Children>)>,
+                 parents: Query<&ChildOf>,
+                 transforms: Query<&mut Transform>,
+                 edited: ScriptEditedQuery| {
+                    let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+                    rig.refresh_sighting_entity(&nodes);
+                    (rig.sighting_entity, rig.sighting2_entity, rig.sight_point((&parents, &transforms, &edited)))
+                },
+            )
+            .unwrap();
+        assert_eq!(ent1, Some(old_sight));
+        assert_eq!(ent2_init, Some(second_sight));
+        let (pos1, _, iron1) = pt1.expect("live sighting_entity resolves without static path");
+        assert!(iron1);
+        assert!((pos1 - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-4, "got {pos1:?}");
+
+        // Rename `old_sight` away and rename `alt_sight` to `SightingNode` (second name in SIGHTING_NODES).
+        world.entity_mut(old_sight).insert(Name::new("OldSightNode"));
+        world.entity_mut(alt_sight).insert(Name::new("SightingNode"));
+        let (ent_alt, pt_alt) = world
+            .run_system_once(
+                |mut pb: ResMut<PlayerBody>,
+                 nodes: Query<(Option<&Name>, Option<&Children>)>,
+                 parents: Query<&ChildOf>,
+                 transforms: Query<&mut Transform>,
+                 edited: ScriptEditedQuery| {
+                    let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+                    rig.refresh_sighting_entity(&nodes);
+                    (rig.sighting_entity, rig.sight_point((&parents, &transforms, &edited)))
+                },
+            )
+            .unwrap();
+        assert_eq!(ent_alt, Some(alt_sight), "must match SightingNode from SIGHTING_NODES");
+        let (pos2, _, iron2) = pt_alt.expect("renamed SightingNode resolves");
+        assert!(iron2);
+        assert!((pos2 - Vec3::new(4.0, 5.0, 6.0)).length() < 1e-4, "got {pos2:?}");
+
+        // Rename both sighting nodes away: both cached entities must be cleared to None.
+        world.entity_mut(alt_sight).insert(Name::new("GoneSightNode"));
+        world.entity_mut(second_sight).insert(Name::new("GoneSightNode2"));
+        let (cleared1, cleared2, pt_none) = world
+            .run_system_once(
+                |mut pb: ResMut<PlayerBody>,
+                 nodes: Query<(Option<&Name>, Option<&Children>)>,
+                 parents: Query<&ChildOf>,
+                 transforms: Query<&mut Transform>,
+                 edited: ScriptEditedQuery| {
+                    let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+                    rig.refresh_sighting_entity(&nodes);
+                    (rig.sighting_entity, rig.sighting2_entity, rig.sight_point((&parents, &transforms, &edited)))
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared1, None, "sighting_entity must clear when renamed away");
+        assert_eq!(cleared2, None, "sighting2_entity must clear when renamed away");
+        assert!(pt_none.is_none());
+    }
+
+    #[test]
+    fn refresh_sighting_entity_clears_stale_static_path_on_rename_swap_and_rename_away() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let parent_bone = world.spawn((Name::new("WeaponParent"), Transform::IDENTITY)).id();
+        let weapon_root = world.spawn((Name::new("Weapon"), Transform::IDENTITY, ChildOf(parent_bone))).id();
+        let old_sight = world.spawn((Name::new("##SightingNode"), Transform::from_translation(Vec3::new(1.0, 2.0, 3.0)), ChildOf(weapon_root))).id();
+        let alt_sight = world.spawn((Name::new("AltSight"), Transform::from_translation(Vec3::new(4.0, 5.0, 6.0)), ChildOf(weapon_root))).id();
+        let old_sight2 = world.spawn((Name::new("##SightingNode2"), Transform::from_translation(Vec3::new(7.0, 8.0, 9.0)), ChildOf(weapon_root))).id();
+        let third_root = world.spawn(Transform::IDENTITY).id();
+
+        let mk_rig = |root: Entity, nodes: Vec<Entity>, parents: Vec<Option<usize>>| (root, crate::limbs::ActorRig {
+            reference: FormId::PLAYER_REF.0, base: FormId::PLAYER_BASE.0, body: FormId::PLAYER_BASE.0,
+            skeleton: String::new(), skel: Arc::new(PreparedSkeleton { parents, ..Default::default() }), nodes, base_scale: 1.0,
+        });
+        let mut pb = PlayerBody::synthetic_script_models(
+            mk_rig(third_root, vec![third_root], vec![None]),
+            Some(mk_rig(parent_bone, vec![parent_bone, weapon_root], vec![None, Some(0)])),
+        );
+        {
+            let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+            rig.weapon_parent = Some(0);
+            rig.weapon_node = Some(1);
+            rig.animator.locals = vec![Transform::IDENTITY, Transform::IDENTITY];
+            // Start with static sighting paths populated (as `ensure_body` does for vanilla weapons).
+            rig.sighting = Some(vec![(None, Transform::from_translation(Vec3::new(1.0, 2.0, 3.0)))]);
+            rig.sighting_entity = Some(old_sight);
+            rig.sighting2 = Some(vec![(None, Transform::from_translation(Vec3::new(7.0, 8.0, 9.0)))]);
+            rig.sighting2_entity = Some(old_sight2);
+        }
+        world.insert_resource(pb);
+
+        // 1. Rename-swap WITHOUT InsertedNode / ScriptTransformedNode:
+        //    old_sight -> "OldSight", alt_sight -> "##SightingNode".
+        //    Stale static `rig.sighting` must clear so `sight_point` resolves `alt_sight`'s
+        //    live transform rather than falling back to the old static path (1, 2, 3).
+        world.entity_mut(old_sight).insert(Name::new("OldSight"));
+        world.entity_mut(alt_sight).insert(Name::new("##SightingNode"));
+        let (static_after_swap, ent_after_swap, pt_swap) = world
+            .run_system_once(
+                |mut pb: ResMut<PlayerBody>,
+                 nodes: Query<(Option<&Name>, Option<&Children>)>,
+                 parents: Query<&ChildOf>,
+                 transforms: Query<&mut Transform>,
+                 edited: ScriptEditedQuery| {
+                    let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+                    rig.refresh_sighting_entity_gated(&nodes, false);
+                    (rig.sighting.is_some(), rig.sighting_entity, rig.sight_point((&parents, &transforms, &edited)))
+                },
+            )
+            .unwrap();
+        assert!(!static_after_swap, "stale static sighting path must clear on rename-swap");
+        assert_eq!(ent_after_swap, Some(alt_sight));
+        let (pos_swap, _, iron_swap) = pt_swap.expect("rename-swapped sighting node must resolve");
+        assert!(iron_swap);
+        assert!((pos_swap - Vec3::new(4.0, 5.0, 6.0)).length() < 1e-4, "expected alt_sight (4,5,6), got {pos_swap:?}");
+
+        // 2. Rename-away with NO replacement (and rename old_sight2 away too):
+        //    both static paths and cached entities must become None, and `sight_point` returns None.
+        world.entity_mut(alt_sight).insert(Name::new("OldSight2"));
+        world.entity_mut(old_sight2).insert(Name::new("OldSecondSight"));
+        let (has_s1, ent1, has_s2, ent2, pt_gone) = world
+            .run_system_once(
+                |mut pb: ResMut<PlayerBody>,
+                 nodes: Query<(Option<&Name>, Option<&Children>)>,
+                 parents: Query<&ChildOf>,
+                 transforms: Query<&mut Transform>,
+                 edited: ScriptEditedQuery| {
+                    let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+                    rig.refresh_sighting_entity_gated(&nodes, false);
+                    (
+                        rig.sighting.is_some(),
+                        rig.sighting_entity,
+                        rig.sighting2.is_some(),
+                        rig.sighting2_entity,
+                        rig.sight_point((&parents, &transforms, &edited)),
+                    )
+                },
+            )
+            .unwrap();
+        assert!(!has_s1, "rig.sighting must clear on rename-away");
+        assert_eq!(ent1, None, "rig.sighting_entity must clear on rename-away");
+        assert!(!has_s2, "rig.sighting2 must clear on rename-away");
+        assert_eq!(ent2, None, "rig.sighting2_entity must clear on rename-away");
+        assert!(pt_gone.is_none(), "sight_point must return None after rename-away");
+
+        // 3. Steady-frame gating: with `sighting_entity == None` and `rescan_missing == false`,
+        //    no subtree DFS runs even if a node exists; passing `rescan_missing == true` discovers it.
+        world.entity_mut(alt_sight).insert(Name::new("##SightingNode"));
+        let (gated_ent, rescanned_ent) = world
+            .run_system_once(
+                |mut pb: ResMut<PlayerBody>, nodes: Query<(Option<&Name>, Option<&Children>)>| {
+                    let rig = pb.body.as_mut().unwrap().first.as_mut().unwrap();
+                    rig.refresh_sighting_entity_gated(&nodes, false);
+                    let gated = rig.sighting_entity;
+                    rig.refresh_sighting_entity_gated(&nodes, true);
+                    (gated, rig.sighting_entity)
+                },
+            )
+            .unwrap();
+        assert_eq!(gated_ent, None, "steady frame (rescan_missing=false) must not walk subtree");
+        assert_eq!(rescanned_ent, Some(alt_sight), "dirty frame (rescan_missing=true) discovers new sighting node");
     }
 }
 
