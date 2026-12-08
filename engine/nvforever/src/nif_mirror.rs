@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use bevy::camera::primitives::Aabb;
 use fnv_game::nif_blocks::{ModelView, NodeInfo, SceneEdit, SceneIdentity, SceneNode, SceneTarget};
 use fnv_sim::FormId;
-use nvf_assets::{GameData, NifHidden, NifMaterial};
+use nvf_assets::{bone_overrides::BoneOverrideSystems, GameData, NifHidden, NifMaterial};
 use nvf_play::script::ScriptState;
 use nvf_play::RefVisual;
 pub(crate) use nvf_play::visual_root_cache::VisualRootCache;
@@ -34,6 +34,7 @@ impl Plugin for NifMirrorPlugin {
         crate::camera_overlay::install(app);
         crate::nif_attachments::install(app);
         nvf_play::visual_root_cache::install(app);
+        app.configure_sets(PostUpdate, MirrorSystems.before(BoneOverrideSystems::Record));
         app.add_systems(
             PostUpdate,
             (

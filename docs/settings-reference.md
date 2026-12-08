@@ -2462,3 +2462,12 @@ brightness, beam and shadows), on their body, and see it change as they change t
   is not known yet keep the picture.
 - Command-line switches: `--scope-3d`
 - Registered in `engine/nvforever/src/settings.rs`
+
+## Code Mods
+
+[design, M3b] The game shows this tab when it discovers code-mod packages. Each package
+shows its ID, version, author, declared permissions and on/off setting. The first enable
+asks for consent to the permission list. Load a game or start a new game to apply the
+selection. Config rows for enabled packages come from their `config.toml`. Values are
+saved to `codemods.ini` and delivered to running mods when changed. The tab does not add
+rows to the game-wide settings registry.

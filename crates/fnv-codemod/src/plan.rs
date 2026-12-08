@@ -8,6 +8,7 @@ use fnv_vfs::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const DATA_MODS: &str = "NVForever/CodeMods";
 pub const DEFAULT_VISUAL_BUDGET_MS: f64 = 2.0;
@@ -128,7 +129,7 @@ pub struct DiscoveryOptions {
 pub struct Package {
     pub manifest: Manifest,
     folder: PathBuf,
-    identity: PackageIdentity,
+    identity: Arc<PackageIdentity>,
     vfs_component: Option<VfsComponent>,
 }
 
@@ -139,16 +140,47 @@ struct VfsComponent {
     root_identity: PackageIdentity,
 }
 
+/// The directory admitted by discovery, together with the original dev path.
+pub struct PinnedPackage {
+    requested: PathBuf,
+    folder: PathBuf,
+    identity: Arc<PackageIdentity>,
+}
+
+impl PinnedPackage {
+    pub fn reopen(&self) -> Result<Package> {
+        let folder = self.requested.canonicalize()?;
+        ensure!(folder == self.folder, "code-mod folder was retargeted after discovery");
+        Package::open_folder(folder, Some(self.identity.as_ref()))
+    }
+}
+
 impl Package {
     pub fn open(folder: &Path) -> Result<Self> {
-        let folder = folder.canonicalize()?;
+        Self::open_folder(folder.canonicalize()?, None)
+    }
+
+    pub fn pin(&self, requested: PathBuf) -> PinnedPackage {
+        PinnedPackage {
+            requested,
+            folder: self.folder.clone(),
+            identity: Arc::clone(&self.identity),
+        }
+    }
+
+    fn open_folder(folder: PathBuf, expected: Option<&PackageIdentity>) -> Result<Self> {
         let anchor = AnchoredDir::open(&folder)?;
+        let identity = anchor.identity()?;
+        ensure!(
+            expected.is_none_or(|expected| *expected == identity),
+            "code-mod folder was replaced after discovery"
+        );
         let (file, meta) = anchor.open_file(std::ffi::OsStr::new("codemod.toml"), true)?;
         let bytes = crate::read_bounded_handle(file, meta, MAX_MANIFEST_BYTES)?;
         Ok(Self {
             manifest: Manifest::parse(std::str::from_utf8(&bytes)?)?,
             folder,
-            identity: anchor.identity()?,
+            identity: Arc::new(identity),
             vfs_component: None,
         })
     }
@@ -160,7 +192,7 @@ impl Package {
             .map_or(&self.folder, |vfs| &vfs.root);
         let anchor = AnchoredDir::open(path)?;
         ensure!(
-            anchor.identity()? == self.identity,
+            &anchor.identity()? == self.identity.as_ref(),
             "code-mod folder was replaced after discovery"
         );
         Ok(anchor)
@@ -212,22 +244,26 @@ impl Package {
 
 #[derive(Debug, Default)]
 pub struct Discovery {
+    dev_id: Option<String>,
     pub packages: BTreeMap<String, Package>,
     pub diagnostics: Vec<String>,
     pub(crate) home: Option<PathBuf>,
 }
 
 pub fn discover(home: &Path, vfs: Option<&Vfs>, options: &DiscoveryOptions) -> Result<Discovery> {
+    discover_with_home(Some(home), vfs, options)
+}
+
+pub fn discover_with_home(
+    home: Option<&Path>,
+    vfs: Option<&Vfs>,
+    options: &DiscoveryOptions,
+) -> Result<Discovery> {
     let mut found = Discovery {
-        home: Some(home.to_path_buf()),
+        home: home.map(Path::to_path_buf),
         ..Default::default()
     };
     if options.no_codemods {
-        return Ok(found);
-    }
-    if let Some(folder) = &options.dev_override {
-        let package = Package::open(folder)?;
-        found.packages.insert(package.manifest.id.clone(), package);
         return Ok(found);
     }
     if let Some(vfs) = vfs {
@@ -254,7 +290,7 @@ pub fn discover(home: &Path, vfs: Option<&Vfs>, options: &DiscoveryOptions) -> R
                             root_identity: anchor.identity()?,
                         }),
                         folder,
-                        identity: anchor.identity()?,
+                        identity: Arc::new(anchor.identity()?),
                         manifest,
                     })
                 })();
@@ -262,8 +298,20 @@ pub fn discover(home: &Path, vfs: Option<&Vfs>, options: &DiscoveryOptions) -> R
             }
         }
     }
-    let dir = home.join("codemods");
-    match std::fs::read_dir(&dir) {
+    if let Some(dir) = home.map(|home| home.join("codemods")) {
+        discover_home(&dir, &mut found)?;
+    }
+    if let Some(folder) = &options.dev_override {
+        let package = Package::open(folder).context("development package")?;
+        let id = package.manifest.id.clone();
+        found.packages.insert(id.clone(), package);
+        found.dev_id = Some(id);
+    }
+    Ok(found)
+}
+
+fn discover_home(dir: &Path, found: &mut Discovery) -> Result<()> {
+    match std::fs::read_dir(dir) {
         Ok(entries) => {
             let mut entries = entries.collect::<std::io::Result<Vec<_>>>()?;
             entries.sort_by_key(|entry| entry.file_name());
@@ -285,10 +333,14 @@ pub fn discover(home: &Path, vfs: Option<&Vfs>, options: &DiscoveryOptions) -> R
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e).with_context(|| dir.display().to_string()),
     }
-    Ok(found)
+    Ok(())
 }
 
 impl Discovery {
+    pub fn dev_id(&self) -> Option<&str> {
+        self.dev_id.as_deref()
+    }
+
     fn insert(&mut self, id: &str, result: Result<Package>) {
         let message = match result {
             Ok(package) => {
@@ -350,7 +402,7 @@ pub fn resolve(
         if options.no_codemods || !settings.enabled {
             plan.disabled
                 .insert(id.clone(), "code mods are disabled".into());
-        } else if options.dev_override.is_some() || settings.mods.get(id) == Some(&true) {
+        } else if discovery.dev_id() == Some(id) || settings.mods.get(id) == Some(&true) {
             pending.insert(id.as_str());
         } else {
             plan.disabled.insert(

@@ -216,6 +216,8 @@ pub(super) enum GuestOutput {
 }
 
 pub(super) enum GuestCall<'a> {
+    GameLoaded,
+    Tick,
     Config(&'a str),
     Event(events::Event),
     Hook(hooks::Hook, Vec<u8>),
@@ -228,8 +230,28 @@ pub(super) enum GuestCall<'a> {
 }
 
 impl GuestCall<'_> {
+    pub(super) fn is_exported(&self, tier: &Tier) -> bool {
+        match self {
+            Self::GameLoaded => tier.game_loaded.is_some(),
+            Self::Tick => tier.tick.is_some(),
+            _ => true,
+        }
+    }
+
     pub(super) async fn run(self, tier: &mut Tier) -> wasmtime::Result<GuestOutput> {
         match self {
+            Self::GameLoaded => {
+                tier.game_loaded
+                    .expect("checked export")
+                    .call_async(&mut tier.store, ())
+                    .await?
+            }
+            Self::Tick => {
+                tier.tick
+                    .expect("checked export")
+                    .call_async(&mut tier.store, ())
+                    .await?
+            }
             Self::Config(key) => {
                 if let Some(f) = tier.on_config {
                     f.call_async(&mut tier.store, (key.to_owned(),)).await?;

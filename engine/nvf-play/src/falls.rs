@@ -264,6 +264,10 @@ fn report_landings(mut fell: MessageReader<Fell>, mut sim: Option<ResMut<SimStat
 /// Dismemberment tweak: Left Leg 1 and Right Leg 1 (`fnv_combat::data` part types) [design: docs/design/tweaks.md].
 const FALL_DISMEMBER_LOCATIONS: [i32; 2] = [7, 10];
 
+fn landing_damage(script: Option<&mut ScriptState>, sim: &mut SimState, actor: FormId, rules: FallRules, height: f32, mult: f64) -> f32 {
+    crate::codemods::hook(script, sim, fnv_game::code_mod::Hook::FallDamage { actor }, rules.damage(height) * mult as f32)
+}
+
 /// Apply the falls' damage.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn hurt(
@@ -303,7 +307,7 @@ fn hurt(
         // The player's tweak scales the fall in power armour [design: docs/design/tweaks.md].
         let armored = tweaks.as_ref().map_or(1.0, |t| t.power_armor_fall_damage).ne(&1.0) && crate::tweaks::wears_power_armor(&sim.world, f.actor);
         let mult = if armored { mult * f64::from(tweaks.as_ref().map_or(1.0, |t| t.power_armor_fall_damage)) } else { mult };
-        let dmg = rules.damage(f.height) * mult as f32;
+        let dmg = landing_damage(script.as_deref_mut(), &mut sim, f.actor, rules, f.height, mult);
         // The player's tweak: a fall of at least the tweak's height on a crippled leg says
         // the player's pain line, the damage's own chance aside [design: docs/design/tweaks.md].
         if f.actor == FormId::PLAYER_REF {
@@ -390,6 +394,20 @@ mod tests {
     use super::*;
 
     const DT: f32 = 1.0 / 60.0;
+
+    #[test]
+    fn fall_damage_uses_the_code_mod_hook_after_landing_rules() {
+        let mut script = ScriptState::over_no_plugins();
+        let mut sim = crate::codemods::m3b_tests::sim();
+        let rules = FallRules::default();
+        let actor = FormId(20);
+        let height = 700.0;
+        let multiplier = 1.23456789;
+        let base = rules.damage(height) * multiplier as f32;
+        assert_eq!(landing_damage(Some(&mut script), &mut sim, actor, rules, height, multiplier).to_bits(), base.to_bits());
+        crate::codemods::m3b_tests::load_hooks(&mut script);
+        assert_eq!(landing_damage(Some(&mut script), &mut sim, actor, rules, height, multiplier), 12.25);
+    }
 
     fn step(z: f32, grounded: bool, landed: Option<f32>, swimming: bool) -> CharacterStep {
         CharacterStep { feet: [0.0, 0.0, z], grounded, sliding: false, landed_speed: landed, jump_started: false, gap: 0.0, swimming, touched: Vec::new() }

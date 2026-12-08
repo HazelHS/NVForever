@@ -7,6 +7,7 @@ pub mod anim_blend;
 pub mod anim_play;
 pub mod authored;
 mod bc5_field;
+pub mod bone_overrides;
 pub mod camera_shot;
 pub mod data;
 pub mod env_map;
@@ -24,6 +25,7 @@ pub mod reflection_cube;
 pub mod reflection_room;
 pub mod release;
 pub mod room_rays;
+pub mod nif_data;
 pub mod nif_material;
 pub mod nif_spawn;
 pub mod skin_curvature;
@@ -35,6 +37,7 @@ pub mod tone_input;
 pub use data::{ArchivePlugin, GameData};
 pub use particles::{ParticleSystemDef, PreparedParticles};
 pub use model::{ModelCache, PreparedModel, PreparedShape};
+pub use nif_data::NifExtraData;
 pub use nif_material::{ambient_occlusion_opt_in, ambient_occlusion_opt_out, depth_equal, enable_foliage_canopy, fade_prepass, grass_edges, nif_material, soft_edges, NifMaterial, NifMaterialPlugin, AMBIENT_OCCLUSION_DEF};
 pub use nif_spawn::{NifHidden, NifRoot, SpawnCtx, SpawnReport};
 pub use release::{AssetReleasePlugin, KeepLimits};
@@ -45,3 +48,6 @@ pub use pbr_field::ground::{ground_pack_requested, seed_ground_pack, GroundPack,
 pub use texture::{TextureCache, ALPHA_HEIGHT_DEPTH};
 
 pub mod nif_surface_blend;
+
+#[cfg(test)]
+mod visual_bones_tests;

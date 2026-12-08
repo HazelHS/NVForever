@@ -280,6 +280,15 @@ impl Report {
         let lists = Lists::read(src);
         let mut out = Self { duplicates: lists.duplicates, warnings: lists.warnings, ..Self::default() };
         for entry in lists.entries {
+            if matches!(&entry.target, Target::Prefab(path) if !src.allows_uio_prefab_edits(path)) {
+                out.decisions.push(Decision {
+                    entry,
+                    enabled: false,
+                    applied: 0,
+                    reason: "target does not accept prefab injections".into(),
+                });
+                continue;
+            }
             let mut unknown = Vec::new();
             let holds = entry.condition.evaluate(src, plugin, &mut unknown);
             unknown.sort();

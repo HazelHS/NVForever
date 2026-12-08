@@ -128,10 +128,17 @@ memory-mb = 32
 
 ## 5. Discovery, load order, enabling
 
-- `NVForever.ini`, section `[CodeMods]`: `Enabled=1` (master switch, default 1), then one
-  `<id>=0|1` per mod. A newly found mod is **off** until the player turns it on. That
-  matches how new plugins are handled (install-layout.md §Plugins). The first time it is
-  turned on, the settings page shows its permissions.
+- `NVForever.ini`, section `[CodeMods]`, still supplies the master switch `Enabled=1`
+  (default 1). An installed package is off until the player enables it and accepts the
+  permissions prompt. [design, M3b] The Settings tab writes `[CodeMods]` and
+  `[CodeModPermissions]` in `<home>\codemods.ini`. The first stores `<id>=0|1`, the
+  second the accepted permission list. An installed package needs both an enabled
+  entry and approval of its current permissions in `codemods.ini`. A missing or
+  unreadable file leaves installed packages off. The explicit developer
+  `--codemod` override still applies.
+- [design, M3b] On/off choices apply when the next game session starts through Load or
+  New Game. Editing an enabled mod's config in an existing session updates the running
+  guest immediately.
 - The load order is a topological sort over `requires` and `after`. Among dependency-ready
   mods, saved positions in `codemods.txt` take precedence. Unranked mods follow in
   ID order. Edits to `codemods.txt` therefore reorder eligible mods while respecting
@@ -531,7 +538,12 @@ interface hooks {
 ```
 
 **Chain rule:** each registered mod gets the previous mod's output, in load order. The
-last one's result is used. A mod that traps is skipped (§6.3). Each hook's firing point
+last one's result is used. A mod that traps is skipped (§6.3).
+[design, M3b] Live VATS sends the final percent after perks and visibility, for previews,
+queued marks and shots. Projectile marks use target ID zero. Live landing damage sends
+the health points after the existing landing rules and actor and power-armor multipliers.
+The original calculation supplies the exact value when the chain leaves it unchanged.
+Each hook's firing point
 and inputs are written into the spec note of the system it belongs to (combat.md and so
 on) before it is added. The list only grows through issues.
 
@@ -585,8 +597,13 @@ subscription needed). A mod cannot wait for it inside the call: that would block
 frame.
 
 The paths are the tile tree's (ui-tile-tree.md, extender-compat §5.6, owner chose option
-A). A mod's `ui/` folder is injected like extender menu XML. A code mod therefore gets
-the same UI reach as a JIP-style script mod.
+A). A mod's `ui/` folder is injected through the same menu loader as extender menu
+XML. [design, M3b] A fragment's filename names its target menu root, for example
+`ui/HUDMainMenu.xml`. The file contains children and traits to add beneath that root.
+Only enabled packages with `ui` permission contribute fragments. The loader reads them
+in package load order and reapplies them when a menu is rebuilt. An include inside a
+fragment names another XML file in the same package's `ui/` folder. Each included
+file must have passed the same no-follow read as its parent fragment.
 
 ### 8.11 Visual tier: `visual-bones`, `nif-data`, `world-query`
 
@@ -760,6 +777,18 @@ also serves the visual tier.
 - Console: `codemods` (list with state and time used), `codemod reload <id>` (dev only:
   drop the instance and load it again; storage survives, in-memory state does not).
 - The settings page gets a Code mods tab: on/off per mod, permissions, `config.toml` keys.
+
+[design, M2] A component can export the optional `on-game-loaded` and `on-tick`
+callbacks from the `code-mod-with-lifecycle` world. The first sees the restored
+save after every eligible mod has initialized. The second runs in load order
+after the script VM's frame. M3's `code-mod-gameplay` world provides typed
+events and hooks, config access, and the UI bridge.
+
+[design, M2] The dev folder augments the installed set and takes precedence for
+its own ID. Only that dev package may be reloaded. A rejected component keeps the
+previous instance live if preparation failed. If its new instance fails to
+initialize, the mod becomes faulted with its saved storage and RNG available for
+another reload. The console lists time from the last completed script frame.
 
 ## 11. Versioning
 

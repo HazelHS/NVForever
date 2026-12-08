@@ -2649,6 +2649,7 @@ pub fn spawn_model(
         }
         // [design] Census while the blend is on (#2661): a rigged STAT's or SCOL's shapes
         // are tracked, never converted.
+        commands.entity(root).insert(crate::codemod_visual::ModelExtras::placed(r, &model.extra_data));
         if let Some(census) = blend_census(world, p, r, base, &path, &model, false) {
             for (index, e) in drawn.iter().enumerate() {
                 commands.entity(*e).insert(crate::mesh_terrain_blend::BlendCensus { shape: index, ..census.clone() });
@@ -2757,6 +2758,9 @@ pub fn spawn_model(
         // In the same command as the spawn: no system sees the entity without its mark.
         if scenery {
             commands.entity(e).insert(nvf_play::DrawOnly);
+        }
+        if !scenery {
+            commands.entity(e).insert(crate::codemod_visual::ModelExtras::placed(r, &model.extra_data));
         }
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         if s.external_emittance && !scenery && !billboard && posed.is_none()

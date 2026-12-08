@@ -263,6 +263,13 @@ world code-mod-with-functions {
     export call-function: func(id: u32, args: list<value>, ctx: call-ctx) -> result<value, string>;
 }
 
+// Gameplay lifecycle exports are optional for existing components.
+world code-mod-with-lifecycle {
+    include code-mod-with-functions;
+    export on-game-loaded: func();
+    export on-tick: func();
+}
+
 world code-mod-gameplay {
     include code-mod;
     import events;

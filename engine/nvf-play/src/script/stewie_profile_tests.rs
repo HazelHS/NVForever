@@ -333,7 +333,7 @@ fn scheduled_restore_reads_current_settings_at_restart_and_deferred_load() {
     app.add_plugins(crate::tweaks::TweaksPlugin)
         .insert_resource(SettingsFile(Some(files.nvf.clone())))
         .insert_resource(state)
-        .insert_resource(PendingGame(Box::new(saved), files.root.join("owned-restore.nvfsave")))
+        .insert_resource(PendingGame(Box::new(saved), files.root.join("owned-restore.nvfsave"), Default::default()))
         .insert_resource(SimState { forms, refs, world: World::new(forms, refs, default()) })
         .insert_resource(PlayWorld(PlayData {
             lo: &LO,

@@ -164,6 +164,8 @@ jni = "0.21"
 winresource = "0.1"
 
 [dev-dependencies]
+tempfile = "3"
+wat = "=1.263.0"
 # wgpu's no-op backend: a device without a GPU for the bind group layout and view key tests
 # (rtgi_volume/tests.rs). A feature of the wgpu already in the build.
 wgpu = { version = "30", default-features = false, features = ["noop"] }

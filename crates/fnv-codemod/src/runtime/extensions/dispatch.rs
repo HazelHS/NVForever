@@ -9,6 +9,7 @@ impl Host {
         if !self.call_stack.is_empty() {
             return;
         }
+        self.purge_faulted_boxes(Some(game));
         self.begin_frame(super::super::GameTime {
             frame: game.frame,
             in_menu_mode: game.in_menu(),
@@ -76,6 +77,7 @@ impl Host {
         if !self.call_stack.is_empty() {
             return value;
         }
+        self.purge_faulted_boxes(Some(game));
         // Inline hooks can run before the game's end-of-frame stage.
         self.begin_frame(super::super::GameTime {
             frame: game.frame,

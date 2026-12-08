@@ -146,12 +146,18 @@ impl MenuFiles<'_, '_> {
         }
     }
 
-    pub(crate) fn load(&self, game: &mut fnv_game::Game<'_>, world: &fnv_sim::World<'_>) {
+    pub(crate) fn load(&self, game: &mut fnv_game::Game<'_>, world: &fnv_sim::World<'_>, code_mods: Option<&crate::codemods::Launch>) {
         self.sync_window_and_cursor(game);
         let Some(data) = self.data.as_ref() else { return };
         let files = UiFiles::new(data.vfs.clone(), world);
         let paths = files.menu_paths();
-        let report = ui_loading::load(game, Box::new(files), paths);
+        let xml = code_mods.map_or_else(Vec::new, crate::codemods::Launch::xml);
+        let source: Box<dyn fnv_ui::Source + Send + Sync> = if xml.is_empty() {
+            Box::new(files)
+        } else {
+            Box::new(crate::codemods::MenuSource::new(files, xml))
+        };
+        let report = ui_loading::load(game, source, paths);
         self.write(game);
         game.ui_tree.update();
         for (file, messages) in &report.warnings {

@@ -1087,12 +1087,17 @@ fn part_seen(phys: &mut PhysState, eye: [f32; 3], point: [f32; 3]) -> f32 {
 const SEEN_SPREAD: f32 = 8.0;
 
 /// Every mark's chance again (the marks and the player move).
-fn rechance(v: &mut VatsMode, combat: &Combat, eye: [f32; 3]) {
+fn rechance(v: &mut VatsMode, combat: &Combat, eye: [f32; 3], mut script: Option<&mut ScriptState>, sim: &mut SimState) {
     let Some(w) = v.weapon.as_ref() else { return };
     let cone = combat.vats_cone;
-    for s in &mut v.spots {
-        s.chance = chance_of(s, w, eye, cone);
+    for (index, spot) in v.spots.iter_mut().enumerate() {
+        let target = v.queue.marks().get(index).map_or(FormId(0), |mark| mark.target);
+        spot.chance = live_chance(script.as_deref_mut(), sim, target, w, chance_of(spot, w, eye, cone));
     }
+}
+
+fn live_chance(script: Option<&mut ScriptState>, sim: &mut SimState, target: FormId, weapon: &InHand, vanilla: f32) -> f32 {
+    crate::codemods::hook(script, sim, fnv_game::code_mod::Hook::HitChance { target, weapon: weapon.id }, vanilla)
 }
 
 fn smoothstep(x: f32) -> f32 {
@@ -1533,7 +1538,7 @@ fn update(
         }
         (Phase::Marking, None) => {
             follow(v, &phys, &combat);
-            rechance(v, &combat, player.eye());
+            rechance(v, &combat, player.eye(), script.as_deref_mut(), &mut sim);
             // A finger request is consumed here, not by a separate effect writer.
             // Preview and mark_actor retain the same actor/part/AP legality rules.
             let direct = touch.take(v, &mut phys, &keys);
@@ -1627,7 +1632,7 @@ fn update(
         }
         (Phase::Firing, None) => {
             follow(v, &phys, &combat);
-            rechance(v, &combat, player.eye());
+            rechance(v, &combat, player.eye(), script.as_deref_mut(), &mut sim);
             let dt = time.delta_secs();
             // An attack whose target has died is not played ([`AFTER_KILL`]).
             drop_dead_marks(v, script.as_deref(), &parts);
@@ -2515,7 +2520,7 @@ fn preview(v: &mut VatsMode, combat: &Combat, parts: &ActorParts, mut script: Op
             // classic style the target's health (vats-classic.md §4), read as often as the
             // parts are.
             pv.health = None;
-            if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
+            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                 let (limbs, health) = with_world(rt, sim, |rt| (rt.game.limb_conditions(FormId(actor)), rt.game.health_of(FormId(actor))));
                 for p in &mut pv.parts {
                     p.condition = p.spot.condition.and_then(|c| limbs.get(usize::from(c).wrapping_sub(usize::from(*fnv_game::combat::LIMB_CONDITIONS.start()))).map(|v| (*v as f32 / 100.0).clamp(0.0, 1.0)));
@@ -2542,13 +2547,13 @@ fn preview(v: &mut VatsMode, combat: &Combat, parts: &ActorParts, mut script: Op
                 // attacks queued keeps its label and counts them, and Concentrated Fire's
                 // bonus for the next attack shows before it is queued.
                 p.spot.earlier = queued;
-                p.spot.chance = chance_of(&p.spot, w, eye, combat.vats_cone);
+                p.spot.chance = live_chance(script.as_deref_mut(), sim, FormId(actor), w, chance_of(&p.spot, w, eye, combat.vats_cone));
                 p.under = i == place;
                 p.queued = queued;
                 p.shown = true;
                 continue;
             }
-            p.spot.chance = chance_of(&p.spot, w, eye, combat.vats_cone);
+            p.spot.chance = live_chance(script.as_deref_mut(), sim, FormId(actor), w, chance_of(&p.spot, w, eye, combat.vats_cone));
             // With one capsule the whole actor is under the crosshair whenever it is.
             p.under = under.is_some_and(|u| one || u == p.part);
             // A part marked already shows its mark's label only.
@@ -2679,12 +2684,15 @@ fn mark_actor(
             let point = point_of(phys, actor, part).unwrap_or(fallback);
             v.stats.marks += 1;
             let sees = throw_sees(v, combat, script.as_deref());
-            let (mut spot, names) = spot_on(v, combat, parts, script, sim, player, actor, part, point, earlier);
+            let (mut spot, names) = spot_on(v, combat, parts, script.as_deref_mut(), sim, player, actor, part, point, earlier);
             // The player's tweak: a thrown weapon's chance by how much of the part shows.
             if let (true, Some(w)) = (sees, v.weapon.as_ref()) {
                 spot.seen = Some(part_seen(phys, player.eye(), point));
                 spot.chance = chance_of(&spot, w, player.eye(), combat.vats_cone);
                 info!("vats mode: the part is {:.0}% in sight (tweak)", spot.seen.unwrap_or(1.0) * 100.0);
+            }
+            if let Some(w) = v.weapon.as_ref() {
+                spot.chance = live_chance(script, sim, FormId(actor), w, spot.chance);
             }
             spot.special = special.is_some();
             // What it would do: the figure its part shows now, times a special attack's.
@@ -2740,13 +2748,13 @@ fn mark_object(v: &mut VatsMode, object: u32, point: [f32; 3], mut script: Optio
                 success: false,
                 height: (point[2] - player.feet[2]) as f64,
             });
-            let perks = match (shot, script.and_then(|s| s.rt.as_mut())) {
+            let perks = match (shot, script.as_deref_mut().and_then(|s| s.rt.as_mut())) {
                 (Some(shot), Some(rt)) => with_world(rt, sim, |rt| rt.game.vats_hit_perks(shot)),
                 _ => HitPerks::default(),
             };
             let mut spot = Spot { point, name, part: "object".into(), condition: None, base: WHOLE_TO_HIT, size: SIZE_TORSO, perks, earlier, chance: 0.0, landed: None, special: false, damage: 0.0, projectile: None, lost: false, seen: None };
             if let Some(w) = v.weapon.as_ref() {
-                spot.chance = chance_of(&spot, w, player.eye(), None);
+                spot.chance = live_chance(script, sim, FormId(object), w, chance_of(&spot, w, player.eye(), None));
             }
             v.stats.marks += 1;
             info!("vats mode: marked object {} {object:08X}, mark {k}; {:.0} AP reserved; {:.0}% to hit; {:.0} units", spot.name, v.queue.reserved(), spot.chance, crate::combat::distance(player.eye(), point));
@@ -2815,15 +2823,15 @@ pub fn projectile_under(all: &[crate::combat::VatsProjectile], rules: &Projectil
 /// Mark the projectile `p` in flight (the player's tweak): the whole of it, its chance by
 /// the distance and the player's skill only, as small as a held weapon [design:
 /// docs/design/tweaks.md; the readme's rule, "only the distance + player skill"].
-fn mark_projectile(v: &mut VatsMode, p: crate::combat::VatsProjectile, script: Option<&mut ScriptState>, sim: &mut SimState, player: &Player, hud: &mut HudMessage, sounds: &mut Sounds) {
-    let ap_now = ap_to_mark(script, sim);
+fn mark_projectile(v: &mut VatsMode, p: crate::combat::VatsProjectile, mut script: Option<&mut ScriptState>, sim: &mut SimState, player: &Player, hud: &mut HudMessage, sounds: &mut Sounds) {
+    let ap_now = ap_to_mark(script.as_deref_mut(), sim);
     let earlier = v.spots.iter().filter(|s| s.projectile == Some(p.id)).count() as u32;
     match v.queue.push(FormId(0), None, ap_now) {
         Ok(k) => {
             let name = if p.mine { "mine" } else if p.explosive { "explosive" } else { "projectile" }.to_string();
             let mut spot = Spot { point: p.at, name, part: "projectile".into(), base: WHOLE_TO_HIT, size: SIZE_HELD_WEAPON, earlier, projectile: Some(p.id), ..Default::default() };
             if let Some(w) = v.weapon.as_ref() {
-                spot.chance = chance_of(&spot, w, player.eye(), None);
+                spot.chance = live_chance(script, sim, FormId(0), w, chance_of(&spot, w, player.eye(), None));
             }
             v.stats.marks += 1;
             info!("vats mode: marked projectile {} ({}), mark {k}; {:.0} AP reserved; {:.0}% to hit; {:.0} units", p.id, spot.name, v.queue.reserved(), spot.chance, crate::combat::distance(player.eye(), p.at));
@@ -3787,6 +3795,22 @@ mod tests {
             assert_eq!(leaving_press(Phase::Marking, 1, only(c)), None, "{c:?}");
         }
         assert_eq!(leaving_press(Phase::Off, 0, only(Control::Rest)), None);
+    }
+
+    #[test]
+    fn code_mod_hit_chance_uses_the_live_vats_chance() {
+        let mut script = ScriptState::over_no_plugins();
+        let mut sim = crate::codemods::m3b_tests::sim();
+        let weapon = InHand {
+            id: FormId(14), reach: REACH, style: AttackStyle::Melee, melee_reach: 75.0,
+            sight_fov: 0.0, skill: 33.0, hit: HitTuning::default(), special: None,
+        };
+        let spot = Spot { point: [35.0, 0.0, 0.0], base: 58.0, size: SIZE_TORSO, ..default() };
+        let base = chance_of(&spot, &weapon, [0.0; 3], None);
+        let target = FormId(20);
+        assert_eq!(live_chance(Some(&mut script), &mut sim, target, &weapon, base).to_bits(), base.to_bits());
+        crate::codemods::m3b_tests::load_hooks(&mut script);
+        assert_eq!(live_chance(Some(&mut script), &mut sim, target, &weapon, base), 37.5);
     }
 
     #[test]

@@ -712,6 +712,10 @@ pub fn spawn_body(
     // docs/spec-notes/actor-flags.md §5) [hypothesis].
     let rt = rt * Affine3A::from_scale(Vec3::splat((a.race_height * a.height) as f32));
     let spawned = info_span!("actor::spawn_entities").in_scope(|| spawn_actor(commands, parent, Transform::from_matrix(Mat4::from(rt)), &skel, &uses));
+    crate::codemod_visual::worn_model_extras(commands, &spawned, reference, &uses, |i| {
+        let part = &a.parts[part_index[i]];
+        world.actors.armors.contains_key(&part.form).then_some(part.form)
+    });
     let lips_span = info_span!("actor::lips_rig").entered();
     // The shapes a `.tri` can move when the actor speaks (lips.rs).
     if let Some(rig) = crate::lips::rig(&a, &part_index, &uses, &spawned, &ctx.models.data, a.shape_facegen(world.race_facegen).filter(|_| world.facegen_enabled)) {

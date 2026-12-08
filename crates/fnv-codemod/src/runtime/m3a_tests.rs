@@ -357,6 +357,15 @@ count=99
         guard.snapshot()["config-probe"].storage["count"],
         7i64.to_le_bytes()
     );
+    // Dev replacement reopens the same anchored home settings and keeps the
+    // module's storage available to the newly initialized guest.
+    let path = temp.path().join("config-probe");
+    let pkg = Package::open(&path).unwrap();
+    fs::write(&ini, "[config-probe]\ncount=8\n").unwrap();
+    guard.reload_in_game(&pkg, &mut game).unwrap();
+    guard.config_changed_in_game("config-probe", "count", &mut game).unwrap();
+    assert_eq!(guard.snapshot()["config-probe"].storage["count"], 8i64.to_le_bytes());
+    fs::write(&ini, "[config-probe]\ncount=99\n").unwrap();
     assert_eq!(
         fs::read_to_string(ini).unwrap(),
         "[config-probe]
@@ -396,6 +405,64 @@ fn failed_init_box_cannot_answer_for_the_next_package() {
         [2, 0, 0, 0, 0, 0, 0, 0]
     );
     assert!(game.front_box().is_none());
+}
+
+#[test]
+#[ignore = "run after building the M3a Wasm test fixture"]
+fn gameplay_fault_purges_pending_boxes_and_replies_before_reload() {
+    assert_fault_purges_boxes_and_replies(true);
+}
+
+#[test]
+#[ignore = "run after building the M3a Wasm test fixture"]
+fn config_fault_without_game_purges_pending_boxes_and_replies_on_reload() {
+    assert_fault_purges_boxes_and_replies(false);
+}
+
+fn assert_fault_purges_boxes_and_replies(in_game: bool) {
+    let wasm = component("NVF_M3A_COMPONENT");
+    let dir = tempfile::tempdir().unwrap();
+    let package = package(dir.path(), &manifest("reply-fault"), SETTINGS, &wasm);
+    let fixture = WorldFixture::combat();
+    let mut game = fixture.game();
+    let host = Arc::new(Mutex::new(host()));
+    Host::attach_to_game(Arc::clone(&host), &mut game);
+    {
+        let mut runtime = host.lock().unwrap();
+        runtime
+            .load_package_in_game(&package, dir.path(), None, &mut game)
+            .unwrap();
+    }
+    game.press_button(0).unwrap();
+    assert!(game.front_box().is_some(), "a second box is still pending");
+    {
+        let mut runtime = host.lock().unwrap();
+        if in_game {
+            runtime
+                .config_changed_in_game("reply-fault", "fault", &mut game)
+                .unwrap_err();
+            assert!(game.front_box().is_none());
+            assert!(game.menu.is_none());
+            assert!(!std::iter::from_fn(|| game.next_code_mod_event())
+                .any(|event| matches!(event, Event::BoxAnswer { .. })));
+        } else {
+            runtime.config_changed("reply-fault", "fault").unwrap_err();
+            assert!(game.front_box().is_some(), "the fault ran without the game");
+        }
+        assert!(!runtime.gameplay_active("reply-fault"));
+        runtime.reload_in_game(&package, &mut game).unwrap();
+        assert!(!std::iter::from_fn(|| game.next_code_mod_event())
+            .any(|event| matches!(event, Event::BoxAnswer { .. })));
+        assert_eq!(runtime.snapshot()["reply-fault"].storage["box"], 3u32.to_le_bytes());
+    }
+    game.run_code_mod_stage(None);
+    assert!(!host.lock().unwrap().snapshot()["reply-fault"].storage.contains_key("answer"));
+    game.press_button(0).unwrap();
+    game.run_code_mod_stage(None);
+    assert_eq!(
+        host.lock().unwrap().snapshot()["reply-fault"].storage["answer"],
+        [3, 0, 0, 0, 0, 0, 0, 0]
+    );
 }
 
 #[test]

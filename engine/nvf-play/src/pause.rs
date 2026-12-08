@@ -248,6 +248,7 @@
 //! `heading-up`, `heading-down`, `tab:<name>`, `row:<key>`, `choice:<n>`), `press` and
 //! `release` (the left mouse button) [design: #1953].
 
+mod codemod_settings;
 mod touch;
 pub use touch::SettingsTouch;
 
@@ -872,6 +873,8 @@ struct SaveMenu<'w> {
     cfg: Res<'w, crate::save::SaveConfig>,
     saves: MessageWriter<'w, crate::save::SaveRequest>,
     loads: MessageWriter<'w, crate::save::LoadRequest>,
+    script: Option<Res<'w, crate::script::ScriptState>>,
+    code_mods: Option<Res<'w, crate::codemods::Launch>>,
     status: ResMut<'w, PauseStatus>,
     motion: Option<Res<'w, AccumulatedMouseMotion>>,
     scroll: Option<Res<'w, AccumulatedMouseScroll>>,
@@ -948,6 +951,9 @@ enum PauseButton {
     SearchField,
     /// A row of the settings page.
     Row(RowId),
+    CodeModsRow(usize),
+    CodeModsMove(i32),
+    CodeModsAnswer(bool),
     /// "Previous heading" (-1) or "Next heading" (1) over the settings page's rows: as Page
     /// Up and Page Down [design: #1953].
     HeadingStep(i32),
@@ -1588,6 +1594,7 @@ fn menu_faces(world: &mut World, faces: Faces) -> Faces {
 /// back to (taken when the settings page is first shown).
 #[derive(Resource, Default)]
 pub struct PauseView {
+    code_mods: codemod_settings::Panel,
     main_selected: usize,
     confirm: Option<usize>,
     defaults: Option<Vec<f32>>,
@@ -1748,6 +1755,7 @@ struct Dropdown {
 #[derive(Clone, PartialEq, Debug, Default)]
 struct Drawn {
     page: Page,
+    code_mods: Option<(codemod_settings::Panel, Vec<codemod_settings::Row>)>,
     /// The settings page's lines, what it lists, where its keys are, its rail.
     entries: Vec<ViewEntry>,
     scope: SettingsScope,
@@ -1779,6 +1787,7 @@ struct Drawn {
     pause_overlay: bool,
     /// The load page's thumbnail: the row it is of and whether there is one.
     thumb: Option<(usize, bool)>,
+    load_codemod_warnings: Vec<String>,
     /// The Controls tab's values, in `GAME_CONTROLS`' order, on the device in use.
     controls: Vec<String>,
     /// Why each control's row is greyed now, in `GAME_CONTROLS`' order
@@ -2378,7 +2387,7 @@ fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[
             if d.page != Page::Main && !d.mod_window {
                 let on = |item| matches!(d.page, Page::Settings { .. }) && d.focus == SettingsFocus::Rail(item);
                 right_entry(root, &f.title, &back_label(), from_right(RIGHT, back_top(), 200.0, ITEM), 200.0, Shade::Bright, on(RailItem::Back), PauseButton::Back, glyphs);
-                if matches!(d.page, Page::Settings { .. }) {
+                if matches!(d.page, Page::Settings { .. }) && d.code_mods.is_none() {
                     right_entry(root, &f.title, tr("Defaults"), from_right(RIGHT, back_top() - ITEM, 200.0, ITEM), 200.0, Shade::Bright, on(RailItem::Defaults), PauseButton::Defaults, glyphs);
                 }
             }
@@ -2439,6 +2448,10 @@ struct KeepLine;
 fn settings_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list: &[Setting], selected: Option<RowId>, lb: ListBox, glyphs: &crate::pad::PadGlyphs) {
     let f = &look.faces;
     rail_column(root, f, d, glyphs);
+    if let Some((panel, rows)) = &d.code_mods {
+        codemod_settings::draw(root, d, look, lb, panel, rows);
+        return;
+    }
     let top = OPTIONS_TOP;
     let left = lb.left;
     let entries = &d.entries;
@@ -3251,8 +3264,22 @@ fn load_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
         return;
     }
     let frame = from_right(RIGHT + COLUMN + LOAD_WIDTH - THUMB_DRAWN.x - 10.0, DETAILS_TOP - THUMB_DRAWN.y - 10.0, THUMB_DRAWN.x, THUMB_DRAWN.y);
+    if !d.load_codemod_warnings.is_empty() {
+        root.spawn((frame, BackgroundColor(Color::BLACK.with_alpha(0.8)))).with_children(|t| {
+            sm_text(t, &f.small, "Code mod warnings", 10.0, 25.0, color(Shade::Bright));
+            let lines: Vec<_> = d.load_codemod_warnings.iter()
+                .flat_map(|warning| note_wrapped(&f.small.font, warning, THUMB_DRAWN.x - 20.0))
+                .collect();
+            let shown = lines.len().min(7);
+            for (i, line) in lines.iter().take(shown).enumerate() {
+                crate::interface::set_line(t, &f.small, line, 10.0, 52.0 + i as f32 * 25.0, color(Shade::Bright));
+            }
+            if lines.len() > shown {
+                sm_text(t, &f.small, "More code mod warnings in the log after loading", 10.0, 227.0, color(Shade::Dim));
+            }
+        });
     // The import status uses the thumbnail's space until the player moves on.
-    if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none()) {
+    } else if let Some(status) = list.import.status.as_ref().filter(|_| d.delete_ask.is_none()) {
         status.draw_in_thumbnail(root, &f.small, frame);
     } else if !list.saves.is_empty() {
         if let Some(img) = list.thumb.as_ref().filter(|(t, _)| *t == selected && d.thumb.is_some_and(|t| t.1)).and_then(|(_, h)| h.clone()) {
@@ -3733,6 +3760,9 @@ fn show_row(page: &mut Page, view: &mut PauseView, layout: &ResolvedLayout, id: 
 /// registered row (module notes).
 fn defaults(view: &PauseView, layout: &ResolvedLayout, list: &[Setting], commands: &mut Commands, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) {
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
+    if view.scope == codemod_settings::SCOPE {
+        return;
+    }
     if view.scope == SettingsScope::Changed {
         changed_defaults(view, list, commands);
         sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Flipped });
@@ -4026,7 +4056,9 @@ fn collect_search_keys(
 ) {
     let keys = keys.snapshot();
     let events: Vec<KeyboardInput> = typed.read().filter(|e| switching.as_ref().is_none_or(|s| s.allows(e))).cloned().collect();
-    let open = paused.is_some_and(|p| p.0) && page.is_some_and(|p| matches!(*p, Page::Settings { .. })) && view.is_some_and(|v| v.scope == SettingsScope::Search);
+    let open = paused.is_some_and(|p| p.0) && page.is_some_and(|p| matches!(*p, Page::Settings { .. })) && view.is_some_and(|v|
+        v.scope == SettingsScope::Search || (v.scope == codemod_settings::SCOPE && v.code_mods.editing())
+    );
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
     // A live tool's text field (nvforever's visual preset editor) holds the keys too.
@@ -4277,7 +4309,10 @@ fn choose(
         *page = Page::Main;
     }
     // The tab kept in the INI, among the tabs there are now.
-    let kept_tab = tab_store.as_ref().and_then(|t| t.tab.clone()).and_then(|t| layout.refresh(settings.list()).tab_names().into_iter().find(|n| *n == t));
+    let code_mods_present = menu.code_mods.is_some();
+    let kept_tab = tab_store.as_ref().and_then(|t| t.tab.clone()).and_then(|t| {
+        settings_tabs(layout.refresh(settings.list()), code_mods_present).into_iter().find(|n| *n == t)
+    });
     let mut log_open = false;
     if let Some(p) = request.0.take() {
         if matches!(p, Page::Load { .. }) {
@@ -5167,7 +5202,7 @@ fn choose(
             }
         }
         Page::Settings { selected } => {
-            let tabs = layout.tab_names();
+            let tabs = settings_tabs(layout, code_mods_present);
             // The tab `step` from what is listed, round the ends (from a search or the
             // Changed list: the first or the last).
             let tab_from = |scope: SettingsScope, step: i32| -> &'static str {
@@ -5197,6 +5232,21 @@ fn choose(
             // text Down or Enter to its results; every other key in its text is its own.
             let typed = typed_in.as_ref().map_or(&[][..], |k| k.0.as_slice());
             let mut handled = false;
+            if view.scope == codemod_settings::SCOPE {
+                if let Some(launch) = menu.code_mods.as_deref() {
+                    let wheel = menu.scroll.as_ref().map_or(0, |scroll| {
+                        let y = scroll.delta.y;
+                        if y != 0.0 { -y.signum() as i32 } else { 0 }
+                    });
+                    if matches!(clicked, Some(PauseButton::CodeModsRow(_) | PauseButton::CodeModsMove(_))) {
+                        view.focus = SettingsFocus::Rows;
+                    }
+                    let focus = view.focus;
+                    if view.code_mods.input(launch, focus, lines, &pressed, clicked, typed, wheel, &mut commands) {
+                        return;
+                    }
+                }
+            }
             // The frame's typing, in its order: text and Backspace into the text, Enter from
             // the text to the results, Esc closes (what came after it is dropped). An Enter
             // alone on the results is the results' own (it acts on the row).
@@ -5314,7 +5364,7 @@ fn choose(
                 _ => match view.focus {
                     SettingsFocus::Rail(item) => {
                         // A controller's keys pass over Search: it is typed [design: #1953].
-                        let items: Vec<RailItem> = sv::rail(layout).into_iter().filter(|r| !(controller && *r == RailItem::Search)).collect();
+                        let items: Vec<RailItem> = settings_rail(layout, code_mods_present, view.scope).into_iter().filter(|r| !(controller && *r == RailItem::Search)).collect();
                         let at = items.iter().position(|r| *r == item).unwrap_or(0);
                         let step = if pressed.any(up.iter().copied()) || act("up") {
                             -1
@@ -5386,7 +5436,7 @@ fn choose(
                     rows = sv::project(layout, list, scope, &vis, &view.found, &view.folding);
                     // On the rail the keys stay there, on the tab's line; a tab taken with
                     // rows to choose gives them to the rows (a click, Enter on the rail).
-                    view.focus = if on_rail && (rail_take.is_none() || rows.is_empty()) { SettingsFocus::Rail(RailItem::of(scope)) } else { SettingsFocus::Rows };
+                    view.focus = if on_rail && (rail_take.is_none() || (rows.is_empty() && scope != codemod_settings::SCOPE)) { SettingsFocus::Rail(RailItem::of(scope)) } else { SettingsFocus::Rows };
                     log_tab = true;
                     sounds.write(UiSound { menu: UiMenu::Settings, event: UiEvent::Picked });
                 }
@@ -5568,7 +5618,13 @@ fn choose(
             } else if (keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) || act("pick")) && *selected < rows {
                 pick = Some(*selected);
             }
-            if let Some((path, _)) = pick.and_then(|i| menu.list.saves.get(i)) {
+            if let Some((i, (path, header))) = pick.and_then(|i| menu.list.saves.get(i).map(|save| (i, save))) {
+                let warnings = crate::codemods::load_menu_warnings(menu.script.as_deref(), menu.code_mods.as_deref(), header);
+                if !warnings.is_empty() && !view.drawn.as_ref().is_some_and(|drawn|
+                    drawn.page == (Page::Load { selected: i }) && drawn.load_codemod_warnings == warnings
+                ) {
+                    return;
+                }
                 info!("pause menu: load {}", path.display());
                 commands.queue(reset_resume);
                 LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -5857,6 +5913,25 @@ fn show_status(mut done: MessageReader<crate::save::SaveDone>, mut status: ResMu
 /// The settings page made whole for the state the frame's changes left (a row hidden or
 /// shown since the keys moved): what it lists, its choice, its window, an open dropdown or
 /// drag on a row no longer listed closed; and the lines it lists and its rail.
+fn settings_tabs(layout: &ResolvedLayout, code_mods_present: bool) -> Vec<&'static str> {
+    let mut tabs = layout.tab_names();
+    if code_mods_present {
+        tabs.push(codemod_settings::TAB);
+    }
+    tabs
+}
+
+fn settings_rail(layout: &ResolvedLayout, code_mods_present: bool, scope: SettingsScope) -> Vec<RailItem> {
+    let mut rail = crate::settings_view::rail(layout);
+    if code_mods_present {
+        rail.insert(rail.len() - 2, RailItem::Tab(codemod_settings::TAB));
+    }
+    if scope == codemod_settings::SCOPE {
+        rail.retain(|item| *item != RailItem::Defaults);
+    }
+    rail
+}
+
 fn settings_now(world: &mut World, list: &[Setting], selected: Option<RowId>) -> (Option<RowId>, Vec<ViewEntry>, Vec<RailItem>) {
     use crate::settings_view as sv;
     let vis = Visibility::of_world(world);
@@ -5865,6 +5940,7 @@ fn settings_now(world: &mut World, list: &[Setting], selected: Option<RowId>) ->
     }
     let (scope, sel, entries, rail) = world.resource_scope(|world, mut layout: Mut<SettingsLayout>| {
         let l = layout.refresh(list);
+        let code_mods_present = world.contains_resource::<crate::codemods::Launch>();
         let mut view = world.resource_mut::<PauseView>();
         if view.scope == SettingsScope::Search {
             refresh_search(&mut view, l, list);
@@ -5873,7 +5949,7 @@ fn settings_now(world: &mut World, list: &[Setting], selected: Option<RowId>) ->
         // A Changed row put back leaves the list: the choice goes to the row after it.
         let before = view.drawn.as_ref().filter(|d| d.scope == SettingsScope::Changed && scope == SettingsScope::Changed).map(|d| d.entries.clone()).unwrap_or_default();
         let sel = sv::reselect(&before, &entries, selected).filter(|id| sv::slot_of(&entries, *id).is_some()).or(sel);
-        (scope, sel, entries, sv::rail(l))
+        (scope, sel, entries, settings_rail(l, code_mods_present, scope))
     });
     let settings_scale = world.get_resource::<SettingsMenuScale>().map_or(1.0, |s| s.scale());
     let mut view = world.resource_mut::<PauseView>();
@@ -6019,9 +6095,22 @@ fn drawn_now(world: &mut World) -> Drawn {
     // rows or a mod's page).
     let report_shown = main.is_none() && matches!(page, Page::Main | Page::Settings { .. }) && world.get_resource::<ReportEntry>().is_some_and(|r| r.shown);
     let view = world.resource::<PauseView>();
-    let thumb = world.resource::<LoadList>().thumb.as_ref().map(|(i, h)| (*i, h.is_some()));
+    let list = world.resource::<LoadList>();
+    let thumb = list.thumb.as_ref().map(|(i, h)| (*i, h.is_some()));
+    let load_codemod_warnings = if let Page::Load { selected } = page {
+        list.saves.get(selected).map_or_else(Vec::new, |(_, header)| {
+            crate::codemods::load_menu_warnings(world.get_resource(), world.get_resource(), header)
+        })
+    } else {
+        Vec::new()
+    };
+    let code_mods = (matches!(page, Page::Settings { .. }) && view.scope == codemod_settings::SCOPE)
+        .then(|| world.get_resource::<crate::codemods::Launch>())
+        .flatten()
+        .map(|launch| (view.code_mods.clone(), codemod_settings::rows(launch)));
     Drawn {
         page,
+        code_mods,
         entries: lines,
         scope: view.scope,
         focus: view.focus,
@@ -6052,6 +6141,7 @@ fn drawn_now(world: &mut World) -> Drawn {
                 .collect()
         }),
         thumb,
+        load_codemod_warnings,
         controls: world.get_resource::<crate::bindings::Bindings>().map(|b| b.all().map(|(c, _)| b.text_on(c)).collect()).unwrap_or_default(),
         controls_greyed: crate::bindings::GAME_CONTROLS.iter().map(|(c, _, _)| crate::stance::binding_greyed(world, *c)).collect(),
         controls_warn: world.get_resource::<crate::bindings::Bindings>().map(|b| crate::bindings::GAME_CONTROLS.iter().map(|(c, _, _)| crate::bindings::overlap_note(b, *c)).collect()).unwrap_or_default(),
@@ -6302,6 +6392,7 @@ fn close(mut commands: Commands, mut paused: ResMut<Paused>, mut page: ResMut<Pa
     *page = Page::Main;
     listening.0 = None;
     view.scope = SettingsScope::default();
+    view.code_mods = codemod_settings::Panel::default();
     view.focus = SettingsFocus::Rows;
     view.colours_shown = None;
     *list = LoadList::default();
@@ -7822,6 +7913,40 @@ mod tests {
         assert!(details.iter().any(|t| t == "Courier, level 1"), "{details:?}");
         // The stand-in font keeps the spaces between words (#2298).
         assert!(all.iter().any(|t| t.0 == "No picture"), "{all:?}");
+    }
+
+    #[test]
+    fn load_menu_surfaces_missing_and_older_code_mods_before_loading() {
+        use crate::codemods::tests::{fixture, open_dev};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = fnv_install::EngineHome::new(dir.path());
+        let (_, launch) = open_dev(&home, &fixture("", "", ""));
+        let mut app = settings_app(&[], Page::Load { selected: 0 });
+        app.init_resource::<Settings>();
+        app.insert_resource(launch);
+        let mut header = SaveHeader::new(SaveKind::Manual);
+        header.codemods = vec![("absent".into(), "1.2.0".into()), ("hello".into(), "0.2.0".into())];
+        app.world_mut().resource_mut::<LoadList>().saves.extend([
+            (PathBuf::from("with-mods.nvfsave"), header),
+            (PathBuf::from("old-save.nvfsave"), SaveHeader::new(SaveKind::Manual)),
+        ]);
+        app.update();
+
+        let world = app.world_mut();
+        let drawn = world.resource::<PauseView>().drawn.as_ref().unwrap();
+        assert_eq!(drawn.load_codemod_warnings, [
+            "codemod[absent]: save used 1.2.0, but the mod is missing or inactive",
+            "codemod[hello]: save used 0.2.0, but loaded version 0.1.0 is older",
+        ]);
+        let mut texts = world.query::<&Text>();
+        let text = texts.iter(world).map(|text| text.0.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(text.contains("Code mod warnings"));
+        assert!(text.contains("codemod[absent]") && text.contains("codemod[hello]"), "{text}");
+
+        *world.resource_mut::<Page>() = Page::Load { selected: 1 };
+        app.update();
+        assert!(app.world().resource::<PauseView>().drawn.as_ref().unwrap().load_codemod_warnings.is_empty());
     }
 
     #[derive(Resource, Default)]

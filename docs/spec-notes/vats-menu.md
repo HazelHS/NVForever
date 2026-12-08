@@ -145,3 +145,8 @@ PROBE|w6d6p2_45_vats_queries_and_excluded|vm=0|vh=0.00|pl(L=1429,R=72)|npc(L=144
 [design] The headless VATS chance calculation passes its computed percent to
 `HitChanceInput { target: u32, weapon: u32, base: f64 }` and uses
 `HitChanceOutput { percent: f64 }` in the inclusive range 0–100.
+
+[design] Live VATS sends the final hit percent after perks and visibility when
+it builds previews, queues marks, and recalculates chances during shots.
+`HitChanceInput` carries the target form ID, weapon form ID and that percent.
+Projectile marks use target ID `0`. The hook result is a percent from 0 to 100.

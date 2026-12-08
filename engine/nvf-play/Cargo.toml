@@ -27,6 +27,8 @@ fnv-phys.workspace = true
 fnv-collide.workspace = true
 fnv-script.workspace = true
 fnv-game.workspace = true
+fnv-codemod = { path = "../../crates/fnv-codemod" }
+semver = "1"
 fnv-ui.workspace = true
 fnv-save.workspace = true
 infinitier_bik_decoder = { workspace = true, optional = true }
@@ -94,6 +96,8 @@ test-support = []
 intro-video = ["dep:infinitier_bik_decoder"]
 
 [dev-dependencies]
+wat = "=1.263.0"
+tracing-subscriber = "0.3"
 # Arbitrary bytes against the co-op blob decoders (coop_social::wire, world_marks; #4948).
 # MIT/Apache.
 proptest = "1"

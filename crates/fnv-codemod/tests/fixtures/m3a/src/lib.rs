@@ -93,6 +93,9 @@ impl Guest for Fixture {
             if id == "reply-fail" {
                 return Err("init failed after opening a box".into());
             }
+            if id == "reply-fault" {
+                ui::show_message_box("Second box", &["OK".into()]).map_err(|e| e.message)?;
+            }
         }
         if id == "lifecycle-budget" {
             for kind in [
@@ -193,6 +196,9 @@ impl Guest for Fixture {
     }
 
     fn on_config_changed(key: String) {
+        if key == "fault" && codemod::self_id() == "reply-fault" {
+            panic!("intentional gameplay fault");
+        }
         if key == "count" {
             storage::set("count", &config::get_int(&key).unwrap().to_le_bytes()).unwrap();
         }

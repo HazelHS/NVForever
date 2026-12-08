@@ -26,6 +26,9 @@ one is broken. Read §1–§4 for how the page works.
    tab with no heading (and a Tweaks row to the group Other); the layout tests list every
    row there is (`KNOWN`), so a new row fails them until it is placed.
 2. **Tabs**: Gameplay, Display, Audio, Controls, Graphics, NVF Features, Tweaks, Debug.
+   [design, M3b] The game adds Code Mods after Debug when packages are discovered.
+   Its package-driven rows use `config.toml` and `codemods.ini` (§5 and §8.9 of
+   [code-mods.md](code-mods.md)), outside the game-wide settings registry and export.
    Display holds the screen, the frame rate, upscaling, anti-aliasing, frame generation and
    latency; Graphics holds what the picture shows (shadows, lighting and effects, water,
    detail and distance). No Graphics row or preset touches a Display row.

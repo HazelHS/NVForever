@@ -78,6 +78,8 @@ pub struct PreparedShape {
 
 #[derive(Debug, Clone, Default)]
 pub struct PreparedModel {
+    /// Typed extras from the source NIF, shared between prepared variants.
+    pub extra_data: Arc<crate::NifExtraData>,
     /// Source graph for `model_for_attachment`, from that same cached decode.
     /// Ordinary/streamed models leave this empty.
     pub objects: Vec<ModelObject>,
@@ -1801,7 +1803,10 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, keep_cpu: bool, firs
             || is_editor_marker(by_block.get(&b).and_then(|o| o.name.as_deref()))
     };
 
-    let mut out = PreparedModel::default();
+    let mut out = PreparedModel {
+        extra_data: Arc::new(crate::NifExtraData::from_decoded(&file, &dec)),
+        ..default()
+    };
     let mut shape_objects = HashMap::new();
     let (mut nodes, node_index) = model_nodes(&objects);
     for (block, i) in &node_index {

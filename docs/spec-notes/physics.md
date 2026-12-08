@@ -3645,3 +3645,9 @@ on by default), `engine/nvf-play/src/collision_view.rs` (drawing, Bevy gizmos).
 [design] A crate-level landing damage calculation applies the actor's fall
 multiplier before `FallDamageInput { actor: u32, base: f64 }`, which returns
 `FallDamageOutput { damage: f64 }` in nonnegative health points.
+
+[design] Live landing damage invokes the hook after the fall rules and both the
+actor and power-armor multipliers, before the engine applies damage.
+`FallDamageInput` carries the landing actor's form ID and the resulting damage
+in health points. The output must be finite and within `0..=f32::MAX` health
+points.

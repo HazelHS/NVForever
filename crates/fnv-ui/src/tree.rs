@@ -42,6 +42,21 @@ pub trait Source {
     /// A file by its path under `Data`, e.g. `menus\prefabs\meter.xml`; any case, `\`
     /// or `/`.
     fn read(&self, path: &str) -> Option<Vec<u8>>;
+    /// [design] A prepared document before any per-load UIO edits.
+    fn parsed_doc(&self, _path: &str) -> Option<std::sync::Arc<xml::Doc>> {
+        None
+    }
+    /// [design] A document with no per-load UIO edits, ready for the loader to mutate.
+    fn read_doc(&self, path: &str) -> Option<xml::Doc> {
+        Some(match self.parsed_doc(path) {
+            Some(prepared) => (*prepared).clone(),
+            None => xml::parse(&xml::decode(&self.read(path)?)),
+        })
+    }
+    /// [design] Whether UIO prefab rules may add includes to this document.
+    fn allows_uio_prefab_edits(&self, _path: &str) -> bool {
+        true
+    }
     /// [design] Whether the winning file is loose; sources without provenance return false.
     fn is_loose(&self, _path: &str) -> bool {
         false
@@ -1178,10 +1193,12 @@ impl Ui {
     }
 
     fn read_doc(&mut self, src: &dyn Source, path: &str) -> Option<xml::Doc> {
-        let bytes = src.read(path)?;
-        let mut doc = xml::parse(&xml::decode(&bytes));
+        let mut doc = src.read_doc(path)?;
         for w in &doc.warnings {
             self.warnings.push(format!("{path}: {w}"));
+        }
+        if !src.allows_uio_prefab_edits(path) {
+            return Some(doc);
         }
         // [design] Patch prefab syntax before fill/expansion, including named tiles in
         // template bodies that have no TileId until a template is instantiated.
@@ -2990,7 +3007,7 @@ fn untargeted_nodes(nodes: &mut Vec<Node>) -> Option<&mut Vec<Node>> {
 /// file there; MCM's `MCM\MCM.xml` a file in a folder under it], collapsing `.` and
 /// `..` path segments so sibling paths under `menus\` (such as `..\sibling\file.xml`)
 /// match UIO's path resolution while preserving authored case [design].
-fn prefab_path(file: &str) -> String {
+pub fn prefab_path(file: &str) -> String {
     let raw = format!("menus\\prefabs\\{}", file.trim().replace('/', "\\"));
     let mut parts = Vec::new();
     for part in raw.split('\\') {
