@@ -39,6 +39,7 @@ These choices are settled; pack authors and later versions can rely on them.
 | Height maps (`_p`, parallax) | **implemented** (stage 4, below: "Height maps"). The game's own height slot (#2979) is drawn too, and a set's `_p` replaces it (below: "The game's own height maps") |
 | Height maps on the landscape's texture layers | **implemented** in source, off by default (#3322 stage 1, below: "Terrain layers: parallax"); seen running with the generated ground pack (test aid, 2026-11-22), not yet with a real pack |
 | Metallic | read with the ORM; acts where the view has a reflection cube while the setting Reflections on authored materials is on (`authored-reflections`, on by default, read at the start; `--graphics-only no-authored-reflections`), **held at 0** otherwise (section "Reflections on authored materials") |
+| The reflection cube captured from the scene (Reflect the scene) | **implemented** in source, off by default (#6035; below: "The captured scene"); seen running with the developer aid [observed: the main session's runs of 2026-12-05] |
 | A pack validator (`fnvtool pbr check`, `fnvtool pbr selftest`) | **implemented** (`crates/fnvtool/src/pbr_check.rs`, docs/cli-contract.md `fnv.pbr.check/1`) |
 | A survey of an existing texture pack (`fnvtool pbr survey`) | **implemented** (`crates/fnvtool/src/pbr_survey.rs`, docs/cli-contract.md `fnv.pbr.survey/1`; below: "Surveying a pack") |
 
@@ -761,6 +762,142 @@ it acts only with Authored materials on, and changes no picture without a pack.
   `pbr_functions` for the NIF fragment with and without the opt-in and for Bevy's own
   fragment, terrain, grass and tree leaves in a view with a cube: only the opted-in NIF
   fragment reads the cube, and only it compiles the metal base colour's lift.
+
+### The captured scene (Reflect the scene, #6035)
+
+[design] With the setting Reflect the scene (`scene-reflections`, Graphics > Detail and
+Distance right after Reflections on authored materials, off in both looks, greyed while
+that row is off, `--graphics-only scene-reflections`, read once at the start like the rows
+above it: `engine/nvforever/src/main.rs`, `engine/nvforever/src/settings.rs`
+`scene_reflections_after_ini`), the world camera's cube holds the scene around the camera
+instead of the synthetic sky and room above. A second settings row rather than a change of
+Reflections on authored materials, the sun's shadows left out of the capture and the
+256-unit move are working choices that #6035 asks the maintainer about [design]. In a
+build with the developer aids `NVF_PLAY_DEBUG_SCENE_CUBE` overrides the row (`always`
+captures back to back, to measure the cost; `0` or `off` turns it off; any other value on)
+[documented: `engine/nvforever/src/scene_cube.rs` `run_mode`]. Without the row nothing of
+it is made: no camera, texture, render pass or changed shader [documented: `scene_cube.rs`
+`install`, which adds the plugin only when the row is on with both rows above it].
+
+- **Where.** [documented: `scene_cube.rs`] Only once the synthetic cube is filled and
+  attached to the world camera, so only with a mount that has an `_orm` set and the
+  reflection gate installed; until the first capture is filtered the synthetic cube stays
+  bound, and a change of room shows it again until the new room is captured. Under
+  Physical lighting nothing is captured (one log line): there the cube and the sky's
+  image-based light share the environment map (#5367), and that path is left as it is.
+- **What is captured.** [documented: `scene_cube.rs`] A camera of its own at the world
+  camera's position draws the six faces of a 128 x 128 cube, one face a frame, into an HDR
+  picture (no tone mapping, no dither, no multisampling, no post effects) that the render
+  world copies into the cube's layer right after the camera driver; six frames make a
+  capture, all six drawn from the eye where the first was. It draws the world's layer and
+  the flat clouds' only. Left out: water (its pixel probe drives the water mirror), the
+  player's body and first-person arms and weapon, impact decals, camera overlays and the
+  volumetric clouds; the sun's shadow cascades (the camera opts out of them, so everything
+  in the reflection is sunlit; lamp shadows stay); and the cube itself (the capture camera
+  has none, so authored metals inside the capture draw as dielectrics, metallic held at 0,
+  and nothing feeds back). World streaming does not count the camera as another camera
+  beside the main view (`engine/nvforever/src/world.rs` `note_other_cameras`).
+- **Blur.** [documented: `engine/vendor/bevy_pbr/src/light_probe/generate.rs`] Bevy's
+  runtime filter (`GeneratedEnvironmentMapLight`) turns the capture into radiance levels,
+  level `mip` at roughness `mip / (levels - 1)`, the level Bevy reads for a surface's
+  perceptual roughness (`environment_map.rs`); for 128 x 128 that is eight levels against
+  the synthetic cube's six. It runs on two entities of their own, one filtered cube each,
+  a capture going into the one not shown, and only while a capture waits to be filtered,
+  since Bevy filters every frame the component is on [documented: `scene_cube.rs`
+  `observe_filter`]; its diffuse result is not used.
+- **Fade.** [design] A new capture does not replace the reflection in one frame: the world
+  camera is bound to a third cube of the same shape, which a small compute pass
+  (`scene_cube.rs` `blend_cubes`, `engine/nvforever/src/scene_cube_blend.wesl`) writes each
+  frame as the mix of the shown capture's filtered cube and the new one's, over every
+  level, the new one's share rising from 0 to 1 in 0.5 s (`FADE_SECS`, as long as the
+  shortest gap between captures, so while the camera keeps moving the reflection keeps
+  gliding toward the newest capture; at 60 frames a second the change is spread over 30
+  frames). The filter is linear, so the mix of the filtered cubes is the filtered mix of
+  the captures, and it still runs once a capture; a fade costs one dispatch a level a
+  frame, about 131,000 texels in all. A room's first capture is shown at once (nothing of
+  the room to fade from; the synthetic cube is another shape), and so is every capture in
+  the cost-measuring mode `always`. A new capture starts only once the fade is over, so
+  none lands during one; a change of room drops a fade under way. Worst case while moving,
+  at 60 frames a second: 6 frames of capture, 2 or 3 with the filter on, the 30 frames of
+  the fade, then the next capture: about 1.5 captures, 4 to 5 filtered frames and 30
+  frames of blending in every 39. Why: each capture used to swap the reflection in one
+  frame, which showed as steps on metals while walking [observed: play, 2026-12-05: 48
+  refreshes in one session, 19 for a move and 25 for a change of light, each a visible
+  step].
+- **Units.** [design] The shown cube is bound with the synthetic pair's black diffuse
+  cube and the synthetic cube's intensity (`light_unit()`), so the ambient stays the game's
+  flat colour and a texel is, as above, what the main view writes before tone mapping: the
+  capture camera has Bevy's default exposure and no tone mapping. Unlike the synthetic
+  cube's, the texels are not clipped: something brighter than the display clip
+  (`engine/nvforever/src/lights.rs` `GAME_CLIP`) keeps its value in the cube, so a bright
+  sky or lamp reflected in a dark metal can come out brighter than a clipped original
+  would. With eye adaptation on, the main view's exposure differs, as for the synthetic
+  cube.
+- **When.** [documented: `scene_cube.rs` `refresh_reason`; the constants are NVForever's
+  choices, not tuned] After a room is loaded (the first, an interior, a door's travel, once
+  its cells are in and, indoors, once the synthetic cube was filled for it), again 2 s later
+  (models and pipelines that came in after the first capture), and then at most twice a
+  second: outdoors when the camera has moved 256 units from the last capture's eye; indoors
+  when the room's box is another (its centre moved more than half its smaller horizontal
+  half extent and at least 128 units, a size changed by more than 40 %, or another room
+  marker or kind of box: the player walked into the next room of the cell), and never for a
+  move. The box is not compared at all while the eye is inside the box the room was
+  anchored to, grown by 64 units (`room_left`, `ROOM_STAY_MARGIN`): the rays' box is
+  measured again from each place the player stands and differs each time [observed: the
+  main session's run of 2026-12-05, a 20 s walk in the Prospector Saloon: 20 captures
+  for a new box without the rule, none with it]. The later captures of such a room (the
+  2 s one, a change of light) keep its point and its box. A change of light starts a capture, indoors or out, only when the light the
+  synthetic cube was last filled under (`reflection_sky.rs` `LightKey`: outdoors the dome's
+  colours, the ambient and the directional light; indoors the cell's ambient, fog colour
+  and directional light; lamps left out, since the lamps in reach change as the camera
+  moves) differs from the light at the last capture by more than 0.05 in a display value
+  or 10 degrees in the light's direction, and no sooner than 10 s after the last capture: a
+  refill of the synthetic cube alone starts nothing. So a player standing outdoors at noon
+  gets no capture for long stretches and a passing hour a handful, each faded. A capture
+  under way and its fade are finished before the next starts; only a change of room drops
+  them. Why: each refill used to start a capture [observed: play, 2026-12-05: a standing
+  session made 111 captures for light and none for a move, about one a second].
+- **Where from.** [design; documented: `scene_cube.rs` `room_point`, `pull_in`] Outdoors
+  the camera's eye. Indoors the room the synthetic fill measured (`reflection_sky.rs`
+  `ShownFill`: the box of the room marker the eye is in, else the physics rays' box; the
+  default box is drawn around the eye and anchors nothing): its centre across, at a
+  standing eye's height (120 units) over its floor but no higher than its middle, at least
+  16 units inside floor and ceiling, pulled back toward the eye, 16 units short, if the line
+  of sight from the eye to it hits the physics world. Without such a box, the eye where the
+  room's first capture was made. So indoors the reflection does not change as the player
+  walks about the room [design; the jumping it replaces observed in play, 2026-12-05, in the
+  Prospector Saloon]. Something without collision (a hanging sign, glass) can still stand
+  between the eye and the point, and a room marker's box can hold a pillar the line of sight
+  misses: the point may then sit inside a mesh, whose inner side Bevy culls, so the capture
+  sees through it.
+- **Not there.** One cube for the whole view: no parallax. Outdoors it is captured at the
+  eye, so near things reflect as if far away. Indoors it is captured at the room's point
+  and read without a projection onto the room's box, so it is placed approximately (as the
+  synthetic room's cube is) but stays put as the camera moves; projecting it onto the box is
+  the later step. The left-out things above; the original's own environment-mapped shapes
+  are drawn as the main view draws them.
+- **What the runs showed.** [observed: the main session's runs of 2026-12-05, with the
+  developer aid before the row existed, a pack mounted] In Goodsprings and in the Vault 21
+  gift shop the first capture finished 9 frames after it started, the cube was bound, the
+  settle capture followed, with no errors in the log. With test metals made perfect mirrors
+  the reflection showed the room, the ground and the sky at about the scene's own
+  brightness; at 128 x 128 the cube looked blocky on a perfect mirror only. Frames drawn in
+  15 s at one Goodsprings view, two runs each: off 2105 and 2108, on 2105 and 2112, back to
+  back (`always`) 1998 and 2006.
+- **The debug view.** [observed: the same runs] `NVF_PBR_VIEW=reflection` is a shader def
+  for every view, so the capture camera draws its authored surfaces in that view's orange
+  (authored, no cube) and mirrors then show orange: an artefact of the debug view, not of
+  the feature.
+- **Checking it.** The smoke scenario `scene-reflections-capture` (the generated sets of
+  `authored-reflections-sky`, the three rows pinned on): the capture's start, its binding
+  (once: a fade does not bind again) and the exit summary, no fall-back. Unit tests in
+  `scene_cube.rs`: each face's camera looks where Bevy reads that face's texels (against
+  `reflection_cube::world_direction`), the start rules and their rate (no move captures
+  indoors, a new box, the light's steps and interval, the outdoor rules), the indoor
+  capture point (eye height, inside the box, short of a hit), the fade (a room's
+  first capture at once, start, progress, completion only once the render world wrote it,
+  no capture during a fade, a room change during one, the cost mode at once), the row's
+  default and its needs, and that off nothing is registered.
 
 ## Metal base colour
 

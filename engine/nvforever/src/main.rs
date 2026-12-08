@@ -256,6 +256,7 @@ mod talk_clips;
 mod readahead;
 mod reflection;
 mod reflection_sky;
+mod scene_cube;
 mod rtgi_volume;
 mod minimap_render;
 mod refraction;
@@ -740,7 +741,7 @@ struct Args {
     /// Instead of --graphics: exactly these improvements on, by the settings page's keys
     /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
     /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
+    /// subsurface-scattering, ssgi, scene-reflections (needs authored-reflections), and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
     /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
     /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
     /// volumetric-clouds-high instead of volumetric-clouds, which is Normal), for comparing them one at a time.
@@ -2439,6 +2440,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         )
     });
     app.add_plugins(reflection_sky::ReflectionSkyPlugin { row: reflections, authored });
+    // Reflect the scene (#6035, scene_cube.rs): the world camera's cube captured from the
+    // scene, by the same rule, fixed at the start; it needs the two rows above. Off, nothing
+    // of it is added. The developer aid NVF_PLAY_DEBUG_SCENE_CUBE overrides the row.
+    let scene_row = settings::scene_reflections_after_ini(graphics.scene_reflections, start_given.as_ref());
+    let scene_aid = dev_aids::var(scene_cube::ENV);
+    let scene_mode = scene_cube::run_mode(scene_row, reflections, authored, scene_aid.as_deref());
+    let scene_source = scene_aid.as_ref().map_or_else(|| "the Reflect the scene row".to_string(), |v| format!("{}={v}", scene_cube::ENV));
+    if scene_aid.is_none() && scene_row && scene_mode.is_none() {
+        app.add_systems(Startup, || info!("scene cube: off (Reflect the scene needs Reflections on authored materials and Authored materials)"));
+    }
+    scene_cube::install(&mut app, scene_mode, &scene_source);
     let start_upscaler = {
         let ini = start_given.as_ref().and_then(|_| settings::settings_text_at_start()).map(|text| settings::UpscalerIni::read(&text));
         settings::upscaler_after_ini(graphics.upscaler, ini.as_ref(), start_given.as_ref())
