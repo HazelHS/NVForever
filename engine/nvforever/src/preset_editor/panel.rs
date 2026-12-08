@@ -54,7 +54,9 @@ fn ui(ctx: &egui::Context, e: &mut PresetEditor, presets: &TonePresets, linear: 
     let chosen = names.iter().position(|n| n.eq_ignore_ascii_case(&presets.active));
     let tabs: Vec<&str> = TABS.iter().map(|t| t.label()).collect();
     let tab = TABS.iter().position(|t| *t == e.tab).unwrap_or(0);
-    let shown = ToolWindow::new("nvf-preset-editor", tr("Visual Preset Editor")).width(WIDTH).top(TOP).density(Density::Compact).show(ctx, |s| {
+    // While a dialog is up the window answers nothing (not even in the dialog's first
+    // frame, or to a key on a focused slider) and its presets list closes.
+    let shown = ToolWindow::new("nvf-preset-editor", tr("Visual Preset Editor")).width(WIDTH).top(TOP).density(Density::Compact).enabled(e.modal == Modal::None).show(ctx, |s| {
         s.rows(|r| {
             // One row: < and > step through the presets, the name opens the whole list. An
             // active preset whose name is gone shows none chosen.
@@ -373,6 +375,26 @@ mod tests {
             assert!(b.click(at).is_empty(), "a click at {at:?} went through the dialog");
             b.settle();
         }
+    }
+
+    #[test]
+    fn a_click_in_a_dialogs_first_frame_stays_out_of_the_window() {
+        let mut b = dirty_file_preset();
+        let rows = b.settle();
+        let close = rows.iter().find(|r| matches!(r.kind, RowKind::Buttons(4))).expect("the window's bar").parts[3];
+        // The dialog comes up (Esc with unsaved edits) and a click lands in its first frame.
+        b.e.modal = Modal::CloseAsk;
+        assert!(b.click(close.center()).is_empty(), "the window answered in the dialog's first frame");
+    }
+
+    #[test]
+    fn a_dialogs_first_frame_is_already_drawn_in_place() {
+        let mut b = Bench::new();
+        b.settle();
+        b.e.modal = Modal::CloseAsk;
+        let first = b.pass(Vec::new());
+        let settled = b.settle();
+        assert_eq!(bar(&first).parts, bar(&settled).parts, "the dialog's buttons are where they settle from its first frame");
     }
 
     #[test]

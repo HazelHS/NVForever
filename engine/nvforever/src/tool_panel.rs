@@ -1,7 +1,8 @@
-//! The panel toolkit for live in-game tools (#5831): `bevy_egui`, registered only with
-//! `--play`. This is the spike: one empty panel, opened by a test aid, to prove the
-//! dependency builds against the patched Bevy crates (`engine/vendor`) and costs nothing
-//! while closed.
+//! The panel for live in-game tools (#5831): `bevy_egui`, registered only with `--play`.
+//! It puts an egui context on the player's camera while a tool is open (the visual preset
+//! editor, `crate::preset_editor`), installs the tool kit's fonts and look
+//! (`nvf_play::tool_kit`) and takes it all away again on close, so it costs nothing while
+//! closed. A test aid opens it with a placeholder window.
 //!
 //! - **Closed, next to nothing runs** [design]: no camera carries an egui context until a
 //!   tool opens (`auto_create_primary_context` is off), so no egui pass runs and the render
@@ -26,10 +27,10 @@
 //!   look in the HUD colour and makes one egui point one interface unit (the view's
 //!   height over 960, times the menu scale), so a tool takes the same share of the screen
 //!   at every resolution. Its fonts, style and scale are put on the context in the first
-//!   pass, before anything is drawn; the style again only when the HUD colour, the menu
-//!   scale or the view's height changes (`tool_kit::keep`, logged as `tool kit: look for
-//!   HUD colour <r>,<g>,<b> at <ppu> px per unit`), the scale on every pass (the desktop
-//!   scale under it may arrive late or change).
+//!   pass, before anything is drawn; the style again only when the HUD colour changes
+//!   (`tool_kit::keep`, which logs `tool kit: look for HUD colour <r>,<g>,<b> at <ppu> px
+//!   per unit` on any change of colour, menu scale or view height), the scale on every
+//!   pass (the desktop scale under it may arrive late or change).
 //! - **Above the interface** [design]: egui draws after Bevy UI on the same camera
 //!   (`UiRenderOrder::EguiAboveBevyUi`, bevy_egui's default).
 //! - **Tools draw after it** [design]: a tool's own egui pass runs after [`draw`] and
