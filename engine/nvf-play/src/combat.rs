@@ -654,6 +654,8 @@ pub struct ActorPush {
     pub form_id: u32,
     pub point: [f32; 3],
     pub dv: [f32; 3],
+    /// True only for projectile hits (kept distinct from melee, knockouts, and player knockdown).
+    pub projectile: bool,
 }
 
 /// A melee blow's knockback on the living actor it struck (docs/spec-notes/
@@ -5978,7 +5980,7 @@ fn melee(
                 limb,
                 ..HitInfo::default()
             };
-            pushes.write(ActorPush { form_id: target.0, point: hit.point, dv: vec::scale(player.look_dir(), MELEE_PUSH * if power.is_some() { POWER_PUSH } else { 1.0 }) });
+            pushes.write(ActorPush { form_id: target.0, point: hit.point, dv: vec::scale(player.look_dir(), MELEE_PUSH * if power.is_some() { POWER_PUSH } else { 1.0 }), projectile: false });
             let mut items = hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, FormId::PLAYER_REF, Some(id), None);
             // A special move's effect goes on with the blow (Ranger Takedown's knockdown
             // spell, Khan Trick's head crippling: the DOBJ's).
@@ -6482,7 +6484,7 @@ fn actor_attacks(
             ..HitInfo::default()
         };
         if b.target != FormId::PLAYER_REF {
-            pushes.write(ActorPush { form_id: b.target.0, point: b.point, dv: vec::scale(b.dir, MELEE_PUSH) });
+            pushes.write(ActorPush { form_id: b.target.0, point: b.point, dv: vec::scale(b.dir, MELEE_PUSH), projectile: false });
         }
         if let Some(sound) = sfx.as_deref().and_then(|x| b.weapon.and_then(|w| x.forms.weapons.get(&w))).and_then(|f| f.shoot_3d.or(f.shoot_2d)) {
             sounds.write(PlaySound { sound, at: Some(b.point) });
@@ -7763,7 +7765,7 @@ fn fly(
             ..HitInfo::default()
         };
         if target != FormId::PLAYER_REF {
-            pushes.write(ActorPush { form_id: target.0, point: p.point, dv: vec::scale(p.dir, SHOT_PUSH) });
+            pushes.write(ActorPush { form_id: target.0, point: p.point, dv: vec::scale(p.dir, SHOT_PUSH), projectile: true });
         }
         let items = hit_items(c, script.as_deref_mut(), &mut sim, &mut stats, shooter, Some(id), None);
         note_hit_point(script.as_deref_mut(), target, p.point);

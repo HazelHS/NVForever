@@ -172,6 +172,7 @@ pub mod nvse_sup4;
 pub mod image_files;
 pub mod tweaks;
 pub mod stewie_inis;
+pub mod reactive_ragdolls;
 mod stewie_stat_profile;
 pub mod xls;
 pub mod nvse_dialogue;

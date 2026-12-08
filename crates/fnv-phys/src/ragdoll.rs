@@ -414,6 +414,28 @@ pub fn cone_joints(j: &RagdollJoint, s: f32) -> Vec<GenericJoint> {
     out
 }
 
+/// [design, docs/spec-notes/ext-reactive-ragdolls.md] Map Havok-scale ragdoll
+/// `fLandFriction` into Rapier's stable friction range `[0.0, MAX_FRICTION * 0.95]` via
+/// `x / (x + 1.0)` so `1.0 -> 0.50` (matching the NIF fallback) and larger values (e.g.
+/// `3.0 -> 0.75`) raise ground friction smoothly without gluing corpses to slopes.
+pub fn map_havok_land_friction(havok_friction: f32) -> f32 {
+    if !havok_friction.is_finite() || havok_friction <= 0.0 {
+        return 0.0;
+    }
+    (havok_friction / (havok_friction + 1.0)).clamp(0.0, MAX_FRICTION * 0.95)
+}
+
+impl PhysWorld {
+    /// Set or clear the optional Havok-scale `fLandFriction` override for actor (`!object`)
+    /// ragdoll colliders. `None` restores authored NIF friction; object ragdolls
+    /// (swing traps, wrecks) never inherit this override.
+    pub fn set_actor_ragdoll_friction_override(&mut self, havok_friction: Option<f32>) {
+        self.actor_ragdoll_friction_override = havok_friction
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(map_havok_land_friction);
+    }
+}
+
 impl PhysWorld {
     /// Add (or replace) the ragdoll of actor `s.form_id`: a dynamic body per ragdoll body
     /// at its bone's pose, joined by the ragdoll's constraints. The joints dismemberment
@@ -494,7 +516,12 @@ impl PhysWorld {
             let body = self.insert_body(builder);
             // Known at once, so `remove_ragdoll` finds it even when the build stops part way.
             self.ragdoll_of.insert(body, (form_id, i as u16));
-            let friction = if o.friction.is_finite() { o.friction.clamp(0.0, MAX_FRICTION) } else { 0.5 };
+            let base_friction = if o.friction.is_finite() { o.friction.clamp(0.0, MAX_FRICTION) } else { 0.5 };
+            let friction = if !object {
+                self.actor_ragdoll_friction_override.unwrap_or(base_friction)
+            } else {
+                base_friction
+            };
             for leaf in leaves {
                 let c = ColliderBuilder::new(leaf.shape)
                     .position(leaf.pose)
@@ -1098,5 +1125,70 @@ mod query_refresh_lifecycle_tests {
         world.w.bodies[handle].set_enabled(true);world.mark_dirty_bodies();world.update_queries();
         assert!(world.w.bodies[handle].is_enabled());assert_eq!(world.steps(),steps);
         assert_eq!(world.ref_bodies(99)[0],body);assert_eq!(world.stats().bodies_awake,1);
+    }
+
+    #[test]
+    fn actor_ragdoll_friction_override_maps_havok_scale_and_isolates_object_ragdolls() {
+        assert_eq!(map_havok_land_friction(0.0), 0.0);
+        assert!((map_havok_land_friction(1.0) - 0.5).abs() < 1e-6);
+        let mapped = map_havok_land_friction(3.0);
+        assert!((mapped - 0.75).abs() < 1e-6 && mapped <= MAX_FRICTION * 0.95, "mapped={mapped}");
+
+        let body_def = fnv_collide::ragdoll::RagdollBody {
+            object: CollisionObject {
+                node: Some("Pelvis".into()),
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Dynamic,
+                layer: 1,
+                mass: 10.0,
+                friction: 0.3,
+                restitution: 0.0,
+                shape: Shape::Box { half_extents: [10.0; 3] }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            },
+            linear_damping: 0.1,
+            angular_damping: 0.1,
+            inertia: None,
+            stored: Iso::IDENTITY,
+            unit: 1.0,
+        };
+        let data = Arc::new(Ragdoll { bodies: vec![body_def], joints: Vec::new(), problems: Vec::new() });
+        let nodes = [Iso::IDENTITY];
+        let mut world = PhysWorld::new(crate::PhysParams::default());
+        world.set_actor_ragdoll_friction_override(Some(3.0));
+
+        // Actor ragdoll (!object) receives the mapped friction override.
+        let actor_start = RagdollStart {
+            form_id: 101,
+            ragdoll: &data,
+            scale: 1.0,
+            nodes: &nodes,
+            velocity: [0.0; 3],
+            parts: &[crate::actors::WHOLE],
+            asleep: false,
+        };
+        world.add_ragdoll(&actor_start);
+        let actor_body = world.ragdolls[&101].bodies[0].unwrap();
+        let actor_col = world.w.bodies[actor_body].colliders()[0];
+        assert!((world.w.colliders[actor_col].friction() - mapped).abs() < 1e-6);
+
+        // Object ragdoll (object == true, e.g. swing trap / wreck) keeps authored NIF friction.
+        let obj_start = RagdollStart {
+            form_id: 202,
+            ragdoll: &data,
+            scale: 1.0,
+            nodes: &nodes,
+            velocity: [0.0; 3],
+            parts: &[],
+            asleep: false,
+        };
+        world.add_object_ragdoll(&obj_start);
+        let obj_body = world.ragdolls[&202].bodies[0].unwrap();
+        let obj_col = world.w.bodies[obj_body].colliders()[0];
+        assert!((world.w.colliders[obj_col].friction() - 0.3).abs() < 1e-6);
     }
 }
