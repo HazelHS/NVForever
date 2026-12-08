@@ -3446,6 +3446,13 @@ fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
 struct DetailLine;
 
 
+type PauseOpenBlocks<'w> = (
+    Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::live_tool::LiveTool>>,
+    Option<Res<'w, crate::codemod_p3f::Phase3fBridge>>,
+    Option<Res<'w, crate::codemod_p3g::Phase3gBridge>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn open(
     keys: crate::pad::ActionButtons<KeyCode>,
@@ -3458,7 +3465,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
-    (photo, live_tool): (Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::live_tool::LiveTool>>),
+    (photo, live_tool, phase3f, phase3g): PauseOpenBlocks<'_>,
 ) {
     let keys = keys.snapshot();
     // The stage's clock: nothing is due before it starts (`AidTime::stage_secs`).
@@ -3485,9 +3492,17 @@ fn open(
             _ => None,
         };
     }
-    // Esc closes the weapon wheel (`crate::weapon_wheel`), not the game, and photo mode
-    // (`crate::photo_mode`) and a live tool (`crate::live_tool`, also in the frame it closed).
-    if (wheel.is_some_and(|w| w.holds_input()) || photo.is_some_and(|p| p.on) || live_tool.is_some_and(|t| t.holds())) && !by_aid && by_script.is_none() {
+    // Esc closes the weapon wheel (`crate::weapon_wheel`), photo mode (`crate::photo_mode`),
+    // a live tool (`crate::live_tool`, also in the frame it closed), or an open modal
+    // `ui-menus` panel (`crate::codemod_p3f`), not the game.
+    if (wheel.is_some_and(|w| w.holds_input())
+        || photo.is_some_and(|p| p.on)
+        || live_tool.is_some_and(|t| t.holds())
+        || phase3f.is_some_and(|b| b.has_modal_open())
+        || phase3g.is_some_and(|b| b.is_devtools_open()))
+        && !by_aid
+        && by_script.is_none()
+    {
         return;
     }
     if by_aid {
@@ -6957,7 +6972,7 @@ mod tests {
     /// An App with the settings page up over `rows` (key, group), drawn once a frame.
     fn settings_app(rows: &[(&'static str, &'static str)], page: Page) -> App {
         let mut app = App::new();
-        app.init_resource::<Lamp>().init_resource::<Paused>().insert_resource(page);
+        app.init_resource::<Lamp>().init_resource::<Paused>().init_resource::<crate::settings::Settings>().insert_resource(page);
         for (key, group) in rows {
             add_setting(&mut app, Setting { key, group, label: key, note: "", switches: "", get: |w| w.resource::<Lamp>().0, set: |w, on| w.resource_mut::<Lamp>().0 = on, slider: None });
         }

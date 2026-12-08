@@ -1704,6 +1704,10 @@ pub struct Game<'a> {
     pub data: &'a GameData,
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
     pub(crate) code_mod_runtime: Option<std::sync::Arc<dyn functions::codemod::Runtime>>,
+    /// Non-serialized Code Mods 0.2 Phase 2C.1 status-effect temporary AV deltas
+    /// folded additively into `temporary()` / `actor_value()` / `aggression_of()`
+    /// without polluting serialized `RefExtra::av_temporary`.
+    pub codemod_av_temporary: BTreeMap<(FormId, u16), f64>,
     /// The script extender's strings and arrays by id (fnv_script::vm::ExtStore;
     /// docs/spec-notes/ext-values.md), saved with the game (`GameSnapshot::ext`).
     pub ext: fnv_script::vm::ExtStore,
@@ -3335,6 +3339,14 @@ pub const BULLET_SNAP_SOUND_BASE: u32 = 0xFE7E_0000;
 /// references), carved out in `[CAMERA_OVERLAY_BASE, LAMBDA_BASE)` above
 /// [`BULLET_SNAP_SOUND_BASE`] and below lambdas [design].
 pub const CAMERA_OVERLAY_BASE: u32 = 0xFE7F_0000;
+/// Dedicated engine-local FormID range for Code Mods 0.2 runtime-defined forms
+/// (`[CODEMOD_RUNTIME_FORM_BASE, CODEMOD_RUNTIME_FORM_END)` = 32,768 IDs),
+/// disjoint from plugin indices `0x00..=0xFD`, `CLONE_BASE`, `COMPILED_BASE`,
+/// `TEMP_REF_BASE`, `BULLET_SNAP_SOUND_BASE`, `CAMERA_OVERLAY_BASE` low slots,
+/// `LAMBDA_BASE`, and `FormId::FIRST_DYNAMIC` [design].
+pub const CODEMOD_RUNTIME_FORM_BASE: u32 = 0xFE7F_8000;
+/// Exclusive upper bound of the Code Mods 0.2 runtime FormID range [design].
+pub const CODEMOD_RUNTIME_FORM_END: u32 = 0xFE80_0000;
 /// Ids of the scripts CompileScript made from text files, below the temporary
 /// references' [decision, as the lambdas'].
 pub const COMPILED_BASE: u32 = 0xFE20_0000;
@@ -3468,6 +3480,7 @@ impl<'a> Game<'a> {
             data,
             code_mod_events: None,
             code_mod_runtime: None,
+            codemod_av_temporary: BTreeMap::new(),
             ext: Default::default(),
             udf: Vec::new(),
             lambdas: Vec::new(),

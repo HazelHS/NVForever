@@ -84,6 +84,8 @@ half = "2"
 # GPU memory budget (memory_budget.rs): VK_EXT_memory_budget through wgpu's Vulkan device
 # (`Device::as_hal`); the versions Bevy already uses (MIT/Apache-2.0).
 wgpu = { version = "30", default-features = false, features = ["vulkan"] }
+# Code Mods 0.3 Pillar 3 (`render-fx`): static WGSL sandbox validation reusing workspace patched naga.
+naga = { version = "30.0.1", default-features = false, features = ["wgsl-in"] }
 # MIT FSR 3.1.4 source port, pinned and vendored with shaders/build sources/notices.
 wgpu-ffx = { path = "../vendor/wgpu-ffx/wgpu-ffx" }
 ash = { version = "0.38", default-features = false }

@@ -104,6 +104,9 @@ pub struct ImageSpaceGrade {
     /// Photo mode's lens blur (`crate::bokeh`): the aperture (0 off, to 1), the focus
     /// (game units along the view), the largest disc (a part of the screen height).
     pub bokeh: Vec4,
+    /// Code Mods 0.2 post-process overrides: x chromatic aberration (0..1),
+    /// y night-vision grade intensity (0..1), z/w reserved (all 0 when inactive).
+    pub codemod: Vec4,
 }
 
 /// VATS mode's grade for the interface's colour `rgb` (the settings page's HUD colour):
@@ -144,6 +147,7 @@ impl Default for ImageSpaceGrade {
             reproject: Mat4::IDENTITY,
             photo: Vec4::ZERO,
             bokeh: Vec4::ZERO,
+            codemod: Vec4::ZERO,
         }
     }
 }
@@ -679,7 +683,7 @@ pub(crate) fn update_grade(
         Option<Res<crate::death_cam::DeathCam>>,
         Option<Res<nvf_play::vats_mode::VatsMode>>,
     ),
-    (sim, aim, wheel, talk, creator, photo, tone_presets): (
+    (sim, aim, wheel, talk, creator, photo, tone_presets, codemod_vfx): (
         Option<Res<nvf_play::sim::SimState>>,
         Option<Res<nvf_play::aim_zoom::AimZoom>>,
         Option<Res<nvf_play::weapon_wheel::WeaponWheel>>,
@@ -687,6 +691,7 @@ pub(crate) fn update_grade(
         Option<Res<nvf_play::creator::CreatorMenu>>,
         Option<Res<nvf_play::photo_mode::PhotoMode>>,
         Option<Res<crate::tone_presets::TonePresets>>,
+        Option<Res<crate::codemod_vfx::CodemodVfxState>>,
     ),
     mut mods: ResMut<ScreenModifiers>,
     mut grades: Query<(&mut ImageSpaceGrade, Has<LensGrade>)>,
@@ -821,6 +826,40 @@ pub(crate) fn update_grade(
             photo.as_deref().map_or([0.0; 4], |p| p.finish()),
         ),
         bokeh,
+        codemod: Vec4::ZERO,
+    };
+    let g = if let Some(p) = codemod_vfx.as_deref().and_then(|v| v.resolved_post) {
+        let mut g = g;
+        if let Some(vig) = p.vignette_intensity {
+            g.photo.y = (g.photo.y + vig).clamp(0.0, 1.0);
+        }
+        if let Some(ca) = p.chromatic_aberration {
+            g.codemod.x = ca.clamp(0.0, 1.0);
+        }
+        if let Some(rb) = p.radial_blur_intensity {
+            g.radial.x = g.radial.x.max(rb * 5.0);
+            if g.radial.y == 0.0 {
+                g.radial.y = 0.5;
+            }
+            if g.radial.z == 0.0 {
+                g.radial.z = 0.25;
+            }
+        }
+        if let Some(tint) = p.grade_tint {
+            g.tint = Vec4::new(tint[0], tint[1], tint[2], g.tint.w.max(0.35));
+        }
+        if let Some(sat) = p.saturation {
+            g.saturation *= sat;
+        }
+        if let Some(con) = p.contrast {
+            g.contrast *= con;
+        }
+        if let Some(nv) = p.night_vision_intensity {
+            g.codemod.y = nv.clamp(0.0, 1.0);
+        }
+        g
+    } else {
+        g
     };
     // A 3D scope's lens: a neutral grade with only the lens's modifiers on it.
     let lens = match &world {

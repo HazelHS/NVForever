@@ -437,7 +437,10 @@ fn cache_rejects_cache_supplied_keys_linked_paths_and_oversize_entries() {
     assert!(host.cache.is_none());
     assert!(
         !host
-            .prepare(&Manifest::parse(MANIFEST).unwrap(), &original)
+            .prepare(
+                &Manifest::parse(MANIFEST).unwrap(),
+                script_host::Source::Wasm(&original),
+            )
             .unwrap()
             .1
             .cache_hit

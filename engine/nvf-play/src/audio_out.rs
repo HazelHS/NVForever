@@ -1145,7 +1145,7 @@ impl StopControl {
         self.0.stop.load(Ordering::Relaxed)
     }
 
-    fn set_speed(&self, speed: f32) {
+    pub(crate) fn set_speed(&self, speed: f32) {
         self.0.speed.store(speed.to_bits(), Ordering::Relaxed);
     }
 }
@@ -1254,6 +1254,50 @@ impl<S: Source> Source for DeclickSource<S> {
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         self.inner.try_seek(pos)
+    }
+}
+
+/// Modulates a live or pending sound's volume and playback speed without
+/// restarting it. Updates `PlaybackSettings` (so pending-decode sounds and
+/// future `SoundSpeed` changes inherit the new pitch/volume) and, if an active
+/// `AudioSink` is already attached, applies the new volume/speed immediately
+/// (keeping `StopControl`'s declick fade speed synchronized).
+#[allow(clippy::too_many_arguments)]
+pub fn modulate_sound(
+    settings: &mut PlaybackSettings,
+    sink: Option<&mut AudioSink>,
+    control: Option<&StopControl>,
+    category: SoundCategory,
+    keeps_speed: bool,
+    global_volume: f32,
+    slow_speed: f32,
+    linear_volume: f32,
+    pitch: f32,
+) {
+    let clamped_vol = if linear_volume.is_finite() {
+        linear_volume.clamp(0.0, 4.0)
+    } else {
+        0.0
+    };
+    let clamped_pitch = if pitch.is_finite() {
+        pitch.clamp(0.1, 4.0)
+    } else {
+        1.0
+    };
+    settings.volume = Volume::Linear(clamped_vol);
+    settings.speed = clamped_pitch;
+    if let Some(sink) = sink {
+        let effective_vol = Some(clamped_vol * global_volume)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 4.0);
+        let effective_speed =
+            (clamped_pitch * speed_factor(slow_speed, category, keeps_speed)).clamp(0.05, 8.0);
+        sink.set_volume(Volume::Linear(effective_vol));
+        sink.set_speed(effective_speed);
+        if let Some(c) = control {
+            c.set_speed(effective_speed);
+        }
     }
 }
 

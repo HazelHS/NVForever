@@ -267,12 +267,663 @@ pub struct SaveBody<G> {
     pub engine: EngineSnapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "codemod_limits::records")]
     pub codemods: BTreeMap<String, CodeModSaveState>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_runtime_forms_v1")]
+    pub runtime_forms_v1: Option<RuntimeFormsSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_codemod_world_v1")]
+    pub codemod_world_v1: Option<CodemodWorldSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_codemod_vehicles_v1")]
+    pub codemod_vehicles_v1: Option<CodemodVehiclesSection>,
 }
 
 impl<G> SaveBody<G> {
     pub fn new(game: G, engine: EngineSnapshot) -> Self {
-        Self { format: BODY_FORMAT.into(), game, engine, codemods: BTreeMap::new() }
+        Self {
+            format: BODY_FORMAT.into(),
+            game,
+            engine,
+            codemods: BTreeMap::new(),
+            runtime_forms_v1: None,
+            codemod_world_v1: None,
+            codemod_vehicles_v1: None,
+        }
     }
+}
+
+/// Base of the dedicated engine-local FormID range for Code Mods 0.2 runtime forms
+/// (`[CODEMOD_RUNTIME_FORM_BASE, CODEMOD_RUNTIME_FORM_END)` = 32,768 IDs).
+pub const CODEMOD_RUNTIME_FORM_BASE: u32 = 0xFE7F_8000;
+/// Exclusive upper bound of the Code Mods 0.2 runtime FormID range (`LAMBDA_BASE`).
+pub const CODEMOD_RUNTIME_FORM_END: u32 = 0xFE80_0000;
+
+/// Returns `true` if `id` is a Code Mods 0.2 runtime-defined FormID.
+pub const fn is_codemod_runtime_form(id: u32) -> bool {
+    id >= CODEMOD_RUNTIME_FORM_BASE && id < CODEMOD_RUNTIME_FORM_END
+}
+
+/// Maximum bindings permitted in a `runtime_forms_v1` save section (matches the 32,768 FormID range).
+pub const MAX_RUNTIME_FORM_BINDINGS: usize = (CODEMOD_RUNTIME_FORM_END - CODEMOD_RUNTIME_FORM_BASE) as usize;
+const MAX_RUNTIME_MOD_ID_LEN: usize = 128;
+const MAX_RUNTIME_KEY_LEN: usize = 128;
+const MAX_RUNTIME_KIND_LEN: usize = 32;
+const MAX_RUNTIME_NAME_LEN: usize = 256;
+
+fn deserialize_runtime_forms_v1<'de, D>(deserializer: D) -> Result<Option<RuntimeFormsSection>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(section) = Option::<RuntimeFormsSection>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if section.version != RuntimeFormsSection::CURRENT_VERSION {
+        return Err(serde::de::Error::custom(format!(
+            "unsupported runtime_forms_v1 version {}",
+            section.version
+        )));
+    }
+    if section.bindings.len() > MAX_RUNTIME_FORM_BINDINGS {
+        return Err(serde::de::Error::custom(format!(
+            "runtime_forms_v1 bindings count {} exceeds cap {}",
+            section.bindings.len(),
+            MAX_RUNTIME_FORM_BINDINGS
+        )));
+    }
+    for (idx, b) in section.bindings.iter().enumerate() {
+        if b.mod_id.is_empty() || b.mod_id.len() > MAX_RUNTIME_MOD_ID_LEN {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] invalid mod_id length"
+            )));
+        }
+        if b.content_key.is_empty() || b.content_key.len() > MAX_RUNTIME_KEY_LEN {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] invalid content_key length"
+            )));
+        }
+        if b.kind.is_empty() || b.kind.len() > MAX_RUNTIME_KIND_LEN {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] invalid kind length"
+            )));
+        }
+        if b.fallback_name.as_ref().is_some_and(|n| n.len() > MAX_RUNTIME_NAME_LEN) {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] fallback_name exceeds {MAX_RUNTIME_NAME_LEN} bytes"
+            )));
+        }
+        if !is_codemod_runtime_form(b.form_id) {
+            return Err(serde::de::Error::custom(format!(
+                "runtime_forms_v1 binding[{idx}] form_id {:#010X} is outside codemod runtime range [{:#010X}, {:#010X})",
+                b.form_id, CODEMOD_RUNTIME_FORM_BASE, CODEMOD_RUNTIME_FORM_END
+            )));
+        }
+    }
+    Ok(Some(section))
+}
+
+/// One durable `(mod_id, content_key) <-> form_id` binding persisted in `runtime_forms_v1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeFormBinding {
+    pub mod_id: String,
+    pub content_key: String,
+    pub kind: String,
+    pub form_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_base: Option<u32>,
+}
+
+/// Versioned `runtime_forms_v1` section in `.nvfsave` (`docs/design/code-mods-0.2.md` §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RuntimeFormsSection {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<RuntimeFormBinding>,
+}
+
+impl RuntimeFormsSection {
+    pub const CURRENT_VERSION: u32 = 1;
+
+    pub fn new(bindings: Vec<RuntimeFormBinding>) -> Self {
+        Self { version: Self::CURRENT_VERSION, bindings }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+}
+
+pub const MAX_CODEMOD_WORLD_QUESTS: usize = 256;
+pub const MAX_CODEMOD_QUEST_OBJECTIVES: usize = 64;
+pub const MAX_CODEMOD_WORLD_MARKERS: usize = 512;
+pub const MAX_CODEMOD_ACTIVE_EFFECTS: usize = 256;
+const MAX_CODEMOD_LOG_LEN: usize = 4096;
+const MAX_CODEMOD_EFFECT_MAGNITUDE: f32 = 1000.0;
+const MAX_CODEMOD_EFFECT_DURATION_SECS: f32 = 86_400.0 * 7.0;
+
+fn check_no_ctrl(s: &str, allow_newlines: bool) -> bool {
+    !s.chars().any(|c| {
+        if allow_newlines && (c == '\n' || c == '\r' || c == '\t') {
+            false
+        } else {
+            c.is_control()
+        }
+    })
+}
+
+fn de_bounded_str<'de, D>(d: D, min: usize, max: usize, allow_newlines: bool) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct V {
+        min: usize,
+        max: usize,
+        allow_newlines: bool,
+    }
+    impl serde::de::Visitor<'_> for V {
+        type Value = String;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a string of {}..={} bytes", self.min, self.max)
+        }
+        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<String, E> {
+            if s.len() < self.min || s.len() > self.max {
+                return Err(E::invalid_length(s.len(), &self));
+            }
+            if !check_no_ctrl(s, self.allow_newlines) {
+                return Err(E::custom("string contains disallowed control characters"));
+            }
+            Ok(s.to_owned())
+        }
+    }
+    d.deserialize_str(V { min, max, allow_newlines })
+}
+
+fn de_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    de_bounded_str(d, 1, MAX_RUNTIME_KEY_LEN, false)
+}
+
+fn de_mod_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    de_bounded_str(d, 1, MAX_RUNTIME_MOD_ID_LEN, false)
+}
+
+fn de_obj_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    de_bounded_str(d, 0, MAX_RUNTIME_NAME_LEN, false)
+}
+
+fn de_opt_log<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    struct OptLog;
+    impl<'de> serde::de::Visitor<'de> for OptLog {
+        type Value = Option<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "null or string up to {MAX_CODEMOD_LOG_LEN} bytes")
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            de_bounded_str(d, 0, MAX_CODEMOD_LOG_LEN, true).map(Some)
+        }
+    }
+    d.deserialize_option(OptLog)
+}
+
+fn de_bounded_vec<'de, T, D>(d: D, max: usize, label: &'static str) -> Result<Vec<T>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    struct BoundedSeq<T> {
+        max: usize,
+        label: &'static str,
+        _marker: std::marker::PhantomData<T>,
+    }
+    impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for BoundedSeq<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "at most {} {} entries", self.max, self.label)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while out.len() < self.max {
+                let Some(elem) = seq.next_element()? else {
+                    return Ok(out);
+                };
+                out.push(elem);
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::custom(format!(
+                    "codemod_world_v1 {} exceeds cap {}",
+                    self.label, self.max
+                )));
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_seq(BoundedSeq {
+        max,
+        label,
+        _marker: std::marker::PhantomData,
+    })
+}
+
+fn de_objectives<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SavedCodemodObjective>, D::Error> {
+    de_bounded_vec(d, MAX_CODEMOD_QUEST_OBJECTIVES, "objectives")
+}
+
+fn de_quests<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SavedCodemodQuest>, D::Error> {
+    de_bounded_vec(d, MAX_CODEMOD_WORLD_QUESTS, "quests")
+}
+
+fn de_markers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SavedCodemodMarker>, D::Error> {
+    de_bounded_vec(d, MAX_CODEMOD_WORLD_MARKERS, "markers")
+}
+
+fn de_active_effects<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SavedCodemodEffect>, D::Error> {
+    de_bounded_vec(d, MAX_CODEMOD_ACTIVE_EFFECTS, "active_effects")
+}
+
+fn de_obj_state<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let v = u8::deserialize(d)?;
+    if v > 2 {
+        return Err(serde::de::Error::custom(format!("invalid saved objective state {v}")));
+    }
+    Ok(v)
+}
+
+fn de_nonzero_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = u32::deserialize(d)?;
+    if v == 0 {
+        return Err(serde::de::Error::custom("saved FormID must be non-zero"));
+    }
+    Ok(v)
+}
+
+fn de_opt_nonzero_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let v = Option::<u32>::deserialize(d)?;
+    if v == Some(0) {
+        return Err(serde::de::Error::custom("saved optional FormID must be non-zero"));
+    }
+    Ok(v)
+}
+
+fn de_magnitude<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = f32::deserialize(d)?;
+    if !v.is_finite() || v <= 0.0 || v > 1000.0 {
+        return Err(serde::de::Error::custom(format!("invalid saved effect magnitude {v}")));
+    }
+    Ok(v)
+}
+
+fn de_remaining_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = f32::deserialize(d)?;
+    if !v.is_finite() || v < 0.0 || v > 86_400.0 * 7.0 {
+        return Err(serde::de::Error::custom(format!("invalid saved effect remaining_secs {v}")));
+    }
+    Ok(v)
+}
+
+fn de_tick_accum<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = f32::deserialize(d)?;
+    if !v.is_finite() || v < 0.0 || v > 86_400.0 {
+        return Err(serde::de::Error::custom(format!("invalid saved effect tick_accum {v}")));
+    }
+    Ok(v)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedCodemodObjective {
+    pub obj_id: u32,
+    #[serde(deserialize_with = "de_obj_text")]
+    pub text: String,
+    /// 0 = active, 1 = completed, 2 = failed.
+    #[serde(deserialize_with = "de_obj_state")]
+    pub state: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_nonzero_u32")]
+    pub target_worldspace: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_pos: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_nonzero_u32")]
+    pub target_ref: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedCodemodQuest {
+    #[serde(deserialize_with = "de_mod_id")]
+    pub mod_id: String,
+    #[serde(deserialize_with = "de_key")]
+    pub quest_key: String,
+    pub stage: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_log")]
+    pub log_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_objectives")]
+    pub objectives: Vec<SavedCodemodObjective>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCodemodMarker {
+    #[serde(deserialize_with = "de_mod_id")]
+    pub mod_id: String,
+    #[serde(deserialize_with = "de_key")]
+    pub marker_key: String,
+    pub discovered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedCodemodEffect {
+    #[serde(deserialize_with = "de_mod_id")]
+    pub mod_id: String,
+    #[serde(deserialize_with = "de_key")]
+    pub effect_key: String,
+    #[serde(deserialize_with = "de_nonzero_u32")]
+    pub actor_ref: u32,
+    #[serde(deserialize_with = "de_magnitude")]
+    pub magnitude: f32,
+    #[serde(deserialize_with = "de_remaining_secs")]
+    pub remaining_secs: f32,
+    #[serde(default, deserialize_with = "de_tick_accum")]
+    pub tick_accum: f32,
+}
+
+/// Versioned `codemod_world_v1` section in `.nvfsave` for Phase 2C.1 quests,
+/// map markers, and active timed status effects. Entries for uninstalled mods
+/// are retained as inert tombstones without affecting gameplay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CodemodWorldSection {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_quests")]
+    pub quests: Vec<SavedCodemodQuest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_markers")]
+    pub markers: Vec<SavedCodemodMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_active_effects")]
+    pub active_effects: Vec<SavedCodemodEffect>,
+}
+
+impl CodemodWorldSection {
+    pub const CURRENT_VERSION: u32 = 1;
+
+    pub fn is_empty(&self) -> bool {
+        self.quests.is_empty() && self.markers.is_empty() && self.active_effects.is_empty()
+    }
+}
+
+fn deserialize_codemod_world_v1<'de, D>(deserializer: D) -> Result<Option<CodemodWorldSection>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(section) = Option::<CodemodWorldSection>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if section.version != CodemodWorldSection::CURRENT_VERSION {
+        return Err(serde::de::Error::custom(format!(
+            "unsupported codemod_world_v1 version {}",
+            section.version
+        )));
+    }
+    for q in &section.quests {
+        for o in &q.objectives {
+            if o.state > 2 {
+                return Err(serde::de::Error::custom("codemod_world_v1 invalid objective state"));
+            }
+            if o.target_worldspace == Some(0) || o.target_ref == Some(0) {
+                return Err(serde::de::Error::custom("codemod_world_v1 zero objective target id"));
+            }
+            if let Some(p) = o.target_pos {
+                if !p.iter().all(|v| v.is_finite()) {
+                    return Err(serde::de::Error::custom("codemod_world_v1 non-finite objective pos"));
+                }
+            }
+        }
+    }
+    for e in &section.active_effects {
+        if e.actor_ref == 0
+            || !e.magnitude.is_finite()
+            || !e.remaining_secs.is_finite()
+            || !e.tick_accum.is_finite()
+            || e.remaining_secs < 0.0
+            || e.remaining_secs > MAX_CODEMOD_EFFECT_DURATION_SECS
+            || e.magnitude <= 0.0
+            || e.magnitude > MAX_CODEMOD_EFFECT_MAGNITUDE
+            || e.tick_accum < 0.0
+        {
+            return Err(serde::de::Error::custom("codemod_world_v1 invalid active effect"));
+        }
+    }
+    Ok(Some(section))
+}
+
+pub const MAX_CODEMOD_SAVED_VEHICLES: usize = 128;
+pub const MAX_CODEMOD_TRUNK_ITEMS: usize = 256;
+
+fn de_saved_vehicles<'de, D>(d: D) -> Result<Vec<SavedCodemodVehicle>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_bounded_vec(d, MAX_CODEMOD_SAVED_VEHICLES, "vehicles")
+}
+
+fn de_trunk_items<'de, D>(d: D) -> Result<Vec<SavedVehicleTrunkItem>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    de_bounded_vec(d, MAX_CODEMOD_TRUNK_ITEMS, "trunk_items")
+}
+
+fn de_trunk_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = u32::deserialize(d)?;
+    if v == 0 || v > i32::MAX as u32 {
+        return Err(serde::de::Error::custom(format!(
+            "codemod_vehicles_v1 trunk item count must be in 1..={}, got {v}",
+            i32::MAX
+        )));
+    }
+    Ok(v)
+}
+
+fn de_vehicle_rot<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f32; 4], D::Error> {
+    let q = <[f32; 4]>::deserialize(d)?;
+    let len_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !q.iter().all(|x| x.is_finite()) || !len_sq.is_finite() {
+        return Err(serde::de::Error::custom(
+            "codemod_vehicles_v1 non-finite or overflowing vehicle rotation",
+        ));
+    }
+    Ok(q)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedVehicleTrunkItem {
+    #[serde(deserialize_with = "de_nonzero_u32")]
+    pub item: u32,
+    #[serde(deserialize_with = "de_trunk_count")]
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedCodemodVehicle {
+    #[serde(deserialize_with = "de_mod_id")]
+    pub mod_id: String,
+    #[serde(deserialize_with = "de_key")]
+    pub vehicle_key: String,
+    pub pos: [f32; 3],
+    #[serde(deserialize_with = "de_vehicle_rot")]
+    pub rot: [f32; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_trunk_items")]
+    pub trunk_items: Vec<SavedVehicleTrunkItem>,
+}
+
+/// Versioned `codemod_vehicles_v1` section in `.nvfsave` for Phase 2D vehicle
+/// poses and persistent vehicle trunk contents. Entries for uninstalled mods
+/// remain as inert tombstones without affecting gameplay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct CodemodVehiclesSection {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_saved_vehicles")]
+    pub vehicles: Vec<SavedCodemodVehicle>,
+}
+
+impl CodemodVehiclesSection {
+    pub const CURRENT_VERSION: u32 = 1;
+
+    pub fn is_empty(&self) -> bool {
+        self.vehicles.is_empty()
+    }
+}
+
+fn deserialize_codemod_vehicles_v1<'de, D>(deserializer: D) -> Result<Option<CodemodVehiclesSection>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(section) = Option::<CodemodVehiclesSection>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if section.version != CodemodVehiclesSection::CURRENT_VERSION {
+        return Err(serde::de::Error::custom(format!(
+            "unsupported codemod_vehicles_v1 version {}",
+            section.version
+        )));
+    }
+    for v in &section.vehicles {
+        let rot_len_sq = v.rot[0] * v.rot[0] + v.rot[1] * v.rot[1] + v.rot[2] * v.rot[2] + v.rot[3] * v.rot[3];
+        if !v.pos.iter().all(|x| x.is_finite())
+            || !v.rot.iter().all(|x| x.is_finite())
+            || !rot_len_sq.is_finite()
+        {
+            return Err(serde::de::Error::custom("codemod_vehicles_v1 non-finite vehicle pose"));
+        }
+        for item in &v.trunk_items {
+            if item.item == 0 || item.count == 0 || item.count > i32::MAX as u32 {
+                return Err(serde::de::Error::custom("codemod_vehicles_v1 invalid trunk item or count"));
+            }
+        }
+    }
+    Ok(Some(section))
+}
+
+/// Summary of applying `runtime_forms_v1` bindings and tombstones to a loaded save body.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuntimeFormRestoreReport {
+    pub rebound_ids: usize,
+    pub tombstoned_forms: usize,
+    pub dropped_refs: usize,
+    pub dropped_items: usize,
+}
+
+/// Rebind saved runtime FormIDs to their current live FormIDs and strip references/items
+/// belonging to uninstalled mods (`tombstones`) inside a save JSON value BEFORE
+/// `GameSnapshot` / `World::restore` deserializes it.
+pub fn rebind_runtime_forms_json(
+    v: &mut serde_json::Value,
+    rebind: &BTreeMap<u32, u32>,
+    tombstones: &std::collections::BTreeSet<u32>,
+) -> RuntimeFormRestoreReport {
+    let mut report = RuntimeFormRestoreReport {
+        tombstoned_forms: tombstones.len(),
+        ..Default::default()
+    };
+    if rebind.is_empty() && tombstones.is_empty() {
+        return report;
+    }
+    fn rewrite_id(id: u32, rebind: &BTreeMap<u32, u32>, report: &mut RuntimeFormRestoreReport) -> u32 {
+        if let Some(&new_id) = rebind.get(&id) {
+            if new_id != id {
+                report.rebound_ids += 1;
+            }
+            new_id
+        } else {
+            id
+        }
+    }
+    fn walk(
+        v: &mut serde_json::Value,
+        rebind: &BTreeMap<u32, u32>,
+        tombstones: &std::collections::BTreeSet<u32>,
+        report: &mut RuntimeFormRestoreReport,
+    ) {
+        match v {
+            serde_json::Value::String(s) => {
+                if let Some(id) = form_text(s) {
+                    let next = rewrite_id(id, rebind, report);
+                    if next != id {
+                        *s = format!("0x{next:08X}");
+                    }
+                }
+            }
+            serde_json::Value::Array(arr) => {
+                // Drop inventory / list entries that reference a tombstoned runtime FormID
+                // directly (e.g. `{"item": "0xFE7F8000", ...}` or `["0xFE7F8000", ...]`).
+                let before = arr.len();
+                arr.retain(|elem| {
+                    if let Some(id) = elem.as_str().and_then(form_text) {
+                        return !tombstones.contains(&id);
+                    }
+                    if let Some(obj) = elem.as_object() {
+                        for key in ["item", "base", "form", "weapon", "ammo", "perk", "faction"] {
+                            if let Some(id) = obj.get(key).and_then(|v| v.as_str()).and_then(form_text) {
+                                if tombstones.contains(&id) {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    true
+                });
+                report.dropped_items += before.saturating_sub(arr.len());
+                for elem in arr.iter_mut() {
+                    walk(elem, rebind, tombstones, report);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                // First prune map entries whose key is a tombstoned FormID, or whose value is a
+                // placed/dynamic ref object with a tombstoned `base`.
+                let mut remove_keys = Vec::new();
+                let mut rename_keys = Vec::new();
+                for (k, val) in map.iter() {
+                    if let Some(id) = form_text(k) {
+                        if tombstones.contains(&id) {
+                            remove_keys.push(k.clone());
+                            report.dropped_refs += 1;
+                            continue;
+                        }
+                        if let Some(&new_id) = rebind.get(&id) {
+                            if new_id != id {
+                                rename_keys.push((k.clone(), format!("0x{new_id:08X}")));
+                            }
+                        }
+                    }
+                    if let Some(obj) = val.as_object() {
+                        if let Some(base_id) = obj.get("base").and_then(|b| b.as_str()).and_then(form_text) {
+                            if tombstones.contains(&base_id) {
+                                remove_keys.push(k.clone());
+                                report.dropped_refs += 1;
+                            }
+                        }
+                    }
+                }
+                for k in remove_keys {
+                    map.remove(&k);
+                }
+                // Two-phase extraction prevents parallel swaps (A->B, B->A) or chains (A->B, B->C)
+                // from clobbering each other during map key rebinding.
+                let mut extracted = Vec::with_capacity(rename_keys.len());
+                for (old_k, new_k) in rename_keys {
+                    if let Some(val) = map.remove(&old_k) {
+                        report.rebound_ids += 1;
+                        extracted.push((new_k, val));
+                    }
+                }
+                for (new_k, val) in extracted {
+                    map.insert(new_k, val);
+                }
+                for val in map.values_mut() {
+                    walk(val, rebind, tombstones, report);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, rebind, tombstones, &mut report);
+    report
 }
 
 /// Names Windows keeps for devices, whatever extension follows: a file `nul.nvfsave` is
@@ -561,7 +1212,7 @@ impl PluginRemap {
     /// stay; an ID whose index the save's list does not have (one already gone) is gone.
     pub fn form(&self, id: u32) -> Remapped {
         let index = (id >> 24) as u8;
-        if id == 0 || index == DYNAMIC_INDEX {
+        if id == 0 || index == DYNAMIC_INDEX || is_codemod_runtime_form(id) {
             return Remapped::Kept(id);
         }
         match self.map.get(index as usize).copied().flatten() {
@@ -580,8 +1231,10 @@ impl PluginRemap {
 }
 
 /// An ID in the [`GONE_INDEX`] slot: one of a plugin that was not loaded with the save.
+/// Excludes Code Mods 0.2 runtime-defined forms (`0xFE7F_8000..0xFE80_0000`), which are
+/// resolved separately through `runtime_forms_v1`.
 pub fn is_gone(id: u32) -> bool {
-    (id >> 24) as u8 == GONE_INDEX
+    (id >> 24) as u8 == GONE_INDEX && !is_codemod_runtime_form(id)
 }
 
 /// What [`remap_json`] did.
@@ -1145,6 +1798,248 @@ mod tests {
         assert_eq!(back.format, BODY_FORMAT);
         assert_eq!(back.engine.format, ENGINE_FORMAT);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rebind_runtime_forms_json_swap_and_chain_no_clobber() {
+        let a = CODEMOD_RUNTIME_FORM_BASE;
+        let b = CODEMOD_RUNTIME_FORM_BASE + 1;
+        let c = CODEMOD_RUNTIME_FORM_BASE + 2;
+        let d = CODEMOD_RUNTIME_FORM_BASE + 3;
+        let mut val = serde_json::json!({
+            "forms": {
+                format!("0x{a:08X}"): { "tag": "from_a" },
+                format!("0x{b:08X}"): { "tag": "from_b" },
+                format!("0x{c:08X}"): { "tag": "from_c" }
+            }
+        });
+        // Swap A<->B and chain C->D (and verify B->A doesn't clobber A->B).
+        let rebind = BTreeMap::from([(a, b), (b, a), (c, d)]);
+        let report = rebind_runtime_forms_json(&mut val, &rebind, &std::collections::BTreeSet::new());
+        assert_eq!(report.rebound_ids, 3);
+        let forms = val["forms"].as_object().unwrap();
+        assert_eq!(forms.len(), 3);
+        assert_eq!(forms[&format!("0x{b:08X}")]["tag"], "from_a");
+        assert_eq!(forms[&format!("0x{a:08X}")]["tag"], "from_b");
+        assert_eq!(forms[&format!("0x{d:08X}")]["tag"], "from_c");
+    }
+
+    #[test]
+    fn runtime_forms_v1_rejects_bad_version_and_oversized_fields() {
+        let bad_ver = serde_json::json!({
+            "format": BODY_FORMAT,
+            "game": {},
+            "engine": EngineSnapshot::new(),
+            "runtime_forms_v1": { "version": 99, "bindings": [] }
+        });
+        assert!(serde_json::from_value::<SaveBody<serde_json::Value>>(bad_ver).is_err());
+
+        let long_mod = "m".repeat(MAX_RUNTIME_MOD_ID_LEN + 1);
+        let bad_mod = serde_json::json!({
+            "format": BODY_FORMAT,
+            "game": {},
+            "engine": EngineSnapshot::new(),
+            "runtime_forms_v1": {
+                "version": 1,
+                "bindings": [{
+                    "mod_id": long_mod,
+                    "content_key": "k",
+                    "kind": "weapon",
+                    "form_id": CODEMOD_RUNTIME_FORM_BASE
+                }]
+            }
+        });
+        assert!(serde_json::from_value::<SaveBody<serde_json::Value>>(bad_mod).is_err());
+
+        for bad_id in [0x0000_0014u32, 0x0000_000Fu32, CODEMOD_RUNTIME_FORM_BASE - 1, CODEMOD_RUNTIME_FORM_END] {
+            let crafted = serde_json::json!({
+                "format": BODY_FORMAT,
+                "game": {},
+                "engine": EngineSnapshot::new(),
+                "runtime_forms_v1": {
+                    "version": 1,
+                    "bindings": [{
+                        "mod_id": "crafted-mod",
+                        "content_key": "player",
+                        "kind": "npc",
+                        "form_id": bad_id
+                    }]
+                }
+            });
+            assert!(
+                serde_json::from_value::<SaveBody<serde_json::Value>>(crafted).is_err(),
+                "runtime_forms_v1 must reject non-codemod FormID {bad_id:#010X}"
+            );
+        }
+    }
+
+    #[test]
+    fn codemod_world_v1_streaming_deserializer_enforces_all_bounds() {
+        // Oversized quest list (> MAX_CODEMOD_WORLD_QUESTS) rejected during deserialization.
+        let mut quests = Vec::new();
+        for i in 0..=MAX_CODEMOD_WORLD_QUESTS {
+            quests.push(serde_json::json!({
+                "mod_id": "m",
+                "quest_key": format!("q{i}"),
+                "stage": 1
+            }));
+        }
+        let too_many_quests = serde_json::json!({
+            "version": 1,
+            "quests": quests
+        });
+        assert!(serde_json::from_value::<CodemodWorldSection>(too_many_quests).is_err());
+
+        // Negative tick_accum, excessive magnitude, excessive remaining_secs, and zero target_ref rejected.
+        let bad_tick = serde_json::json!({
+            "version": 1,
+            "active_effects": [{
+                "mod_id": "m",
+                "effect_key": "e",
+                "actor_ref": 20,
+                "magnitude": 1.0,
+                "remaining_secs": 10.0,
+                "tick_accum": -0.5
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodWorldSection>(bad_tick).is_err());
+
+        let bad_mag = serde_json::json!({
+            "version": 1,
+            "active_effects": [{
+                "mod_id": "m",
+                "effect_key": "e",
+                "actor_ref": 20,
+                "magnitude": 1001.0,
+                "remaining_secs": 10.0
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodWorldSection>(bad_mag).is_err());
+
+        let bad_rem = serde_json::json!({
+            "version": 1,
+            "active_effects": [{
+                "mod_id": "m",
+                "effect_key": "e",
+                "actor_ref": 20,
+                "magnitude": 1.0,
+                "remaining_secs": 86_400.0 * 8.0
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodWorldSection>(bad_rem).is_err());
+
+        let bad_target_ref = serde_json::json!({
+            "version": 1,
+            "quests": [{
+                "mod_id": "m",
+                "quest_key": "q",
+                "stage": 10,
+                "objectives": [{
+                    "obj_id": 1,
+                    "text": "Go",
+                    "state": 0,
+                    "target_ref": 0
+                }]
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodWorldSection>(bad_target_ref).is_err());
+
+        let bad_ctrl = serde_json::json!({
+            "version": 1,
+            "markers": [{
+                "mod_id": "m\u{0001}",
+                "marker_key": "k",
+                "discovered": true
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodWorldSection>(bad_ctrl).is_err());
+    }
+
+    #[test]
+    fn codemod_vehicles_v1_streaming_deserializer_enforces_all_bounds() {
+        let mut too_many = Vec::new();
+        for i in 0..=MAX_CODEMOD_SAVED_VEHICLES {
+            too_many.push(serde_json::json!({
+                "mod_id": "m",
+                "vehicle_key": format!("v{i}"),
+                "pos": [0.0, 0.0, 0.0],
+                "rot": [0.0, 0.0, 0.0, 1.0],
+            }));
+        }
+        let over_cap = serde_json::json!({ "version": 1, "vehicles": too_many });
+        assert!(serde_json::from_value::<CodemodVehiclesSection>(over_cap).is_err());
+
+        let ok = serde_json::json!({
+            "version": 1,
+            "vehicles": [{
+                "mod_id": "wasteland-buggy",
+                "vehicle_key": "buggy",
+                "pos": [1.0, 2.0, 3.0],
+                "rot": [0.0, 0.0, 0.0, 1.0],
+                "trunk_items": [{ "item": 15, "count": 42 }]
+            }]
+        });
+        let parsed: CodemodVehiclesSection = serde_json::from_value(ok).expect("valid vehicles section");
+        assert_eq!(parsed.vehicles.len(), 1);
+        assert_eq!(parsed.vehicles[0].trunk_items[0].count, 42);
+
+        let zero_item = serde_json::json!({
+            "version": 1,
+            "vehicles": [{
+                "mod_id": "wasteland-buggy",
+                "vehicle_key": "buggy",
+                "pos": [0.0, 0.0, 0.0],
+                "rot": [0.0, 0.0, 0.0, 1.0],
+                "trunk_items": [{ "item": 0, "count": 1 }]
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodVehiclesSection>(zero_item).is_err());
+
+        let zero_count = serde_json::json!({
+            "version": 1,
+            "vehicles": [{
+                "mod_id": "wasteland-buggy",
+                "vehicle_key": "buggy",
+                "pos": [0.0, 0.0, 0.0],
+                "rot": [0.0, 0.0, 0.0, 1.0],
+                "trunk_items": [{ "item": 15, "count": 0 }]
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodVehiclesSection>(zero_count).is_err());
+
+        let huge_count = serde_json::json!({
+            "version": 1,
+            "vehicles": [{
+                "mod_id": "wasteland-buggy",
+                "vehicle_key": "buggy",
+                "pos": [0.0, 0.0, 0.0],
+                "rot": [0.0, 0.0, 0.0, 1.0],
+                "trunk_items": [{ "item": 15, "count": (i32::MAX as u32) + 1 }]
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodVehiclesSection>(huge_count.clone()).is_err());
+
+        let huge_rot = serde_json::json!({
+            "version": 1,
+            "vehicles": [{
+                "mod_id": "wasteland-buggy",
+                "vehicle_key": "buggy",
+                "pos": [0.0, 0.0, 0.0],
+                "rot": [1e20_f32, 0.0, 0.0, 0.0]
+            }]
+        });
+        assert!(serde_json::from_value::<CodemodVehiclesSection>(huge_rot.clone()).is_err());
+
+        // Also verify SaveBody::codemod_vehicles_v1 rejects both via deserialize_codemod_vehicles_v1.
+        for bad_section in [huge_count, huge_rot] {
+            let body_json = serde_json::json!({
+                "format": BODY_FORMAT,
+                "game": null,
+                "engine": EngineSnapshot::default(),
+                "codemod_vehicles_v1": bad_section
+            });
+            assert!(serde_json::from_value::<SaveBody<()>>(body_json).is_err());
+        }
     }
 }
 

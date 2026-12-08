@@ -217,6 +217,69 @@ fn codemod_settings_write_and_notify_the_running_guest_and_live_box_owner() {
 }
 
 #[test]
+fn codemod_live_toggle_syncs_session_without_save_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = EngineHome::new(tmp.path());
+    let permissions = &["ui", "events", "config"];
+    let schema = "[count]\ntype='int'\ndefault=4\nmin=1\nmax=10\n";
+    let folder = installed(&home, "live-toggle", permissions, &ui_wasm(true));
+    fs::write(folder.join("config.toml"), schema).unwrap();
+    let launch = discover(&home);
+    assert!(launch.plan.order.is_empty());
+
+    let mut script = ScriptState::over_no_plugins();
+    let rt = script.rt.as_mut().unwrap();
+    let globals = rt.game.ui_tree.globals();
+    rt.game
+        .ui_tree
+        .set_trait(globals, "x", fnv_ui::Value::Num(1.0));
+    rt.game.ui_tree.set_trait_str(globals, "string", "original");
+
+    let mut app = script_app(launch, script);
+    let world = app.world_mut();
+
+    // Enable the mod in-game and sync live: should start immediately without reloading a save.
+    world
+        .resource_mut::<Launch>()
+        .set_enabled("live-toggle", Some("config, events, ui"))
+        .unwrap();
+    assert!(
+        sync_live_session(world),
+        "sync_live_session should apply live when a game is running"
+    );
+    {
+        let script = world.resource::<ScriptState>();
+        let rt = script.rt.as_ref().unwrap();
+        assert!(
+            rt.codemods
+                .as_ref()
+                .and_then(|s| s.loaded_version("live-toggle"))
+                .is_some(),
+            "enabled mod must be active immediately after live sync"
+        );
+        assert_eq!(rt.game.ui_tree.get_float("globals()/x"), Some(3.0));
+    }
+
+    // Disable the mod in-game and sync live: old session must shut down cleanly.
+    world
+        .resource_mut::<Launch>()
+        .set_enabled("live-toggle", None)
+        .unwrap();
+    assert!(sync_live_session(world));
+    {
+        let script = world.resource::<ScriptState>();
+        let rt = script.rt.as_ref().unwrap();
+        assert!(
+            rt.codemods
+                .as_ref()
+                .and_then(|s| s.loaded_version("live-toggle"))
+                .is_none(),
+            "disabled mod must be stopped immediately after live sync"
+        );
+    }
+}
+
+#[test]
 fn codemod_ui_xml_uses_the_menu_loader_only_when_enabled() {
     let temp = tempfile::tempdir().unwrap();
     let home = EngineHome::new(temp.path());

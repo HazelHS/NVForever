@@ -742,8 +742,12 @@ fn play(
                 let intercom = !filtered && s.intercom;
                 // Said at a place: into the listener's room, cut at the line's end.
                 let room = sfx.as_ref().and_then(|x| x.room_reverb);
+                let wet_scale = sfx.as_ref().map_or(1.0, |x| x.room_reverb_wet_scale);
                 let reverb_on = sfx_settings.as_ref().is_some_and(|x| x.reverb);
-                let reverb = crate::reverb::for_voice(room, reverb_on, settings.reverb, pan.is_some() && out_of_hearing.is_none());
+                let reverb = crate::reverb::scale_room_send(
+                    crate::reverb::for_voice(room, reverb_on, settings.reverb, pan.is_some() && out_of_hearing.is_none()),
+                    wet_scale,
+                );
                 let entity = match (settings.play, cry.as_ref(), cut_sounds.as_mut()) {
                     // One cry: its samples, at the speaker's place (or whole at both ears).
                     (true, Some((pcm, ..)), Some(cut_sounds)) => {

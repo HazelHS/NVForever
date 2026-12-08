@@ -2,7 +2,7 @@
 
 use crate::{install_cmd::home_from, HomeArg};
 use anyhow::{ensure, Context, Result};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use fnv_codemod::{
     discover, resolve, validate_id, DiscoveryOptions, Host, Manifest, Package, Plan, Settings,
 };
@@ -19,12 +19,28 @@ use std::time::Duration;
 mod package;
 mod watch;
 
+#[cfg(test)]
+mod script_host_tests;
+
 const TARGET: &str = "wasm32-wasip2";
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum ScaffoldRuntime {
+    #[default]
+    Wasm,
+    Luau,
+    Js,
+}
 
 #[derive(Subcommand)]
 pub enum Cmd {
     /// Validate a code-mod manifest, component imports, and lifecycle exports.
     Check { folder: PathBuf },
+    /// Validate a multi-mod dependency graph (semver requirements, topological order, cycles).
+    CheckGraph {
+        /// Directories containing code-mod packages (or a single root folder with mod subdirectories).
+        folders: Vec<PathBuf>,
+    },
     /// Show code mods in load order and the reason each disabled mod is off.
     List {
         #[command(flatten)]
@@ -41,8 +57,13 @@ pub enum Cmd {
         #[arg(long)]
         install: bool,
     },
-    /// Create a standalone project from the hello code mod.
-    New { id: String },
+    /// Create a standalone project from the starter code mod template.
+    #[command(visible_alias = "init")]
+    New {
+        id: String,
+        #[arg(long, value_enum, default_value_t = ScaffoldRuntime::Wasm)]
+        runtime: ScaffoldRuntime,
+    },
     /// Build the guest in release mode and run codemod check on the result.
     Build {
         #[arg(default_value = ".")]
@@ -65,6 +86,7 @@ pub enum Cmd {
 pub fn run(cmd: Cmd) -> Result<Value> {
     match cmd {
         Cmd::Check { folder } => check(&folder),
+        Cmd::CheckGraph { folders } => check_graph(&folders),
         Cmd::List {
             home,
             data_dir,
@@ -79,7 +101,7 @@ pub fn run(cmd: Cmd) -> Result<Value> {
             },
         ),
         Cmd::Doctor { install } => doctor(install),
-        Cmd::New { id } => scaffold(&id),
+        Cmd::New { id, runtime } => scaffold(&id, runtime),
         Cmd::Build { folder } => build(&folder),
         Cmd::Package { folder, out } => package::package(&folder, out.as_deref()),
         Cmd::Watch { folder, once } => watch::watch(&folder, once),
@@ -89,10 +111,69 @@ pub fn run(cmd: Cmd) -> Result<Value> {
 fn check(folder: &Path) -> Result<Value> {
     let package = Package::open(folder)?;
     let info = Host::new(None, 0, Duration::ZERO)?.check(&package)?;
+    let dependencies: std::collections::BTreeMap<_, _> = package
+        .manifest
+        .dependencies
+        .iter()
+        .map(|(id, spec)| {
+            (
+                id.clone(),
+                json!({
+                    "version": spec.version().to_string(),
+                    "optional": spec.is_optional(),
+                }),
+            )
+        })
+        .collect();
     Ok(json!({
         "id": package.manifest.id, "api": package.manifest.api,
+        "version": package.manifest.version.to_string(),
+        "runtime": package.manifest.runtime, "scripts": package.manifest.scripts,
         "function_prefix": package.manifest.function_prefix,
-        "permissions": package.manifest.permissions, "imports": info.imports, "exports": info.exports,
+        "permissions": package.manifest.permissions,
+        "dependencies": dependencies,
+        "imports": info.imports, "exports": info.exports,
+    }))
+}
+
+fn check_graph(folders: &[PathBuf]) -> Result<Value> {
+    ensure!(
+        !folders.is_empty(),
+        "provide at least one code-mod folder or parent directory"
+    );
+    let mut discovery = fnv_codemod::Discovery::default();
+    let mut settings = Settings::default();
+    for folder in folders {
+        if folder.join("codemod.toml").is_file() {
+            let pkg = Package::open(folder)
+                .with_context(|| format!("open code mod {}", folder.display()))?;
+            let id = pkg.manifest.id.clone();
+            settings.mods.insert(id.clone(), true);
+            discovery.packages.insert(id, pkg);
+        } else {
+            let mut entries = std::fs::read_dir(folder)
+                .with_context(|| format!("read directory {}", folder.display()))?
+                .collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let path = entry.path();
+                if path.is_dir() && path.join("codemod.toml").is_file() {
+                    let pkg = Package::open(&path)
+                        .with_context(|| format!("open code mod {}", path.display()))?;
+                    let id = pkg.manifest.id.clone();
+                    settings.mods.insert(id.clone(), true);
+                    discovery.packages.insert(id, pkg);
+                }
+            }
+        }
+    }
+    let plan = resolve(&discovery, &settings, &DiscoveryOptions::default(), &[], &[]);
+    let ok = plan.disabled.is_empty();
+    Ok(json!({
+        "ok": ok,
+        "load_order": plan.order,
+        "disabled": plan.disabled,
+        "warnings": plan.warnings,
     }))
 }
 
@@ -132,6 +213,9 @@ fn list(home: &HomeArg, data_dir: Option<PathBuf>, options: DiscoveryOptions) ->
     );
     Ok(json!({
         "load_order": plan.order, "disabled": plan.disabled,
+        "runtimes": found.packages.iter()
+            .map(|(id, package)| (id, package.manifest.runtime))
+            .collect::<std::collections::BTreeMap<_, _>>(),
         "warnings": plan.warnings, "diagnostics": found.diagnostics,
     }))
 }
@@ -164,49 +248,165 @@ fn doctor(install: bool) -> Result<Value> {
     }))
 }
 
-fn scaffold(id: &str) -> Result<Value> {
+fn scaffold(id: &str, runtime: ScaffoldRuntime) -> Result<Value> {
     validate_id(id)?;
     let folder = std::env::current_dir()?.join(id);
     guard_write(&folder, None)?;
-    let template = include_str!("../../../examples/codemods/hello/codemod.toml");
     // Prefix with an ASCII letter and encode hyphens for the script identifier.
     let prefix = format!("Mod_{}_", id.replace('-', "_"));
+    match runtime {
+        ScaffoldRuntime::Luau => {
+            let manifest = format!(
+                "id = \"{id}\"\n\
+                 name = \"{id}\"\n\
+                 version = \"0.1.0\"\n\
+                 api = \"0.2\"\n\
+                 runtime = \"luau\"\n\
+                 scripts = [\"main.luau\"]\n\
+                 authors = [\"Code mod author\"]\n\
+                 license = \"MIT OR Apache-2.0\"\n\
+                 description = \"Luau code mod\"\n\
+                 permissions = [\"events\", \"script.functions\", \"save\"]\n\
+                 function-prefix = \"{prefix}\"\n"
+            );
+            Manifest::parse(&manifest)?;
+            let main_luau = format!(
+                "--!strict\n\
+                 local add_id: number = 0\n\n\
+                 function on_init()\n\
+                 \tevents.subscribe(\"game-loaded\")\n\
+                 \tadd_id = script.register_function(\"{prefix}Add\", {{\n\
+                 \t\t{{ name = \"a\", kind = \"int\" }},\n\
+                 \t\t{{ name = \"b\", kind = \"int\" }},\n\
+                 \t}}, \"int\")\n\
+                 end\n\n\
+                 function on_event(kind: string, _data: any)\n\
+                 \tif kind == \"game-loaded\" then\n\
+                 \t\tlog.info(\"Hello from Luau\")\n\
+                 \tend\n\
+                 end\n\n\
+                 function on_call(id: number, args: any, _context: any)\n\
+                 \tif id ~= add_id then\n\
+                 \t\terror(\"unknown function ID\")\n\
+                 \tend\n\
+                 \treturn args[1] + args[2]\n\
+                 end\n"
+            );
+            let d_luau = include_str!("../../fnv-codemod/assets/nvforever.d.luau");
+            std::fs::create_dir(&folder).with_context(|| folder.display().to_string())?;
+            std::fs::write(folder.join("codemod.toml"), manifest)?;
+            std::fs::write(folder.join("main.luau"), main_luau)?;
+            std::fs::write(folder.join("nvforever.d.luau"), d_luau)?;
+            return Ok(json!({ "id": id, "runtime": "luau", "folder": folder }));
+        }
+        ScaffoldRuntime::Js => {
+            let manifest = format!(
+                "id = \"{id}\"\n\
+                 name = \"{id}\"\n\
+                 version = \"0.1.0\"\n\
+                 api = \"0.2\"\n\
+                 runtime = \"js\"\n\
+                 scripts = [\"main.js\"]\n\
+                 authors = [\"Code mod author\"]\n\
+                 license = \"MIT OR Apache-2.0\"\n\
+                 description = \"JavaScript code mod\"\n\
+                 permissions = [\"events\", \"script.functions\", \"save\"]\n\
+                 function-prefix = \"{prefix}\"\n"
+            );
+            Manifest::parse(&manifest)?;
+            let main_js = format!(
+                "let addId = 0;\n\n\
+                 function onInit() {{\n\
+                 \tnvforever.events.subscribe(\"game-loaded\");\n\
+                 \taddId = nvforever.script.registerFunction(\"{prefix}Add\", [\n\
+                 \t\t{{ name: \"a\", kind: \"int\" }},\n\
+                 \t\t{{ name: \"b\", kind: \"int\" }},\n\
+                 \t], \"int\");\n\
+                 }}\n\n\
+                 function onEvent(kind, _data) {{\n\
+                 \tif (kind === \"game-loaded\") {{\n\
+                 \t\tnvforever.log.info(\"Hello from QuickJS\");\n\
+                 \t}}\n\
+                 }}\n\n\
+                 function onCall(id, args, _context) {{\n\
+                 \tif (id !== addId) {{\n\
+                 \t\tthrow new Error(\"unknown function ID\");\n\
+                 \t}}\n\
+                 \treturn args[0] + args[1];\n\
+                 }}\n"
+            );
+            let d_ts = include_str!("../../fnv-codemod/assets/nvforever.d.ts");
+            std::fs::create_dir(&folder).with_context(|| folder.display().to_string())?;
+            std::fs::write(folder.join("codemod.toml"), manifest)?;
+            std::fs::write(folder.join("main.js"), main_js)?;
+            std::fs::write(folder.join("nvforever.d.ts"), d_ts)?;
+            return Ok(json!({ "id": id, "runtime": "js", "folder": folder }));
+        }
+        ScaffoldRuntime::Wasm => {}
+    }
+    let template = include_str!("../../../templates/codemod-rust-template/codemod.toml");
     let manifest = template
-        .replace("\"hello\"", &format!("\"{id}\""))
-        .replace("\"Hello\"", &format!("\"{id}\""))
-        .replace("Hello_", &prefix);
+        .replace("\"my-codemod\"", &format!("\"{id}\""))
+        .replace("\"My Code Mod\"", &format!("\"{id}\""))
+        .replace("MyMod_", &prefix);
     Manifest::parse(&manifest)?;
-    // The Cargo package name stays fixed. Code mod IDs may begin with a digit
-    // or a hyphen, both of which are invalid Cargo package names.
-    let guest = include_str!("../../../examples/codemods/hello/src/lib.rs")
-        .replace("../../../schemas/codemod/wit", "wit")
-        .replace("Hello_", &prefix);
-    let files = [
-        (
-            "Cargo.toml",
-            include_str!("../../../examples/codemods/hello/Cargo.toml"),
-        ),
-        (
-            "Cargo.lock",
-            include_str!("../../../examples/codemods/hello/Cargo.lock"),
-        ),
+    // Ship the matching SDK with fnvtool so new projects do not depend on a Git
+    // revision or on the SDK already being available in a registry.
+    let cargo = include_str!("../../../templates/codemod-rust-template/Cargo.toml").replace(
+        "git = \"https://github.com/LootJunkieAzza/NVForever\", branch = \"main\"",
+        "path = \"sdk\"",
+    );
+    let guest = include_str!("../../../templates/codemod-rust-template/src/lib.rs")
+        .replace("MyMod_", &prefix);
+    let readme = format!(
+        "# {id}\n\nRun `fnvtool codemod doctor --install`, then `fnvtool codemod build .`.\n\n\
+         Enable the mod and run `{prefix}Add 2 3` in the console. Use `fnvtool codemod package .` to create a Mod Organizer 2 ZIP.\n\n\
+         See the [Rust SDK guide](https://github.com/LootJunkieAzza/NVForever/blob/main/docs/codemods/rust-sdk.md).\n",
+    );
+    let files: &[(&str, &str)] = &[
+        ("Cargo.toml", &cargo),
         ("codemod.toml", &manifest),
         ("src/lib.rs", &guest),
         (
-            "wit/world.wit",
-            include_str!("../../../schemas/codemod/wit/world.wit"),
-        ),
-        (
             ".gitignore",
-            include_str!("../../../examples/codemods/hello/.gitignore"),
+            include_str!("../../../templates/codemod-rust-template/.gitignore"),
+        ),
+        ("README.md", &readme),
+        (
+            "sdk/Cargo.toml",
+            include_str!("../../nvforever-codemod/Cargo.toml"),
         ),
         (
-            "README.md",
-            include_str!("../../../examples/codemods/hello/README.md"),
+            "sdk/README.md",
+            include_str!("../../nvforever-codemod/README.md"),
+        ),
+        (
+            "sdk/LICENSE-MIT",
+            include_str!("../../nvforever-codemod/LICENSE-MIT"),
+        ),
+        (
+            "sdk/LICENSE-APACHE",
+            include_str!("../../nvforever-codemod/LICENSE-APACHE"),
+        ),
+        (
+            "sdk/src/lib.rs",
+            include_str!("../../nvforever-codemod/src/lib.rs"),
+        ),
+        (
+            "sdk/src/hook.rs",
+            include_str!("../../nvforever-codemod/src/hook.rs"),
+        ),
+        (
+            "sdk/wit/world.wit",
+            include_str!("../../nvforever-codemod/wit/world.wit"),
+        ),
+        (
+            "sdk/wit/sdk.wit",
+            include_str!("../../nvforever-codemod/wit/sdk.wit"),
         ),
     ];
     std::fs::create_dir(&folder).with_context(|| folder.display().to_string())?;
-    for (path, contents) in files {
+    for &(path, contents) in files {
         let path = folder.join(path);
         std::fs::create_dir_all(path.parent().context("scaffold has no parent")?)?;
         std::fs::write(path, contents)?;
@@ -217,6 +417,9 @@ fn scaffold(id: &str) -> Result<Value> {
 fn build(folder: &Path) -> Result<Value> {
     let folder = folder.canonicalize()?;
     let manifest = Manifest::read(&folder)?;
+    if manifest.runtime.is_script() {
+        return check(&folder);
+    }
     let relative = Path::new(&manifest.component);
     let anchor = AnchoredDir::open(&folder)?;
     validate_output(&anchor, relative)?;

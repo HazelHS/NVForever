@@ -1865,8 +1865,9 @@ pub struct ControlInput<'w, 's> {
     pub photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
     /// A live tool has the screen (`crate::live_tool`).
     pub live_tool: Option<Res<'w, crate::live_tool::LiveTool>>,
-    /// A screen in the world has its controls' keys and buttons ([`AskHold`]).
-    pub ask: Option<Res<'w, AskHold>>,
+    /// A screen in the world has its controls' keys and buttons ([`AskHold`]), paired with
+    /// Code Mods 0.2 per-frame vanilla control intercepts ([`ControlConsumeState`]).
+    pub ask: (Option<Res<'w, AskHold>>, Option<Res<'w, crate::codemod_p2b::ControlConsumeState>>),
 }
 
 /// A screen in the world (a co-op question: an invitation, shared progress, the story
@@ -2191,7 +2192,8 @@ impl ControlInput<'_, '_> {
             && !(crate::kill_cam::move_during() && matches!(c, Control::Forward | Control::Back | Control::SlideLeft | Control::SlideRight | Control::Run | Control::AlwaysRun | Control::AutoMove)))
             // The glance's own buttons on a controller ([`ControlHold`]).
             || self.hold.as_ref().is_some_and(|h| h.holds(c, self.controller()))
-            || self.ask.as_ref().is_some_and(|a| a.holds(&self.bindings, c))
+            || self.ask.0.as_ref().is_some_and(|a| a.holds(&self.bindings, c))
+            || self.ask.1.as_ref().is_some_and(|m| m.is_consumed(c))
     }
 
     /// A controller works the controls.

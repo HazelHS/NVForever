@@ -2876,7 +2876,11 @@ fn inputs(sky: &SkyState, c: &CloudCoverOutput, blended: &BlendedCover, temporal
         above_ground: crate::cloud_shadows::plane_above_ground(),
         uv_scale: c.uv_scale,
         drift: c.drift,
-        amount: blended.amount,
+        amount: sky
+            .codemod_override
+            .as_deref()
+            .and_then(|o| o.cloud_coverage)
+            .unwrap_or(blended.amount),
         bias: sky_bias(sky.weather.classification, sky.prev.as_ref().filter(|_| sky.fade < 1.0).map(|w| w.classification), sky.fade),
         light_dir,
         light_strength,

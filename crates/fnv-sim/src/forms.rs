@@ -11,6 +11,8 @@ use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 
 use crate::extract::{self, first, global, has_flag, int, local_fid, num, text, Decoded, Issues};
 use crate::form::FormId;
@@ -190,6 +192,39 @@ pub struct Item {
     /// §22). `None` for other items. Not part of `fnv.sim.items/1`.
     #[serde(skip)]
     pub weapon_traits: Option<WeaponTraits>,
+}
+
+impl Item {
+    /// Construct a minimal runtime item (used by Code Mods 0.2 `content.define`).
+    pub fn minimal(kind: ItemKind, value: Option<i32>, weight: Option<f32>) -> Self {
+        Self {
+            kind,
+            value,
+            money: None,
+            weight,
+            slots: None,
+            projectile: None,
+            health: None,
+            non_playable: false,
+            cant_drop: false,
+            armor_class: ArmorClass::Light,
+            power_armor: false,
+            armor_dr: None,
+            armor_dt: None,
+            weapon_damage: None,
+            weight_mods: [0.0; 3],
+            drawable: kind == ItemKind::Weapon,
+            not_for_npcs: false,
+            thrown: false,
+            quest_item: false,
+            icon: None,
+            placed_count: None,
+            teaches: None,
+            cant_be_taken: false,
+            modulates_voice: false,
+            weapon_traits: None,
+        }
+    }
 }
 
 /// A weapon's WEAP fields that its damage per second and its use by an actor depend on
@@ -408,6 +443,24 @@ pub const BASE_SIGS: &[&[u8; 4]] = &[
     b"CMNY", b"CONT", b"DOOR", b"ACTI", b"TACT", b"FURN", b"NPC_", b"CREA", b"LVLI", b"PROJ", b"TERM",
 ];
 
+/// Interior-mutable runtime overlay for Code Mods 0.2 `content.define`:
+/// holds runtime-defined `BaseForm`s, layered form patches, signatures,
+/// Editor IDs, and additive leveled-item injections with zero overhead when empty.
+#[derive(Default)]
+struct RuntimeFormOverlay {
+    /// Owned active runtime or layered-patched `BaseForm`s. Replaced/removed versions are
+    /// parked in `retired` and reclaimed at frame boundaries (zero `Box::leak`).
+    bases: HashMap<FormId, Box<BaseForm>>,
+    // Intentionally `Vec<Box<BaseForm>>` so each parked `BaseForm`'s heap address stays
+    // stable across `Vec` reallocations until frame-boundary reclamation.
+    #[allow(clippy::vec_box)]
+    retired: Vec<Box<BaseForm>>,
+    sigs: HashMap<FormId, [u8; 4]>,
+    edids: HashMap<String, FormId>,
+    /// Additive leveled-item injections keyed by `(list_id -> [(handle_token, entry)])`.
+    leveled_injections: HashMap<FormId, Vec<(u64, LeveledEntry)>>,
+}
+
 #[derive(Default)]
 pub struct FormStore {
     pub bases: BTreeMap<FormId, BaseForm>,
@@ -424,6 +477,9 @@ pub struct FormStore {
     /// Encounter zones (ECZN) by FormID.
     pub zones: HashMap<FormId, ZoneDef>,
     pub issues: Issues,
+    /// Fast-path guard: `false` when no Code Mods 0.2 runtime forms/patches/injections exist.
+    has_runtime_overlay: AtomicBool,
+    runtime_overlay: RwLock<RuntimeFormOverlay>,
 }
 
 impl FormStore {
@@ -500,11 +556,23 @@ impl FormStore {
     }
 
     pub fn get(&self, id: FormId) -> Option<&BaseForm> {
+        if self.has_runtime_overlay.load(Ordering::Acquire) {
+            if let Ok(ov) = self.runtime_overlay.read() {
+                if let Some(b) = ov.bases.get(&id) {
+                    let ptr: *const BaseForm = b.as_ref();
+                    // SAFETY: `b` is heap-allocated inside a `Box<BaseForm>` owned by
+                    // `self.runtime_overlay` (either in `ov.bases` or parked in `ov.retired`
+                    // on replace/remove) and is only freed in `Drop` or at a top-level frame
+                    // boundary via `reclaim_retired_runtime_bases` when no `&BaseForm` is live.
+                    return Some(unsafe { &*ptr });
+                }
+            }
+        }
         self.bases.get(&id)
     }
 
     pub fn item(&self, id: FormId) -> Option<&Item> {
-        match &self.bases.get(&id)?.data {
+        match &self.get(id)?.data {
             BaseData::Item(i) => Some(i),
             _ => None,
         }
@@ -540,7 +608,7 @@ impl FormStore {
     }
 
     pub fn leveled(&self, id: FormId) -> Option<&LeveledList> {
-        match &self.bases.get(&id)?.data {
+        match &self.get(id)?.data {
             BaseData::LeveledItem(l) => Some(l),
             _ => None,
         }
@@ -548,7 +616,7 @@ impl FormStore {
 
     /// Carried-item entries of a container or actor base.
     pub fn entries(&self, id: FormId) -> Option<&[Entry]> {
-        match &self.bases.get(&id)?.data {
+        match &self.get(id)?.data {
             BaseData::Container(c) => Some(&c.entries),
             BaseData::Actor(a) => Some(&a.entries),
             _ => None,
@@ -556,7 +624,15 @@ impl FormStore {
     }
 
     pub fn by_edid(&self, edid: &str) -> Option<FormId> {
-        self.edids.get(&edid.to_ascii_lowercase()).copied()
+        let lower = edid.to_ascii_lowercase();
+        if self.has_runtime_overlay.load(Ordering::Relaxed) {
+            if let Ok(ov) = self.runtime_overlay.read() {
+                if let Some(&id) = ov.edids.get(&lower) {
+                    return Some(id);
+                }
+            }
+        }
+        self.edids.get(&lower).copied()
     }
 
     /// A numeric game setting by Editor ID.
@@ -602,7 +678,99 @@ impl FormStore {
     }
 
     pub fn sig(&self, id: FormId) -> Option<[u8; 4]> {
+        if self.has_runtime_overlay.load(Ordering::Relaxed) {
+            if let Ok(ov) = self.runtime_overlay.read() {
+                if let Some(&s) = ov.sigs.get(&id) {
+                    return Some(s);
+                }
+            }
+        }
         self.sigs.get(&id).copied()
+    }
+
+    /// Register or update a runtime-defined or layered-patched `BaseForm` in the overlay.
+    pub fn upsert_runtime_base(&self, form: BaseForm) {
+        let id = form.id;
+        let sig = form.sig;
+        let edid = form.edid.as_ref().map(|e| e.to_ascii_lowercase());
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            if ov.bases.get(&id).is_some_and(|cur| cur.as_ref() == &form) {
+                return;
+            }
+            if let Some(prev) = ov.bases.insert(id, Box::new(form)) {
+                ov.retired.push(prev);
+            }
+            ov.sigs.insert(id, sig);
+            if let Some(e) = edid {
+                ov.edids.insert(e, id);
+            }
+            self.has_runtime_overlay.store(true, Ordering::Release);
+        }
+    }
+
+    /// Remove a runtime-defined or layered-patched form from the overlay, immediately
+    /// reverting to the untouched vanilla base (if any).
+    pub fn remove_runtime_base(&self, id: FormId) {
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            if let Some(prev) = ov.bases.remove(&id) {
+                ov.retired.push(prev);
+            }
+            ov.sigs.remove(&id);
+            ov.edids.retain(|_, v| *v != id);
+            let active = !ov.bases.is_empty()
+                || !ov.sigs.is_empty()
+                || !ov.leveled_injections.is_empty();
+            self.has_runtime_overlay.store(active, Ordering::Release);
+        }
+    }
+
+    /// Free retired previous `BaseForm` allocations at a frame boundary when no `&BaseForm`
+    /// references from an earlier frame remain alive.
+    ///
+    /// # Safety
+    /// Caller must ensure no `&BaseForm` reference returned by [`FormStore::get`] for a
+    /// replaced/removed runtime form is still live.
+    pub unsafe fn reclaim_retired_runtime_bases(&self) {
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            ov.retired.clear();
+        }
+    }
+
+    /// Register an additive leveled-item injection tagged with its owning handle token.
+    pub fn add_runtime_leveled_item(&self, list_id: FormId, token: u64, entry: LeveledEntry) {
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            ov.leveled_injections
+                .entry(list_id)
+                .or_default()
+                .push((token, entry));
+            self.has_runtime_overlay.store(true, Ordering::Release);
+        }
+    }
+
+    /// Remove an additive leveled-item injection by its owning handle token.
+    pub fn remove_runtime_leveled_item(&self, token: u64) {
+        if let Ok(mut ov) = self.runtime_overlay.write() {
+            for entries in ov.leveled_injections.values_mut() {
+                entries.retain(|(t, _)| *t != token);
+            }
+            ov.leveled_injections.retain(|_, entries| !entries.is_empty());
+            let active = !ov.bases.is_empty()
+                || !ov.sigs.is_empty()
+                || !ov.leveled_injections.is_empty();
+            self.has_runtime_overlay.store(active, Ordering::Release);
+        }
+    }
+
+    /// Return any active runtime leveled-item injections for `list_id`.
+    pub fn runtime_leveled_entries(&self, list_id: FormId) -> Vec<LeveledEntry> {
+        if !self.has_runtime_overlay.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        self.runtime_overlay
+            .read()
+            .ok()
+            .and_then(|ov| ov.leveled_injections.get(&list_id).map(|v| v.iter().map(|(_, e)| *e).collect()))
+            .unwrap_or_default()
     }
 }
 

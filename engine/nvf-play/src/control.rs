@@ -676,12 +676,19 @@ pub fn read_controls(
     stance: Option<Res<crate::inertia::MovementInertia>>,
     campfire: Option<Res<crate::campfire::SecondAction>>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
+    (phase3f, phase3g): (
+        Option<Res<crate::codemod_p3f::Phase3fBridge>>,
+        Option<Res<crate::codemod_p3g::Phase3gBridge>>,
+    ),
 ) {
     control.holstered_by_input = false;
     if let Some(held) = held_sneak.as_deref_mut() {
         control.sneak = held.base(control.sneak);
     }
-    if *state.get() != PlayState::Playing {
+    if *state.get() != PlayState::Playing
+        || phase3f.as_deref().is_some_and(|b| b.has_modal_open())
+        || phase3g.as_deref().is_some_and(|b| b.is_devtools_open())
+    {
         if (cfg!(target_os = "android") || held_sneak.is_some()) && std::mem::take(&mut *native_sneak_hold) {
             control.sneak = false;
         }
@@ -1012,6 +1019,7 @@ pub fn place_camera(
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
     mut told: Local<Option<bool>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
+    cam_layers: Option<Res<crate::codemod_p2b::CameraLayerState>>,
 ) {
     // Say which line the crosshair follows when it changes (smoke tests read it).
     let third = control.crosshair.is_some();
@@ -1043,23 +1051,119 @@ pub fn place_camera(
         t.rotation = space::look_rotation(heading, pitch);
         return;
     }
+    let pose_mod = cam_layers
+        .as_deref()
+        .filter(|cl| cl.has_pose_overrides())
+        .map(|cl| cl.resolve_pose(control.distance));
+    if let Some(op) = pose_mod.and_then(|pm| pm.override_pos) {
+        // Full camera pose takeover (Photo Mode, Free-Cam, Bullet-Cam, CCTV, cutscenes):
+        // places camera directly at `override_pos` and aims at `look_at` / `world_target`.
+        t.translation = space::to_bevy(op);
+        if let Some(target) = pose_mod.and_then(|pm| pm.look_at.or(pm.world_target)) {
+            let look = [target[0] - op[0], target[1] - op[1], target[2] - op[2]];
+            let hlen = look[0].hypot(look[1]);
+            if hlen > 1e-3 || look[2].abs() > 1e-3 {
+                t.rotation = space::look_rotation(look[0].atan2(look[1]), look[2].atan2(hlen));
+            }
+        } else {
+            t.rotation = space::look_rotation(p.heading, p.pitch);
+        }
+        control.crosshair = None;
+        return;
+    }
     let third_view = control.third_person_view();
     // On its way to or from a conversation's close-up the camera is between the two places.
     let close = control.talk_camera;
     if !third_view && (close <= 0.0 || close >= 1.0) {
-        t.rotation = p.body_view.map_or_else(|| space::look_rotation(p.heading, p.pitch), space::view_rotation);
-        t.translation = space::to_bevy(eye);
+        let pitch = match pose_mod {
+            Some(pm) => {
+                let lo = pm.pitch_min_rad.unwrap_or(-crate::player::MAX_PITCH);
+                let hi = pm.pitch_max_rad.unwrap_or(crate::player::MAX_PITCH);
+                p.pitch.clamp(lo.min(hi), lo.max(hi))
+            }
+            None => p.pitch,
+        };
+        t.rotation = if pose_mod.is_none() {
+            p.body_view.map_or_else(|| space::look_rotation(p.heading, p.pitch), space::view_rotation)
+        } else {
+            space::look_rotation(p.heading, pitch)
+        };
+        let mut cam_pos = eye;
+        if let Some(pm) = pose_mod {
+            if pm.local_offset != [0.0; 3] {
+                let (s, c) = p.heading.sin_cos();
+                let right = [c, -s, 0.0];
+                let fwd = [s, c, 0.0];
+                let want = [
+                    eye[0] + right[0] * pm.local_offset[0] + fwd[0] * pm.local_offset[1],
+                    eye[1] + right[1] * pm.local_offset[0] + fwd[1] * pm.local_offset[1],
+                    eye[2] + pm.local_offset[2],
+                ];
+                let d = [want[0] - eye[0], want[1] - eye[1], want[2] - eye[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                let collides = switches.as_deref().is_none_or(|sw| sw.camera_collision);
+                if len > 1e-3 && collides {
+                    let filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
+                    let reach = match phys.ray(eye, d, len + WALL_MARGIN, filter) {
+                        Some(h) => (h.distance - WALL_MARGIN).max(0.0).min(len),
+                        None => len,
+                    };
+                    cam_pos = [eye[0] + d[0] / len * reach, eye[1] + d[1] / len * reach, eye[2] + d[2] / len * reach];
+                } else {
+                    cam_pos = want;
+                }
+            }
+            if let Some(wt) = pm.world_target {
+                let look = [wt[0] - cam_pos[0], wt[1] - cam_pos[1], wt[2] - cam_pos[2]];
+                let hlen = look[0].hypot(look[1]);
+                if hlen > 1e-3 || look[2].abs() > 1e-3 {
+                    t.rotation = space::look_rotation(look[0].atan2(look[1]), look[2].atan2(hlen));
+                }
+            }
+        }
+        t.translation = space::to_bevy(cam_pos);
         return;
     }
     let o = control.orbit;
     let heading = control.view_heading(p.heading);
-    let pitch = (p.pitch + o.pitch).clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
+    let (pitch_lo, pitch_hi) = match pose_mod {
+        Some(pm) => {
+            let lo = pm.pitch_min_rad.unwrap_or(-crate::player::MAX_PITCH);
+            let hi = pm.pitch_max_rad.unwrap_or(crate::player::MAX_PITCH);
+            (lo.min(hi), lo.max(hi))
+        }
+        None => (-crate::player::MAX_PITCH, crate::player::MAX_PITCH),
+    };
+    let pitch = (p.pitch + o.pitch).clamp(pitch_lo, pitch_hi);
     t.rotation = space::look_rotation(heading, pitch);
     let shoulder = settings.map_or(DEFAULT_SHOULDER, |s| s.shoulder);
     // Detached, the camera keeps its shoulder wherever it looks.
     let shoulder = if o.free { shoulder } else { orbit_shoulder(shoulder, o.yaw) };
     let pivot = body.pivot.unwrap_or(eye);
-    let (base, want) = third_person_spot(pivot, heading, pitch, shoulder, control.distance);
+    let eff_distance = match pose_mod {
+        Some(pm) => {
+            let mut d = pm.orbit_distance.unwrap_or(control.distance);
+            if let Some(lo) = pm.orbit_distance_min {
+                d = d.max(lo);
+            }
+            if let Some(hi) = pm.orbit_distance_max {
+                d = d.min(hi);
+            }
+            d.clamp(MIN_DISTANCE, MAX_DISTANCE * 2.0)
+        }
+        None => control.distance,
+    };
+    let shoulder = match pose_mod {
+        Some(pm) => [shoulder[0] + pm.local_offset[0], shoulder[1] + pm.local_offset[2]],
+        None => shoulder,
+    };
+    let (base, mut want) = third_person_spot(pivot, heading, pitch, shoulder, eff_distance);
+    if let Some(pm) = pose_mod {
+        if pm.local_offset[1].abs() > 1e-4 {
+            let d = space::look_dir(heading, pitch);
+            want = [want[0] + d[0] * pm.local_offset[1], want[1] + d[1] * pm.local_offset[1], want[2] + d[2] * pm.local_offset[1]];
+        }
+    }
     // The camera is not pushed in by actors' hit volumes (combat C3).
     let filter = Filter { exclude_layers: fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes()), ..Default::default() };
     // From the pivot sideways to the shoulder, then back along the view.
@@ -1089,6 +1193,13 @@ pub fn place_camera(
         *o += (e - *o) * close;
     }
     t.translation = space::to_bevy(out);
+    if let Some(wt) = pose_mod.and_then(|pm| pm.world_target) {
+        let look = [wt[0] - out[0], wt[1] - out[1], wt[2] - out[2]];
+        let hlen = look[0].hypot(look[1]);
+        if hlen > 1e-3 || look[2].abs() > 1e-3 {
+            t.rotation = space::look_rotation(look[0].atan2(look[1]), look[2].atan2(hlen));
+        }
+    }
     // While circling, the camera does not look where the player does: aim from the eye.
     // Detached, what the player uses is what the camera looks at.
     if third_view && (!control.orbit.active() || control.orbit.free) {
