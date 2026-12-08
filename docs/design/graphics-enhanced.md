@@ -5349,7 +5349,11 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
   roughness (specular antialiasing after Kaplanyan and Hill 2016), as terrain.wesl does for
   the land, so rock, roads and adobe do not glint wet under a low sun; authored sets,
   env-mapped metals, glass, outfits, skin, eyes and hair are left as they were [design;
-  constants in the table below].
+  constants in the table below]. Authored sets get the same filter on their own, under
+  any lighting, metals included, after the mesh terrain blend and the per-view metallic
+  hold, never smoother than the set; without it a pack's fine normal maps and low ORM
+  roughness shimmered while the view moved [design, #6954; observed: owner's playtest
+  2026-12-08].
 - The weather sources' daylight brightness (the window light rays' weather regions) is kept
   for the indoor image-based light's day lift (`emittance.rs` `weather_daylight_luma`); the
   rays themselves are drawn as in the display-value look.
@@ -5536,7 +5540,7 @@ The display-value lighting sum (world.md §8) is replaced by linear lighting:
 | dry desert roughness floor, unauthored NIF shapes (nif_spawn.rs `physical_unauthored_roughness`) | at least 0.84 for a diffuse path naming a dry material (rock, road, concrete, adobe, wood and the rest of its list) and no shiny token; else at least 0.76 for gloss 15 or under | [design, #6073] the token lists and floors fitted by picture; env-mapped, unlit, refracting, blended and outfit shapes keep `gloss_roughness` |
 | specular-mask fold (nif_material.wesl, same shapes) | roughness at least `mix(0.94, r, smoothstep(0.10, 0.85, mask))`, the mask the normal map's alpha | [design, #6073] |
 | dielectric reflectance cap (nif_material.wesl, same shapes) | 0.38 (F0 at most about 0.023) | [design, #6073] |
-| specular antialiasing (nif_material.wesl, same shapes; terrain.wesl) | α² + min(0.25 · (\|∂N/∂x\|² + \|∂N/∂y\|²), 0.18), α² held to 0.002-1; roughness held to the unfiltered value up to 0.98 (NIF) or 0.99 (terrain) | [design, #6073] after Kaplanyan and Hill 2016, "Filtering Distributions of Normals for Shading Antialiasing", which the code names; the 0.25 variance scale and the 0.18 cap are not checked against the paper |
+| specular antialiasing (nif_material.wesl, same shapes and authored sets (#6954, held to 1); terrain.wesl) | α² + min(0.25 · (\|∂N/∂x\|² + \|∂N/∂y\|²), 0.18), α² held to 0.002-1; roughness held to the unfiltered value up to 0.98 (NIF) or 0.99 (terrain) | [design, #6073] after Kaplanyan and Hill 2016, "Filtering Distributions of Normals for Shading Antialiasing", which the code names; the 0.25 variance scale and the 0.18 cap are not checked against the paper |
 | distant lights' limits (distant_lights.rs `Limits::PHYSICAL`) | reach 24 cells, cap 600, peak 1.95, 64 cells a job, 2,048 models a scan (12, 400, 1.0, 32, 1,024 otherwise) | [design, #6073] §3.22, "Under Physical lighting" |
 | distant lights' far haze (distant_lights.wesl) | 35,000 to 82,000 units: cards up to 2.15 times wider at 0.72 of the light per pixel; linear exponent 1.85 | [design, #6073] fitted by picture |
 | `MACRO_RADIUS`, `MACRO_STEPS` (ssao.wesl) | 220 units, 8 | [design] about 3 m of architecture |
