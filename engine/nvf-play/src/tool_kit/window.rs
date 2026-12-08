@@ -16,10 +16,15 @@
 //!   taller than the view scrolls.
 //! - **A body's room** [design]: the view below the window's anchored top, less what came
 //!   after that body in the last frame (its buttons and notices, measured). A notice line
-//!   that appears or goes is therefore counted one frame late: on a view too short for the
-//!   whole window, the window runs past the view's bottom for that one frame (egui keeps it
-//!   on screen by moving it up) and settles in the next. Accepted rather than reserving room
-//!   for lines that may never come.
+//!   that appears or goes is therefore counted late on a view too short for the whole
+//!   window: in its first frame the window keeps last frame's size and the new line is cut
+//!   off below the view; in the next egui keeps the grown window on screen by moving it up
+//!   while the body has already shrunk, leaving a one-frame gap at the bottom; from the
+//!   frame after that it is settled at its anchor. Accepted rather than reserving room for
+//!   lines that may never come.
+//! - **Kept while open** [design]: the widest tabs, the tallest body and what follows each
+//!   body live in the window's [`Nav`] and are forgotten when the window opens again (it
+//!   was not drawn in the egui pass before).
 
 use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
@@ -90,8 +95,7 @@ impl<'a> ToolWindow<'a> {
     pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Shell) -> R) -> Shown<R> {
         let id = self.id;
         let mut nav = take_nav(ctx, id);
-        let wanted = ctx.data(|d| d.get_temp::<f32>(id.with("nvf-tool-width"))).unwrap_or(0.0);
-        let width = self.width.max(wanted);
+        let width = self.width.max(nav.wanted_w);
         let rgb = interface::hud_rgb();
         let shown = egui::Area::new(id)
             .anchor(Align2::RIGHT_TOP, [-PANEL_RIGHT, self.top])
@@ -115,14 +119,13 @@ impl<'a> ToolWindow<'a> {
                         }
                         let content_top = ui.max_rect().top();
                         let (out, bottoms) = {
-                            let mut shell = Shell { ui, nav: &mut nav, id, top: self.top, content_top, density: self.density, width: inner_w, rgb, bottoms: Vec::new(), tab: None };
+                            let mut shell = Shell { ui, nav: &mut nav, top: self.top, content_top, density: self.density, width: inner_w, rgb, bottoms: Vec::new(), tab: None };
                             let out = add(&mut shell);
                             (out, std::mem::take(&mut shell.bottoms))
                         };
                         // What came after each body this frame: its room in the next.
                         let bottom = ui.min_rect().bottom();
-                        let after: Vec<f32> = bottoms.iter().map(|b| (bottom - b).max(0.0)).collect();
-                        ui.ctx().data_mut(|d| d.insert_temp(id.with("nvf-tool-after"), after));
+                        nav.after = bottoms.iter().map(|b| (bottom - b).max(0.0)).collect();
                         ui.painter().set(sheet, sheet_shape(ui.min_rect().expand(PAD)));
                         out
                     })
@@ -177,7 +180,6 @@ fn put_nav(ctx: &egui::Context, id: Id, nav: Nav) {
 pub struct Shell<'a> {
     ui: &'a mut Ui,
     nav: &'a mut Nav,
-    id: Id,
     /// The window's distance from the view's top, as anchored, and where its content
     /// starts on the screen now: a body's room is worked out from these, not from where
     /// egui's keeping the window on screen may have moved it.
@@ -202,7 +204,7 @@ impl Shell<'_> {
         let widths: Vec<f32> = labels.iter().map(|l| self.ui.painter().layout_no_wrap((*l).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).collect();
         let total: f32 = widths.iter().sum();
         let gaps = labels.len().saturating_sub(1) as f32;
-        self.ui.ctx().data_mut(|d| d.insert_temp(self.id.with("nvf-tool-width"), total + gaps * TAB_GAP + 2.0 * PAD));
+        self.nav.wanted_w = total + gaps * TAB_GAP + 2.0 * PAD;
         let gap = if gaps > 0.0 { ((self.width - total) / gaps).max(TAB_GAP) } else { 0.0 };
         let enabled = self.ui.is_enabled();
         let (i, _) = self.nav.begin(RowKind::Tabs, &labels.join(" "), enabled);
@@ -234,12 +236,13 @@ impl Shell<'_> {
 
     /// A body of rows. It scrolls when it would run past the view (room left for what
     /// came after it in the last frame: the buttons, the notices) and keeps the height of
-    /// the tallest body it has had.
+    /// the tallest body it has had since the window opened, so switching tabs does not
+    /// make the window jump (as Photo Mode keeps its longest tab's height) [design]; a
+    /// window opened again starts from its first tab's own height.
     pub fn rows<R>(&mut self, add: impl FnOnce(&mut Rows) -> R) -> R {
         let block = self.bottoms.len();
-        let tallest_id = self.id.with(("nvf-tool-tallest", block));
-        let tallest = self.ui.ctx().data(|d| d.get_temp::<f32>(tallest_id)).unwrap_or(0.0);
-        let after = self.ui.ctx().data(|d| d.get_temp::<Vec<f32>>(self.id.with("nvf-tool-after"))).and_then(|a| a.get(block).copied()).unwrap_or(FOOTER_GUESS);
+        let tallest = self.nav.tallest.get(block).copied().unwrap_or(0.0);
+        let after = self.nav.after.get(block).copied().unwrap_or(FOOTER_GUESS);
         let above = self.ui.cursor().top() - self.content_top;
         let view_h = self.ui.ctx().content_rect().height();
         let room = (view_h - self.top - PAD - above - after - PAD).max(2.0 * LIST_STEP);
@@ -255,9 +258,10 @@ impl Shell<'_> {
                 (out, ui.min_rect().height())
             })
             .inner;
-        if height > tallest {
-            self.ui.ctx().data_mut(|d| d.insert_temp(tallest_id, height));
+        if self.nav.tallest.len() <= block {
+            self.nav.tallest.resize(block + 1, 0.0);
         }
+        self.nav.tallest[block] = height.max(tallest);
         self.bottoms.push(self.ui.min_rect().bottom());
         out
     }
@@ -330,6 +334,28 @@ mod tests {
         assert!(a.rect.bottom() <= crate::tool_kit::headless::VIEW.y + 1.0, "{:?}", a.rect);
         assert!(a.rect.bottom() > crate::tool_kit::headless::VIEW.y - 2.0, "the body takes the room it has, not egui's 400-unit first guess: {:?}", a.rect);
         assert!(a.rows.len() == 40 + 1 && a.rows[39].rect.bottom() > a.rect.bottom(), "the body scrolls");
+    }
+
+    #[test]
+    fn a_reopened_window_forgets_its_tallest_body() {
+        let h = Headless::new();
+        let mut v = 0.5;
+        let draw = |ctx: &egui::Context, v: &mut f32, n: usize| {
+            ToolWindow::new("reopen", "Tool").density(Density::Compact).show(ctx, |s| {
+                s.rows(|r| {
+                    for k in 0..n {
+                        r.slider(&format!("Row {k}"), v, 0.0..=1.0);
+                    }
+                });
+            })
+        };
+        let tall = h.settle(|ctx| draw(ctx, &mut v, 12));
+        let kept = h.settle(|ctx| draw(ctx, &mut v, 2));
+        assert!((kept.rect.height() - tall.rect.height()).abs() < 0.5, "while open, a shorter tab keeps the tallest height: {:?} {:?}", kept.rect, tall.rect);
+        // Closed for a pass, then opened on the short body.
+        h.pass(Vec::new(), |_| ());
+        let short = h.settle(|ctx| draw(ctx, &mut v, 2));
+        assert!(short.rect.height() < tall.rect.height() - 300.0, "reopened, the window hugs its body: {:?} after {:?}", short.rect, tall.rect);
     }
 
     #[test]

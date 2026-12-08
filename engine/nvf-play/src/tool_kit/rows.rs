@@ -58,8 +58,8 @@ pub struct RowInfo {
     /// Whether it can be used (not inside a part that is switched off).
     pub enabled: bool,
     /// Its click targets, left to right or top to bottom: a choice's `<`, value and `>`
-    /// (then, while its list is open, the list's items in view), a bar's buttons, a list's
-    /// items in view (not scrolled out), the tabs.
+    /// (then, while its list is open, one per option), a bar's buttons, one per list item,
+    /// the tabs. A list item scrolled out of view is `Rect::NOTHING` (not a target).
     pub parts: Vec<Rect>,
     /// Drawn highlighted: under the pointer or focused.
     pub lit: bool,
@@ -78,6 +78,11 @@ pub struct Nav {
     label_w: f32,
     /// The egui pass the window was last drawn in: a gap means it was closed in between.
     seen: u64,
+    /// The window's sizes kept while it is open (`super::window`): the width its tabs
+    /// want, each body's tallest height and what came after each body last frame.
+    pub(super) wanted_w: f32,
+    pub(super) tallest: Vec<f32>,
+    pub(super) after: Vec<f32>,
 }
 
 impl Nav {
@@ -86,13 +91,16 @@ impl Nav {
     }
 
     /// Starts the window's frame in egui pass `pass`: the rows cleared, the focus kept, the
-    /// label measures forgotten when the window was not drawn in the pass before (it has
-    /// opened again).
+    /// measures and kept sizes forgotten when the window was not drawn in the pass before
+    /// (it has opened again).
     pub(super) fn start(&mut self, pass: u64) {
         self.rows.clear();
         if pass != self.seen.wrapping_add(1) {
             self.label_ws.clear();
             self.label_w = 0.0;
+            self.wanted_w = 0.0;
+            self.tallest.clear();
+            self.after.clear();
         }
         self.seen = pass;
     }
@@ -266,9 +274,7 @@ impl Rows<'_> {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for (k, o) in options.iter().enumerate() {
                             let item = list_item(ui, rgb, o, k == chosen, widest + MARKER_W + GAP);
-                            if in_view(ui, item.rect) {
-                                parts.push(item.rect);
-                            }
+                            parts.push(if in_view(ui, item.rect) { item.rect } else { Rect::NOTHING });
                             if item.clicked() {
                                 out = Some(k);
                             }
@@ -402,9 +408,7 @@ impl Rows<'_> {
             let w = ui.available_width();
             for (k, item) in items.iter().enumerate() {
                 let r = list_item(ui, rgb, item.as_ref(), chosen == Some(k), w);
-                if in_view(ui, r.rect) {
-                    parts.push(r.rect);
-                }
+                parts.push(if in_view(ui, r.rect) { r.rect } else { Rect::NOTHING });
                 if r.clicked() {
                     out = Some(k);
                 }
@@ -442,7 +446,8 @@ impl Rows<'_> {
 }
 
 /// Whether a list item is wholly in view (not scrolled out): only those are click
-/// targets in a row's parts.
+/// targets in a row's parts; the others keep their place there as `Rect::NOTHING`, so
+/// part `k` is still item `k`.
 fn in_view(ui: &Ui, rect: Rect) -> bool {
     ui.clip_rect().expand(0.5).contains_rect(rect)
 }
@@ -572,6 +577,29 @@ mod tests {
         let mut draw = |ctx: &egui::Context| tool(ctx, &mut st.v, &mut st.text, &mut st.on);
         let parts = row(&h.settle(&mut draw), "names").parts.clone();
         assert_eq!(h.click(parts[1].center(), &mut draw).inner.list, Some(1));
+    }
+
+    #[test]
+    fn a_scrolled_list_keeps_item_k_at_part_k() {
+        let h = Headless::new();
+        let mut st = state();
+        let mut draw = |ctx: &egui::Context| tool(ctx, &mut st.v, &mut st.text, &mut st.on);
+        let parts = row(&h.settle(&mut draw), "names").parts.clone();
+        assert_eq!(parts.len(), 3, "one part per item");
+        assert!(parts[0].is_positive() && parts[1].is_positive());
+        assert_eq!(parts[2], Rect::NOTHING, "the third item is below the box: not a target");
+        // Scroll the box to its end with the wheel over it.
+        let over = parts[0].center();
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -400.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+        h.pass(vec![egui::Event::PointerMoved(over), wheel], &mut draw);
+        for _ in 0..3 {
+            h.settle(&mut draw);
+        }
+        let parts = row(&h.settle(&mut draw), "names").parts.clone();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], Rect::NOTHING, "scrolled out at the top");
+        assert!(parts[2].is_positive(), "scrolled in");
+        assert_eq!(h.click(parts[2].center(), &mut draw).inner.list, Some(2), "part 2 is still item 2");
     }
 
     #[test]

@@ -61,8 +61,9 @@ kit's tokens (`tool_kit/look.rs`, each with where it comes from) [observed: phot
   panel (70 units from the right, 210 from the top unless the tool asks for another),
   not movable; the title, an optional subtitle, tabs, bodies of rows, notice lines and help
   lines. A body taller than the view scrolls, and the window keeps the height of its
-  tallest body so switching tabs does not make it jump. Dialogs (`modal`) are centred,
-  over a darkened screen, on the same sheet [design].
+  tallest body while open so switching tabs does not make it jump (forgotten when it
+  opens again). Dialogs (`modal`) are centred, over a darkened screen, on the same sheet
+  [design].
 - **The rows** (`tool_kit/rows.rs`): heading, line, rule, choice, slider, toggle ("On"
   and "Off", already in the language files), button, a bar of buttons, a list and a text
   field, in two densities (Photo Mode's roomy rows, or compact rows with the label, track and value on
