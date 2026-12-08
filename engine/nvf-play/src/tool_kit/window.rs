@@ -21,8 +21,9 @@ use super::theme::bold;
 use crate::interface;
 use bevy_egui::egui::{self, epaint::RectShape, Align2, Color32, FontId, Frame, Id, Label, Order, Rect, RichText, Sense, Shape, Stroke, Ui};
 
-/// The room left under a tool's body for its buttons and notice lines [design].
-const FOOTER_RESERVE: f32 = 160.0;
+/// The room left under a tool's body for its buttons and notice lines until the window has
+/// been laid out once (then what comes after each body is measured) [design].
+const FOOTER_GUESS: f32 = 160.0;
 /// A dialog's width: Photo Mode's panel, more than the blur needs [design].
 const MODAL_W: f32 = PANEL_W;
 /// How dark the screen goes behind a dialog [design].
@@ -102,10 +103,16 @@ impl<'a> ToolWindow<'a> {
                         if let Some(sub) = self.subtitle {
                             ui.add(Label::new(RichText::new(sub).font(FontId::proportional(SMALL_EM)).color(shade(rgb, DIM))).wrap());
                         }
-                        let out = {
-                            let mut shell = Shell { ui, nav: &mut nav, id, density: self.density, width: inner_w, rgb, blocks: 0 };
-                            add(&mut shell)
+                        let content_top = ui.max_rect().top();
+                        let (out, bottoms) = {
+                            let mut shell = Shell { ui, nav: &mut nav, id, top: self.top, content_top, density: self.density, width: inner_w, rgb, bottoms: Vec::new(), tab: None };
+                            let out = add(&mut shell);
+                            (out, std::mem::take(&mut shell.bottoms))
                         };
+                        // What came after each body this frame: its room in the next.
+                        let bottom = ui.min_rect().bottom();
+                        let after: Vec<f32> = bottoms.iter().map(|b| (bottom - b).max(0.0)).collect();
+                        ui.ctx().data_mut(|d| d.insert_temp(id.with("nvf-tool-after"), after));
                         ui.painter().set(sheet, sheet_shape(ui.min_rect().expand(PAD)));
                         out
                     })
@@ -161,11 +168,19 @@ pub struct Shell<'a> {
     ui: &'a mut Ui,
     nav: &'a mut Nav,
     id: Id,
+    /// The window's distance from the view's top, as anchored, and where its content
+    /// starts on the screen now: a body's room is worked out from these, not from where
+    /// egui's keeping the window on screen may have moved it.
+    top: f32,
+    content_top: f32,
     density: Density,
     width: f32,
     rgb: [u8; 3],
-    /// Bodies laid out so far this frame: each keeps its own scroll and height.
-    blocks: usize,
+    /// The bottom of each body laid out so far this frame: each keeps its own scroll and
+    /// height.
+    bottoms: Vec<f32>,
+    /// The chosen tab, once the tabs are drawn: each tab's bodies scroll on their own.
+    tab: Option<usize>,
 }
 
 impl Shell<'_> {
@@ -182,6 +197,7 @@ impl Shell<'_> {
         let enabled = self.ui.is_enabled();
         let (i, _) = self.nav.begin(RowKind::Tabs, &labels.join(" "), enabled);
         let (strip, _) = self.ui.allocate_exact_size(egui::vec2(self.width, LIST_STEP + UNDERLINE + RULE + 4.0), Sense::hover());
+        self.tab = Some(chosen);
         let mut x = strip.left();
         let mut out = None;
         let mut parts = Vec::with_capacity(labels.len());
@@ -206,19 +222,21 @@ impl Shell<'_> {
         out
     }
 
-    /// A body of rows. It scrolls when it would run past the view (room left for the
-    /// buttons and notices under it) and keeps the height of the tallest body it has had.
+    /// A body of rows. It scrolls when it would run past the view (room left for what
+    /// came after it in the last frame: the buttons, the notices) and keeps the height of
+    /// the tallest body it has had.
     pub fn rows<R>(&mut self, add: impl FnOnce(&mut Rows) -> R) -> R {
-        let block = self.blocks;
-        self.blocks += 1;
+        let block = self.bottoms.len();
         let tallest_id = self.id.with(("nvf-tool-tallest", block));
         let tallest = self.ui.ctx().data(|d| d.get_temp::<f32>(tallest_id)).unwrap_or(0.0);
+        let after = self.ui.ctx().data(|d| d.get_temp::<Vec<f32>>(self.id.with("nvf-tool-after"))).and_then(|a| a.get(block).copied()).unwrap_or(FOOTER_GUESS);
+        let above = self.ui.cursor().top() - self.content_top;
         let view_h = self.ui.ctx().content_rect().height();
-        let room = (view_h - self.ui.cursor().top() - FOOTER_RESERVE).max(2.0 * LIST_STEP);
+        let room = (view_h - self.top - PAD - above - after - PAD).max(2.0 * LIST_STEP);
         let (density, width, rgb) = (self.density, self.width, self.rgb);
         let nav = &mut *self.nav;
         let (out, height) = egui::ScrollArea::vertical()
-            .id_salt(("nvf-tool-body", block))
+            .id_salt(("nvf-tool-body", block, self.tab))
             .max_height(room)
             .auto_shrink([false, true])
             .show(self.ui, |ui| {
@@ -230,6 +248,7 @@ impl Shell<'_> {
         if height > tallest {
             self.ui.ctx().data_mut(|d| d.insert_temp(tallest_id, height));
         }
+        self.bottoms.push(self.ui.min_rect().bottom());
         out
     }
 
@@ -274,6 +293,32 @@ mod tests {
             assert!(w[1].left() - w[0].right() >= TAB_GAP - 0.5, "the tabs never run together");
         }
         assert!(wide.rect.right() <= 1280.0 - PANEL_RIGHT + 0.5, "anchored at the right");
+    }
+
+    #[test]
+    fn a_tall_body_scrolls_and_the_window_stays_put() {
+        let h = Headless::new();
+        let mut v = 0.5;
+        // A footer much taller than the first frame's guess: the body makes room for it.
+        let draw = |ctx: &egui::Context, v: &mut f32| {
+            ToolWindow::new("tall", "Tool").density(Density::Compact).show(ctx, |s| {
+                s.rows(|r| {
+                    for k in 0..40 {
+                        r.slider(&format!("Row {k}"), v, 0.0..=1.0);
+                    }
+                });
+                s.rows(|r| r.buttons(&[("One", true), ("Two", true)]));
+                for _ in 0..8 {
+                    s.status("A notice line under the body.", Tone::Dim);
+                }
+            })
+        };
+        let a = h.settle(|ctx| draw(ctx, &mut v));
+        let b = h.pass(Vec::new(), |ctx| draw(ctx, &mut v));
+        assert_eq!(a.rect, b.rect, "settled");
+        assert!((a.rect.top() - PANEL_TOP).abs() < 0.5, "not pushed up: {:?}", a.rect);
+        assert!(a.rect.bottom() <= crate::tool_kit::headless::VIEW.y + 1.0, "{:?}", a.rect);
+        assert!(a.rows.len() == 40 + 1 && a.rows[39].rect.bottom() > a.rect.bottom(), "the body scrolls");
     }
 
     #[test]
