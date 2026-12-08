@@ -21,6 +21,9 @@ NVForever never writes into the game folder. Its settings, saves and logs live i
 Optional: NVIDIA DLSS upscaling on an RTX graphics card (Windows), with files downloaded
 from NVIDIA: see [docs/dlss.md](docs/dlss.md).
 
+Optional: the launcher's look, from its built-in themes to your own colours: see
+[docs/launcher-themes.md](docs/launcher-themes.md).
+
 ## Mods
 
 - **Mod Organizer 2:** add `nvforever.exe` to MO2's executables (the drop-down beside

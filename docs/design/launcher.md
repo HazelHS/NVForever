@@ -190,6 +190,24 @@ built-in fonts. Their taller lines, a 16-point news body and wider paragraph spa
 contributors' note that the news read "very squished together" (2026-11-15). egui has no
 line-height setting for Markdown text, so the room comes from the font and its size.
 
+## Themes
+
+Three looks, picked from a small dropdown under the top bar's "NVForever" title and switched
+live: **Classic** (the site's gold on dark blue, the default), **Mojave amber** and
+**Phosphor green** (square corners, capital headings, a soft glow and optional scanlines)
+[design: launcher-themes.md, #6749]. The same dropdown holds **Scanlines** (Off, Subtle,
+Strong), greyed in Classic. Both are kept in `NVForever.ini`: `[Launcher] Theme=classic|mojave|phosphor`
+(unknown or missing: Classic) and `[Launcher] Scanlines=0|1|2` (default 2). Every theme
+passes the same contrast tests (`src/theme.rs`); the Android launcher stays Classic.
+
+**Customise…** in the same dropdown makes a player's own theme from the one in use and opens the
+theme editor: **Simple** (a Background and an Accent; the rest is worked out to stay readable) or
+**Advanced** (every colour and the look switches), **Show** to see the edits across the launcher,
+**Save & Apply** to keep them. Player themes live in `<home>\themes\<name>\theme.json`, are listed
+in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While one is in use a
+**Reset** button beside the dropdown goes back to the built-in it was made from
+[design: launcher-custom-themes.md, #6949]. The player page is `docs/launcher-themes.md`.
+
 ## Rules it keeps
 
 - Writes only NVForever's own files (the INI, `plugins.txt`), through
