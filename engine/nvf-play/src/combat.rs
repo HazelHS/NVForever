@@ -6246,7 +6246,7 @@ fn actor_attacks(
     mut dm: ResMut<crate::dismember::Dismemberment>,
     mut grenade_probe: ResMut<held_grenade_probe::Probe>,
     mut launch_probe: Option<ResMut<projectile_launch_probe::Probe>>,
-    time: Res<Time>,
+    (time, location): (Res<Time>, Option<Res<crate::Location>>),
 ) {
     sync_condition_penalty(&mut c, script.as_deref());
     let c = &mut *c;
@@ -6273,7 +6273,32 @@ fn actor_attacks(
         let reach = if range > 0.0 { range } else { AIM_REACH };
         let leaving = {
             let world = view(&mut phys, script.as_deref(), Some(&sim));
-            shot::leaving(&world, s.origin, s.aim, s.muzzle, reach, Some(own), false)
+            // Lateral proximity guard so only player-adjacent proxy throwers (not distant
+            // NPCs in large interiors) are clamped against cover between them and the player.
+            const SCRIPTED_GRENADE_PROXY_RANGE: f32 = 256.0;
+            let scripted_interior_grenade = scripted
+                && s.shooter != FormId::PLAYER_REF
+                && location.as_ref().is_some_and(|at| at.interior.is_some())
+                && is_grenade(&c.forms, s.weapon);
+            let origin = if let Some(player) = player.as_deref().filter(|_| scripted_interior_grenade) {
+                let start = [player.feet[0], player.feet[1], s.origin[2]];
+                let lateral = vec::sub(s.origin, start);
+                let distance = vec::len(lateral);
+                if distance > 0.0 && distance <= SCRIPTED_GRENADE_PROXY_RANGE {
+                    if let Some(hit) = world.cover_ray(start, s.origin) {
+                        // Keep a player-adjacent scripted grenade launch on the room side of the first obstruction (#5655).
+                        let dir = vec::scale(lateral, 1.0 / distance);
+                        vec::add(start, vec::scale(dir, (hit.distance - 0.5).max(0.0)))
+                    } else {
+                        s.origin
+                    }
+                } else {
+                    s.origin
+                }
+            } else {
+                s.origin
+            };
+            shot::leaving(&world, origin, s.aim, s.muzzle, reach, Some(own), false)
         };
         let seen_from = leaving.seen.at(leaving.origin, 0.0);
         // The mods of the unit in use (the equipped one, else the next to equip), as

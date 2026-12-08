@@ -13,6 +13,30 @@ that flight while an explosive may fire a replacement from the corrected pose.
 It changes source before subsequent grenade/mine/knife outcomes. Original source
 and assets remain private and are not copied into the tests.
 
+### Scripted interior grenade launches beyond room cover (#5655)
+
+[observed in NVForever] On the 255-plugin TTW profile, a quick-throw mod called
+`FireWeapon` on a placed non-player proxy reference positioned ahead of the
+player. A collision query in the same interior found a static wall between the
+player and the resulting launch point; a downward ray found the floor on the
+player's side and no floor under the launch point. Because the flight started
+past the wall, its first sweep never crossed that wall and the fuse expired
+outside the room.
+
+[hypothesis] Whether the original engine keeps such a wall-straddling proxy
+throw inside the room via proxy placement clamping or a launch-origin sweep
+against room geometry remains open.
+
+[design] For any interior scripted grenade `FireWeapon` from a non-player
+reference within 256 game units laterally of the player, test the lateral
+segment from the player's position at launch height to the launch origin with
+the existing world-cover query. If the segment crosses solid cover, launch half
+a game unit before the first obstruction along that segment, clamped to the
+start (the same clearance magnitude used by the lobber's contact nudge). The
+proximity bound leaves unrelated distant NPC grenade throws in large interiors
+unchanged, while normal flight handles wall and floor contacts and the existing
+fuse.
+
 [design] A successful canonical SetPos on an active engine shot queues its complete
 position for the actual flight consumer. Consume the latest queued position once
 before publishing the next physical position. Preserve velocity, age, travelled
