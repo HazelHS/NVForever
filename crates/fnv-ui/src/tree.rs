@@ -1933,6 +1933,14 @@ impl Ui {
         self.unique_missing_trait_target(path, count, is_builtin_numeric_trait)
     }
 
+    /// The live tile and its direct child count when `path` names a missing `childcount`
+    /// trait on a unique menu tile [design: menu-xml.md §6.1]. Leaves `Tile::get` and
+    /// `Ui::get_float` absence semantics unchanged and does not check the menu's game lifetime.
+    pub fn missing_childcount_target(&self, path: &str, count: Count) -> Option<(TileId, usize)> {
+        let (tile, _) = self.unique_missing_trait_target(path, count, |name| name.eq_ignore_ascii_case("childcount"))?;
+        Some((tile, self.tile(tile).children.len()))
+    }
+
     /// The live tile and missing standard string tile trait matching the tile's kind
     /// (`string` on `<text>`, `filename` on `<image>`) named by a path with exactly one
     /// complete tile match under a menu root [observed: Fallout: New Vegas 1.4.0.525

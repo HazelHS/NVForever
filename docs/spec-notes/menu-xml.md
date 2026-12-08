@@ -1103,10 +1103,13 @@ XML or displayed warning text is included here.
 tile, read the number of direct child tiles. Includes, injected tiles and
 instantiated templates contribute their actual children; template definitions,
 traits and grandchildren do not. Existing explicit XML or code traits take
-precedence, including zero. Keep `Tile::get` and trait-presence APIs unchanged:
-the pause-menu column uses an absent explicit `childcount` as its initialization
-sentinel. This fallback does not add a trait or implement structural
-`GetUIFloat` queries.
+precedence, including zero. Keep `Tile::get` and `Ui::get_float` absence
+semantics unchanged: the pause-menu column uses an absent explicit `childcount`
+as its initialization sentinel. Script `GetUIFloat` / `GetUIFloatAlt` /
+`GetUIFloatInherited` queries (`fnv_game::ui_functions`) also fall back to the
+direct child count on unique live tiles in open or always-available menus
+(`HUDMainMenu`) when no explicit `childcount` trait is present ([hypothesis;
+design]), without inventing a trait and while keeping closed menus at `-999`.
 
 [design] A per-tile value-generation stamp records actual child insertion and
 removal. Expression reads depend on that stamp as well as the existing tree

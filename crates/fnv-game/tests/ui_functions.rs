@@ -4,6 +4,9 @@
 
 use crate::common;
 
+#[path = "ui_functions/childcount.rs"]
+mod childcount;
+
 use common::*;
 use fnv_esm::{LoadOrder, Plugin, Schema};
 use fnv_game::game::{Game, GameConfig};
