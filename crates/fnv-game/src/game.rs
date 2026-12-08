@@ -144,6 +144,8 @@ fn stack_here() -> usize {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GameConfig {
+    /// Shorten spoken responses in an explicitly silent Quest Pilot run.
+    pub fast_silent_voice: bool,
     /// Fixed frame step in seconds (deterministic traces).
     pub frame_seconds: f64,
     /// Unknown opcodes and undecodable pieces stop a script (tests) instead of being
@@ -193,7 +195,7 @@ fn yes() -> bool {
 
 impl Default for GameConfig {
     fn default() -> Self {
-        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false, resolve_scripted_dismemberment: false }
+        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false, fast_silent_voice: false, resolve_scripted_dismemberment: false }
     }
 }
 
@@ -3238,6 +3240,7 @@ pub struct Session {
     jip_kept: crate::jip_events::JipKept,
     /// The dialogue records scripts changed (`crate::dialogue_edits`).
     dialogue_edits: crate::dialogue_edits::DialogueEdits,
+    drivables_rides: crate::drivables::DrivablesRides,
     /// SUP's last save and load (`crate::nvse_sup4`).
     save_files: crate::nvse_sup4::SaveFiles,
     /// SUP's CallFunctionNextFrame calls with removeOnLoad 0 (`crate::delayed`).
@@ -3265,6 +3268,7 @@ pub struct Session {
     package_overrides: std::collections::HashMap<FormId, crate::package::PackageDef>,
     /// Session-only `SetZoneOwner` and `SetZoneFlag` bit-1 overrides (`OtherState::zone_changes`).
     zone_changes: std::collections::HashMap<FormId, crate::nvse_anh::ZoneChange>,
+    drivables_encounters: crate::drivables_encounters::DrivablesEncounters,
     /// Per-reference Drivables vehicle state (`OtherState::drivables.references`), carried across world changes.
     drivables_references: BTreeMap<FormId, crate::drivables::VehicleState>,
     /// Registered Drivables lifecycle base specs (`OtherState::drivables.lifecycle_specs`), carried across world changes.
@@ -3449,6 +3453,9 @@ impl<'a> Game<'a> {
         let (_, modular_tweaks) = crate::stewie_inis::load_modular_inis_from_data();
         crate::stewie_inis::apply_modular_tweaks_to_game(&modular_tweaks, &mut tweaks);
         crate::stewie_inis::apply_modular_game_settings_to_world(&mut world);
+        // ppNVSE / VanillaPlugins+ Devkit text files (`Data/Devkit/`): no-op when absent.
+        let mut pp = crate::nvse_pp::PpState::default();
+        crate::nvse_pp_devkit::load_devkit_from_data(data, &mut pp);
         let mut game = Game {
             data,
             code_mod_events: None,
@@ -3512,7 +3519,7 @@ impl<'a> Game<'a> {
             dialogue_edits: Default::default(),
             one111: Default::default(),
             ini: Default::default(),
-            pp: Default::default(),
+            pp,
             udf_value_set: false,
             package_overrides: std::collections::HashMap::new(),
             jip2: Default::default(),
@@ -5760,8 +5767,8 @@ impl<'a> Game<'a> {
             .handlers
             .iter()
             .filter(|h| !h.alt)
-            // The Drivables author guide requires handlers to register again on load.
-            .filter(|h| !matches!(h.event.as_str(), "drv:onmount" | "drv:ondismount" | "drv:onvehiclewrecked"))
+            // Drivables flushes its event handlers on load (author guide, Events).
+            .filter(|h| !h.event.starts_with("drv:on"))
             .filter(|h| self.session_function(&h.func))
             .filter(|h| h.filters.iter().all(|(_, v)| !matches!(v, fnv_script::vm::XVal::Array(_))))
             .cloned()
@@ -5781,6 +5788,7 @@ impl<'a> Game<'a> {
         let pp = self.pp_take_session();
         session.drivables_horses = std::mem::take(&mut self.other.drivables.horses);
         let sr_registered = self.sr.take_registered();
+        session.drivables_rides = std::mem::take(&mut self.other.drivables.rides);
         let package_overrides: std::collections::HashMap<FormId, crate::package::PackageDef> = self
             .package_overrides
             .iter()
@@ -5814,7 +5822,7 @@ impl<'a> Game<'a> {
             .into_iter()
             .filter(|(id, _)| (id.0 >> 24) != 0xFF)
             .collect();
-        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, ..session }
+        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, ..session }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
@@ -5831,6 +5839,7 @@ impl<'a> Game<'a> {
         self.jip.kept = s.jip_kept;
         self.dialogue_edits = s.dialogue_edits;
         self.save_files = s.save_files;
+        self.other.drivables.rides = s.drivables_rides.for_world(&self.world);
         self.put_kept_calls(s.kept_calls);
         self.list_edits = s.list_edits;
         self.other.owner_ranks = s.owner_ranks;
@@ -5839,6 +5848,7 @@ impl<'a> Game<'a> {
         self.other.lutana.ref_radius = s.ref_radius;
         self.showoff.radiation = s.radiation;
         self.terminals.password_notes = s.terminal_password_notes;
+        self.other.drivables.encounters = s.drivables_encounters.for_world(&self.world);
         for (id, def) in s.package_overrides {
             self.change_package(id, |d| *d = def);
         }

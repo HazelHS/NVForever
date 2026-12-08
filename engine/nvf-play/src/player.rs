@@ -73,6 +73,11 @@ pub fn look_input_on(cursor: &Query<&CursorOptions, With<PrimaryWindow>>, withou
     without_focus || cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None)
 }
 
+/// UIKit owns pointer locking on iPad; winit's cursor-grab API is unsupported there.
+#[cfg(target_os = "ios")]
+#[derive(Resource, Default)]
+pub struct IosMouseCapture(pub bool);
+
 /// The console's ToggleCollision (`tcl`, `crate::console`): the character passes through
 /// everything, falls no more and flies where the player looks, by the swimming rule
 /// (forward and back along the view, sideways level) at the walking and running speeds [hypothesis: as the
@@ -422,6 +427,8 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(target_os = "ios")]
+        app.init_resource::<IosMouseCapture>();
         app.init_resource::<MoveIntent>()
             .init_resource::<SneakBoundingBox>()
             .add_message::<crate::rumble::Landed>()
@@ -677,6 +684,7 @@ fn grab_cursor(
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     pad_pointer: Option<Res<crate::pad::pointer::PadPointer>>,
     glance: Option<Res<crate::pipboy::glance::Glance>>,
+    #[cfg(target_os = "ios")] mut ios_capture: ResMut<IosMouseCapture>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else { return };
     // The Pip-Boy glance has the pointer free while it is up (its screen is picked with it);
@@ -726,11 +734,14 @@ fn grab_cursor(
     // Windows cannot lock the cursor in place; confining it still gives raw motion.
     // NativeActivity has no desktop pointer-lock API. Touch supplies look deltas
     // directly; repeatedly requesting a lock makes winit retry/log every frame.
-    let mode = match (grab && !cfg!(target_os = "android"), cfg!(target_os = "windows")) {
+    // UIKit locks the pointer on iPad (IosMouseCapture); winit's grab is unsupported there.
+    let mode = match (grab && !cfg!(any(target_os = "android", target_os = "ios")), cfg!(target_os = "windows")) {
         (false, _) => CursorGrabMode::None,
         (true, true) => CursorGrabMode::Confined,
         (true, false) => CursorGrabMode::Locked,
     };
+    #[cfg(target_os = "ios")]
+    { ios_capture.0 = grab; }
     // Out of focus or under a test aid the mouse is the desktop's: its pointer stays. The
     // lockpicking menu hides the pointer over the lock (`crate::lockpick`).
     // The player's tweak hides it over a message box, worked with the keys then [design: docs/design/tweaks.md].
@@ -1154,7 +1165,10 @@ pub(crate) fn mouse_look(
     (pads, time, vats): (crate::pad::ActionPads, Res<Time>, Option<Res<crate::vats_mode::VatsMode>>),
     state: Res<State<PlayState>>,
     bindings: Res<Bindings>,
+    #[cfg(not(target_os = "ios"))]
     cursor: Query<&CursorOptions, With<PrimaryWindow>>,
+    #[cfg(target_os = "ios")]
+    ios_capture: Res<IosMouseCapture>,
     look: Option<Res<crate::dialogue::FreeLook>>,
     locks: Res<crate::control::ControlLocks>,
     mut control: ResMut<PlayerControl>,
@@ -1170,7 +1184,11 @@ pub(crate) fn mouse_look(
     if platform.as_deref().is_some_and(|gate| !gate.allows_actions()) { *smooth = Vec2::ZERO; return; }
     let dialogue = *state.get() == PlayState::Dialogue;
     // Android touch-look is available without an unsupported OS cursor lock.
+    #[cfg(not(target_os = "ios"))]
     let grabbed = cfg!(target_os = "android") || look_input_on(&cursor, without_focus.is_some());
+    // iPad: UIKit's pointer lock stands in for the cursor grab (IosMouseCapture).
+    #[cfg(target_os = "ios")]
+    let grabbed = ios_capture.0 || without_focus.is_some();
     let playing = *state.get() == PlayState::Playing || look.is_some_and(|l| l.0);
     let mouse_delta = mouse_guard.filter(motion.delta, grabbed && playing, dialogue);
     // A zoomed conversation locks the view: the mouse moves only the cursor, even if the

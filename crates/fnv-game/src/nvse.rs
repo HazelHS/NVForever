@@ -348,6 +348,43 @@ impl Game<'_> {
         }
     }
 
+    /// Session `DNAM/flags2` override for a `WEAP` (clone-first, original fallback),
+    /// from `SetWeaponFlag` (bits 8-31), `SetWeaponFlags2`, or `SetWeaponLongBursts`.
+    /// Returns `None` for non-weapons, absent edits, or non-finite values [design, #5680].
+    pub fn weapon_flags2_override(&self, weapon: FormId) -> Option<u32> {
+        let original = self.unclone(weapon);
+        if self.data.sig(original) != Some(*b"WEAP") {
+            return None;
+        }
+        let key = "DNAM/flags2";
+        let value = self.field_overrides.get(&(weapon, key.into()))
+            .or_else(|| self.field_overrides.get(&(original, key.into())))?;
+        match value {
+            XVal::Num(n) if n.is_finite() => Some((n.trunc() as i64 as u64 & 0xFFFF_FFFF) as u32),
+            _ => None,
+        }
+    }
+
+    /// Session `MOD3` scope-model path override for a `WEAP` (clone-first, original
+    /// fallback), from `SetScopeModelPath` or `RemoveScopeModelPath` (which stores an
+    /// empty string). Returns `None` for non-weapons or absent edits [design, #5680].
+    pub fn weapon_scope_model_override(&self, weapon: FormId) -> Option<&str> {
+        let original = self.unclone(weapon);
+        if self.data.sig(original) != Some(*b"WEAP") {
+            return None;
+        }
+        for key in ["MOD3/", "MOD3/model"] {
+            if let Some(XVal::Str(s)) = self
+                .field_overrides
+                .get(&(weapon, key.into()))
+                .or_else(|| self.field_overrides.get(&(original, key.into())))
+            {
+                return Some(s.as_str());
+            }
+        }
+        None
+    }
+
     /// Effective `DNAM/flags1` bitmask for a `WEAP` (session override first, else
     /// authored record; `0` when the weapon has no `DNAM`), or `None` for non-weapons.
     pub fn weapon_flags1(&self, weapon: FormId) -> Option<u8> {

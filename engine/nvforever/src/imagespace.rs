@@ -104,6 +104,10 @@ pub struct ImageSpaceGrade {
     /// Photo mode's lens blur (`crate::bokeh`): the aperture (0 off, to 1), the focus
     /// (game units along the view), the largest disc (a part of the screen height).
     pub bokeh: Vec4,
+    /// 1 when the picture goes to an SDR screen: the grade's sRGB transfer then skips `pow`
+    /// (imagespace.wesl, within 0.032 of an 8-bit step) [design, #6505]; 0 with HDR output,
+    /// and by default, keeps the exact transfer.
+    pub sdr_out: f32,
 }
 
 /// VATS mode's grade for the interface's colour `rgb` (the settings page's HUD colour):
@@ -144,6 +148,7 @@ impl Default for ImageSpaceGrade {
             reproject: Mat4::IDENTITY,
             photo: Vec4::ZERO,
             bokeh: Vec4::ZERO,
+            sdr_out: 0.0,
         }
     }
 }
@@ -821,6 +826,7 @@ pub(crate) fn update_grade(
             photo.as_deref().map_or([0.0; 4], |p| p.finish()),
         ),
         bokeh,
+        sdr_out: 0.0,
     };
     // A 3D scope's lens: a neutral grade with only the lens's modifiers on it.
     let lens = match &world {
@@ -845,8 +851,10 @@ pub(crate) fn update_grade(
         }
         _ => ImageSpaceGrade { time: now, ..ImageSpaceGrade::default() },
     };
+    // The pow-free sRGB transfer only on an SDR screen: HDR output keeps the exact one.
+    let sdr_out = if bevy::render::view::window::NVF_HDR_SURFACE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { 1.0 };
     for (mut grade, in_lens) in &mut grades {
-        *grade = if in_lens { lens } else { g };
+        *grade = ImageSpaceGrade { sdr_out, ..if in_lens { lens } else { g } };
     }
 }
 
@@ -1258,3 +1266,167 @@ mod tests {
 #[cfg(test)]
 #[path = "imagespace_live_trait_tests.rs"]
 mod live_trait_tests;
+
+/// The grade's pow-free sRGB transfer on SDR output (imagespace.wesl `to_srgb` / `to_linear`
+/// with `sdr_out`) [design, #6505], checked here against the exact IEC 61966-2-1 transfer in
+/// f64 over the whole input range. One step is 1/255 of the display value.
+#[cfg(test)]
+mod srgb_fit {
+    /// The encode's fit: sqrt(c), sqrt(sqrt(c)), c, c * sqrt(c), 1.
+    const ENC: [(&str, f32); 5] = [("ENC_SQRT", 0.9089883), ("ENC_QRT", 0.2564213), ("ENC_LIN", -0.12807867), ("ENC_LSQ", 0.033448566), ("ENC_ONE", -0.07077953)];
+    /// The decode's fit: the powers 0 to 6 of the display value.
+    const DEC: [(&str, f32); 7] = [("DEC_0", 0.00087290996), ("DEC_1", 0.03444827), ("DEC_2", 0.4988174), ("DEC_3", 0.768148), ("DEC_4", -0.5319713), ("DEC_5", 0.31322643), ("DEC_6", -0.08354179)];
+    /// Points per sweep over 0..=1 (on top of every 8-bit step and its rounding edges).
+    const SWEEP: u32 = 1 << 22;
+
+    /// The shader's `to_srgb` on SDR output, in its order of operations (a GPU may fuse a
+    /// multiply and add, which moves the result by about one f32 rounding, far below the
+    /// margins here).
+    fn enc_fast(c: f32) -> f32 {
+        if c <= 0.0031308 {
+            return c * 12.92;
+        }
+        let e = ENC.map(|(_, v)| v);
+        let s1 = c.sqrt();
+        let s2 = s1.sqrt();
+        e[0] * s1 + e[1] * s2 + (e[2] + e[3] * s1) * c + e[4]
+    }
+
+    /// The shader's `to_linear` on SDR output.
+    fn dec_fast(c: f32) -> f32 {
+        if c <= 0.04045 {
+            return c / 12.92;
+        }
+        let d = DEC.map(|(_, v)| v);
+        (((((d[6] * c + d[5]) * c + d[4]) * c + d[3]) * c + d[2]) * c + d[1]) * c + d[0]
+    }
+
+    fn enc_exact(c: f64) -> f64 {
+        if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.max(0.0).powf(1.0 / 2.4) - 0.055 }
+    }
+
+    fn dec_exact(s: f64) -> f64 {
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    }
+
+    /// Every input the sweeps take: an even grid over 0..=1, each 8-bit step and the
+    /// display values half a step to either side of it (where rounding changes), and the
+    /// same steps as linear values.
+    fn inputs() -> Vec<f32> {
+        let mut v: Vec<f32> = (0..=SWEEP).map(|i| (f64::from(i) / f64::from(SWEEP)) as f32).collect();
+        for k in 0..=510u32 {
+            let s = f64::from(k) / 510.0;
+            v.push(s as f32);
+            v.push(dec_exact(s) as f32);
+        }
+        v
+    }
+
+    /// The encode lies within 0.03 of a step of the exact curve (measured 0.0277, at the
+    /// knee and in the upper range).
+    #[test]
+    fn encode_lies_within_its_bound() {
+        let worst = inputs().into_iter().map(|c| (f64::from(enc_fast(c)) - enc_exact(f64::from(c))).abs() * 255.0).fold(0.0, f64::max);
+        assert!(worst < 0.03, "encode off by {worst} of a step");
+    }
+
+    /// The decode, encoded again exactly (as the SDR screen's sRGB target does), lies within
+    /// 0.005 of a step of its input (measured 0.00375); as linear light within 0.01 of 1/255
+    /// (measured 0.0079).
+    #[test]
+    fn decode_lies_within_its_bound() {
+        let (mut shown, mut light) = (0.0f64, 0.0f64);
+        for s in inputs() {
+            let d = f64::from(dec_fast(s));
+            shown = shown.max((enc_exact(d.max(0.0)) - f64::from(s)).abs() * 255.0);
+            light = light.max((d - dec_exact(f64::from(s))).abs() * 255.0);
+        }
+        assert!(shown < 0.005, "decode shows off by {shown} of a step");
+        assert!(light < 0.01, "decode off by {light} of 1/255 in linear light");
+    }
+
+    /// With a neutral grade the picture goes through encode and decode: the 8-bit display
+    /// value moves by at most one step, the error before rounding staying within 0.035 of a
+    /// step (measured 0.0314), far inside the half step that rounding hides.
+    #[test]
+    fn round_trip_moves_an_8bit_picture_by_at_most_one_step() {
+        let mut worst = 0.0f64;
+        for c in inputs() {
+            let exact = enc_exact(f64::from(c));
+            let back = enc_exact(f64::from(dec_fast(enc_fast(c).clamp(0.0, 1.0))).max(0.0));
+            worst = worst.max((back - exact).abs() * 255.0);
+            let (a, b) = ((exact.min(1.0) * 255.0).round(), (back.min(1.0) * 255.0).round());
+            assert!((a - b).abs() <= 1.0, "linear {c}: step {a} became {b}");
+        }
+        assert!(worst < 0.035, "round trip off by {worst} of a step");
+        assert!(worst < 0.5);
+    }
+
+    /// White stays white and black stays black; the curved parts meet the straight parts
+    /// near black without a visible seam.
+    #[test]
+    fn white_black_and_the_knees() {
+        assert!((enc_fast(1.0) - 1.0).abs() < 1e-6);
+        assert!((dec_fast(1.0) - 1.0).abs() < 1e-6);
+        assert_eq!(enc_fast(0.0), 0.0);
+        assert_eq!(dec_fast(0.0), 0.0);
+        let k = 0.0031308f32;
+        assert!((enc_fast(k.next_up()) - enc_fast(k)).abs() * 255.0 < 0.03);
+        let k = 0.04045f32;
+        assert!((enc_exact(f64::from(dec_fast(k.next_up()))) - enc_exact(f64::from(dec_fast(k)))).abs() * 255.0 < 0.01);
+    }
+
+    /// The shader follows this model: its constants and lines are these, the exact transfer
+    /// stays for HDR output, and the HDR excess's grade is skipped when there is none.
+    #[test]
+    fn the_shader_has_the_same_fit() {
+        let shader = include_str!("imagespace.wesl").replace("\r\n", "\n");
+        let mut lines: Vec<String> = ENC.iter().chain(DEC.iter()).map(|(name, v)| format!("const {name}: f32 = {v:?};")).collect();
+        lines.extend(
+            [
+                "    sdr_out: f32,",
+                "        let s1 = sqrt(c);",
+                "        let s2 = sqrt(s1);",
+                "        let curve = ENC_SQRT * s1 + ENC_QRT * s2 + (ENC_LIN + ENC_LSQ * s1) * c + ENC_ONE;",
+                "        return select(curve, c * 12.92, c <= vec3(0.0031308));",
+                "    return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));",
+                "        let curve = (((((DEC_6 * c + DEC_5) * c + DEC_4) * c + DEC_3) * c + DEC_2) * c + DEC_1) * c + DEC_0;",
+                "        return select(curve, c / 12.92, c <= vec3(0.04045));",
+                "    return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));",
+                "    let has_excess = any(excess > vec3(0.0));",
+                "        if has_excess {",
+            ]
+            .map(String::from),
+        );
+        for line in lines {
+            assert!(shader.contains(&format!("{line}\n")), "imagespace.wesl has no `{line}`");
+        }
+        assert_eq!(shader.matches("    if grade.sdr_out > 0.5 {\n").count(), 2);
+        assert!(include_str!("imagespace_blur.wesl").replace("\r\n", "\n").contains("    bokeh: vec4<f32>,\n    // SDR output: the grade's sRGB transfer skips `pow` (imagespace.wesl).\n    sdr_out: f32,\n}"));
+    }
+
+    /// The grade shader, its import replaced by the fullscreen vertex output it brings, is
+    /// valid WGSL (imagespace.wesl has no WESL conditions).
+    #[test]
+    fn the_shader_is_valid_wgsl() {
+        use wgpu::naga;
+        let source = include_str!("imagespace.wesl").replace("\r\n", "\n");
+        // As bevy_core_pipeline 0.19.1 fullscreen.wgsl declares it.
+        let mut plain = String::from("struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n");
+        for line in source.lines().filter(|l| !l.starts_with("import ")) {
+            assert!(!line.contains("@if"), "a WESL condition this test does not resolve: {line}");
+            plain.push_str(line);
+            plain.push('\n');
+        }
+        let module = naga::front::wgsl::parse_str(&plain).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&plain)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(module.entry_points.iter().any(|e| e.name == "fragment"));
+    }
+
+    /// The default grade keeps the exact transfer: only `update_grade` turns the pow-free
+    /// one on, and only on an SDR screen.
+    #[test]
+    fn the_default_grade_is_exact() {
+        assert_eq!(super::ImageSpaceGrade::default().sdr_out, 0.0);
+    }
+}

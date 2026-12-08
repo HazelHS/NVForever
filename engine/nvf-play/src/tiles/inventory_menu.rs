@@ -3168,6 +3168,7 @@ mod tests {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         };
 
@@ -3254,6 +3255,7 @@ mod tests {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         };
 

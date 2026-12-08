@@ -678,7 +678,7 @@ fn barter_and_container_menu_click_handlers_support_wildcards_indices_and_remova
     // Stewie plugin gate promoted to 970 (#3184) with menu-click consumers verified.
     assert_eq!(
         g.run_query("Begin Function { }\nSetFunctionValue (GetPluginVersion \"lStewieAl's Tweaks\")\nEnd\n", RunCtx::default()).unwrap(),
-        XVal::Num(970.0),
+        XVal::Num(975.0),
     );
 
     let src = MemSource::default()

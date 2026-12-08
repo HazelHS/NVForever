@@ -520,6 +520,17 @@ fn batch_five_answers() {
 }
 
 #[test]
+fn enable_improved_recipe_menu_defaults_false_and_sets_session_flag() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(!g.improved_recipe_menu(), "vanilla default must be false");
+    assert_eq!(n(&mut g, "EnableImprovedRecipeMenu"), 0.0);
+    assert!(g.improved_recipe_menu(), "EnableImprovedRecipeMenu should flip session flag to true");
+    assert_eq!(n(&mut g, "EnableImprovedRecipeMenu"), 0.0, "idempotent repeat call still returns 0");
+    assert!(g.improved_recipe_menu());
+}
+
+#[test]
 fn has_action_ref_tracks_active_action_furniture_and_scripted_doors() {
     use fnv_game::game::FurnitureUse;
 
