@@ -250,6 +250,7 @@ pub struct AirCamera {
     /// Outdoors ([`crate::sky::indoors`]: no interior cell, no interior cell lighting) and not
     /// under water.
     pub outdoors: bool,
+    pub(crate) release_interior_volumes: bool,
     /// The scaled sunlit share s this frame (medium_air.rs `scaled_share`, set by
     /// medium_air_light.rs; 0 until it ran).
     pub share: f32,
@@ -706,20 +707,41 @@ fn air_in_use(wanted: Option<Res<AirWanted>>, gate: Res<AirGate>, marked: Query<
     wanted.is_some_and(|w| w.0) || gate.is_open() || !marked.is_empty()
 }
 
+/// Track uninterrupted dwell in the same interior cell, independently of water.
+#[derive(Default)]
+pub(crate) struct InteriorDwell(Option<(u32, f64)>);
+
+impl InteriorDwell {
+    fn release_ready(&mut self, cell: Option<u32>, now: f64) -> bool {
+        // [design, #5052] Keep the volumes through short interior visits.
+        const RELEASE_AFTER: f64 = 3.0;
+        self.0 = cell.map(|id| self.0.filter(|(prior, _)| *prior == id).unwrap_or((id, now)));
+        self.0.is_some_and(|(_, entered)| now - entered >= RELEASE_AFTER)
+    }
+}
+
 /// Each frame while wanted: the main camera's [`AirCamera`] from the projection, the camera's
 /// fog, the sun light and the sky; taken off every camera once it is not wanted.
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow_air(
     mut commands: Commands,
     (wanted, gate): (Option<Res<AirWanted>>, Res<AirGate>),
-    (sky, submerged, streamer): (Option<Res<crate::sky::SkyState>>, Option<Res<crate::underwater::CameraSubmerged>>, Option<Res<crate::world::Streamer>>),
+    (sky, submerged, streamer, loc, time): (
+        Option<Res<crate::sky::SkyState>>,
+        Option<Res<crate::underwater::CameraSubmerged>>,
+        Option<Res<crate::world::Streamer>>,
+        Option<Res<nvf_play::Location>>,
+        Option<Res<Time<Real>>>,
+    ),
     suns: Query<&GlobalTransform, With<crate::sky::Sun>>,
     cams: Query<(Entity, &Projection, Option<&DistanceFog>, Option<&AirCamera>), With<FlyCam>>,
     marked: Query<Entity, With<AirCamera>>,
-    mut told_projection: Local<bool>,
+    (mut told_projection, mut dwell): (Local<bool>, Local<InteriorDwell>),
 ) {
     let on = wanted.is_some_and(|w| w.0);
     gate.set_open(on);
+    let cell = loc.as_ref().filter(|_| on).and_then(|loc| loc.interior);
+    let release_interior_volumes = dwell.release_ready(cell, time.as_deref().map_or(0.0, Time::elapsed_secs_f64));
     // Only a perspective main camera (both shaders take a perspective's rays and depth).
     let main = cams.iter().next().and_then(|(e, projection, fog, was)| match projection {
         Projection::Perspective(p) => Some((e, p.aspect_ratio, fog, was)),
@@ -751,7 +773,7 @@ pub(crate) fn follow_air(
     // aids' values taken by the first insert only. So a frame where nothing this system owns
     // changed inserts nothing.
     let (grid, tune, share, draws) = was.map_or((grid, aids.tune, 0.0, false), |w| (w.grid, w.tune, w.share, w.draws));
-    let next = AirCamera { grid, tune, fog: air_fog, fog_colour, display_blend, to_light, has_light: sun.is_some() && outdoors, outdoors, share, draws };
+    let next = AirCamera { grid, tune, fog: air_fog, fog_colour, display_blend, to_light, has_light: sun.is_some() && outdoors, outdoors, release_interior_volumes, share, draws };
     if was != Some(&next) {
         commands.entity(entity).try_insert(next);
     }
@@ -1285,6 +1307,12 @@ fn prepare_air(
     let fits = workgroup_fits(&limits);
     let kind = info.map(|i| (i.vendor, i.device_type));
     for (entity, view, cam, msaa, resolution, gpu) in &mut views {
+        if release_interior_froxels(cam) {
+            if gpu.is_some() {
+                commands.entity(entity).try_remove::<AirViewGpu>();
+            }
+            continue;
+        }
         let grid = cam.grid;
         let refused = match unsupported_inputs(&view.clip_from_view, cam.fog, cam.fog_colour) {
             Some(reason) => Err(reason.to_string()),
@@ -1566,6 +1594,10 @@ pub fn grid_dispatched(view: AirView, light_on: bool) -> bool {
     }
 }
 
+fn release_interior_froxels(cam: &AirCamera) -> bool {
+    cam.release_interior_volumes && !grid_dispatched(cam.tune.view, false)
+}
+
 /// The grid pass: one dispatch over the columns into the view's volume. Not drawn (and the
 /// composite then skipped) while the pipeline compiles or Bevy's light bindings are missing. While
 /// the surfaces read the clouds' light volume ([`prepare_air_volume`]) its variant runs, after (while
@@ -1843,6 +1875,49 @@ pub(crate) mod tests {
             }
             validate(&grid_variant(true, walk), "air_cloud_mean", compute, "the mean, light volume");
         }
+    }
+
+    #[test]
+    fn diving_and_surfacing_keep_volumes_until_an_interior_cell_dwell() {
+        use crate::underwater::CameraSubmerged;
+        use nvf_play::Location;
+        use std::time::Duration;
+
+        let mut app = App::new();
+        add_main_world(&mut app);
+        app.init_resource::<crate::sky::SkyState>()
+            .init_resource::<Time<Real>>()
+            .insert_resource(Location { world: 1, interior: None })
+            .insert_resource(CameraSubmerged(false));
+        let entity = app.world_mut().spawn((
+            FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 },
+            Projection::default(),
+            GlobalTransform::default(),
+        )).id();
+        // Startup reads the developer aid before the test takes control of demand.
+        app.update();
+        app.insert_resource(AirWanted(true));
+        let step = |app: &mut App, seconds| {
+            app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(seconds));
+            app.update();
+            *app.world().get::<AirCamera>(entity).unwrap()
+        };
+        assert!(step(&mut app, 0).outdoors);
+        app.world_mut().resource_mut::<CameraSubmerged>().0 = true;
+        let underwater = step(&mut app, 5);
+        assert!(!underwater.outdoors && !release_interior_froxels(&underwater));
+        app.world_mut().resource_mut::<CameraSubmerged>().0 = false;
+        let surfaced = step(&mut app, 5);
+        assert!(surfaced.outdoors && !release_interior_froxels(&surfaced));
+
+        app.world_mut().resource_mut::<Location>().interior = Some(2);
+        assert!(!release_interior_froxels(&step(&mut app, 1)));
+        assert!(!release_interior_froxels(&step(&mut app, 2)));
+        app.world_mut().resource_mut::<Location>().interior = Some(3);
+        assert!(!release_interior_froxels(&step(&mut app, 1)));
+        assert!(release_interior_froxels(&step(&mut app, 3)));
+        app.world_mut().resource_mut::<Location>().interior = None;
+        assert!(!release_interior_froxels(&step(&mut app, 1)));
     }
 
     /// Without the light volume's def the grid is the flat path alone (the Volumetric clouds row off:
@@ -3516,6 +3591,7 @@ pub(crate) mod tests {
             to_light: Vec3::Y,
             has_light: true,
             outdoors: true,
+            release_interior_volumes: false,
             share: 0.5,
             draws: true,
         };

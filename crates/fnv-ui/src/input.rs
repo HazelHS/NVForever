@@ -543,6 +543,48 @@ impl Pointer {
         self.over.filter(|&t| ui.is_live(t))
     }
 
+    /// Whether the current highlight was placed by keyboard/script focus rather than pointer hover
+    /// [design, #6788].
+    pub fn is_keyed(&self) -> bool {
+        self.keyed
+    }
+
+    /// Move `mouseover` focus directly onto `tile` (for example when keyboard or script list
+    /// navigation changes the selected row outside `<xdown>`/`<xup>`). Returns `true` if the
+    /// active tile changed [design: syncing list navigation into `mouseover` focus without
+    /// stealing active pointer hover is gated by callers; hypothesis: `mouseover` and `keyed`
+    /// match `<xdown>`/`<xup>` focus state].
+    pub fn focus_tile(&mut self, ui: &mut Ui, tile: TileId, keyed: bool) -> bool {
+        if !ui.is_live(tile) || self.over == Some(tile) {
+            return false;
+        }
+        if let Some(old) = self.over.filter(|&t| ui.is_live(t)) {
+            ui.set_trait(old, "mouseover", Value::Num(0.0));
+        }
+        ui.set_trait(tile, "mouseover", Value::Num(1.0));
+        self.over = Some(tile);
+        self.keyed = keyed;
+        ui.update();
+        true
+    }
+
+    /// Clear `mouseover` focus (for example when a list selection transitions to an empty side).
+    /// Returns `true` if a live tile lost focus [design, #6788].
+    pub fn clear_focus(&mut self, ui: &mut Ui) -> bool {
+        let Some(old) = self.over.take() else {
+            self.keyed = false;
+            return false;
+        };
+        self.keyed = false;
+        if ui.is_live(old) {
+            ui.set_trait(old, "mouseover", Value::Num(0.0));
+            ui.update();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Whether a step has work left over from the last: `clicked` pulses to end or the
     /// scripts' clicks to report. The engine steps for these even with no menu taking
     /// input, so a script's click lasts one frame and fires its event once [design: the
@@ -564,10 +606,12 @@ impl Pointer {
         }
         let moved = input.at != self.at;
         self.at = input.at;
-        // A key-moved highlight goes when the pointer moves, or when its tile is hidden or
-        // stops being a target (it could then be clicked by a press): the pointer's tile
-        // takes it again [design: the maintainer's review of #957].
-        if moved || self.over.is_some_and(|t| !Self::takes_keys(ui, t)) {
+        // A key-moved highlight goes when the pointer moves, when a physical pointer press
+        // arrives at a cursor position (so clicking blank space or a button re-hit-tests
+        // instead of firing at a keyboard-focused tile behind it [design, #6717, #6788]), or
+        // when its tile is hidden or stops being a target (it could then be clicked by a
+        // press): the pointer's tile takes it again [design: the maintainer's review of #957].
+        if moved || (input.press && input.at.is_some()) || self.over.is_some_and(|t| !Self::takes_keys(ui, t)) {
             self.keyed = false;
         }
         if !self.keyed {
@@ -1224,6 +1268,36 @@ mod tests {
     }
 
     #[test]
+    fn stationary_pointer_press_on_empty_space_never_clicks_keyed_focus() {
+        let (mut ui, menu) = tree();
+        let ok = id(&ui, "TestMenu/Main/OkButton");
+        let cancel = id(&ui, "TestMenu/Main/CancelButton");
+        let blank = at(5.0, 5.0);
+        let mut p = Pointer::default();
+        // Pointer starts on blank space (5, 5), then keyboard focus moves to Cancel.
+        p.step(&mut ui, &[menu], &blank, &no_measure);
+        assert!(p.focus_tile(&mut ui, cancel, true));
+        assert_eq!(p.over, Some(cancel));
+        assert!(p.keyed);
+        // Stationary mouse press on blank space must re-hit-test (5, 5) and click nothing.
+        let r = p.step(&mut ui, &[menu], &Input { press: true, ..blank }, &no_measure);
+        assert!(r.clicks.is_empty(), "blank click must not activate keyed tile: {:?}", r.clicks);
+        assert_eq!(p.over, None);
+        assert!(!p.keyed);
+        // Stationary mouse press while pointer is physically over OkButton clicks OkButton, not keyed Cancel.
+        let over_ok = at(120.0, 115.0);
+        let down = Input { pads: vec!["xdown".into()], ..over_ok.clone() };
+        p.step(&mut ui, &[menu], &over_ok, &no_measure);
+        p.step(&mut ui, &[menu], &down, &no_measure);
+        assert_eq!(p.over, Some(cancel));
+        assert!(p.keyed);
+        let r = p.step(&mut ui, &[menu], &Input { press: true, ..over_ok }, &no_measure);
+        assert_eq!(r.clicks, [Click { tile: ok, id: Some(1.0), by: By::Pointer, stamp: 0 }]);
+        assert_eq!(p.over, Some(ok));
+        assert!(!p.keyed);
+    }
+
+    #[test]
     fn script_clicks_are_reported_at_the_next_step() {
         let (mut ui, menu) = tree();
         let ok = id(&ui, "TestMenu/Main/OkButton");
@@ -1382,5 +1456,70 @@ mod tests {
         let standard = hit_candidates(&ui, menu, &measure);
         assert_eq!(top_hit(&ui, &standard, (50.0, 66.0)), None);
         assert_eq!(top_hit(&ui, &standard, (365.0, 38.0)), None);
+    }
+
+    #[test]
+    fn focus_tile_moves_mouseover_and_ignores_unchanged_or_dead_tiles() {
+        let src = MemSource::default().with(
+            "focus_tile.xml",
+            r#"<menu name="ListMenu">
+              <id>1002</id>
+              <rect name="RowA"><id>10</id><target>1</target><string>Row A</string></rect>
+              <rect name="RowB"><id>11</id><target>1</target><string>Row B</string></rect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        ui.load_menu(&src, "focus_tile.xml").unwrap();
+        ui.update();
+        let row_a = ui.find_tile("ListMenu/RowA").unwrap();
+        let row_b = ui.find_tile("ListMenu/RowB").unwrap();
+        let mut ptr = Pointer::default();
+
+        // Focusing RowA sets mouseover=1, records active tile, and sets keyed.
+        assert!(ptr.focus_tile(&mut ui, row_a, true));
+        assert_eq!(ptr.active(&ui), Some(row_a));
+        assert!(ptr.keyed);
+        assert_eq!(ui.tile(row_a).get("mouseover").map(Value::num), Some(1.0));
+
+        // Focusing the already-active tile is a no-op.
+        assert!(!ptr.focus_tile(&mut ui, row_a, false));
+        assert!(ptr.keyed);
+
+        // Moving focus to RowB clears RowA's mouseover and updates keyed.
+        assert!(ptr.focus_tile(&mut ui, row_b, false));
+        assert_eq!(ptr.active(&ui), Some(row_b));
+        assert!(!ptr.keyed);
+        assert_eq!(ui.tile(row_a).get("mouseover").map(Value::num), Some(0.0));
+        assert_eq!(ui.tile(row_b).get("mouseover").map(Value::num), Some(1.0));
+
+        // Focusing a removed (dead) tile returns false and leaves active focus unchanged.
+        ui.unload_tile(row_a);
+        assert!(!ptr.focus_tile(&mut ui, row_a, true));
+        assert_eq!(ptr.active(&ui), Some(row_b));
+    }
+
+    #[test]
+    fn stationary_pointer_press_on_empty_space_never_clicks_focus_tile() {
+        let (mut ui, menu) = tree();
+        let ok = id(&ui, "TestMenu/Main/OkButton");
+        let cancel = id(&ui, "TestMenu/Main/CancelButton");
+        let blank = at(5.0, 5.0);
+        let mut p = Pointer::default();
+        // Pointer starts on blank space (5, 5), then keyboard focus moves to Cancel.
+        p.step(&mut ui, &[menu], &blank, &no_measure);
+        assert!(p.focus_tile(&mut ui, cancel, true));
+        assert_eq!(p.over, Some(cancel));
+        assert!(p.is_keyed());
+        // Stationary mouse press on blank space must re-hit-test (5, 5) and click nothing.
+        let r = p.step(&mut ui, &[menu], &Input { press: true, ..blank }, &no_measure);
+        assert!(r.clicks.is_empty(), "blank click must not activate keyed tile: {:?}", r.clicks);
+        assert_eq!(p.over, None);
+        assert!(!p.is_keyed());
+        // Stationary mouse press while pointer is physically over OkButton clicks OkButton, not keyed Cancel.
+        let over_ok = at(120.0, 115.0);
+        p.step(&mut ui, &[menu], &over_ok, &no_measure);
+        assert!(p.focus_tile(&mut ui, cancel, true));
+        let r = p.step(&mut ui, &[menu], &Input { press: true, ..over_ok }, &no_measure);
+        assert_eq!(r.clicks, [Click { tile: ok, id: Some(1.0), by: By::Pointer, stamp: 0 }]);
     }
 }

@@ -150,6 +150,13 @@ The summary's fields:
 Not in it: save names, character name, screenshots, typed console text (console
 *commands* are recorded by name and arguments' form IDs, not free text).
 
+[design: `engine/nvforever/src/main.rs`, `tools/ios/README.md`] On iPad, reports stay off:
+the app always sets `NVFOREVER_DATA` (its `Documents/Game/Data`), which counts as a
+scripted run (§1). Should they ever run there, the iOS summary leaves out the `system`
+fields read through sysinfo (OS name and build, CPU model, core count, RAM): iOS builds do
+not link it, since its Apple CPU reader calls macOS-only symbols [observed: building
+`aarch64-apple-ios`, 2026-11-20] (`reports/mod.rs` `base_summary`).
+
 ### 3.2 Crash report (automatic when opted in)
 
 [documented: `engine/nvforever/src/crash.rs`] Local panic reports keep the established
@@ -204,14 +211,20 @@ collection is still attempted when writing the text fails.
   frames:
 
   ```
-  20261112-183005 ERROR nvforever::crash: native crash, signal SIGSEGV (11), fault address 0x10; at 0x7f2c1a0b2e40 /usr/lib/libc.so.6+0x2a2e0
+  20261112-183005 ERROR nvforever::crash: native crash, signal SIGSEGV (11), fault address 0x10; at 0x7f2c1a0b2e40 /usr/lib/libc.so.6+0x2a2e0; thread 48213
+  20261112-183005 ERROR nvforever::crash:   thread 48213: Render thread
   20261112-183005 ERROR nvforever::crash:   frame 1: 0x7f2c1a0b2e40 /usr/lib/libc.so.6+0x2a2e0
   ```
 
   The line is written with `write(2)` from a fixed buffer (no allocation, no lock: the
   log plugin itself may be what crashed); the module and offset come from
   `/proc/self/maps`, the frames from libgcc's `_Unwind_Backtrace` (addresses only; the
-  release's line tables symbolise them later, §5.4). The handler is armed from
+  release's line tables symbolise them later, §5.4). Each offset counts from the module's load base (its
+  file's mapping at offset 0), so for a position-independent module (the game's binary
+  and every shared library) it goes to `llvm-symbolizer --obj=<module>` as it is (#5282);
+  crash lines from builds before #5282 counted from the mapping holding the address instead. The signal line ends with the crashing thread's id; the line after it names the
+  thread (`/proc/self/task/<tid>/comm`, `(main)` for the main thread), read once the signal
+  line is written. The handler is armed from
   `.init_array`, before Rust's std installs its own SIGSEGV handler (std's per-thread
   alternate stacks are too small for the unwinder); the alternate stack this module
   installs is the main thread's, so a stack overflow there leaves the line, while one on

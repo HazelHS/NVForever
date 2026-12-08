@@ -200,7 +200,7 @@ pub const DEBUG_EDIT: usize = 6;
 /// The point light line of lights/display_shader.rs `PHYSICAL_EDITS` (the light's whole
 /// linear contribution, diffuse and highlight together), with its gate: first-person shapes
 /// keep #5133's flashlight line, where the occlusion is 1 anyway.
-pub const PHYSICAL_POINT_LINE: &str = "        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_point\n";
+pub const PHYSICAL_POINT_LINE: &str = "        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_point\n";
 
 /// The same kept without the def, and its twin taking the lamps' factor in a world view: the
 /// whole factor where the light's shadow is not looked up for this fragment, the share of it
@@ -209,21 +209,21 @@ pub const PHYSICAL_POINT_LINE: &str = "        @if(!FIRST_PERSON_DEPTH)\n       
 /// The physical loop adds a lamp's diffuse light and highlight as one, so its highlight takes
 /// the diffuse factor here, not `nvf_specular_visibility` [design].
 pub const PHYSICAL_POINT_LINE_HOOKED: &str = "        @if(!FIRST_PERSON_DEPTH && !NVF_AMBIENT_OCCLUSION)
-        direct_light += light_contrib * shadow; // nvf_physical_point
+        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_point
         // NVForever ambient occlusion (nvforever ssao_lighting.rs): the lamps' factor, a share of it with a shadow here.
         @if(!FIRST_PERSON_DEPTH && NVF_AMBIENT_OCCLUSION)
-        direct_light += light_contrib * shadow * select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
+        direct_light += light_contrib * max(shadow, 0.0) * select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
 ";
 
 /// The spot light line of lights/display_shader.rs `PHYSICAL_EDITS`.
-pub const PHYSICAL_SPOT_LINE: &str = "        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_spot\n";
+pub const PHYSICAL_SPOT_LINE: &str = "        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_spot\n";
 
 /// As [`PHYSICAL_POINT_LINE_HOOKED`], for spot lights.
 pub const PHYSICAL_SPOT_LINE_HOOKED: &str = "        @if(!FIRST_PERSON_DEPTH && !NVF_AMBIENT_OCCLUSION)
-        direct_light += light_contrib * shadow; // nvf_physical_spot
+        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_spot
         // NVForever ambient occlusion (nvforever ssao_lighting.rs): the lamps' factor, a share of it with a shadow here.
         @if(!FIRST_PERSON_DEPTH && NVF_AMBIENT_OCCLUSION)
-        direct_light += light_contrib * shadow * select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
+        direct_light += light_contrib * max(shadow, 0.0) * select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
 ";
 
 /// Once per fragment, before the light loops, under Physical lighting: the local occlusion,
@@ -256,11 +256,12 @@ pub const PHYSICAL_LAMP_TEXT: &str = "    // NVForever ambient occlusion (nvfore
 /// engine/vendor/bevy_pbr/src/render/pbr_functions.wesl, the directional loop].
 pub const PHYSICAL_CONTACT_ANCHOR: &str = "            shadow *= in.directional_shadow_factor;\n";
 
-/// The sun's screen-space contact shadow on the first directional light (the sun or the
-/// moon outdoors, an interior's key light) in a world view.
+/// The sun's screen-space contact shadow on the primary key directional light (the outdoor
+/// sun or moon, or an interior's key light — marked by `NvfPrimaryKeyLight` / bit 5, #6217,
+/// never assuming index 0) in a world view.
 pub const PHYSICAL_CONTACT_SHADOW_TEXT: &str = "            // NVForever sun contact shadow (nvforever ssao_lighting.rs, Physical lighting).
             @if(NVF_AMBIENT_OCCLUSION)
-            if (i == 0u && nvf_display) { shadow *= nvf_sun_contact; }
+            if (((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_NVF_PRIMARY_KEY_BIT) != 0u && nvf_display) { shadow *= nvf_sun_contact; }
 ";
 
 /// The image-based light's occlusion lines of lights/display_shader.rs `PHYSICAL_EDITS`.

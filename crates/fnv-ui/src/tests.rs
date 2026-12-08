@@ -2595,3 +2595,48 @@ fn missing_builtin_numeric_trait_target_matches_standard_omitted_traits_only() {
         assert_eq!(ui.missing_builtin_numeric_trait_target("globals()/alpha", count), None);
     }
 }
+
+#[test]
+fn missing_builtin_string_trait_target_matches_standard_omitted_string_traits_only() {
+    let src = MemSource::default().with(
+        "sample.xml",
+        r#"<menu name="SampleMenu">
+          <rect name="ContentRect">
+            <text name="LabelText"><font>2</font></text>
+            <image name="BadgeIcon"><filename>already.dds</filename></image>
+            <image name="EmptyIcon"><width>16</width></image>
+          </rect>
+        </menu>"#,
+    );
+    let mut ui = Ui::new();
+    ui.load_menu(&src, "sample.xml").unwrap();
+    ui.update();
+    let label = ui.find_tile("SampleMenu/ContentRect/LabelText").unwrap();
+    let empty_icon = ui.find_tile("SampleMenu/ContentRect/EmptyIcon").unwrap();
+    for count in [crate::Count::FromFirst, crate::Count::FromLast] {
+        assert_eq!(
+            ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/LabelText/string", count),
+            Some((label, "string"))
+        );
+        assert_eq!(
+            ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/LabelText/STRING", count),
+            Some((label, "STRING"))
+        );
+        assert_eq!(
+            ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/EmptyIcon/filename", count),
+            Some((empty_icon, "filename"))
+        );
+        // Existing traits, omitted texatlas/clicksound/mouseoversound, wrong tile kinds,
+        // non-string built-ins, bogus names, and pseudo-roots are rejected.
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/BadgeIcon/filename", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/BadgeIcon/texatlas", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/BadgeIcon/clicksound", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/LabelText/clicksound", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/LabelText/mouseoversound", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/BadgeIcon/string", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/LabelText/filename", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/LabelText/alpha", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("SampleMenu/ContentRect/LabelText/bogus", count), None);
+        assert_eq!(ui.missing_builtin_string_trait_target("globals()/string", count), None);
+    }
+}

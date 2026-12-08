@@ -314,7 +314,7 @@ fn gate_945_casino_menu_close_decimal_info_dialog_topic_and_no_casino_bans() {
     let mut g = new_game(&f);
 
     // Version promoted from 960 -> 970 after #3184 qualification; higher gates (#3193) remain held.
-    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 970.0);
+    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 975.0);
 
     // Register SetOnMenuCloseEventHandler for documented casino menu codes 1080/1081/1082
     // and SetOnDialogTopicEventHandler using an 8-digit ALL-DECIMAL bare hex FormID (`00163183`).
@@ -437,17 +437,17 @@ fn gate_945_casino_rewards_fix_contract_end_to_end() {
         "#,
     );
     assert_eq!(guard_970, XVal::Num(1.0), "970 gate must pass after #3184 promotion");
-    let guard_975 = run(
+    let guard_980 = run(
         &mut g,
         r#"
-        if GetPluginVersion "lStewieAl's Tweaks" < 975
+        if GetPluginVersion "lStewieAl's Tweaks" < 980
             SetFunctionValue 0
             return
         endif
         SetFunctionValue 1
         "#,
     );
-    assert_eq!(guard_975, XVal::Num(0.0), "975 gate must remain blocked until #3193");
+    assert_eq!(guard_980, XVal::Num(0.0), "980 gate must remain blocked until promoted");
 
     // 2. Register menu-close (1080/1081/1082) and dialog-topic handlers (8-digit all-decimal
     //    INFO FormID, DIAL topic, FLST INFO list, FLST DIAL list, and empty-FLST wildcard).
@@ -539,10 +539,10 @@ fn gate_945_casino_rewards_fix_contract_end_to_end() {
 fn gate_960_live_stewval_pipboy_mode_and_menu_search_bar_offsets() {
     let f = fixture();
     let mut g = new_game(&f);
-    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 970.0);
+    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 975.0);
 
     // 1. Clean-room Pip-Boy UI Tweaks & Quality of Life ESPless `< 960` startup gates pass
-    //    and `< 970` passes while `< 975` remains blocked (#3184 promoted; #3193 still held).
+    //    and `< 970` passes while `< 980` remains blocked (#3184 promoted; #3193 still held).
     let pipboy_ui_tweaks_guard = run(
         &mut g,
         r#"
@@ -569,14 +569,14 @@ fn gate_960_live_stewval_pipboy_mode_and_menu_search_bar_offsets() {
             SetFunctionValue 2
             return
         endif
-        if GetPluginVersion "lStewieAl's Tweaks" < 975
+        if GetPluginVersion "lStewieAl's Tweaks" < 980
             SetFunctionValue 3
             return
         endif
         SetFunctionValue 4
         "#,
     );
-    assert_eq!(qol_espless_guard, XVal::Num(3.0), "960 and 970 pass while 975 stays blocked");
+    assert_eq!(qol_espless_guard, XVal::Num(3.0), "960 and 970 pass while 980 stays blocked");
 
     // Seed a conflicting INI file to prove live bound engine settings override stale INI
     // for mapped keys (including bArmorConditionLabel) while unrepresented keys
@@ -707,7 +707,7 @@ fn gate_960_quality_of_life_espless_pipboy_light_and_menu_close_contract() {
 fn gate_970_barter_container_open_click_wildcards_and_key_button_events() {
     let f = fixture();
     let mut g = new_game(&f);
-    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 970.0);
+    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 975.0);
 
     let src = pipboy_and_trade_ui();
     let barter = g.ui_tree.load_menu(&src, "menus\\barter_menu.xml").unwrap();
@@ -803,7 +803,7 @@ fn gate_970_barter_container_open_click_wildcards_and_key_button_events() {
         ..Default::default()
     };
     g.bind_stewie_stat_settings(&bound);
-    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 970.0);
+    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 975.0);
     for fn_name in ["StewVal", "StewieGetValue"] {
         assert_eq!(num(&mut g, &format!(r#"{fn_name} "bSynchronizeContainerCategories:Tweaks""#)), 1.0);
         assert_eq!(num(&mut g, &format!(r#"{fn_name} "bPreventSwitchWhenEmptyingCategory:Synchronized Container Categories""#)), 1.0);
@@ -834,14 +834,14 @@ fn gate_970_barter_categories_icons_contract_end_to_end() {
             SetFunctionValue 0
             return
         endif
-        if GetPluginVersion "lStewieAl's Tweaks" < 975
+        if GetPluginVersion "lStewieAl's Tweaks" < 980
             SetFunctionValue 1
             return
         endif
         SetFunctionValue 2
         "#,
     );
-    assert_eq!(guard, XVal::Num(1.0), "Barter Categories Icons >= 970 gate must pass while 975 stays blocked");
+    assert_eq!(guard, XVal::Num(1.0), "Barter Categories Icons >= 970 gate must pass while 980 stays blocked");
 
     // 2. Load synthetic BarterMenu (1053) and ContainerMenu (1008) XML trees plus a synthetic
     //    injectable category strip fragment; exercise InjectUIXML, IsComponentLoaded,
@@ -1191,4 +1191,50 @@ fn click_menu_button_updates_container_and_barter_item_filters_synchronously() {
     ui_input::idle(&mut g);
     g.set_item_menu_view(menus::BARTER, None);
     g.close_menu();
+}
+
+#[test]
+fn gate_975_live_stewval_and_version_qualification() {
+    let f = fixture();
+    let mut g = new_game(&f);
+
+    // 1. Version gate: 975 passes while 980 stays blocked (#3193).
+    assert_eq!(num(&mut g, r#"GetPluginVersion "lStewieAl's Tweaks""#), 975.0);
+    let guard = run(
+        &mut g,
+        r#"
+        if GetPluginVersion "lStewieAl's Tweaks" < 975
+            SetFunctionValue 0
+            return
+        endif
+        if GetPluginVersion "lStewieAl's Tweaks" < 980
+            SetFunctionValue 1
+            return
+        endif
+        SetFunctionValue 2
+        "#,
+    );
+    assert_eq!(guard, XVal::Num(1.0), ">= 975 gate must pass while >= 980 stays blocked");
+
+    // 2. Default bound settings: all opt-in 9.75 switches default to 0 (vanilla unchanged).
+    let defaults = Tweaks::default();
+    g.bind_stewie_stat_settings(&defaults);
+    for fn_name in ["StewVal", "StewieGetValue"] {
+        assert_eq!(num(&mut g, &format!(r#"{fn_name} "bRadiationCausesRadioStatic:Tweaks""#)), 0.0);
+        assert_eq!(num(&mut g, &format!(r#"{fn_name} "bShowModNameInPerkDescriptions:Tweaks""#)), 0.0);
+    }
+
+    // 3. Enabled 9.75 settings propagate live through StewVal / StewieGetValue, and
+    //    #3709 whitespace around ':' does not match unstripped keys.
+    let enabled = Tweaks {
+        radiation_radio_static: true,
+        perk_plugin_names: true,
+        ..Default::default()
+    };
+    g.bind_stewie_stat_settings(&enabled);
+    for fn_name in ["StewVal", "StewieGetValue"] {
+        assert_eq!(num(&mut g, &format!(r#"{fn_name} "bRadiationCausesRadioStatic:Tweaks""#)), 1.0);
+        assert_eq!(num(&mut g, &format!(r#"{fn_name} "bShowModNameInPerkDescriptions:Tweaks""#)), 1.0);
+        assert_eq!(num(&mut g, &format!(r#"{fn_name} " bShowModNameInPerkDescriptions : Tweaks ""#)), 0.0);
+    }
 }

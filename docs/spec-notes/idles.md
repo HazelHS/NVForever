@@ -183,6 +183,15 @@ below 30).
 - `PlayIdle` plays whatever its conditions say [documented]. `IsIdlePlaying` answers
   what the animating layer reports (`Game::set_idle_playing`); headless, nothing is ever
   playing (as before, when the function was a stub returning 0).
+- JIP LN's `IsIdlePlayingEx` checks `Game::pending_idle_request` (the latest idle queued
+  in `Game::idle_requests` before the animating layer drains it), then
+  `Game::waiting_script_idle` (script idles published by `idles::drive` via
+  `Game::set_waiting_script_idles` while their `.kf` clip is still loading asynchronously),
+  and finally `Game::idle_playing` [design]. Counting a waiting script idle as playing is
+  scoped strictly to `IsIdlePlayingEx` so vanilla `IsIdlePlaying`, `IsLastIdlePlayed`, and
+  `IsPlayerIdlePlaying` continue to read only `Game::set_idle_playing` / `last_idle`
+  (actually-playing clips). The original game's behaviour for `IsIdlePlayingEx` during a
+  clip load is unobserved [hypothesis].
 - A package's begin, end or change idle is asked for after its result script and before
   the actor's `OnPackage…` block [the first documented; the second ours]. They are not
   tested against the idle's conditions, nor are dialogue idles [hypothesis].
@@ -1121,6 +1130,10 @@ does not replace explicit script control restrictions or scene camera holds.
 Only the gameplay overlays keep player look when their camera track ends.
 Vanilla camera idles, including non-holding activation idles, still transfer
 their final camera direction to the player's look.
+
+[design] A script's looking lock discards look input and any pending Smooth
+Camera motion. Releasing the lock resumes look from the next input during
+an overlay.
 
 [design] For first-person Inspect, aim, trigger and an accepted player holster
 end the idle before the requested weapon pose is rendered, even if holstering

@@ -183,17 +183,6 @@ the bullet and note the ruling in the spec it links to.
   rule otherwise for the old 0.4 drone, or for silence (or ducking) while marking.
   [docs/design/vats-mode.md](design/vats-mode.md) §4.
 
-- **The default gun crosshair: a big cross of bars, or the original's arrows (#5369).**
-  [observed: `engine/nvf-play/src/reticle.rs`] With a gun or a thrown weapon drawn, the
-  crosshair is by default NVForever's own: Dynamic crosshair on and Crosshair style
-  Cross (the Display rows on the Interface tab). That is four bars from
-  `interface\hud\target_{top,bottom,left,right}.dds`, each drawn 32 by 8 interface units
-  (about 36 by 9 pixels at 1080p). The original shows the plain `glow_crosshair.dds`
-  arrows in play [documented: `hudtemplates.xml`]. A player found ours "too big and
-  thick" (0.8.1). Choices, none built: (a) keep Cross as the default but draw the bars
-  at half size; (b) make Arrows (the original's picture, parting with the spread) the
-  default style; (c) turn Dynamic crosshair off by default; with any of them, (d) a
-  crosshair size row on the Interface tab. Until you rule, nothing changes.
 - **Does a StartCombat order end when the search gives up (#5126)?** [design conflict] Since
   36771e3f5 (#4990) an actor a script ordered to fight keeps the order after its party's
   complete searches find nothing, until StopCombat, death, disabling or unloading; its tests
@@ -886,15 +875,20 @@ the bullet and note the ruling in the spec it links to.
     In NCR armour on the Legion route, every NCR soldier at Hoover Dam attacked: the
     player's enemy flag with NCRFactionNV (a crime, SetPCEnemyOfFaction) won over the
     friendship the armour's script sets up with ArmorNCRFactionNV, so nobody was fooled.
-    Ours now: such a flag does not count while the actor is also in a faction that is
-    the player's ally or friend (the disguise faction); only sniffers (the rangers, MPs,
+    Ours now, as the original showed at the Mojave Outpost (#6699): the first of an
+    actor's factions in its record's order that is flagged or the player's friend
+    decides. The dam soldiers the smoke test reads list ArmorNCRFactionNV first and are fooled; the Mojave
+    Outpost's gate troopers list NCRFactionNV first and attack a disguised murderer,
+    as they did in the original; only sniffers (the rangers, MPs,
     Captain Graham) within the disguise pulse's 25 ft, about 533 units, and in sight see
     through it, and then a fight they start blows the cover for the dam. A flag on the
     disguise faction itself (a murder seen while disguised) still counts. The soldiers
     it fools take the player for a friend, so a sniffer's alarm (a glimpse or a fight)
-    no longer turns them on the player. If the disguise now seems too
-    forgiving (it fools after any crime but one done in disguise), say so. Observer
-    check 173 asks the original. ([disguises §3, §4](spec-notes/disguises.md))
+    no longer turns them on the player. That answered check 173's question. The
+    dam's pre-battle engineers list NCRFactionNV first, so with smoke `ncr-disguise-dam`'s
+    stand-in flag (SetPCEnemyOfFaction NCRFactionNV) one now turns on the disguised
+    player (marked known there). Whether the Legion route sets that flag, or only lowers
+    the reputation, decides whether that happens in play: say if you have seen it. ([disguises §3, §4](spec-notes/disguises.md))
 
 80. **Scripts cannot disable the player (#2617).** On the Legion route the intake tower
     trigger VHDIntakeTowerLegionaryDespawnScript disables whoever walks in once the

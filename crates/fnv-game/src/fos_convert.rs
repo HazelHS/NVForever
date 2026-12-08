@@ -1026,7 +1026,7 @@ pub fn convert_fos_with_cosave(
                             *g.extra
                                 .entry(FormId::PLAYER_REF)
                                 .or_default()
-                                .actor_values
+                                .av_damage
                                 .entry(code_u16)
                                 .or_insert(0.0) += f64::from(val);
                             if code_u16 == RAD_LEVEL {
@@ -2799,7 +2799,9 @@ fn apply_nvse_cosave(
         Err(_) => inc_skip("cosave_jip_added_script_var", "JPSV chunk malformed"),
     }
 
-    // 7. Decoded chunks whose target state is not yet persisted in `GameSnapshot` (JPLR, SOAT).
+    // 7. Decoded chunks not yet imported from `.nvse` co-saves (JPLR has no `GameSnapshot`
+    //    field; SOAT's `time_a`/`time_b` initial-vs-remaining field order is still unobserved
+    //    per `docs/spec-notes/nvse-cosaves.md` §5.2).
     match nvse.jip_linked_refs() {
         Ok(links) => {
             for _ in links {
@@ -2811,7 +2813,7 @@ fn apply_nvse_cosave(
     match nvse.showoff_aux_timers() {
         Ok(timers) => {
             for _ in timers {
-                inc_skip("cosave_showoff_aux_timer", "GameSnapshot does not persist aux timers");
+                inc_skip("cosave_showoff_aux_timer", "SOAT time_a/time_b field order unobserved");
             }
         }
         Err(_) => inc_skip("cosave_showoff_aux_timer", "SOAT chunk malformed"),
@@ -3429,7 +3431,7 @@ fn apply_actor_avs(
         }
         if av_grows(code_u16) {
             if val > 0.0 {
-                g.extra.entry(rid).or_default().actor_values.insert(code_u16, f64::from(val));
+                g.extra.entry(rid).or_default().av_damage.insert(code_u16, f64::from(val));
                 inc_ok("actor_av_damage");
                 applied_any = true;
             }

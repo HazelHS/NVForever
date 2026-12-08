@@ -659,8 +659,10 @@ impl GeneralShown {
     }
 }
 
-/// What Status shows besides its rows, as written last. [hypothesis: the root's `user1` holds a
-/// need's value on its page as it does the rads on RAD.] A hint's line is a count, the item's name
+/// What Status shows besides its rows, as written last. The root's `user1` holds the rads, for
+/// RAD's arrow; `user11`, `user12` and `user13` the three needs, for the arrows of H2O, FOD and
+/// SLP [observed: the file's `stats_h20_arrow`, `stats_hunger_arrow` and `stats_sleep_arrow`
+/// multiply their track by `StatsMenu/user11`..`user13` over `user2`, #6524]. A hint's line is a count, the item's name
 /// from its record, and the key (`model::hint_text`, [`PageWords`]); the name under the Vault Boy
 /// has his level by the setting's word; every other word is the file's. Its "Crippled",
 /// "RAD RESIST" and "No Effects" on the hand-built page are not carried over [design: the string
@@ -672,8 +674,11 @@ pub struct StatusShown {
     pub name: String,
     pub hints: [StatusHint; 4],
     pub resist: String,
-    /// The value of the meter on the sub-page showing: the rads, or a need.
+    /// The rads, for RAD's arrow (the root's `user1`).
     pub meter: f64,
+    /// Dehydration, hunger and sleep deprivation, for their pages' arrows (the root's `user11`,
+    /// `user12`, `user13`).
+    pub need_meters: [f64; 3],
     pub rads: String,
     pub needs: [String; 3],
     pub hardcore: bool,
@@ -721,7 +726,8 @@ impl StatusShown {
             },
             hints: std::array::from_fn(line),
             resist: snap.rad_resist.map_or("--".to_string(), |r| format!("{}%", whole(r))),
-            meter: at.status.checked_sub(3).and_then(|i| snap.needs.get(i)).copied().unwrap_or(snap.rads),
+            meter: snap.rads,
+            need_meters: snap.needs,
             rads: meter_figure(snap.rads),
             needs: snap.needs.map(meter_figure),
             hardcore: snap.hardcore,
@@ -899,6 +905,10 @@ fn write_status(ui: &mut Ui, menu: TileId, st: &StatusPaths, s: &StatusShown, su
     ui.write_changed(st.container, "user0", Value::Num(sub as f64));
     ui.write_changed(menu, "user1", Value::Num(s.meter));
     ui.write_changed(menu, "user2", Value::Num(stats::RAD_MAX));
+    // The needs' arrows read their own traits, which the file's root does not declare (#6524).
+    for (name, need) in ["user11", "user12", "user13"].into_iter().zip(s.need_meters) {
+        ui.write_changed(menu, name, Value::Num(need));
+    }
     for &button in &st.subs[3..] {
         ui.write_changed(button, "visible", flag(s.hardcore));
     }
@@ -1695,7 +1705,11 @@ fn describe(ui: &Ui, p: &Paths, w: &Written) -> String {
     let status = s.status.as_ref().map_or(String::new(), |st| {
         let bars: Vec<String> = st.limbs.iter().map(|c| n(*c)).collect();
         let hints: Vec<String> = st.hints.iter().filter(|h| h.shown).map(|h| format!("{} {} {}", h.words, h.key, if h.lit { "lit" } else { "dim" })).collect();
-        format!("limbs {}, hints {}, rads {}, hardcore {}, ", bars.join(" "), hints.join(" and "), crate::pipboy::stats::model::whole(st.meter), if st.hardcore { "on" } else { "off" })
+        let whole = crate::pipboy::stats::model::whole;
+        let needs: Vec<String> = st.need_meters.iter().map(|v| whole(*v)).collect();
+        // The needs only in Hardcore, so the line outside it reads as it always did.
+        let hardcore = if st.hardcore { format!("on (needs {})", needs.join(" ")) } else { "off".to_string() };
+        format!("limbs {}, hints {}, rads {}, hardcore {hardcore}, ", bars.join(" "), hints.join(" and "), whole(st.meter))
     });
     let side = match (&s.general, s.rows.get(s.at.selected).and_then(|r| r.badge.as_deref())) {
         (Some(g), _) if s.at.reputation => format!("reputation picture {}, switch {}, ", g.rep_picture, g.switch_word),
@@ -3217,7 +3231,10 @@ mod tests {
             assert_eq!(num(&ui, sub, "visible"), 1.0);
         }
         assert_eq!(num(&ui, st.container, "user0"), 3.0);
-        assert_eq!(num(&ui, menu, "user1"), 710.0, "the page's own meter");
+        // RAD's arrow keeps the rads; each need's arrow reads its own trait (#6524).
+        assert_eq!(num(&ui, menu, "user1"), s.rads, "the rads stay on user1 on a need's page");
+        assert_eq!((num(&ui, menu, "user11"), num(&ui, menu, "user12"), num(&ui, menu, "user13")), (710.0, 0.0, 130.0));
+        assert_eq!(num(&ui, menu, "user2"), 1000.0);
         assert_eq!((text(&ui, st.needs[0][0], "string"), text(&ui, st.needs[1][0], "string")), ("710".to_string(), String::new()));
         assert_eq!(text(&ui, st.needs[2][2], "string"), "1000");
         assert!(describe(&ui, t.written.paths.as_ref().unwrap(), &t.written).contains("Status H2O from tiles"));

@@ -14,6 +14,12 @@
 #   are written here. `offset` moves a member's timed test aids in a shared run.
 # - `requires = ["VAR", …]`: the scenario is skipped unless these environment variables
 #   are set (NVIDIA's files: NVF_DLSS_DIR); `"!VAR"` skips it when that one is set.
+#   NVF_SMOKE_NVIDIA=1 says the machine runs NVIDIA's driver: checks of a known failure in
+#   that driver require it (a pass elsewhere would wrongly say the mark can go).
+# - `exit_known_failing` with `known_exit = <code>`: that exit code is a known bug (KNOWN,
+#   same syntax as `known_failing`); any other wrong code still fails (#5282).
+# - `xpass_note = "…"`: printed beside each "now passes, drop its known_failing" line, for a
+#   check whose mark can pass by chance (how many passes it takes to drop it).
 # - `data_files = ["Mod.esp", …]`: the scenario is skipped unless the Data folder holds these
 #   files (a mod the repository cannot ship, such as Just Assorted Mods; names without case).
 # - NVF_SMOKE_DEV_AIDS=1 says the exe was built with the developer aids (`cargo build --release
@@ -1936,6 +1942,67 @@ expect = [
 ]
 
 [[scenario]]
+name = "third-person-motion"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/third_motion.rs, player_body.rs; NVF Features › Visual Only): with Third-person body motion on, in third person the body leans into a run (about 6 degrees at a full run, at most 12), turns its legs into a forward-right run (at most 40 degrees), and sways against a quick turn of the view (at most 15)"
+note = "the view goes to third person at 3 s; the run is ahead from 5 s, ahead and to the right from 7 s, ahead again from 9.5 s with the view turned 60 degrees right in 0.6 s and back, then a stop; the screenshots are taken mid-lean, mid-diagonal and mid-turn"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view", NVF_PLAY_TEST_LOOK = "4:0:0,10:0:0,10.1:10:0,10.2:20:0,10.3:30:0,10.4:40:0,10.5:50:0,10.6:60:0,11:50:0,11.1:40:0,11.2:30:0,11.3:20:0,11.4:10:0,11.5:0:0", NVF_PLAY_TEST_MOVE = "5:1:0,7:1:1,9.5:1:0,12:0:0", NVF_PLAY_TEST_SHOTS = "6.5:third_motion_lean.png,8.5:third_motion_diagonal.png,10.5:third_motion_turn.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--third-person-motion"]
+run_seconds = 15
+expect = [
+  { text = "third-person motion: on", label = "the main switch is on from the command line" },
+  { re = 'third-person motion: lean -?[\d.]+ -?[\d.]+ deg, diagonal -?[\d.]+ deg, sway -?[\d.]+ deg, lag -?[\d.]+ units, camera -?[\d.]+ units, head -?[\d.]+ deg', label = "the debug line while the motion is active" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [100, 1e9], label = "the motion was active in third person" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the run, within the 12 degree limit" },
+  { re = 'third-person motion summary: .*most diagonal (?P<n>[\d.]+) degrees', range = [5, 40.01], label = "the forward-right run turns the legs, within the 40 degree limit" },
+  { re = 'third-person motion summary: .*most turn sway (?P<n>[\d.]+) degrees', range = [0.5, 15.01], label = "the quick turn sways the body, within the 15 degree limit" },
+]
+
+[[scenario]]
+name = "third-person-motion-off"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/third_motion.rs, player_body.rs): Third-person body motion is off by default; the same third-person run and turns without its switch move nothing"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view", NVF_PLAY_TEST_LOOK = "4:0:0,10:0:0,10.1:10:0,10.2:20:0,10.3:30:0,10.4:40:0,10.5:50:0,10.6:60:0,11:50:0,11.1:40:0,11.2:30:0,11.3:20:0,11.4:10:0,11.5:0:0", NVF_PLAY_TEST_MOVE = "5:1:0,7:1:1,9.5:1:0,12:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { text = "third-person motion: off", label = "off by default (owner 2026-12-07, #6536)" },
+  { text = "third-person motion summary", count = 0, label = "no frame of motion: the summary is printed only when it was active" },
+  { re = 'third-person motion: lean ', count = 0, label = "no debug line: never active" },
+]
+
+[[scenario]]
+name = "third-person-motion-settings"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/settings.rs, crates/nvf-settings-layout/src/lib.rs; docs/settings-reference.md, NVF Features › Visual Only): Third-person body motion turned on on the settings page takes effect in play; Body lean set to 200% and Head follows the view set to While moving on the page are taken; the main switch turned off again mid-run in third person is taken too"
+areas = ["player-body", "settings"]
+paths = ["engine/nvforever/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs", "engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:5,13:14", NVF_PLAY_TEST_SETTINGS = "4:third-person-motion,4.3:third-person-lean=1,4.6:third-person-head-look=While moving,13.4:third-person-motion", NVF_PLAY_TEST_CONTROL = "6:view", NVF_PLAY_TEST_MOVE = "8:1:0,17:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 19
+order = [[
+  "third-person motion: off",
+  "settings: third-person-motion on",
+  "third-person motion: on",
+], [
+  { text = "third-person motion: on", label = "the motion is on in play first" },
+  { text = "settings: third-person-motion off", label = "the main switch is turned off on the page mid-run in third person" },
+  { text = "third-person motion: off", label = "play takes the switch turned off while the player keeps running" },
+]]
+expect = [
+  { text = "settings: third-person-motion on", label = "the main switch is turned on on the page" },
+  { text = "settings: third-person-lean 200%", label = "Body lean taken at 200% once the main switch is on" },
+  { text = "settings: third-person-head-look While moving", label = "Head follows the view takes its list choice" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [50, 1e9], label = "the motion was active in third person after the page turned it on" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the run, within the 12 degree limit at 200%" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'NVF_PLAY_TEST_SETTINGS: \S+ is greyed now', label = "no step meets a greyed row: the main switch goes on first" },
+]
+
+[[scenario]]
 name = "first-person-pistol-step-rate"
 source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace; docs/spec-notes/animation.md §9.5): with the 9mm Pistol out, the first-person movement clips step at the original's rate, 1.94 a second walking forward and 2.81-2.91 running; the exit summary counts the arms rig's steps (the start is on the main street clear of the rough ground by the west houses, so the run is one steady stretch)"
 areas = ["player-body"]
@@ -2366,7 +2433,7 @@ forbid = [
 [[scenario]]
 name = "advanced-movement-menu"
 source = "owner 2026-11-15 (\"simplify the Advanced Movement menu\"; engine/nvf-play/src/settings_layout.rs, settings_view.rs; docs/design/player-body.md §1.4a.3): the NVF Features tab lists the Global Toggle and Movement Weight (owner 2026-11-15) under Advanced Movement, then an empty line, Gameplay's three switches, an empty line and Visual Only's three, in the owner's order"
-note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
+note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28; with Third-person body motion's eight rows after Camera Motion (owner 2026-12-07, #6536, #6510) 36. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
 areas = ["player-body", "settings"]
 paths = ["engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:15", NVF_PLAY_TEST_SETTINGS = "11:tab:NVF Features", NVF_PLAY_TEST_PAUSE_MENU = "12:inspect", NVF_PLAY_TEST_SHOTS = "13:advanced_movement_menu.png" }
@@ -2374,7 +2441,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
   { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 28$', label = "twenty-eight lines in the tab (24, Sprint, Light campfires, Poker tables and Pip-Boy glance); lines 1 to 11 drawn (the note)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 36$', label = "thirty-six lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance and Third-person body motion's eight); lines 1 to 11 drawn (the note)" },
   { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
@@ -2610,6 +2677,35 @@ forbid = [
   { text = "Validation Error", label = "a graphics API validation error with the distant lights on from the start" },
   { text = "failed and will not be tried again", label = "the glows' pipeline failed for good" },
   { text = "panicked", label = "a panic with the distant lights on from the start" },
+]
+
+[[scenario]]
+name = "distant-lights-physical"
+source = "[design, #3013] docs/design/graphics-enhanced.md §3.22 Distant lights at night under Physical lighting (engine/nvforever/src/distant_lights.rs, distant_lights.wesl `NVF_PHYSICAL_PBR`): started with --graphics-only physical-pbr,distant-lights at Goodsprings 22:00, the distant lights come on with the Physical limits (reach 24 cells, cap 1400), their Physical shader variant compiles and is ready without a rendering, validation or pipeline error, and glows are drawn within the Physical cap"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/distant_lights.rs", "engine/nvforever/src/distant_lights.wesl", "engine/nvf-assets/src/model_glow.rs", "engine/nvforever/src/pipeline_gate.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "22", "--graphics-only", "physical-pbr,distant-lights"]
+run_seconds = 30
+order = [[
+  { text = "distant lights: on (reach 24 cells, cap 1400)", label = "the distant lights come on with Physical limits" },
+  { re = 'distant lights summary: (?P<n>\d+) cells listed', range = [1, 4000], label = "the exit summary: cells in the 24 cells' reach listed" },
+]]
+expect = [
+  { re = 'graphics: .*distant lights', label = "the graphics line names the distant lights" },
+  { text = "distant lights: on (reach 24 cells, cap 1400)", count = 1, label = "the distant lights on once" },
+  { re = 'distant lights summary: \d+ cells listed \(\d+ references\), (?P<n>\d+) lights', range = [1, 200000], label = "light references beyond the loaded area become glows" },
+  { re = 'distant lights summary: .*?, (?P<n>\d+) glow statics, ', range = [1, 200000], label = "statics whose model glows are found around Goodsprings" },
+  { re = 'distant lights summary: .*?, (?P<n>\d+) drawn at most', range = [1, 1400], label = "glows were drawn, within the Physical cap" },
+  { re = 'distant lights pipeline \d+ ready', label = "the Physical glows' pipeline (distant_lights.wesl) compiled and is ready" },
+]
+forbid = [
+  { text = "distant lights: off", label = "the distant lights went off while the switch stayed on" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with Physical distant lights" },
+  { text = "Shader validation error", label = "a Physical glow shader that does not validate" },
+  { text = "Validation Error", label = "a graphics API validation error with Physical distant lights" },
+  { text = "failed and will not be tried again", label = "the Physical glows' pipeline failed for good" },
+  { text = "panicked", label = "a panic with Physical distant lights" },
 ]
 
 [[scenario]]
@@ -3808,6 +3904,38 @@ forbid = [
   { text = "terrain shadows: textures do not fit the job", label = "the producer's textures did not match its job" },
   { re = 'NVF_PLAY_TEST_(SETTINGS|PAUSE_MENU): ("|no switch|\S+ is a (list|slider):)', label = "every aid step is understood" },
 ]
+
+[[scenario]]
+name = "terrain-shadows-physical-low-sun"
+source = "[design, #6482] docs/design/terrain-shadows.md (\"Under Physical lighting\", object occluders), engine/nvforever/src/sun_heightfield.rs `publish` and the object cut: with Physical lighting, sun shadows and the Terrain shadows row on, at Goodsprings at 18:00 looking east (the issue's view: the saloon's sunlit wall under the porch and the building behind it, which went dark a second time with the row on), the heightfield is published with the Level-4 object occluders left out of the cells the cascades reach, the terrain variant of the sun visibility comes on and nothing fails to compile. What it cannot show: the log names the cut, not what the receivers draw; whether the saloon wall and the ground beside it look as with the row off, and the far objects keep their long shadows, is checked by hand in the screenshot (target/smoke) against a run without terrain-shadows"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sun_heightfield.rs", "engine/nvforever/src/sun_visibility.rs", "engine/nvforever/src/sun_visibility.wesl", "engine/nvforever/src/terrain_shadows.rs", "engine/nvforever/src/terrain_shadows.wesl", "docs/design/terrain-shadows.md"]
+env = { NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_SHOTS = "14:terrain_shadows_physical_18h_east.png" }
+args = ["--cell", "Goodsprings", "--world", "WastelandNV", "--play", "--no-actors", "--no-voice", "--no-messages", "--size", "1280x720", "--weather", "NVWastelandClear", "--hour", "18", "--heading", "90", "--pitch", "-6", "--sun-shadows", "--graphics-only", "glow,eye-adaptation,physical-pbr,terrain-shadows"]
+run_seconds = 20
+order = [[
+  { text = "sun visibility: cloud off terrain on debug off", label = "the row turned the plumbing's terrain variant on" },
+  { re = 'sun heightfield: origin .*; no object occluders within \d+ cells of \(-?\d+,-?\d+\)', label = "a publication with the object occluders cut from the cells the cascades reach (#6482)" },
+]]
+expect = [
+  { re = 'graphics: .*terrain shadows.*physical PBR lighting', label = "the graphics line names both rows" },
+  { text = "physical PBR: on", count = 1, label = "the run's Physical lighting switch is on" },
+  { text = "sun visibility: cloud off terrain on debug off", count = 1, label = "on once: a publication with a new cut does not toggle the pipelines" },
+  { re = 'sun heightfield: origin .*; no object occluders within \d+ cells of \(-?\d+,-?\d+\)', label = "with sun shadows on under Physical lighting the published map leaves the near cells' object occluders out (#6482)" },
+  { text = "terrain shadows: published", label = "the producer computed a shadow-height map from it and published it" },
+]
+forbid = [
+  { text = "panicked", label = "a panic (the cut's rings or the LAND tiles kept beside the merged ones)" },
+  { text = "anchors not found", label = "the terrain receivers' hook did not apply to bevy_pbr's lighting" },
+  { text = "not as expected (Bevy changed?)", label = "a physical patch's anchors missing with the terrain variant on" },
+  { text = "DeviceLost", label = "the GPU device was lost with terrain shadows under Physical lighting" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the terrain binding under Physical lighting" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good" },
+  { text = "still being retried after", label = "a pipeline of the terrain variant still retried at the cap" },
+  { text = "sun visibility: cloud off terrain off", label = "the terrain variant went off while the row stayed on" },
+  { text = "terrain shadows: textures do not fit the job", label = "the producer's textures did not match its job (the physical 1,024-texel grid)" },
+]
+note = "Written 2026-12-08 for #6482; not run yet. The view and hour are the issue's (its 07:00 pair is the same view at --hour 7)."
 
 [[scenario]]
 name = "sun-shadow-hold-flashlight"
@@ -5682,6 +5810,26 @@ order = [[
 ]]
 
 [[scenario]]
+name = "audio-mute"
+source = "owner 2026-12-05 (the tests start with the game muted; engine/nvf-play/src/audio_out.rs, tools/smoke/smoke/runner.py): with the mute aid, which the runner gives every game it starts, the output device opens and pulls the sound as ever but every sample it gets is 0, while the Goodsprings music plays into the mix and is measured as heard"
+note = "audio-reopen's spot. The scenario sets NVF_PLAY_TEST_MUTE itself, so a `run --audible` still checks the aid; NVF_PLAY_TEST_UNATTENDED keeps the desktop's input out, as the mute alone leaves a run attended"
+areas = ["audio", "music"]
+paths = ["engine/nvf-play/src/audio_out.rs", "tools/smoke/smoke/runner.py"]
+env = { NVF_PLAY_TEST_MUTE = "1", NVF_PLAY_TEST_UNATTENDED = "1" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-69000,3500,8900", "--hour", "12"]
+run_seconds = 12
+expect = [
+  { text = "test aid: muted (sound systems running)", label = "the mute aid is on" },
+  { re = 'music summary: [1-9]\d* started', label = "the music plays" },
+  { re = 'audio mix: pre peak (?P<n>[\d.]+),', range = [0.01, 1000], label = "its sound reaches the mix and is measured as heard" },
+  { re = 'audio output: the device got (?P<n>[\d.]+) s, peak 0\.000000000 \(muted: NVF_PLAY_TEST_MUTE\)', range = [3, 1e9], label = "the device pulled seconds of it, and every sample it got was 0" },
+]
+order = [[
+  "audio output: opened",
+  { re = 'audio output: the device got ', label = "the device's share, told at the end" },
+]]
+
+[[scenario]]
 name = "music-script-trigger"
 source = "CLAUDE.md: after changes to battle, dungeon, incidental or script music (audio.md §13), the trigger outside Doc Mitchell's door"
 areas = ["audio", "music"]
@@ -6868,7 +7016,7 @@ expect = [
 
 [[scenario]]
 name = "quest-messages"
-note = "not shared with house-messages: there its 'Talk to Sunny Smiles' line was never shown on its own (run 2026-10-12); alone it passes"
+note = "not shared with house-messages: there its line for VCG02's objective 3 was never shown on its own (run 2026-10-12); alone it passes"
 source = "CLAUDE.md: after changes to the quest lines at the left (docs/spec-notes/quest-messages.md §7)"
 areas = ["quest-messages", "hud"]
 paths = ["engine/nvf-play/src/quest_messages.rs", "engine/nvf-play/src/script_events.rs"]
@@ -6877,8 +7025,8 @@ args = ["--cell", "GSHouseInterior03", "--play", "--no-voice"]
 run_seconds = 45
 order = [[
   "quest message on screen: Quest added: BACK IN THE SADDLE",
-  { text = "quest message on screen: Talk to Sunny Smiles in the Prospector Saloon." },
-  { text = "quest message on screen: COMPLETED: Talk to Sunny Smiles in the Prospector Saloon. | Meet Sunny Smiles behind the Prospector Saloon." },
+  { re = 'quest message on screen: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', label = "VCG02's objective 3 shown" },
+  { re = 'quest message on screen: COMPLETED: [^|]+ \[quest 0010A214, objective 3\] \| (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 5\]', label = "objective 3 completed, objective 5 shown in the same list" },
 ]]
 
 [[scenario]]
@@ -8401,6 +8549,22 @@ expect = [
 order = [["note V21SarahOutMail01", "terminal: note turned to line 16", "terminal: back from the note to the list"]]
 
 [[scenario]]
+name = "terminal-image-note"
+source = "#6147: a terminal item whose note is an image note (NOTE DATA 2) shows the note's picture (its XNAM texture) on the screen, not its name; a picture that cannot be read leaves the name; Back returns to the list (docs/spec-notes/hacking.md section 6)"
+note = "Placed by the console (neither is placed in FalloutNV.esm): genericMetroProtectronTerminalSubMenu01 (000C0C7F, unlocked) as FF000000, whose 'View/Download Metro Map' opens MetroMapNote01 (000C0C7E, Image, XNAM Architecture\\Urban\\MetroMap.dds, in Fallout - Textures.bsa); LOBESecurityTerminal (0005C6C7, unlocked) as FF000001, whose Security System Login, then 'Saved Feed Still: 8:14am', opens LOBsecurityPhoto01 (0005C6DE, Image, XNAM Clutter\\LOBEcam01.dds, in no archive of the game) [observed: FalloutNV.esm TERM and NOTE records, fnvtool bsa list, 2026-12-07]"
+areas = ["terminal"]
+paths = ["engine/nvf-play/src/terminal*", "engine/nvf-play/src/terminal/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "8:player.placeatme 000C0C7F 1;8.3:player.placeatme 0005C6C7 1;8.6:close", NVF_PLAY_TEST_TERMINAL = "20:open:FF000000,22:item:0,25:back,27:exit,30:open:FF000001,32:item:0,34:item:2,36:back,38:exit", NVF_PLAY_TEST_SHOTS = "24:terminal-image-note.png" }
+args = ["--cell", "2EOMichaelAngelo", "--play", "--no-voice"]
+run_seconds = 42
+expect = [
+  { re = 'terminal: chose "View/Download Metro Map" of genericMetroProtectronTerminalSubMenu01: result .*, note MetroMapNote01', label = "the map is chosen and opens its image note" },
+  { re = 'terminal: note MetroMapNote01 shows its picture textures\\architecture\\urban\\metromap.dds', count = 1, label = "the screen shows the note's picture" },
+  { re = 'terminal: note LOBsecurityPhoto01: its picture textures\\clutter\\lobecam01.dds could not be read; its name is shown', count = 1, label = "a picture the game lacks leaves the note's name" },
+]
+order = [['shows its picture', 'terminal: back from the note to the list', 'could not be read']]
+
+[[scenario]]
 name = "terminal-scripted-activate"
 source = "#1532: Lucky38MrHouseTerminal's OnActivate (SCPT 0x001746C1) ends in a bare Activate: a script's default activation of a terminal opens its screen for the player, after Terminal01.NIF's Open sequence (keyboard, then screen); leaving plays Close"
 note = "Lucky38MrHouseTerminalREF (0014B0A7, base Lucky38MrHouseTerminal 0014B08E: Hard, locked, model Terminals/Terminal01.NIF with Idle/Open/Close) [observed: FalloutNV.esm]; Science 80 so the script's first branch (Science 75, not locked for good) runs Activate and the hacking game opens"
@@ -8569,11 +8733,11 @@ args = ["--cell", "BisonSteve01", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 52
 order = [[
-  { text = "quest message: Talk to Sunny Smiles in the Prospector Saloon.", label = "the line pushed while the terminal is open" },
+  { re = 'quest message: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', label = "the line pushed while the terminal is open (VCG02's objective 3)" },
   "terminal: the power button pressed",
-  { text = "quest message on screen: Talk to Sunny Smiles in the Prospector Saloon.", label = "drawn only after the terminal closes" },
+  { re = 'quest message on screen: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', label = "drawn only after the terminal closes" },
 ]]
-expect = [{ text = "quest message on screen: Talk to Sunny Smiles in the Prospector Saloon.", count = 1, label = "shown once" }]
+expect = [{ re = 'quest message on screen: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', count = 1, label = "shown once" }]
 
 [[scenario]]
 name = "blake-books"
@@ -8648,7 +8812,7 @@ expect = [
 [[scenario]]
 name = "lockpick-scripted-door"
 source = "#6146: a locked door whose OnActivate ends in `Activate` opens the lockpicking menu as pressing E on an unscripted one does (docs/spec-notes/lockpicking.md §4); before, it only said it was locked"
-note = "AerotechOfficeInterior01: door 0x000F81B4 (IndDoorSmAnim01, Easy lock, level 25, no key) has SCPT 0x001777EC, `begin OnActivate player` / `Activate` [observed: fnvtool script decompile; the door of player report R-X2QYUFGT]. The player stands by it with 3 bobby pins and Lockpick 30 and activates it at 12 s"
+note = "AerotechOfficeInterior01: door 0x000F81B4 (IndDoorSmAnim01, Easy lock, level 25, no key) has SCPT 0x001777EC, whose only block runs when the player activates the door and does nothing but pass the activation on to the door's default [observed: fnvtool script decompile; the door of player report R-X2QYUFGT]. The player stands by it with 3 bobby pins and Lockpick 30 and activates it at 12 s"
 areas = ["lockpick"]
 paths = ["engine/nvf-play/src/script_events.rs", "engine/nvf-play/src/lockpick.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "000F81B4", NVF_PLAY_TEST_GIVE = "0000000A:3", NVF_PLAY_TEST_ACTIVATE = "12", NVF_PLAY_TEST_LOCKPICK = "1:skill:30" }
@@ -11839,13 +12003,576 @@ name = "door-behind-wall-face"
 source = "#1339 (docs/spec-notes/cells-refs.md §5): the Nipton town hall's collision mesh has a face 8.5 units in front of its door's slab, so the crosshair stopped on the building and the door could not be used; a door within 16 units behind a face that cannot be activated is the target"
 note = "the town hall's outside door (0x00130CFF, a teleport into NiptonTownHallInterior), the player put 100 units south of it facing it; E at 8 s takes the player inside"
 areas = ["activation"]
-paths = ["engine/nvf-play/src/activate.rs", "engine/nvf-play/src/activate/pick.rs"]
+paths = ["engine/nvf-play/src/activate.rs", "engine/nvf-play/src/activate/pick.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_FACE = "5:00130CFF", NVF_PLAY_TEST_ACTIVATE = "8" }
 args = ["--play", "--pos=-33136,-91118,7000", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
   { re = 'target 0x00130CFF Door \(Open: Town Hall First Floor\) by Collision', label = "the door behind the building's face is targeted" },
   { re = 'activate 0x00130CFF .*Teleported \{ to_door: 0x00130C7D', label = "E takes the player through it" },
+]
+
+[[scenario]]
+name = "seamless-door-instant"
+source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-05: everything still grey after a door): with the Seamless doors row on, the first E into a place never drawn in the run holds the screen black until the place is in and drawn (its pipelines made), then clears it; E back out through the door arrived at, and E in again, cut straight there, the next frame drawn showing the place entered whole; no frame on the way is grey, no loading screen"
+note = "the Prospector Saloon's outside door 0x0010636F (Goodsprings) and its inside door 0x0010618E. The player starts 120 units in front of the outside door, facing it, with the row on from the start (NVF_PLAY_TEST_START_SETTINGS), so the saloon is loaded ahead at once; the aids count from when the game is fully loaded (NVF_PLAY_TEST_WAIT_READY: the town drawn and in physics, no pipeline compiling, the saloon loaded and streamed). E at 1 s (the saloon never drawn in the run: black until it is); the face aid puts the player 100 units in front of the inside door at 6 s, E at 7 s (Goodsprings drawn before: a cut); in front of the outside door at 9 s, E at 10 s (the saloon drawn now: a cut). Frames every 0.25 s through the first black and right after each cut, each judged for a flat bright view (NVF_PLAY_TEST_SHOT_FLATNESS: the clear colour, the world not drawn into it)"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/test_aid.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/pipeline_gate.rs", "engine/nvforever/src/pipeline_prewarm.rs", "crates/fnv-world/src/doorway.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_ACTIVATE = "1,7,10", NVF_PLAY_TEST_FACE = "6:0010618E,9:0010636F", NVF_PLAY_TEST_SHOTS = "1.1:seamless_instant_in_01.png,1.35:seamless_instant_in_02.png,1.6:seamless_instant_in_03.png,1.85:seamless_instant_in_04.png,2.1:seamless_instant_in_05.png,2.35:seamless_instant_in_06.png,2.6:seamless_instant_in_07.png,2.85:seamless_instant_in_08.png,3.1:seamless_instant_in_09.png,3.35:seamless_instant_in_10.png,3.6:seamless_instant_in_11.png,3.85:seamless_instant_in_12.png,4.1:seamless_instant_in_13.png,4.35:seamless_instant_in_14.png,4.6:seamless_instant_in_15.png,4.85:seamless_instant_in_16.png,7.02:seamless_instant_out_01.png,7.15:seamless_instant_out_02.png,7.4:seamless_instant_out_03.png,10.02:seamless_instant_again_01.png,10.15:seamless_instant_again_02.png,10.4:seamless_instant_again_03.png" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 12
+manual = "seamless_instant_in_*.png: black, the saloon clearing out of it, or the saloon drawn whole, never grey or half drawn; seamless_instant_out_01.png: Goodsprings in front of the saloon, drawn whole in the first frames after E; seamless_instant_again_01.png: the saloon, drawn whole"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, the saloon loaded ahead (instant)" },
+  { text = "settings: seamless-doors on", label = "the row is switched on (instant)" },
+  { re = 'seamless: door 0x0010636F holds black into .* \(not drawn before this run: its pipelines to make\)', label = "the first E into the saloon, never drawn, holds black (instant)" },
+  { re = 'seamless: 0x0010636F into .*: faded \(not drawn before this run: its pipelines to make\), black \d+ ms: (?P<n>\d+) ms to the swap, then \d+ ms (?:for pipelines \d+ compiling, cells \d+ streaming|with nothing to wait for)', range = [180, 600000], label = "the swap at full black (the 180 ms fade-out at least), then the black clears once the saloon is drawn, the counts it waited for logged; not bounded in time, which the machine's load decides (instant)" },
+  { re = 'seamless: door 0x0010618E cuts to ', label = "E on the inside door cuts back: Goodsprings was drawn before and stayed loaded (instant)" },
+  { re = 'seamless: 0x0010618E into .*: cut, drawn at once', label = "Goodsprings drawn at once after the cut (instant)" },
+  { re = 'seamless: door 0x0010636F cuts to ', label = "E on the saloon door again cuts: the saloon was drawn by now (instant)" },
+  { re = 'seamless: 0x0010636F into .*: cut, drawn at once', label = "the saloon drawn at once after the cut (instant)" },
+  { re = 'seamless_instant_.*\.png: \d+ % of the view is one colour', count = 22, label = "every frame was judged (instant)" },
+  { re = 'seamless_instant_in_\d+\.png: (?:9[5-9]|100) % of the view is one colour \(level [0-9] of 255\)', min = 1, label = "a frame of the held black: the whole view black, not a dim world (instant)" },
+]
+order = [[
+  { re = 'seamless: 0x0010636F into .*: faded', label = "into the saloon behind black" },
+  { re = 'seamless: 0x0010618E into .*: cut', label = "then back out, a cut" },
+  { re = 'seamless: 0x0010636F into .*: cut', label = "then in again, a cut" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for (interior 00106185|worldspace)', label = "a loading screen into the saloon or back out (instant)" },
+  { re = 'seamless: the cut through 0x', label = "a cut into a place not drawn yet (instant)" },
+  { re = 'seamless_instant_.*\.png: (?P<n>\d+) % of the view is one colour \(level (?:6[4-9]|[7-9]\d|1\d\d|2\d\d) of 255\)', range = [41, 100], label = "a grey frame: the world not drawn into the view (instant)" },
+  { re = 'seamless: behind black', label = "a travel behind black (instant)" },
+]
+
+[[scenario]]
+name = "seamless-door-not-ready"
+source = "#5771 (docs/design/seamless-doors.md §5): with the Seamless doors row on, E on a load door whose far side is not loaded yet (another door's is) turns the screen black and holds it black until the far side is in and drawn, swaps there at full black and clears the black: never a loading screen, never a grey frame"
+note = "seamless-door-instant's start: 120 units in front of the Prospector Saloon's outside door 0x0010636F, facing it, the row on from the start, the aids counting from when the game is fully loaded with the saloon loaded ahead. The face aid puts the player 100 units in front of the General Store's outside door 0x00106373 (about 1500 units west; its far side GSGeneralStore 0x001057F1) at 0.2 s, facing it, and E is pressed at 0.45 s: before the selection's dwell (0.5 s) could move the loading ahead to that door, so the saloon is still the place loaded ahead. Frames every 0.25 s from 0.6 s to 3.6 s, each judged for a flat bright view"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/pipeline_prewarm.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_FACE = "0.2:00106373", NVF_PLAY_TEST_ACTIVATE = "0.45", NVF_PLAY_TEST_SHOTS = "0.6:seamless_not_ready_01.png,0.85:seamless_not_ready_02.png,1.1:seamless_not_ready_03.png,1.35:seamless_not_ready_04.png,1.6:seamless_not_ready_05.png,1.85:seamless_not_ready_06.png,2.1:seamless_not_ready_07.png,2.35:seamless_not_ready_08.png,2.6:seamless_not_ready_09.png,2.85:seamless_not_ready_10.png,3.1:seamless_not_ready_11.png,3.35:seamless_not_ready_12.png,3.6:seamless_not_ready_13.png" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 6
+manual = "seamless_not_ready_*.png: black, the store clearing out of it, or the store drawn whole, never grey or half drawn"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, the saloon loaded ahead (not ready)" },
+  { re = 'seamless: door 0x00106373 holds black into .* \(another door staged\)', label = "E on the store's door holds black: the saloon, not the store, was loaded ahead (not ready)" },
+  { re = 'seamless: released .*: another door taken', label = "the saloon is let go for the store (not ready)" },
+  { re = 'seamless: staging .* for door 0x00106373', label = "the store is loaded at once (not ready)" },
+  { re = 'seamless: crossed 0x00106373 into .* \(Held, \d+ frames and (?P<n>[\d.]+) s from E\)', range = [0.15, 600], label = "the swap waits for full black and the store, however long the store takes on a busy machine (not ready)" },
+  { re = 'seamless: 0x00106373 into .*: faded \(another door staged\), black \d+ ms: (?P<n>\d+) ms to the swap, then \d+ ms (?:for pipelines \d+ compiling, cells \d+ streaming|with nothing to wait for)', range = [180, 600000], label = "the swap at full black (the fade-out at least), then the black clears once the store is drawn, the counts it waited for logged (not ready)" },
+  { re = 'seamless_not_ready_.*\.png: \d+ % of the view is one colour', count = 13, label = "every frame was judged (not ready)" },
+]
+order = [[
+  { re = 'seamless: door 0x00106373 holds black', label = "E holds black" },
+  { re = 'seamless: staged .* ready in', label = "then the store is ready" },
+  { re = 'seamless: crossed 0x00106373 into', label = "then the swap" },
+  { re = 'seamless: 0x00106373 into .*: faded', label = "then the store is drawn and the black clears" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for interior 001057F1', label = "a loading screen into the store (not ready)" },
+  { re = 'seamless: still black for door 0x00106373 after \d+ s, waiting for its staging to begin', label = "the store's staging never began, whatever the machine's load (not ready)" },
+  { re = 'seamless: door 0x00106373 cuts to', label = "a cut to a place not loaded ahead (not ready)" },
+  { re = 'seamless_not_ready_.*\.png: (?P<n>\d+) % of the view is one colour \(level (?:6[4-9]|[7-9]\d|1\d\d|2\d\d) of 255\)', range = [41, 100], label = "a grey frame: the world not drawn into the view (not ready)" },
+]
+
+[[scenario]]
+name = "seamless-door-row-off"
+source = "#5771 (docs/design/seamless-doors.md §1): with the Seamless doors row off (its default), the saloon's door is the original's load door: nothing is loaded ahead and the door travels behind the loading screen"
+note = "seamless-door-instant's start without the row: 120 units in front of the Prospector Saloon's outside door 0x0010636F, facing it; the aids count from when the game is fully loaded (nothing loaded ahead to wait for); E at 1 s"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/player.rs", "engine/nvf-play/src/hitvol.rs", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/save.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/rooms.rs", "engine/nvforever/src/light_shadows.rs", "engine/nvforever/src/pipeline_prewarm.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/anim_sounds.rs", "engine/nvforever/src/object_anims.rs", "engine/nvforever/src/sky.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_ACTIVATE = "1" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 10
+expect = [
+  { re = 'test aid: ready after [\d.]+ s \(.*staged none, the row is off\)', label = "the aids start once the game is fully loaded, nothing loaded ahead with the row off" },
+  { re = 'loading screen up: .* for interior', label = "the saloon's door travels the original's way, behind the loading screen" },
+  { re = 'loading screen down after [\d.]+ s', label = "the loading screen comes down" },
+]
+forbid = [
+  { text = "settings: seamless-doors on", label = "the row switched on" },
+  { re = 'seamless: (staging|door|crossed|behind black)', label = "anything loaded ahead, cut, held or sent behind black with the row off" },
+]
+
+[[scenario]]
+name = "seamless-door-interior"
+source = "#5771 (docs/design/seamless-doors.md §3, §5): with the Seamless doors row on, a door between two interiors: the first E into the room beyond, never drawn in the run, holds black until it is in and drawn; E back through the door arrived at cuts straight back (the room started in was drawn); no frame grey, no loading screen"
+note = "the Bison Steve Hotel's door 0x000D6FB0 (BisonSteve01) and its partner 0x000D7031 (BisonSteve02): an interior to interior pair. The player starts 100 units in front of the door, facing it, with the row on from the start; the aids count from when the game is fully loaded (the room beyond loaded ahead and streamed). E at 1 s; the face aid puts the player in front of the partner at 6 s, E at 7 s. Frames every 0.25 s through the first black and right after the cut, each judged for a flat bright view"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/place_layers.rs", "engine/nvforever/src/pipeline_prewarm.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_ACTIVATE = "1,7", NVF_PLAY_TEST_FACE = "6:000D7031", NVF_PLAY_TEST_SHOTS = "1.1:seamless_interior_in_01.png,1.35:seamless_interior_in_02.png,1.6:seamless_interior_in_03.png,1.85:seamless_interior_in_04.png,2.1:seamless_interior_in_05.png,2.35:seamless_interior_in_06.png,2.6:seamless_interior_in_07.png,2.85:seamless_interior_in_08.png,3.1:seamless_interior_in_09.png,3.35:seamless_interior_in_10.png,3.6:seamless_interior_in_11.png,3.85:seamless_interior_in_12.png,4.1:seamless_interior_in_13.png,4.35:seamless_interior_in_14.png,4.6:seamless_interior_in_15.png,4.85:seamless_interior_in_16.png,7.02:seamless_interior_back_01.png,7.15:seamless_interior_back_02.png,7.4:seamless_interior_back_03.png" }
+args = ["--play", "--cell", "BisonSteve01", "--pos=-869,-2816,400", "--heading", "90", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_interior_in_*.png: black, the room beyond clearing out of it, or that room drawn whole, never grey or half drawn; seamless_interior_back_01.png: the room started in, drawn whole in the first frames after E"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, the room beyond loaded ahead (interior)" },
+  { re = 'seamless: door 0x000D6FB0 holds black into .* \(not drawn before this run: its pipelines to make\)', label = "the first E into the room beyond, never drawn, holds black (interior)" },
+  { re = 'seamless: 0x000D6FB0 into .*: faded \(not drawn before this run: its pipelines to make\), black \d+ ms: (?P<n>\d+) ms to the swap, then \d+ ms (?:for pipelines \d+ compiling, cells \d+ streaming|with nothing to wait for)', range = [180, 600000], label = "the swap at full black (the fade-out at least), then the black clears once the room is drawn, the counts it waited for logged (interior)" },
+  { re = 'seamless: door 0x000D7031 cuts to ', label = "E back cuts: the room started in was drawn (interior)" },
+  { re = 'seamless: 0x000D7031 into .*: cut, drawn at once', label = "drawn at once after the cut (interior)" },
+  { re = 'seamless_interior_.*\.png: \d+ % of the view is one colour', count = 19, label = "every frame was judged (interior)" },
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 000D6FA8', label = "a loading screen into the room beyond (interior)" },
+  { re = 'seamless: the cut through 0x', label = "a cut into a place not drawn yet (interior)" },
+  { re = 'seamless_interior_.*\.png: (?P<n>\d+) % of the view is one colour \(level (?:6[4-9]|[7-9]\d|1\d\d|2\d\d) of 255\)', range = [41, 100], label = "a grey frame: the world not drawn into the view (interior)" },
+]
+
+[[scenario]]
+name = "seamless-door-double"
+source = "#5771 (docs/design/seamless-doors.md §3-5): with the Seamless doors row on, a static double door in a town with other doors about: the first E into its interior, never drawn in the run, holds black until the interior is in and drawn; E back out cuts straight to the town; no frame grey, no loading screen"
+note = "Primm: the door 0x000DA113 (OffDoorWoodDoubleStatic, two leaves drawn as one static model) and its partner 0x000D6FF7 (OffDoorBig01) inside: an exterior to interior pair. The player starts 102 units in front of it, facing it, with the row on from the start; the aids count from when the game is fully loaded (the interior loaded ahead and streamed). E at 1 s; the face aid puts the player in front of the partner at 6 s, E at 7 s. Frames every 0.25 s through the first black and right after the cut, each judged for a flat bright view"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "engine/nvforever/src/pipeline_prewarm.rs", "crates/fnv-world/src/doorway.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_ACTIVATE = "1,7", NVF_PLAY_TEST_FACE = "6:000D6FF7", NVF_PLAY_TEST_SHOTS = "1.1:seamless_double_in_01.png,1.35:seamless_double_in_02.png,1.6:seamless_double_in_03.png,1.85:seamless_double_in_04.png,2.1:seamless_double_in_05.png,2.35:seamless_double_in_06.png,2.6:seamless_double_in_07.png,2.85:seamless_double_in_08.png,3.1:seamless_double_in_09.png,3.35:seamless_double_in_10.png,3.6:seamless_double_in_11.png,3.85:seamless_double_in_12.png,4.1:seamless_double_in_13.png,4.35:seamless_double_in_14.png,4.6:seamless_double_in_15.png,4.85:seamless_double_in_16.png,7.02:seamless_double_out_01.png,7.15:seamless_double_out_02.png,7.4:seamless_double_out_03.png" }
+args = ["--play", "--pos=-51550,-53178,5919", "--heading", "90", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+manual = "seamless_double_in_*.png: black, the interior clearing out of it, or the interior drawn whole, never grey or half drawn; seamless_double_out_01.png: Primm in front of the double door, drawn whole in the first frames after E"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, the interior loaded ahead (double)" },
+  { re = 'seamless: staging .* for door 0x000DA113', label = "the double door's interior is the one loaded ahead (double)" },
+  { re = 'seamless: door 0x000DA113 holds black into .* \(not drawn before this run: its pipelines to make\)', label = "the first E, into an interior never drawn, holds black (double)" },
+  { re = 'seamless: 0x000DA113 into .*: faded \(not drawn before this run: its pipelines to make\), black \d+ ms: (?P<n>\d+) ms to the swap, then \d+ ms (?:for pipelines \d+ compiling, cells \d+ streaming|with nothing to wait for)', range = [180, 600000], label = "the swap at full black (the fade-out at least), then the black clears once the interior is drawn, the counts it waited for logged (double)" },
+  { re = 'seamless: door 0x000D6FF7 cuts to ', label = "E back out cuts: Primm was drawn before and stayed loaded (double)" },
+  { re = 'seamless: 0x000D6FF7 into .*: cut, drawn at once', label = "Primm drawn at once after the cut (double)" },
+  { re = 'seamless_double_.*\.png: \d+ % of the view is one colour', count = 19, label = "every frame was judged (double)" },
+]
+forbid = [
+  { re = 'loading screen up: .* for (interior 000D6FAF|worldspace)', label = "a loading screen into the interior or back out (double)" },
+  { re = 'seamless: the cut through 0x', label = "a cut into a place not drawn yet (double)" },
+  { re = 'seamless_double_.*\.png: (?P<n>\d+) % of the view is one colour \(level (?:6[4-9]|[7-9]\d|1\d\d|2\d\d) of 255\)', range = [41, 100], label = "a grey frame: the world not drawn into the view (double)" },
+]
+
+[[scenario]]
+name = "seamless-door-walk-out"
+source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-05: everything still grey walking out): with the Seamless doors row on, walking out of an interior into an exterior never drawn in the run holds the screen black while the exterior's cells around the arrival load whole and its pipelines are made, then clears it; E back in and out again cut straight there; no frame on the way is grey, no loading screen"
+note = "the Goodsprings General Store (GSGeneralStore, 0x001057F1): its door 0x00105BD6 and the outside door 0x00106373 in Goodsprings. The player starts inside, 95 units from the door, facing it, with the row on from the start; the aids count from when the game is fully loaded (the store drawn, Goodsprings loaded ahead around the outside door: 3 x 3 cells). E at 0.5 s (Goodsprings never drawn in the run: black while its cells around the arrival load and their pipelines are made, then the black clears); the face aid puts the player in front of the outside door at 11 s, E at 12 s (the store drawn before: a cut); in front of the inside door at 14 s, E at 15 s (Goodsprings drawn now: a cut). Frames every 0.3 s through the first black and right after each cut, each judged for a flat bright view"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/test_aid.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/pipeline_gate.rs", "engine/nvforever/src/pipeline_prewarm.rs", "engine/nvforever/src/lod.rs", "engine/nvforever/src/sky.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_SHOT_FLATNESS = "1", NVF_PLAY_TEST_ACTIVATE = "0.5,12,15", NVF_PLAY_TEST_FACE = "11:00106373,14:00105BD6", NVF_PLAY_TEST_SHOTS = "0.6:seamless_walk_out_01.png,0.9:seamless_walk_out_02.png,1.2:seamless_walk_out_03.png,1.5:seamless_walk_out_04.png,1.8:seamless_walk_out_05.png,2.1:seamless_walk_out_06.png,2.4:seamless_walk_out_07.png,2.7:seamless_walk_out_08.png,3:seamless_walk_out_09.png,3.3:seamless_walk_out_10.png,3.6:seamless_walk_out_11.png,3.9:seamless_walk_out_12.png,4.2:seamless_walk_out_13.png,4.5:seamless_walk_out_14.png,4.8:seamless_walk_out_15.png,5.1:seamless_walk_out_16.png,5.4:seamless_walk_out_17.png,5.7:seamless_walk_out_18.png,6:seamless_walk_out_19.png,6.3:seamless_walk_out_20.png,6.6:seamless_walk_out_21.png,6.9:seamless_walk_out_22.png,7.2:seamless_walk_out_23.png,12.02:seamless_walk_out_in_01.png,12.15:seamless_walk_out_in_02.png,12.4:seamless_walk_out_in_03.png,15.02:seamless_walk_out_again_01.png,15.15:seamless_walk_out_again_02.png,15.4:seamless_walk_out_again_03.png" }
+args = ["--play", "--cell", "GSGeneralStore", "--pos=-14,599,560", "--heading", "139", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 17
+manual = "seamless_walk_out_*.png: black, Goodsprings clearing out of it, or Goodsprings drawn whole (ground, buildings, sky), never grey or half drawn; seamless_walk_out_in_01.png: the store, drawn whole in the first frames after E; seamless_walk_out_again_01.png: Goodsprings, drawn whole"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, Goodsprings loaded ahead (walk out)" },
+  { re = 'seamless: door 0x00105BD6 holds black into .* \(not drawn before this run: its pipelines to make\)', label = "walking out into Goodsprings, never drawn, holds black (walk out)" },
+  { re = 'seamless: 0x00105BD6 into .*: faded \(not drawn before this run: its pipelines to make\), black \d+ ms: (?P<n>\d+) ms to the swap, then \d+ ms for pipelines [1-9]\d* compiling, cells [1-9]\d* streaming', range = [180, 600000], label = "the swap at full black (the fade-out at least), then the black clears once Goodsprings' cells around the arrival are in and its pipelines made, both waited for; not bounded in time, which the machine's load decides (walk out)" },
+  { re = 'seamless: door 0x00106373 cuts to ', label = "E back into the store cuts: it was drawn before (walk out)" },
+  { re = 'seamless: 0x00106373 into .*: cut, drawn at once', label = "the store drawn at once after the cut (walk out)" },
+  { re = 'seamless: door 0x00105BD6 cuts to ', label = "E out again cuts: Goodsprings was drawn by now and stayed loaded (walk out)" },
+  { re = 'seamless: 0x00105BD6 into .*: cut, drawn at once', label = "Goodsprings drawn at once after the cut (walk out)" },
+  { re = 'seamless_walk_out_.*\.png: \d+ % of the view is one colour', count = 29, label = "every frame was judged (walk out)" },
+]
+order = [[
+  { re = 'seamless: 0x00105BD6 into .*: faded', label = "out behind black" },
+  { re = 'seamless: 0x00106373 into .*: cut', label = "then back in, a cut" },
+  { re = 'seamless: 0x00105BD6 into .*: cut', label = "then out again, a cut" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for worldspace', label = "a loading screen out into Goodsprings (walk out)" },
+  { re = 'seamless: the cut through 0x', label = "a cut into a place not drawn yet (walk out)" },
+  { re = 'seamless_walk_out_.*\.png: (?P<n>\d+) % of the view is one colour \(level (?:6[4-9]|[7-9]\d|1\d\d|2\d\d) of 255\)', range = [41, 100], label = "a grey frame: the world not drawn into the view (walk out)" },
+]
+
+[[scenario]]
+name = "seamless-gate-by-hand"
+source = "#5771 (docs/design/seamless-doors.md §3, §5; owner 2026-12-05: worldspace gates go behind black): with the Seamless doors row on, a door into another worldspace (two exteriors, never loaded ahead) travels behind plain black: the black comes up, the destination loads under it and the black clears; no loading screen"
+note = "the greenhouse door 0x0012AEF5 in the Mojave's cell (-4, 19) (GreenhouseDoor01, no script) into GreenhouseWorld01 (0x0012A914) through its partner 0x0012AEF4: a WorldGate link. The player starts 150 units in front of it, facing it, with the row on from the start; the aids count from when the game is fully loaded. The face aid puts the player 100 units in front of it at 0.2 s; E at 1 s; frames: the door at 0.8 s, inside the greenhouse at 8 s"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/loading.rs", "crates/fnv-sim/src/refs.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:0012AEF5", NVF_PLAY_TEST_ACTIVATE = "1", NVF_PLAY_TEST_SHOTS = "0.8:seamless_gate_by_hand_door.png,8:seamless_gate_by_hand_inside.png" }
+args = ["--play", "--pos=-13454,80367,4470", "--heading", "257", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 10
+manual = "seamless_gate_by_hand_inside.png: inside the greenhouse, drawn whole, no loading screen and no black left; seamless_gate_by_hand_door.png: the door"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (by hand)" },
+  { re = 'seamless: door 0x0012AEF5 travels behind black \(a worldspace gate\)', label = "E on a worldspace gate sends its travel behind black (by hand)" },
+  { text = "seamless: behind black for worldspace 0012A914", label = "into the greenhouse's worldspace behind black (by hand)" },
+  { re = 'seamless: behind black for [\d.]+ s', label = "the black clears once the greenhouse is in (by hand)" },
+  "Screenshot saved to seamless_gate_by_hand_door.png",
+  "Screenshot saved to seamless_gate_by_hand_inside.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for worldspace 0012A914', label = "a loading screen into the greenhouse (by hand)" },
+]
+
+[[scenario]]
+name = "seamless-gate-freeside"
+source = "#5771 (docs/design/seamless-doors.md §3, §5; owner 2026-12-05: every door, worldspace gates and doors a script activates included): with the Seamless doors row on, Freeside's east gate, whose script activates the door, travels into Freeside behind plain black: the loading screen's work under black, no picture"
+note = "Freeside's east gate: the invisible load door 0x0011641F (forcefieldrightimpact01.nif, WastelandNV; its base's script VFSFreesideEastGateExtDoorScript sets a variable and calls Activate from its OnActivate block) and its partner 0x00116423 in FreesideNorthWorld (0x0012D94D): a WorldGate link, never loaded ahead. The player starts at the partner's arrival marker outside the gate with the row on from the start; the aids count from when the game is fully loaded. The door's only collision is a box 63 wide and 43 high, under a level crosshair and off the line to the door's reference (found at 150, the edge of the activation reach, once walking towards it): the face aid puts the player 100 units in front of it, facing it level, at 0.2 s; the crosshair is put on it (aimref) at 0.7 s, the player walks towards it from 0.9 s to 1.6 s and the crosshair is put on it again at 1.8 s. Frames: the gate at 2 s, E at 2.2 s, Freeside at 12 s"
+areas = ["activation", "loading", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/script_events.rs", "crates/fnv-sim/src/refs.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:0011641F", NVF_PLAY_TEST_CONTROL = "0.7:aimref=0011641F,1.8:aimref=0011641F", NVF_PLAY_TEST_MOVE = "0.9:1:0:walk,1.6:0:0", NVF_PLAY_TEST_ACTIVATE = "2.2", NVF_PLAY_TEST_SHOTS = "2:seamless_gate_freeside_gate.png,12:seamless_gate_freeside_through.png" }
+args = ["--play", "--pos=-9561,102788,4360", "--heading", "257", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 14
+manual = "seamless_gate_freeside_through.png: Freeside's street inside the east gate, drawn whole, no loading screen and no black left; seamless_gate_freeside_gate.png: the gate"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (freeside)" },
+  { re = 'target 0x0011641F ', label = "the crosshair finds the gate's load door (freeside)" },
+  { text = "seamless: door 0x0011641F, activated by a script, travels behind black", label = "the gate's script activates the door, and its travel goes behind black (freeside)" },
+  { text = "seamless: behind black for worldspace 0012D94D", label = "into Freeside behind black (freeside)" },
+  { re = 'seamless: behind black for [\d.]+ s', label = "the black clears once Freeside is in (freeside)" },
+  "Screenshot saved to seamless_gate_freeside_gate.png",
+  "Screenshot saved to seamless_gate_freeside_through.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for worldspace 0012D94D', label = "a loading screen into Freeside (freeside)" },
+]
+
+[[scenario]]
+name = "seamless-door-same-world"
+source = "#5771 (docs/design/seamless-doors.md §3, §5; owner 2026-12-05: teleports within a worldspace included): with the Seamless doors row on, the Strip's north gate, a teleport within the Strip's worldspace whose script activates the door, travels behind plain black, with no loading screen"
+note = "VStripDoorNorth 0x0016A14E (forcefieldrightimpact01.nif; base VStripGate, whose script VStripGateScript moves the street's people and calls Activate for the player) and its partner VStripDoorMiddle1 0x0016A14D, both in TheStripWorldNew (0x0013B308): a SameWorld link, never loaded ahead. The player starts at the gate's arrival marker (where its partner sends travellers), facing the gate, with the row on from the start; the aids count from when the game is fully loaded. Its door has the Freeside gate's collision, so seamless-gate-freeside's steps: the face aid at 0.2 s, the crosshair on it (aimref) at 0.7 s, a walk towards it from 0.9 s to 1.6 s, aimref again at 1.8 s. Frames: the gate at 2 s, E at 2.2 s, beyond it at 12 s"
+areas = ["activation", "loading", "doors"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/loading.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/script_events.rs", "crates/fnv-sim/src/refs.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:0016A14E", NVF_PLAY_TEST_CONTROL = "0.7:aimref=0016A14E,1.8:aimref=0016A14E", NVF_PLAY_TEST_MOVE = "0.9:1:0:walk,1.6:0:0", NVF_PLAY_TEST_ACTIVATE = "2.2", NVF_PLAY_TEST_SHOTS = "2:seamless_same_world_gate.png,12:seamless_same_world_beyond.png" }
+args = ["--play", "--world", "TheStripWorldNew", "--pos=-233,4418,1030", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 14
+manual = "seamless_same_world_beyond.png: the Strip beyond the north gate, drawn whole, no loading screen and no black left; seamless_same_world_gate.png: the gate"
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (same world)" },
+  { re = 'target 0x0016A14E ', label = "the crosshair finds the gate's load door (same world)" },
+  { text = "seamless: door 0x0016A14E, activated by a script, travels behind black", label = "the gate's script activates the door, and its travel goes behind black (same world)" },
+  { text = "seamless: behind black for worldspace 0013B308", label = "within the Strip's worldspace, behind black (same world)" },
+  { re = 'seamless: behind black for [\d.]+ s', label = "the black clears once the far end is in (same world)" },
+  "Screenshot saved to seamless_same_world_gate.png",
+  "Screenshot saved to seamless_same_world_beyond.png",
+]
+forbid = [
+  { re = 'loading screen up: .* for worldspace 0013B308', label = "a loading screen within the Strip (same world)" },
+]
+
+[[scenario]]
+name = "seamless-door-companion"
+source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, a companion (a teammate: Craig Boone hired by his recruit line) comes through a seamless door with the player at once, put beside the player, after a held crossing and after a cut alike, as through a load door's loading screen (follower-boone): drawn there by one body, none left behind"
+note = "follower-boone's NovacBoonesRoom (0x000CAE83) with the row on from the start: Boone's recruit line INFO 0x0015F30D at 1 s hires him (its result script: SetPlayerTeammate, his Follow package). The face aid puts the player in front of his room's door 0x000CED40 at 4 s and E is pressed at 5 s (Novac never drawn in the run: a held crossing); in front of the room's outside door 0x000CAFA5 at 10 s, E at 11 s (the room drawn before: a cut); in front of 0x000CED40 at 16 s, E at 17 s (Novac drawn by now: a cut). The body watch counts Boone's bodies (CraigBooneREF 0x00096BCE) under each place's root, with the nearest one's distance from the player"
+areas = ["followers", "activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/activate.rs", "crates/fnv-game/src/followers.rs", "crates/fnv-game/src/game.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "00096BCE", NVF_PLAY_TEST_SCRIPT = "1:info:0x0015F30D:CraigBooneREF", NVF_PLAY_TEST_FACE = "4:000CED40,10:000CAFA5,16:000CED40", NVF_PLAY_TEST_ACTIVATE = "5,11,17" }
+args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 22
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (companion)" },
+  { re = 'CraigBooneREF: package FollowersBooneFollowPlayerDEFAULT', label = "hired by his recruit line: his Follow package (companion)" },
+  { re = 'seamless: crossed 0x000CED40 into .* \(Held, ', label = "out into Novac, never drawn before: a held crossing (companion)" },
+  { re = 'seamless: crossed 0x000CAFA5 into .* \(Cut, ', label = "back into his room, drawn before: a cut (companion)" },
+  { re = 'seamless: crossed 0x000CED40 into .* \(Cut, ', label = "out into Novac again: a cut (companion)" },
+  { re = 'CraigBooneREF: put at .* with the player \(teammate\)', count = 3, label = "brought along at each crossing, as through a loading screen's door (companion)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (companion)" },
+]
+order = [[
+  { re = 'seamless: crossed 0x000CED40 into', label = "the held crossing" },
+  { re = 'body watch: Actor 00096BCE \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then Boone drawn beside the player in Novac, by one body" },
+  { re = 'seamless: crossed 0x000CAFA5 into', label = "the cut back in" },
+  { re = 'body watch: Actor 00096BCE \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then beside the player in his room" },
+  { re = 'seamless: crossed 0x000CED40 into', label = "the cut out again" },
+  { re = 'body watch: Actor 00096BCE \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then beside the player in Novac" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for (worldspace|interior 000CAE83)', after = 'test aid: ready after', label = "a loading screen into Novac or his room (companion)" },
+  { re = 'body watch: .*: (?:[2-9]|\d{2,}) in the current place|body watch: .*, (?:[2-9]|\d{2,}) in the staged place|body watch: .*: [1-9]\d* in the current place.*, [1-9]\d* in the staged place', label = "Boone drawn twice, or in both places (companion)" },
+]
+
+[[scenario]]
+name = "seamless-door-follower"
+source = "#5771 (docs/design/seamless-doors.md §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, an actor following the player on a Follow package (not a teammate: Deputy Beagle) comes through a seamless door with the player at once, put beside the player, as through a load door's loading screen (follower-beagle): drawn there by one body, none left behind"
+note = "seamless-door-double's start in Primm, 102 units in front of the Bison Steve hotel's door 0x000DA113, the row on from the start; E at 1 s (the hotel never drawn in the run: a held crossing, nobody following yet). The hotel's seven Powder Gangers are killed at 0.5 s and Deputy Beagle's line INFO 0x000E501C at 3 s gives him his Follow package (PrimmBeagleFollow, the player); the face aid puts the player in front of the hotel's front door 0x000D6FF7 at 7 s and E is pressed at 8 s (Primm drawn before: a cut). Once in Primm his own package changes (PrimmDeputyVikkiVanceResidentSandbox), as it does through the loading screen. The body watch counts Beagle's bodies (0x000D7F59)"
+areas = ["followers", "activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-game/src/followers.rs", "crates/fnv-game/src/game.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "000D7F59", NVF_PLAY_TEST_SCRIPT = "0.5:kill:0x000D7F3D,0.5:kill:0x000D7F3B,0.5:kill:0x000D7F54,0.5:kill:0x000E375C,0.5:kill:0x000E375D,0.5:kill:0x000E375E,0.5:kill:0x00172D3F,3:info:0x000E501C:PrimmDeputyRef", NVF_PLAY_TEST_ACTIVATE = "1,8", NVF_PLAY_TEST_FACE = "7:000D6FF7" }
+args = ["--play", "--pos=-51550,-53178,5919", "--heading", "90", "--pitch", "0", "--hour", "12", "--npc-packages", "PrimmDeputyRef", "--no-voice", "--no-messages"]
+run_seconds = 13
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (follower)" },
+  { re = 'seamless: crossed 0x000DA113 into .* \(Held, ', label = "into the hotel, never drawn before: a held crossing (follower)" },
+  { re = 'PrimmDeputyRef: package PrimmBeagleFollow', label = "freed by his line: his Follow package (follower)" },
+  { re = 'seamless: crossed 0x000D6FF7 into .* \(Cut, ', label = "out into Primm, drawn before: a cut (follower)" },
+  { re = 'PrimmDeputyRef: put at .* with the player \(follower\)', count = 1, label = "brought along through the cut, as through a loading screen's door (follower)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (follower)" },
+]
+order = [[
+  { re = 'PrimmDeputyRef: package PrimmBeagleFollow', label = "Beagle follows the player" },
+  { re = 'seamless: crossed 0x000D6FF7 into', label = "the cut out" },
+  { re = 'body watch: Actor 000D7F59 \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place', range = [60, 500], label = "then Beagle drawn beside the player in Primm, by one body" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for (worldspace|interior 000D6FAF)', after = 'test aid: ready after', label = "a loading screen into the hotel or Primm (follower)" },
+  { re = 'body watch: .*: (?:[2-9]|\d{2,}) in the current place|body watch: .*, (?:[2-9]|\d{2,}) in the staged place|body watch: .*: [1-9]\d* in the current place.*, [1-9]\d* in the staged place', label = "Beagle drawn twice, or in both places (follower)" },
+]
+
+[[scenario]]
+name = "seamless-door-arrival"
+source = "#5771 (docs/design/seamless-doors.md §4, docs/spec-notes/packages.md §8): with the Seamless doors row on, the place staged behind a door gets a loading screen's arrival once it has loaded, out of sight: its residents are put where a loading-screen arrival puts them (the same packages and places as follower-boone's run with the row off: Manny Vargas at (25404, -32821, 8063) on the dinosaur, the caravan merchant at (40099, 5562, 5326) on the road to Freeside, Daisy Whitman in her motel room), and the player entering finds them there; nobody is put in the place the player is in"
+note = "Boone's room NovacBoonesRoom (0x000CAE83) at noon, packages on, the row on from the start: Novac is staged behind the room's door 0x000CED40 at the start and gets its arrival once loaded. The face aid puts the player in front of the door at 2 s and E is pressed at 3 s (Novac never drawn in the run: a held crossing). The body watch follows Manny Vargas (MannyVargasREF 0x0009649B) and the caravan merchant (VCaravanMerchant01NovacREF 0x001650BF). The player arrives at the door's XTEL (23776, -29504, 6995), about 3,850 units from Manny's place on the dinosaur; the merchant's placed position is about 880 units from it, and Manny's about 2,660"
+areas = ["ai", "loading"]
+paths = ["engine/nvforever/src/residents.rs", "crates/fnv-ai/src/arrive.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "0009649B,001650BF", NVF_PLAY_TEST_FACE = "2:000CED40", NVF_PLAY_TEST_ACTIVATE = "3" }
+args = ["--cell", "NovacBoonesRoom", "--play", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 10
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, Novac loaded ahead (arrival)" },
+  { re = "MannyVargasREF: put at its package's place on staging \\(NovacVargasPatrolToNest\\): \\(25404, -32821, 8063\\) in WastelandNV", label = "Manny on the dinosaur, where a loading screen's arrival puts him (arrival)" },
+  { re = "VCaravanMerchant01NovacREF: put at its package's place on staging \\(VCaravanNovacToFreeside2ContinueAny11am\\): \\(40099, 5562, 5326\\) in WastelandNV", label = "the caravan merchant on the road to Freeside, as after a loading screen (arrival)" },
+  { re = "VRemDaisyWhitmanRef: put at its package's place on staging \\(VRemDaisyWhitmanInside12x9\\): \\([^)]*\\) in NovacMotelRoomTwin1", label = "Daisy Whitman in her room behind a door of Novac, as after a loading screen (arrival)" },
+  { re = 'seamless: crossed 0x000CED40 into .* \(Held, ', label = "out into Novac: a held crossing (arrival)" },
+]
+order = [[
+  { re = 'ai \[[\d:]+\] WastelandNV staged behind a door: \d+ residents', label = "Novac staged" },
+  { re = "MannyVargasREF: put at its package's place on staging", label = "its residents put at their package's places" },
+  { re = 'ai \[[\d:]+\] staging over: \d+ residents put at their package', label = "its arrival over" },
+  { re = 'seamless: crossed 0x000CED40 into', label = "then the player goes out" },
+  { re = 'body watch: Actor 0009649B \S*: 1 in the current place \((?P<n>\d+) units from the player\), 0 in the staged place \(at the exit\)', range = [3650, 4050], label = "and finds Manny on the dinosaur, drawn once" },
+]]
+forbid = [
+  { re = "put at its package's place on staging .* in NovacBoonesRoom", label = "someone put in the room the player is in (arrival)" },
+  { re = "put at its package's place on arrival", label = "a loading screen's arrival: there is no loading screen (arrival)" },
+  { re = 'body watch: Actor 001650BF \S*: [1-9]\d* in the current place', after = 'seamless: crossed 0x000CED40', label = "the caravan merchant still in Novac (arrival)" },
+  { re = 'loading screen up: .* for worldspace', label = "a loading screen out into Novac (arrival)" },
+]
+
+[[scenario]]
+name = "seamless-door-npc-schedule"
+source = "#5771 (docs/design/seamless-doors.md §4, §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, an NPC whose package takes it through a door into the place staged behind it goes there as through a load door: its body leaves this place and hangs in the staged one, never in both, and the player following finds it there, drawn by one body"
+note = "npc-door-fade's gas station with the row on from the start, the player staying inside: the face aid puts the player in front of the inside door 0x0010903F at 0.2 s (Goodsprings is staged behind it), the outside door 0x00109040 is unlocked at 1 s (npc-door-fade's note: the --cell start skips the Goodsprings trigger that unlocks it) and INFO 0x00105D09 at 2 s, as in npc-door-fade, has Ringo (0x00104C7D) leave by that door on his package; E at 14 s (Goodsprings never drawn in the run: a held crossing). The body watch counts Ringo's bodies under each place's root"
+areas = ["ai", "doors", "activation"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/residents.rs", "engine/nvforever/src/nav.rs", "engine/nvforever/src/door_fade.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs", "crates/fnv-ai/src/carry.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "00104C7D", NVF_PLAY_TEST_FACE = "0.2:0010903F", NVF_PLAY_TEST_SCRIPT = "1:call:0x00109040:Unlock,2:info:0x00105D09", NVF_PLAY_TEST_ACTIVATE = "14" }
+args = ["--cell", "GSGasStation", "--play", "--hour", "10", "--npc-packages", "all,RingoRef", "--no-voice", "--no-messages"]
+run_seconds = 22
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (schedule)" },
+  { re = 'seamless: crossed 0x0010903F into .* \(Held, ', label = "the player follows: a held crossing (schedule)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (schedule)" },
+]
+order = [[
+  { re = 'body watch: Actor 00104C7D \S*: 1 in the current place', label = "Ringo drawn in the gas station" },
+  { re = 'RingoRef: used door', label = "then out through its door on his package" },
+  { re = 'body watch: Actor 00104C7D \S*: 0 in the current place, 1 in the staged place', label = "then drawn in the staged Goodsprings only" },
+  { re = 'seamless: crossed 0x0010903F into', label = "then the player follows" },
+  { re = 'body watch: Actor 00104C7D \S*: 1 in the current place \(\d+ units from the player\), 0 in the staged place', label = "and finds him there, drawn by one body" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for worldspace', label = "a loading screen out into Goodsprings (schedule)" },
+  { re = 'body watch: .*: (?:[2-9]|\d{2,}) in the current place|body watch: .*, (?:[2-9]|\d{2,}) in the staged place|body watch: .*: [1-9]\d* in the current place.*, [1-9]\d* in the staged place', label = "Ringo drawn twice, or in both places (schedule)" },
+]
+
+[[scenario]]
+name = "seamless-door-chase"
+source = "#5771 (docs/design/seamless-doors.md §4, §5; the owner, 2026-12-06: \"does NPC behaviour still work the same when using doors?\"): with the Seamless doors row on, a hostile fighting the player stays behind a seamless door the player goes through, as at a load door (its fight and its search stay in its own place: fnv-ai alert.rs), and from the place left, staged behind the door, nobody detects, fights or hits the player, though the Bison Steve hotel's two floors share their coordinates"
+note = "seamless-door-interior's start (BisonSteve01, 100 units in front of the door 0x000D6FB0 to BisonSteve02, facing it), the row on from the start, packages on. At 0.2 s every Powder Ganger of both floors is killed but 0x000E375E (BisonSteve01, about 770 units away), whom StartCombat sets on the player at 0.5 s; god mode. The face aid puts the player back in front of the door at 4.7 s and E is pressed at 5 s (BisonSteve02 never drawn in the run: a held crossing). The body watch counts the ganger's bodies under each place's root"
+areas = ["combat", "ai", "activation"]
+paths = ["engine/nvforever/src/detection.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/use_weapon.rs", "engine/nvforever/src/anim_sounds.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/body_watch.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-ai/src/alert.rs", "crates/fnv-game/src/combat_group.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_BODY_WATCH = "000E375E", NVF_PLAY_TEST_SCRIPT = "0.2:kill:0x000D7F3B,0.2:kill:0x000D7F3D,0.2:kill:0x000D7F54,0.2:kill:0x000E375C,0.2:kill:0x000E375D,0.2:kill:0x00172D3F,0.2:kill:0x000DA10B,0.2:kill:0x000DA10E,0.2:kill:0x000DA72A,0.2:kill:0x00176937,0.2:kill:0x00176938,0.2:kill:0x00176939,0.5:call:0x000E375E:StartCombat:player", NVF_PLAY_TEST_FACE = "4.7:000D6FB0", NVF_PLAY_TEST_ACTIVATE = "5" }
+args = ["--play", "--cell", "BisonSteve01", "--pos=-869,-2816,400", "--heading", "90", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 16
+expect = [
+  { re = 'test aid: ready after [\d.]+ s', label = "the aids start once the game is fully loaded (chase)" },
+  { re = 'seamless: crossed 0x000D6FB0 into .* \(Held, ', label = "through the door: a held crossing (chase)" },
+  { re = 'body watch: Actor 000E375E \S*: 0 in the current place, 1 in the staged place', after = 'seamless: crossed 0x000D6FB0', label = "the ganger stays on the floor left, drawn there (chase)" },
+  { re = 'actor bodies summary: 0 references drawn by more than one body', label = "nobody drawn twice at the exit (chase)" },
+]
+order = [[
+  { re = 'npc combat: .*000E375E', label = "the ganger fights the player" },
+  { re = 'seamless: crossed 0x000D6FB0 into', label = "then the player goes through the door" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for interior 000D6FA8', label = "a loading screen into the floor beyond (chase)" },
+  { re = '000E375E.*: used door', label = "the ganger follows the player through the door (chase)" },
+  { re = 'combat: .* hits the player', after = 'seamless: crossed 0x000D6FB0', label = "a hit on the player from the floor left (chase)" },
+  { re = 'detection: (?:\S+ )?000E375E → the player', after = 'seamless: crossed 0x000D6FB0', label = "the ganger left behind measures the player (chase)" },
+  { re = 'alert: (?:\S+ )?000E375E \w+ → Combat', after = 'seamless: crossed 0x000D6FB0', label = "the ganger left behind takes up the fight again (chase)" },
+]
+
+[[scenario]]
+name = "seamless-door-shots"
+source = "#5771 (docs/design/seamless-doors.md §4; review of #6118, B1): with the Seamless doors row on, a shot in flight when the player crosses a seamless door stays behind in the place left, as at a load door (combat.rs leave_space_shots): nothing it would do lands in the place entered at the same numbers"
+note = "seamless-door-instant's door, the player 370 units in front of the Prospector Saloon's outside door 0x0010636F with the row on from the start (the saloon loaded ahead at once). A Missile Launcher (0x00004340, its missile 0x00001BB6: 1550 units/s, no gravity, 10000 units' range) drawn at 0.3 s, the view turned south and 45 degrees up at 0.2 s, one missile fired at 3.3 s into the open sky over the street; the face aid puts the player in front of the door at 3.7 s and E is pressed at 3.9 s (the saloon never drawn in the run: a held crossing), so the swap comes with the missile about 1200 units out. God mode"
+areas = ["combat", "activation"]
+paths = ["engine/nvf-play/src/combat.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/hitvol.rs", "engine/nvf-play/src/phys.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_EQUIP = "00004340", NVF_PLAY_TEST_GIVE = "00029383:4", NVF_PLAY_TEST_LOOK = "0.2:180:45", NVF_PLAY_TEST_CONTROL = "0.3:weapon,3.3:fire,3.4:fire", NVF_PLAY_TEST_FACE = "3.7:0010636F", NVF_PLAY_TEST_ACTIVATE = "3.9" }
+args = ["--play", "--pos=-67766,3250,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 9
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, the saloon loaded ahead (shots)" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Held, ', label = "through the saloon's door: a held crossing (shots)" },
+  { re = 'combat: a seamless crossing drops [1-9]\d* shot\(s\) and blast\(s\) of the space left', label = "the missile in flight stays behind in Goodsprings (shots)" },
+  { re = 'combat: 1 shots \(.*\), \d+ projectiles, 0 actor hits, 0 world hits \(.*\), 0 explosions', label = "the one missile hits nothing and never goes off, in either place (shots)" },
+]
+order = [[
+  { re = 'seamless: door 0x0010636F holds black', label = "E holds black" },
+  { re = 'combat: a seamless crossing drops', label = "then the swap leaves the missile behind" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for interior 00106185', label = "a loading screen into the saloon (shots)" },
+  { re = 'combat: a door travel drops', label = "a travel instead of a seamless crossing (shots)" },
+]
+
+[[scenario]]
+name = "seamless-door-walk-away"
+source = "#5771 (docs/design/seamless-doors.md §3; review of #6118, S7): with the Seamless doors row on, the place loaded ahead behind a door is let go once the player has been more than 1200 units from the door for 3 s (stage.rs STAGE_FAR, RELEASE_AFTER), and is loaded again when the player comes back to the door"
+note = "seamless-door-instant's start: 120 units in front of the Prospector Saloon's outside door 0x0010636F, the row on from the start, the saloon loaded ahead at once. No clipping from 0.2 s (tcl: the strip east of the saloon has a truck and canyon rocks in the way), the view turned east at 0.8 s, forward from 1 s to 6 s (about 1500 units, no other load door east of the saloon); collision back at 9.4 s, the face aid puts the player in front of the door at 10 s and E is pressed at 12 s (the saloon never drawn in the run: a held crossing). God mode"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/phys.rs", "engine/nvforever/src/world.rs", "engine/nvforever/src/residents.rs", "engine/nvforever/src/place_layers.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONSOLE = "0.2:tcl;0.5:close;9.4:tcl;9.7:close", NVF_PLAY_TEST_LOOK = "0.8:90:0", NVF_PLAY_TEST_MOVE = "1:1:0,6:0:0", NVF_PLAY_TEST_FACE = "10:0010636F", NVF_PLAY_TEST_ACTIVATE = "12" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 16
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, the saloon loaded ahead (walk away)" },
+  { re = 'seamless: released .*: the player went away from the door', count = 1, label = "the saloon is let go once the player is far from its door (walk away)" },
+  { re = 'seamless: staging .* for door 0x0010636F', min = 2, label = "the saloon is loaded ahead again back at its door (walk away)" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Held, ', label = "E on the door then goes in: a held crossing (walk away)" },
+]
+order = [[
+  { re = 'seamless: released .*: the player went away from the door', label = "the saloon let go" },
+  { re = 'seamless: staging .* for door 0x0010636F', label = "then loaded ahead again" },
+  { re = 'seamless: crossed 0x0010636F into', label = "then the player goes in" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for interior 00106185', label = "a loading screen into the saloon (walk away)" },
+  { re = 'seamless: released .*: (?:another door taken|a travel)', label = "the saloon let go for another reason than the distance (walk away)" },
+]
+
+[[scenario]]
+name = "seamless-door-quicksave"
+source = "#5771 (docs/design/seamless-doors.md §4, save-load.md; review of #6118, S7): with the Seamless doors row on, QuickSave while a place is loaded ahead behind a door saves, and the place stays loaded ahead; QuickSave while the door's black moves the player is refused (save.rs blocked: a seamless door is moving you). The first half of a round trip: seamless-door-quickload loads the save"
+note = "seamless-door-instant's start: 120 units in front of the Prospector Saloon's outside door 0x0010636F, the row on from the start, the saloon loaded ahead at once. QuickSave (F5) at 1 s; E at 3 s (the saloon never drawn in the run: the black held while its pipelines are made) and F5 again at 3.1 s, under the black. NVFOREVER_HOME keeps the run off the real quicksave"
+areas = ["save", "activation"]
+paths = ["engine/nvf-play/src/save.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs"]
+env = { NVFOREVER_HOME = "seamless-save-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_KEYS = "1:f5,3.1:f5", NVF_PLAY_TEST_ACTIVATE = "3" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 8
+expect = [
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the aids start once the game is fully loaded, the saloon loaded ahead (quicksave)" },
+  { text = "save: QuickSave key", min = 2, label = "both F5 presses reach the save code (quicksave)" },
+  { re = 'save: wrote .*quicksave\.nvfsave', count = 1, label = "the first QuickSave, the saloon loaded ahead, is written (quicksave)" },
+  { text = "save: not now: a seamless door is moving you", count = 1, label = "the second, under the door's black, is refused (quicksave)" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Held, ', label = "E on the door after the save goes in: a held crossing (quicksave)" },
+]
+order = [[
+  { re = 'save: wrote .*quicksave\.nvfsave', label = "the save written" },
+  { re = 'seamless: door 0x0010636F holds black', label = "then E holds black" },
+  { text = "save: not now: a seamless door is moving you", label = "then the save under the black refused" },
+]]
+forbid = [
+  { re = 'loading screen up: .* for interior 00106185', label = "a loading screen into the saloon (quicksave)" },
+  { re = 'seamless: released ', label = "the saloon loaded ahead let go by the save (quicksave)" },
+]
+
+[[scenario]]
+name = "seamless-door-quickload"
+source = "#5771 (docs/design/seamless-doors.md §4, save-load.md; review of #6118, S7): the second half of seamless-door-quicksave's round trip: the save made with a place loaded ahead starts where the player stood, outside the door, and the place behind it is loaded ahead again in the world built fresh"
+note = "--load the quicksave seamless-door-quicksave wrote (NVFOREVER_HOME seamless-save-home), the row on from the start; the player's y read by the console at 0.3 s (the save was made at -67766, 3498); the face aid puts the player in front of the saloon's door 0x0010636F at 1 s and E is pressed at 1.3 s"
+areas = ["save", "activation"]
+paths = ["engine/nvf-play/src/save.rs", "engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvforever/src/world.rs"]
+env = { NVFOREVER_HOME = "seamless-save-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_CONSOLE = "0.3:player.getpos y;0.6:close", NVF_PLAY_TEST_FACE = "1:0010636F", NVF_PLAY_TEST_ACTIVATE = "1.3" }
+args = ["--play", "--load", "quicksave", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 7
+expect = [
+  { re = 'load: restored .*quicksave\.nvfsave: \d+ changed references', label = "the quicksave made with the saloon loaded ahead is restored (quickload)" },
+  { re = 'test aid: ready after [\d.]+ s .*staged .*, ready\)', label = "the saloon is loaded ahead again in the world built fresh (quickload)" },
+  { re = 'console: GetPos on player >> 3[45]\d\d\.', label = "the player stands outside the saloon, where the save was made (quickload)" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Held, ', label = "E on the door goes in: a held crossing (quickload)" },
+]
+forbid = [
+  { re = 'loading screen up: .* for interior 00106185', label = "a loading screen into the saloon (quickload)" },
+]
+
+[[scenario]]
+name = "seamless-door-talk"
+source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 1): a conversation started while a seamless door's black holds the game waits for it, as behind a loading screen, and the view never turns or zooms to a speaker in the other place: one drawn in the staged place is not drawn for the conversation view"
+note = "the Prospector Saloon's inside door 0x0010618E: the player starts in the saloon with the row on from the start, Goodsprings loaded ahead; the face aid puts the player in front of the door at 0.2 s, E at 2 s (Goodsprings never drawn in the run: a held black), and Sunny Smiles (SunnyRef 0x00104E85, in the saloon) starts a conversation with the player at 2.1 s, a stand-in for an NPC greeting the player at the door. The world waits under the black, so the conversation starts once it clears, with Sunny in the place left. Without the fix the view turned 52,000 units to her and showed a rock face"
+areas = ["activation", "dialogue"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/dialogue_zoom.rs", "engine/nvforever/src/dialogue_look.rs", "engine/nvforever/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:0010618E", NVF_PLAY_TEST_ACTIVATE = "2", NVF_PLAY_TEST_SCRIPT = "2.1:call:0x00104E85:StartConversation:player", NVF_PLAY_TEST_SHOTS = "4:seamless_talk_01.png,8:seamless_talk_02.png" }
+args = ["--play", "--cell", "GSProspectorSaloonInterior", "--pos=150,-700,3500", "--heading", "200", "--pitch", "0", "--hour", "12", "--no-voice", "--no-npc-packages", "--no-messages"]
+run_seconds = 10
+manual = "seamless_talk_*.png: Goodsprings in front of the saloon, the view level, never a rock face or the sky"
+expect = [
+  { re = 'seamless: door 0x0010618E holds black into ', label = "E on the saloon's inside door holds black (talk)" },
+  { re = 'menu pause: the picture stands still \(a seamless door.s black\)', label = "the game is held under the black (talk)" },
+  { re = 'seamless: crossed 0x0010618E into .* \(Held, ', label = "out through the door: a held crossing (talk)" },
+  { re = 'dialogue: conversation with SunnyRef started', after = 'seamless: crossed 0x0010618E', label = "Sunny's conversation waits for the black (talk)" },
+  { text = "dialogue zoom: no zoom in the conversation with SunnyRef: the speaker is not drawn", label = "no zoom to a speaker in the place left (talk)" },
+  { text = "dialogue look: SunnyRef is nowhere to be found: the view stays", label = "the view does not turn to a speaker in the place left (talk)" },
+]
+forbid = [
+  { re = 'dialogue zoom: in on SunnyRef', label = "the view zooms across the places to Sunny (talk)" },
+  { re = 'dialogue look: the view turns to SunnyRef', after = 'seamless: crossed 0x0010618E', label = "the view turns across the places to Sunny (talk)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen after the start's (talk)" },
+]
+
+[[scenario]]
+name = "seamless-door-under-fire"
+source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 2; owner 2026-12-06): while a seamless door's black holds the game nobody fights: no NPC opens fire and no shot hits the player between E and the place entered, as behind a loading screen"
+note = "seamless-door-instant's start (in front of the Prospector Saloon's outside door 0x0010636F, the row on from the start, packages on). Three Powder Gangers (base 0x000D7F3C) placed by the console from 0.3 s, moved 700-800 units round the player and set on the player by StartCombat from 3.7 s; god mode. The face aid puts the player in front of the door at 5 s and E is pressed at 7.5 s (the saloon never drawn in the run: a held black). With the row off the loading screen holds the fight; before the fix two shots were fired at the player under the black"
+areas = ["activation", "combat"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/combat.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/script.rs", "engine/nvforever/src/npc_combat.rs", "engine/nvforever/src/use_weapon.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "5:0010636F", NVF_PLAY_TEST_ACTIVATE = "7.5", NVF_PLAY_TEST_CONSOLE = "0.3:player.placeatme 000D7F3C 1;0.9:player.placeatme 000D7F3C 1;1.5:player.placeatme 000D7F3C 1;2.1:close;2.4:ff000000.moveto player -500 -700 0;2.7:ff000001.moveto player 0 -800 0;3:ff000002.moveto player 500 -700 0;3.4:close;3.7:ff000000.startcombat player;4:ff000001.startcombat player;4.3:ff000002.startcombat player;4.7:close" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 11
+expect = [
+  { re = 'seamless: door 0x0010636F holds black into ', label = "E on the saloon door holds black (under fire)" },
+  { re = 'menu pause: the picture stands still \(a seamless door.s black\)', label = "the game is held under the black (under fire)" },
+  { re = 'seamless: crossed 0x0010636F into .* \(Held, ', label = "into the saloon: a held crossing (under fire)" },
+]
+order = [[
+  { re = 'npc combat: .* opens fire on the player|combat: .* hits the player', label = "the gangers fight the player" },
+  { re = 'seamless: door 0x0010636F holds black', label = "then E holds black" },
+  { re = 'seamless: crossed 0x0010636F into', label = "then the swap" },
+]]
+forbid = [
+  { re = 'npc combat: .* opens fire on the player|combat: .* hits the player', after = 'seamless: door 0x0010636F holds black', label = "a shot at or a hit on the player under the black or after it (under fire)" },
+  { re = 'loading screen up: .* for interior 00106185', label = "a loading screen into the saloon (under fire)" },
+]
+
+[[scenario]]
+name = "seamless-door-doc"
+source = "#5771 (docs/design/seamless-doors.md §5; the playtest of #6118, item 3): a door a script activates into the place staged and ready crosses as by hand, with no travel: Doc Mitchell's front door, the first door of every new game, whose script activates it, holds black the first time out (Goodsprings never drawn in the run) and cuts later, never travelling behind black nor reloading the staged exterior"
+note = "Doc Mitchell's house (GSDocMitchellHouse), the row on from the start. The face aid puts the player in front of the front door 0x00103E61 at 0.2 s, E at 3.5 s, once Goodsprings is loaded ahead (a held black: never drawn); in front of the door outside 0x00103E69 at 7 s, E at 8 s (the house drawn: a cut); in front of the front door again at 10.5 s, E at 11.5 s (Goodsprings drawn now: a cut). Its script sets a quest variable and activates the door [observed: fnvtool script decompile of GSDocMitchellDoor's script 0x00107231]. Before the fix the door travelled behind black for 1.2-1.3 s and the staged exterior was released"
+areas = ["activation", "scripts"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/loading.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:00103E61,7:00103E69,10.5:00103E61", NVF_PLAY_TEST_ACTIVATE = "3.5,8,11.5" }
+args = ["--play", "--cell", "GSDocMitchellHouse", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 14
+expect = [
+  { re = 'seamless: door 0x00103E61, activated by a script, crosses into .* \(Held, not drawn before this run: its pipelines to make\)', label = "the front door's script sends it through the staged exterior, held black the first time (doc)" },
+  { re = 'seamless: crossed 0x00103E61 into .* \(Held, ', label = "out of the house: a held crossing (doc)" },
+  { re = 'seamless: door 0x00103E69(?: cuts to |, activated by a script, crosses into .* \(Cut, )', label = "back in: a cut (doc)" },
+  { re = 'seamless: door 0x00103E61, activated by a script, crosses into .* \(Cut, staged, ready and drawn before\)', label = "out again through the scripted door: a cut (doc)" },
+  { re = 'seamless: crossed 0x00103E61 into .* \(Cut, ', label = "the cut goes through (doc)" },
+]
+forbid = [
+  { re = 'seamless: door 0x00103E61, activated by a script, travels behind black', label = "the front door travels behind black (doc)" },
+  { re = 'seamless: released .*: a travel', label = "the staged place thrown away by a travel (doc)" },
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen after the start's (doc)" },
+]
+
+[[scenario]]
+name = "seamless-door-locked"
+source = "#5771 (docs/design/seamless-doors.md §4; the playtest of #6118, item 8): a door the player cannot open (locked, no key) is not loaded ahead; once it is unlocked it is, and E on it crosses with no loading screen"
+note = "seamless-door-instant's start, the row on from the start. The face aid puts the player in front of the Goodsprings gas station's door 0x00109040 ('This lock requires a key.') at 0.2 s; the console reads its lock at 0.3 s, closes at 0.5 s, unlocks it at 2.5 s, reads it again at 2.7 s and closes at 2.9 s. From 0.5 s to 2.5 s the player stands at the locked door in play; E at 6.5 s. Before the fix the locked door was loaded ahead (17 ms of the main thread)"
+areas = ["activation", "loading"]
+paths = ["engine/nvf-play/src/seamless.rs", "engine/nvf-play/src/seamless/**", "crates/fnv-sim/src/world.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_START_SETTINGS = "seamless-doors", NVF_PLAY_TEST_WAIT_READY = "1", NVF_PLAY_TEST_FACE = "0.2:00109040", NVF_PLAY_TEST_CONSOLE = "0.3:00109040.getlocked;0.5:close;2.5:00109040.unlock;2.7:00109040.getlocked;2.9:close", NVF_PLAY_TEST_ACTIVATE = "6.5" }
+args = ["--play", "--pos=-67766,3498,8500", "--heading", "0", "--pitch", "0", "--hour", "12", "--no-voice", "--no-messages", "--no-npc-packages"]
+run_seconds = 10
+expect = [
+  { re = 'console: GetLocked on .*>> 1\.00', label = "the gas station's door is locked at first (locked)" },
+  { re = 'console: GetLocked on .*>> 0\.00', label = "the console unlocks it (locked)" },
+  { re = 'seamless: staging .* for door 0x00109040', count = 1, label = "the door is loaded ahead once (locked)" },
+  { re = 'seamless: crossed 0x00109040 into .* \(Held, ', label = "E on the unlocked door goes in: a held crossing (locked)" },
+]
+order = [[
+  { re = 'console: GetLocked on .*>> 1\.00', label = "locked" },
+  { re = 'console: GetLocked on .*>> 0\.00', label = "then unlocked" },
+  { re = 'seamless: staging .* for door 0x00109040', label = "then loaded ahead" },
+  { re = 'seamless: crossed 0x00109040 into', label = "then crossed" },
+]]
+forbid = [
+  { re = 'loading screen up: ', after = 'test aid: ready after', label = "a loading screen after the start's (locked)" },
 ]
 
 [[scenario]]
@@ -12075,6 +12802,58 @@ expect = [
 ]
 
 [[scenario]]
+name = "tool-panel"
+source = "[design] the panel toolkit for live in-game tools (bevy_egui, #5831): a panel opens on the player's camera, egui lays it out with the bundled font, and it closes again (engine/nvforever/src/tool_panel.rs)"
+areas = ["ui"]
+paths = ["engine/nvforever/src/tool_panel.rs", "engine/Cargo.toml", "engine/vendor/bevy_render/**", "engine/vendor/bevy_core_pipeline/**", "engine/vendor/bevy_winit/**"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_TOOL_PANEL = "10,13" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 16
+expect = [
+  "tool panel: open",
+  { text = "tool panel: drawn", label = "egui lays the panel out (the bundled font, no egui font)" },
+  "tool panel: closed",
+  { re = 'tool panel: closed \([1-9][0-9]* egui textures released\)', label = "the font atlas egui painted is freed on close" },
+]
+forbid = [{ re = 'stray entity command.*bevy_egui' }, "bevy_egui::render::systems"]
+
+[[scenario]]
+name = "preset-editor"
+source = "[design] #5831 slice 1: the visual preset editor opens on its own binding over the running game, holds the play controls (Toggle Visual Preset does nothing while it is open), edits the active preset live, saves it to its file and reads it back, reverts to the saved look, and Esc closes it without opening the pause menu (engine/nvforever/src/preset_editor/)"
+note = "The test aid rewrites smoke-dusk.toml at every start, so the save repeats on a rerun; the home's INI may hold an earlier run's pick of Smoke Dusk (the editor's pick logs it as active either way). Duplicate is left to the unit tests: the home keeps its files, so a rerun would find the name taken."
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/preset_editor/", "engine/nvforever/src/tool_panel.rs", "engine/nvforever/src/tone_presets.rs", "engine/nvf-play/src/live_tool.rs"]
+env = { NVFOREVER_HOME = "preset-editor-home", NVF_PLAY_TEST_TONE_PRESET = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8", NVF_PLAY_TEST_SETTINGS = "6.5:page,7:bind:Visual Preset Editor=F8,7.5:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "10:f8,16:f11,17:esc,18.5:f11", NVF_PLAY_TEST_PRESET_EDITOR = "11:pick=Smoke Dusk,12:set=exposure=0.25,13:save,14:set=post.vignette=0.3,15:revert" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 21
+order = [[
+  { text = "NVF_PLAY_TEST_TONE_PRESET: wrote", label = "the test preset is written" },
+  { re = 'controls: Toggle Visual Preset bound to F11 ', label = "Toggle Visual Preset is on F11 in this run" },
+  { re = 'visual preset editor: open \(active .+\)', label = "the binding opens the editor" },
+  { text = "visual preset editor: active Smoke Dusk", label = "the list picks the preset" },
+  { text = "visual preset editor: exposure 0.25 (draft)", label = "a value changes the draft" },
+  { re = 'visual preset editor: saved Smoke Dusk to .*smoke-dusk\.toml; read back: Smoke Dusk \(exposure \+0\.25 EV, contrast 1\.10, highlights 0\.30\)', label = "save writes a file the reader reads back equal" },
+  { text = "visual preset editor: post.vignette 0.3 (draft)", label = "a second value changes the draft" },
+  { text = "visual preset editor: reverted Smoke Dusk", label = "revert drops the draft" },
+  { text = "tonemapping presets: Smoke Dusk (exposure +0.25 EV, contrast 1.10, highlights 0.30)", label = "the saved look is back (no vignette)" },
+  { re = 'visual preset editor: closed$', label = "Esc closes the editor (the plain close, not a forced one)" },
+  { text = "tonemapping presets: Smoke Dusk bypassed (showing Default)", label = "F11 after the close compares again: the hold was let go" },
+]]
+expect = [
+  { text = "tool panel: drawn", label = "egui lays the editor's panel out" },
+  { re = 'tool panel: closed \([1-9][0-9]* egui textures released\)', label = "closing the editor frees the textures egui painted for it" },
+  { text = "pause menu: open", count = 1, label = "only the aid's pause: the Esc that closed the editor opened no pause menu" },
+  { text = "tonemapping presets: Smoke Dusk bypassed", count = 1, label = "Toggle Visual Preset went through once only: not while the editor held the controls" },
+]
+forbid = [
+  { text = "tonemapping presets: reloaded", label = "the watcher read the editor's own save as an outside edit" },
+  { re = 'tonemapping presets: .* left out: ', label = "a preset file refused" },
+  { text = "visual preset editor: not now", label = "the editor refused to open" },
+  "visual preset editor: save refused", { re = 'stray entity command.*bevy_egui' }, "bevy_egui::render::systems",
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
+]
+
+[[scenario]]
 name = "photo-mode"
 source = "[design] photo mode opens, pauses the game, moves its camera, changes its sliders, saves a PNG and closes (docs/design/photo-mode.md)"
 areas = ["ui"]
@@ -12185,6 +12964,34 @@ expect = [
   "test aid NVF_PLAY_TEST_PHOTO: Camera Orbit",
   "photo mode: closed, the view is back on the player",
 ]
+
+[[scenario]]
+name = "photo-mode-path"
+source = "#6182 stage 2: Photo Mode's Path tab adds keys at the camera; a path played once, twice, gives the same camera pose at the same seconds and leaves the camera at its last key; the lock, a mouse bump and a flight half a second into the first replay leave it on the path; a loop goes round and stops on request (docs/design/photo-mode.md \"Camera paths\"). The replay clock is the aid's fixed 0.1 s a frame, so the run holds at any frame rate (about 5 fps on the smoke machine)"
+areas = ["ui"]
+paths = ["engine/nvf-play/src/photo_mode.rs", "engine/nvf-play/src/photo_path_tab.rs", "engine/nvf-play/src/photo_path.rs", "engine/nvf-play/src/camera_path.rs"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_PHOTO = "10:open,10.2:tab=4,10.3:path=step=1,10.4:path=clock=0.1,10.5:path=samples=0.45:1.05:1.65,11:path=add,11.5:fly=300,12:path=add,12.4:orbit=40,12.6:set=zoom=50,13:path=add,13.4:path=poke=0.5,13.5:path=play,14:path=play,15:path=loop,31:path=stop,31.5:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--fov", "75"]
+run_seconds = 36
+expect = [
+  { re = 'photo mode: open \(the game pauses\)', label = "photo mode opens" },
+  { re = 'photo path: key 1 added at \(', label = "a key is the camera's view" },
+  { re = 'photo path: key 3 added at .* step 1\.0 s', label = "a key takes the step set on the tab" },
+  { text = "photo path: playing 3 keys over 2.00 s (smooth, once)", count = 2, label = "the path plays once, twice" },
+  { re = 'photo path: replay 1 at 1\.65 s: camera .* zoom (?P<n>\d+\.\d)', range = [50.5, 74.5], label = "the zoom rides the path between its keys" },
+  { re = 'photo path: replay [12] at 1\.05 s: camera', count = 2, label = "the pose is logged at a fixed second on both replays" },
+  { re = 'test aid NVF_PLAY_TEST_PHOTO: replay 1 at 0\.\d\d s: the hands press the lock, bump the mouse 30 degrees and fly 200 units', count = 1, label = "the hands act inside the first replay only" },
+  { text = "test aid NVF_PLAY_TEST_PHOTO: the hands during a replay: ignored, the camera stays on the path", label = "the hands reached the replay (the poke's own line; the 0.00 move and the missing lock line prove it ignores them)" },
+  { re = 'photo path: replay [12]: the camera followed the path \(largest difference 0\.00\d\d units, 0\.00\d\d degrees\)', count = 2, label = "the lock, the eased look and the flight stay out of the move" },
+  { text = "photo path: replay 2 matches replay 1 at 3 times", label = "the same pose at the same second on two replays (#6182 done when)" },
+  { re = 'photo path: played to the end; the camera stands at key 3 \(0\.000 units from it\)', count = 2, label = "Photo Mode takes the camera back at the last key" },
+  { text = "photo path: playing 3 keys over 2.00 s (smooth, looping)", label = "the loop begins" },
+  { text = "photo path: loop 2 begins", label = "the loop goes round to its first key (21 frames a lap: by 29.3 s on the aids' clock at its 0.25 s a frame)" },
+  { re = 'photo path: stopped at \d+\.\d\d s; the camera stays there', label = "a stop leaves the camera where it is" },
+  "photo path: 3 keys kept for the next time Photo Mode opens",
+  "photo mode: closed, the view is back on the player",
+]
+forbid = [{ text = "differs from replay", label = "two replays posed apart" }, { text = "photo mode: the camera is locked", label = "the hands' lock is ignored during a replay" }, { text = "no replay to stop", label = "the stop waits for the loop" }, { text = "panicked", label = "no panic" }]
 
 
 [[scenario]]
@@ -14346,6 +15153,48 @@ forbid = [
 ]
 
 [[scenario]]
+name = "crosshair-style-dot"
+source = "owner 2026-12-07, #6663: crosshair customisation: a Dot style, the look rows, an opacity of its own, what shows down the sights, and a preview beside the rows' note on the settings page (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Dot at 6 s (its row chosen, so the preview shows), then Cyan, the outline, Own opacity at 55% and a dot down the sights, before the 10mm Pistol (which has a sighting node) is drawn; at the hip the dot takes the arrows' place, and down the true iron sights a dot stays where the crosshair used to go"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/pause.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:9", NVF_PLAY_TEST_SETTINGS = "6:crosshair-style=Dot,6.4:crosshair-colour=Cyan,6.8:crosshair-outline,7.2:crosshair-own-opacity,7.6:crosshair-opacity=55%,8:crosshair-aim-first-person=Dot", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:50", NVF_PLAY_TEST_CONTROL = "10:weapon,12.00:fire,12.40:fire,14:aim" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 18
+order = [[
+  "reticle: crosshair style Cross",
+  { re = 'settings: crosshair preview Dot: size Medium, thickness Medium, gap Normal, colour HUD colour, opacity HUD, outline off', label = "the preview shows the Dot once it is picked" },
+  { re = 'settings: crosshair preview Dot: .*colour Cyan, opacity 55%, outline on', label = "the preview follows the colour, the opacity and the outline" },
+  "reticle: crosshair style Dot",
+  "reticle: gun dot",
+  { text = "reticle: dot", label = "down the true iron sights the dot stays" },
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no gun cross with the Dot style" },
+  { text = "crosshair: hidden down the true iron sights", label = "the aiming row keeps a dot down the sights" },
+]
+
+[[scenario]]
+name = "crosshair-shotgun-circle"
+source = "owner 2026-12-07, #6663: a split-circle crosshair style, \"be good for shotguns\": Shotgun style gives a shotgun the Circle while other guns keep the cross (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Circle for shotguns at 6 s; the shotgun of sights-shotgun (001735E3) is drawn and fired, so its crosshair is the circle, parting with the spread, never the cross"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/combat.rs", "crates/fnv-combat/src/spread.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:7", NVF_PLAY_TEST_SETTINGS = "6:crosshair-shotgun-style=Circle", NVF_PLAY_TEST_EQUIP = "001735E3", NVF_PLAY_TEST_GIVE = "0015367E:20", NVF_PLAY_TEST_CONTROL = "8:weapon,11.00:fire,12.20:fire" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 15
+expect = [
+  { re = 'reticle: plain spread [1-9]\d*\.\d \(cone [0-9.]+ deg\)', label = "the circle opens with the spread" },
+]
+order = [[
+  "reticle: crosshair style Cross",
+  "reticle: gun circle (four arcs)",
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no cross with the shotgun drawn" },
+]
+
+[[scenario]]
 name = "compass-reticle"
 source = "owner's playtest list 5, items 15, 57 and 58 (docs/spec-notes/hud.md §11, reticle.md §6): at the bighorner pen with the varmint rifle drawn the crosshair's arrows open with the spread; the bighorners are ticks on the compass, red once shot; the crosshair is red over one that turned on the player"
 areas = ["hud", "combat"]
@@ -15167,7 +16016,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15315,11 +16164,13 @@ expect = [
   "settings layout: weapon-inertia -> NVF Features > Visual Only",
   "settings layout: animation-smoothing -> NVF Features > Visual Only",
   "settings layout: camera-motion -> NVF Features > Visual Only",
+  "settings layout: third-person-motion -> NVF Features > Visual Only",
+  "settings layout: third-person-interior-drop -> NVF Features > Visual Only",
   { text = "settings layout: inertia-weight", count = 0, label = "the inertia weight is gone (owner 2026-11-15)" },
   "settings layout: resolution -> Display > Screen",
   "settings layout: hud-colour -> Display > Colours",
   "settings layout: hud-red -> Display > Colours",
-  "settings layout: crosshair-style -> Display > Interface",
+  "settings layout: crosshair-style -> Display > Crosshair",
   "settings layout: language -> Display > Interface",
   "settings layout: fps-counter -> Display > Performance Overlay",
   "settings layout: music -> Audio > Sound",
@@ -15809,7 +16660,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15883,7 +16734,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -21114,7 +21965,7 @@ expect = [
   { re = 'combat: 0x00104F0A died: it drops its ', label = "the settler drops the Hunting Rifle as it dies" },
   { re = 'collision of dropped 0xFF[0-9A-F]{6} added: .*\(dynamic\)', min = 2, label = "the player's Hunting Rifle and the settler's get dynamic collision" },
   { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 1, label = "the player's Hunting Rifle comes to rest" },
-  { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 2, label = "both Hunting Rifles come to rest", known_failing = "probes round 5 (d5ebb3ad8): the player's control rifle lay on the ground at the spot, 34 below its start, jittering at 0-10 units/s and never asleep in 30 s (no sink): the never-sleeping clutter of #2663, whose sleep threshold is on its own branch" },
+  { re = 'dropped 0xFF[0-9A-F]{6} came to rest at', min = 2, label = "both Hunting Rifles come to rest" },
   { re = 'collision of dropped 0xFF[0-9A-F]{6} started with its centre .* under the terrain', label = "the settler's Hunting Rifle would start under the terrain and is lifted onto it", known_failing = "hypothesis, #2753 round 3: whether an NPC's death drop starts under the terrain here (50 units ahead, 30 over its feet) is not shown; a 'now passes' line here confirms the dropped weapons' cause" },
 ]
 forbid = [
@@ -22667,6 +23518,20 @@ commands = [["script", "cover", "{data}", "{masters}", "--schema", "schemas/fnv"
 # reaches further raises them there; a drop fails this run.
 expect_file = "expected/walkthrough-coverage.toml"
 manual = "a drop: run the command with --detail and compare the quests and scripts with main's; a rise: write the new summary into expected/walkthrough-coverage.toml"
+
+[[scenario]]
+name = "dialogue-responses-stored-order"
+kind = "tool"
+source = "issue #6461: a line's responses are said in the order their TRDT subrecords are stored, not by response number (InfoDef::response_order, docs/spec-notes/dialogue.md section 2). Julie Farkas's INFO 0x00129324 stores numbers 1, 4, 2, 3; the number still names each response's voice file"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/data.rs", "crates/fnvtool/src/dialogue_cmd.rs"]
+commands = [["dialogue", "lines", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--info", "00129324"]]
+expect = [
+  { json = "lines.0.responses.0.number", equals = 1, label = "the first response stored is said first (number 1)" },
+  { json = "lines.0.responses.1.number", equals = 4, label = "the second stored is said second, though numbered 4" },
+  { json = "lines.0.responses.2.number", equals = 2, label = "the third stored is said third (number 2)" },
+  { json = "lines.0.responses.3.number", equals = 3, label = "the last stored is said last (number 3)" },
+]
 
 [[scenario]]
 name = "mq-volare"
@@ -28106,8 +28971,8 @@ expect = [
   { re = 'tiles: HUDMainMenu drawn from tiles \(\d+ file tiles, [1-9]\d* code tiles\); hand-built HUD hidden\s*$', label = "the messages, quest notices and subtitles are no longer kept hand-built" },
   "corner message: \"You are now Well Rested!\" for 10 s, icon default",
   "tiles: QuestReminder banner Quest added: BACK IN THE SADDLE",
-  "tiles: QuestReminder 1 objectives: Talk to Sunny Smiles in the Prospector Saloon.",
-  "tiles: QuestReminder 2 objectives: COMPLETED: Talk to Sunny Smiles in the Prospector Saloon. | Meet Sunny Smiles behind the Prospector Saloon.",
+  { re = 'tiles: QuestReminder 1 objectives: (?!COMPLETED: )[^|]+', label = "VCG02's objective 3, open" },
+  { re = 'tiles: QuestReminder 2 objectives: COMPLETED: [^|]+ \| (?!COMPLETED: )[^|]+', label = "objective 3 completed over objective 5" },
   { re = 'script: print "tiles notices 130 2 470 400"', label = "the copies at the original's observed paths: the text *:1 at x 130 depth 2, the bracket *:0 470 wide, the subtitle text at x 400" },
 ]
 manual = "tiles_hud_notices_banner.png: \"Quest added\" over BACK IN THE SADDLE at the left, \"You are now Well Rested!\" beside its icon and bracket at the top left, drawn once (no hand-built copy under them); tiles_hud_notices_objectives.png: the two objectives with a filled and an open square, the message still at the top left; compare with quest-messages' and corner-messages' frames"
@@ -30769,6 +31634,23 @@ expect = [
 ]
 
 [[scenario]]
+name = "tiles-dialog-lazy-sync"
+source = "[design, #6541] docs/spec-notes/dialogue-menu.md §6: with TileMenus=DialogMenu off, a script reading a DialogMenu UI path lazily builds DialogMenu and syncs its traits into ui_tree while the hand-built menu still draws the conversation and tile drawing stays off"
+note = "First GetUIString call during Sunny Smiles's conversation latches Game::dialog_menu_queried (1-frame latch delay because publish_system runs before scripts); the second call reads the synced speaker name while DialogTiles stays off"
+areas = ["ui", "dialogue"]
+paths = ["engine/nvf-play/src/tiles/dialog_menu.rs", "engine/nvf-play/src/dialogue.rs", "engine/nvf-play/src/dialogue_menu.rs", "crates/fnv-game/src/game.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TALK = "8:SunnyRef=leave", NVF_PLAY_TEST_TALK_DELAY = "20", NVF_PLAY_TEST_SCRIPT = "18:call:-:GetUIString:\"DialogMenu/NOGLOW_BRANCH/DM_SpeakerNameLabel/string\",20:call:-:GetUIString:\"DialogMenu/NOGLOW_BRANCH/DM_SpeakerNameLabel/string\"" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1280x720"]
+run_seconds = 45
+expect = [
+  { text = "dialogue menu: [Tab] Goodbye shown at the left of the choices", min = 1, label = "the hand-built menu still draws the conversation" },
+  { re = 'ui: built DialogMenu \(menus\\[^,]+\.xml, [1-9]\d* tiles\)', label = "DialogMenu is built lazily after the script query" },
+  { re = 'script: test aid calls GetUIString = .*Sunny Smiles', label = "the follow-up read sees the synced speaker name" },
+  { re = 'tiles: DialogMenu', count = 0, label = "tile drawing stays off" },
+  { re = 'ui: dropped DialogMenu', label = "the conversation's end drops the tree" },
+]
+
+[[scenario]]
 name = "tiles-dialog-scroll"
 source = "[design: owner choice 2026-11-05, whole rows, dialogue-menu.md §6.3; the bar and the first Down as the capture of the original read them, §6.6] a list of wrapped and one-line choices that overflows is painted with the bar; the first Down frames the first choice, and the list then scrolls by whole rows, as few as show the framed row whole"
 note = "the aid holds off with a delay longer than the run; the keys go down the list and back; the heights differ when a row wraps; at 1280 x 720 Sunny Smiles's six rows are 96, 58, 96, 58, 58, 58 and the list 250 high at 619 (round 1's logs). The log's scroll is 'scroll <first row shown> of <last first row>': 0 of 3 at the top; Down to choice 3 makes it 1 of 3, choice 4 2 of 3; back up it holds 2 of 3 to choice 2, then 1 of 3 at choice 1 (until 2026-11-05 it counted the original's 56-unit steps; the regexes hold for both)"
@@ -33055,11 +33937,11 @@ run_seconds = 38
 expect = [
   { re = 'tiles: StatsMenu Status CND from tiles: .*hardcore on', min = 1, label = "the three buttons shown" },
   { text = "tiles: StatsMenu Sub(3) on its tiles", count = 1, label = "H2O's button" },
-  { re = 'tiles: StatsMenu Status H2O from tiles: .*rads 6[5-9]\d,', min = 1, label = "its meter's value on the root [hypothesis]" },
+  { re = 'tiles: StatsMenu Status H2O from tiles: .*rads \d+, hardcore on \(needs 6[5-9]\d 8[5-9]\d 2[5-9]\d\),', min = 1, label = "the three needs for the root's user11 to user13, the rads kept apart (#6524)" },
   { text = "tiles: StatsMenu Sub(4) on its tiles", count = 1, label = "FOD's button" },
-  { re = 'tiles: StatsMenu Status FOD from tiles: .*rads 8[5-9]\d,', min = 1, label = "its value" },
+  { re = 'tiles: StatsMenu Status FOD from tiles: .*hardcore on \(needs 6[5-9]\d 8[5-9]\d 2[5-9]\d\),', min = 1, label = "its value" },
   { text = "tiles: StatsMenu Sub(5) on its tiles", count = 1, label = "SLP's button" },
-  { re = 'tiles: StatsMenu Status SLP from tiles: .*rads 2[5-9]\d,', min = 1, label = "its value" },
+  { re = 'tiles: StatsMenu Status SLP from tiles: .*hardcore on \(needs 6[5-9]\d 8[5-9]\d 2[5-9]\d\),', min = 1, label = "its value" },
   { text = "StatsMenu drawn by hand", count = 0, label = "the file has every name these pages need" },
 ]
 
@@ -34478,7 +35360,7 @@ expect = [
 name = "native-crash-signal"
 source = "#2167, docs/design/player-reports.md section 3.2 (#1425, #1825): on Linux a native crash writes the signal, the fault address and the top frames into the run log, and the process still ends by the same signal (engine/nvforever/src/native_crash_unix.rs)"
 areas = ["crash"]
-paths = ["engine/nvforever/src/native_crash_unix.rs", "engine/nvforever/src/crash.rs"]
+paths = ["engine/nvforever/src/native_crash_unix.rs", "engine/nvforever/src/crash.rs", "engine/nvforever/src/native_crash.rs"]
 # Linux only: the signal line is the Unix handler's. On Windows the same aid ends the process
 # with 0xC0000005 and the minidump scenario above judges it, so this one must not run there
 # (nor on any later change to crash.rs, which is on both paths).
@@ -34491,9 +35373,32 @@ run_seconds = 30
 exit = -11
 ends = "test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now"
 expect = [
-  { re = 'native crash, signal SIGSEGV \(11\), fault address 0x[0-9a-f]+; at 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the signal, the fault address and the module" },
-  { re = 'frame 1: 0x[0-9a-f]+ \S+\+0x[0-9a-f]+', label = "the top frames" },
+  { re = 'native crash, signal SIGSEGV \(11\), fault address 0x[0-9a-f]+; at 0x[0-9a-f]+ .+?\+0x[0-9a-f]+', label = "the signal, the fault address and the module (a module path may hold spaces, #5352)" },
+  { re = 'frame 1: 0x[0-9a-f]+ .+?\+0x[0-9a-f]+', label = "the top frames" },
+  { re = '\+0x[0-9a-f]+; thread [0-9]+$', label = "the signal line ends with the crashing thread's id (#5282)" },
+  { re = '  thread [0-9]+: nvf-test-native$', label = "the crashing thread named on its own line (its 15-byte name, #5282)" },
 ]
+
+[[scenario]]
+name = "exit-race-aid"
+source = "#5282 part 3: a thread still calling the GPU driver while the process exits must not crash it (#1825, #4997); the test aid stands in for any such thread on every launch (engine/nvforever/src/gpu_poll.rs start_exit_race)"
+note = "Linux with NVIDIA's driver only (requires NVF_SMOKE_NVIDIA): there exit() runs the driver's teardown under the aid's thread, which is the known failure; elsewhere a pass would say nothing. The aid does not reproduce the races in the App's own drop (#5282, crashes 1 and 2). Baseline 2026-12-01 (RTX 4060, 615.78.08): 9 of 10 launches crashed (SIGSEGV 0xa0 at libnvidia-glcore+0x98bcfd), so one pass is chance: drop the marks only after 10 passes in a row."
+areas = ["crash"]
+paths = ["engine/nvforever/src/gpu_poll.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/bin/nvforever.rs", "engine/nvforever/src/crash.rs", "engine/nvforever/src/handoff.rs"]
+platforms = ["linux"]
+requires = ["NVF_SMOKE_NVIDIA"]
+env = { NVFOREVER_HOME = "exit-race-aid-home", NVF_PLAY_TEST_EXIT_RACE = "1" }
+args = ["--cell", "Goodsprings"]
+run_seconds = 15
+known_exit = -11
+xpass_note = "one pass is chance: 1 run in 10 passed before the fix; drop the marks only after 10 passes in a row"
+exit_known_failing = { linux = "#5282: exit() runs NVIDIA's teardown under threads still calling the driver (SIGSEGV after the clean-exit line); no fix has merged: #4959, an exit without that teardown, was closed untested on 2026-12-04" }
+expect = [
+  "test aid: a thread polls the GPU device until the process ends (NVF_PLAY_TEST_EXIT_RACE)",
+  { re = 'AdapterInfo \{ name: "NVIDIA ', label = "an NVIDIA adapter: the known failure is NVIDIA's driver, so NVF_SMOKE_NVIDIA set elsewhere fails here instead of reporting a pass" },
+  "run log: the game exited normally",
+]
+forbid = [{ re = 'native crash, signal SIGSEGV ', label = "a SIGSEGV after the run ended", known_failing = { linux = "#5282: the same crash as the exit code's mark" } }]
 
 [[scenario]]
 name = "native-crash-clean-log"
@@ -35261,20 +36166,20 @@ run_seconds = 30
 expect = [
   { text = "test aid: real input Stick(Right) pressed", count = 3, label = "three left-stick pushes right" },
   { text = "test aid: real input Pad(DPadRight) pressed", count = 1, label = "one D-pad right press" },
-  { re = 'vigor tester: Strength \d+, \d+ points remaining \(key\)', count = 4, label = "four Strength changes: the held push is one step", known_failing = "#3640: the menu key repeat of #1892 repeats a held sideways push, so the held second steps Strength 7 to 10; #3641 makes it one step again" },
+  { re = 'vigor tester: Strength \d+, \d+ points remaining \(key\)', count = 4, label = "four Strength changes: the held push is one step" },
 ]
 order = [[
   { re = 'vigor tester: page Strength \(sequence \w+, key\)', label = "RT turns to Strength" },
   { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick right raises Strength" },
   { text = "vigor tester: Strength 7, 3 points remaining (key)", label = "a held push raises it once" },
-  { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick left lowers it", known_failing = "#3640: the held sideways push repeats (see the count above); #3641 makes it one step again" },
+  { text = "vigor tester: Strength 6, 4 points remaining (key)", label = "the stick left lowers it" },
   { text = "vigor tester: Strength 7, 3 points remaining (key)", label = "the D-pad right raises it on the attribute page" },
   { re = 'vigor tester: page Review', label = "the review page" },
   { re = 'vigor tester: row \w+ chosen \(key\)', label = "the stick down chooses a row" },
   { re = 'vigor tester: \w+ \d+, 2 points remaining \(key\)', label = "the stick right raises the chosen row" },
 ]]
 forbid = [
-  { text = "vigor tester: Strength 8", label = "a held push repeating", known_failing = "#3640: the held sideways push repeats (see the count above); #3641 makes it one step again" },
+  { text = "vigor tester: Strength 8", label = "a held push repeating" },
 ]
 
 [[scenario]]
@@ -36282,7 +37187,7 @@ expect = [
 ]
 forbid = [
   { re = 'combat: .* hits the player', label = "the NCR shoot the disguised player" },
-  { re = 'alert: .* → Combat: detects the player', label = "an NCR soldier starts fighting the disguised player" },
+  { re = 'alert: .* → Combat: detects the player', label = "an NCR soldier starts fighting the disguised player", known_failing = "#6699 (disguises.md §3): the original decides a faction enemy flag against the disguise friendship by the order of the actor's factions; the pre-battle engineers list NCRFactionNV before ArmorNCRFactionNV, so with this scenario's stand-in flag (SetPCEnemyOfFaction NCRFactionNV) one 449 units off turns, as the Mojave Outpost's troopers did in the original. The stand-in no longer fits: what the Legion route sets at the dam is open (owner-review item 81)" },
   { re = 'combat group: .* about the player', label = "an alarm about the player goes round" },
 ]
 
@@ -36291,7 +37196,7 @@ name = "mesh-terrain-blend-goodsprings"
 source = "[design] #2661: the test aid's world-space landscape colour cache (engine/nvforever/src/mesh_terrain_blend.rs, terrain_surface.rs)"
 areas = ["rendering", "terrain"]
 paths = ["engine/nvforever/src/mesh_terrain_blend.rs", "engine/nvforever/src/terrain_surface.*", "engine/nvforever/src/terrain_surface_mips.wgsl", "engine/nvforever/src/terrain_capture.wesl", "engine/nvforever/src/terrain.*", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/nif_material.*", "engine/nvf-assets/src/nif_surface_bindings.wesl", "engine/nvf-assets/src/nif_surface_blend.rs", "engine/nvforever/src/mesh_blend_shader_tests.rs", "engine/nvforever/src/fade.rs", "engine/nvforever/src/draw_distance.rs", "engine/nvforever/src/door_fade.rs", "engine/nvforever/src/texture_swap.rs", "engine/nvforever/src/effect_shaders.rs", "engine/nvforever/src/shadow_thin.rs", "engine/nvforever/src/nif_mirror.rs", "engine/nvf-play/src/fade.rs"]
-env = { NVF_PLAY_TEST_MESH_BLEND = "24:surface", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "14:mesh_terrain_blend_goodsprings.png" }
+env = { RUST_LOG = "info,nvforever::mesh_terrain_blend=debug", NVF_PLAY_TEST_MESH_BLEND = "24:surface", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "14:mesh_terrain_blend_goodsprings.png" }
 args = ["--play", "--cell", "Goodsprings", "--hour", "12.5", "--no-voice", "--no-messages"]
 run_seconds = 20
 manual = "[design] Value syntax [band:]view[:shape[:resolution[:shading[:flat,steep]]]], defaults 8, height, 512, full (24:surface here: band 24, the rest defaults; docs/design/graphics-enhanced.md §3.14). Shoot 8:status:hybrid:1024:full first: magenta out of range, red invalid height, orange invalid colour quadrant, cyan rejected bilinear footprint, green success (brightness follows weight); weight, normal and status draw unlit. Inspect publication grids, quadrant paths, exclusions and probe-normal. A comparison sheet: aid absent, 24:surface:height:512:albedo, 8:surface:height:512:albedo, 8:surface:hybrid:512:albedo, 8:surface:hybrid:512:full, 8:surface:hybrid:1024:full at one road view, then the last and aid absent at a rock foot and a cliff base. No golden updates."
@@ -36334,7 +37239,7 @@ name = "mesh-terrain-blend-widths"
 source = "[design] #2661: hybrid v2's flat and steep band widths at the end of the aid's value, and the census of STAT shapes before filtering (engine/nvforever/src/mesh_terrain_blend.rs::parse, census; nif_surface_blend.rs::contact_weight)"
 areas = ["rendering", "terrain"]
 paths = ["engine/nvforever/src/mesh_terrain_blend.rs", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/nif_surface_bindings.wesl", "engine/nvf-assets/src/nif_surface_blend.rs", "engine/nvf-assets/src/nif_material.*"]
-env = { NVF_PLAY_TEST_MESH_BLEND = "8:weight:hybrid:1024:full:0.5,32", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { RUST_LOG = "info,nvforever::mesh_terrain_blend=debug", NVF_PLAY_TEST_MESH_BLEND = "8:weight:hybrid:1024:full:0.5,32", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--play", "--cell", "Goodsprings", "--hour", "12.5", "--no-voice", "--no-messages"]
 run_seconds = 20
 manual = "[design] Comparison set: aid absent, 8:surface:height:1024:full, 8:surface:hybrid:1024:full:0.5,32, 8:surface:hybrid:1024:full:0.5,48, 8:surface:hybrid:1024:full:0.5,64, 8:weight:hybrid:1024:full:0.5,48 at the road view (A) and the rock foot (B); keep the start, ready and census-shape lines beside each frame. There is no colour-coded excluded view: classify the road from its census-shape line (grep its model path; docs/design/graphics-enhanced.md §3.14 says when a line can be missing). No golden updates."
@@ -36352,7 +37257,7 @@ name = "mesh-terrain-blend-setting"
 source = "[design] #2661: the Graphics row mesh-terrain-blend (Blend meshes into ground) on from the command line draws the default look, 8:surface:height:512:full, with STAT and SCOL shapes in the census (engine/nvforever/src/mesh_terrain_blend.rs follow_setting, setting_config; graphics.rs; settings.rs)"
 areas = ["rendering", "terrain", "graphics"]
 paths = ["engine/nvforever/src/mesh_terrain_blend.rs", "engine/nvforever/src/terrain_surface.*", "engine/nvforever/src/terrain_surface_mips.wgsl", "engine/nvforever/src/terrain.*", "engine/nvforever/src/world.rs", "engine/nvforever/src/graphics.rs", "engine/nvforever/src/settings.rs", "engine/nvf-assets/src/nif_surface_blend.rs", "engine/nvf-assets/src/nif_surface_bindings.wesl", "engine/nvf-assets/src/nif_material.wesl"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { RUST_LOG = "info,nvforever::mesh_terrain_blend=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--play", "--cell", "Goodsprings", "--hour", "12.5", "--no-voice", "--no-messages", "--graphics-only", "mesh-terrain-blend"]
 run_seconds = 20
 manual = "[design] Compare the same view with the row off: road shoulders and rock feet take the ground's colour and light within 8 units of it, road tops stay as they are. No golden updates."
@@ -39051,6 +39956,55 @@ forbid = [
 note = "Written 2026-11-26 (the volumetric rows under Physical lighting), replacing physical-lighting-no-volumetric; first run 2026-11-26 on vanilla data: PASS."
 
 [[scenario]]
+name = "physical-skin-shadow"
+source = "#6466 (engine/nvforever/src/sss.wesl `nvf_skin_shadow_physical`, the Physical lighting branch of `nvf_skin_eval`): with --graphics-only physical-pbr,subsurface-scattering and sun shadows at Goodsprings at noon (the default multisampling, so the skin keeps the pre-integration and no screen-space pass runs), Sunny Smiles is put in front of the player and talked to, and the dialogue camera's close view of her face, lit from above with her brow, nose and chin casting shadows on it, is shot. The skin shaders compile and draw without a rendering error. Whether a cast shadow on skin is neutral inside and warm only at its edge is checked in the picture by hand"
+note = "Written 2026-12-08 for #6466, not yet run. Sunny (SunnyRef) is moved 120 units to the player's front at 3 s, as in upright-talk-from-the-side, and talked to at 5 s; the choices stay 8 s for the shot at 10 s. A before/after pair: the same run on main and on the branch, skin_shadow_face.png from each"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss.rs", "engine/nvforever/src/sss/hook.rs"]
+env = { NVFOREVER_HOME = "physical-skin-shadow-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:SunnyRef:player:120:0:0", NVF_PLAY_TEST_TALK = "5:SunnyRef=", NVF_PLAY_TEST_TALK_DELAY = "8", NVF_PLAY_TEST_SHOTS = "10:skin_shadow_face.png" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--graphics-only", "physical-pbr,subsurface-scattering", "--sun-shadows", "--no-voice", "--no-messages"]
+run_seconds = 20
+manual = "skin_shadow_face.png in the run's folder: Sunny's face close up; the shadows under her brow, nose and chin dim and neutral like the rest of her skin in shade, a thin warm line at most where each meets the lit skin, no dark red or maroon inside them"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "the run's switch is on" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row is on under Physical lighting" },
+  { text = "lights: subsurface scattering hook installed", label = "the skin's light loop is in place" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names both rows" },
+  { text = "dialogue: conversation with SunnyRef started", label = "the conversation frames her face" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error in the skin's draws" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (a skin shader that does not compile)" },
+  { text = "not as expected (Bevy changed?)", label = "a physical or skin patch's anchors missing" },
+  { text = "DeviceLost", label = "the GPU device was lost under the skin row" },
+]
+
+[[scenario]]
+name = "physical-skin-shadow-screen"
+source = "#6466 (engine/nvforever/src/sss.wesl `nvf_skin_shadow_physical` at the screen-space scattering's narrower share, sss/screen.rs): as physical-skin-shadow with temporal anti-aliasing instead of multisampling, so the skin's light is split and blurred after the opaque pass (NVF_SKIN_SPLIT). The screen-space pass runs and the skin shaders compile and draw without a rendering error. Whether the blurred shadow on skin is neutral inside and warm only at its edge is checked in the picture by hand"
+note = "Written 2026-12-08 for #6466, not yet run. The same moves and shot as physical-skin-shadow"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss.rs", "engine/nvforever/src/sss/hook.rs", "engine/nvforever/src/sss/screen.rs", "engine/nvforever/src/sss_screen.wesl"]
+env = { NVFOREVER_HOME = "physical-skin-shadow-screen-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:SunnyRef:player:120:0:0", NVF_PLAY_TEST_TALK = "5:SunnyRef=", NVF_PLAY_TEST_TALK_DELAY = "8", NVF_PLAY_TEST_SHOTS = "10:skin_shadow_face_screen.png" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--graphics-only", "physical-pbr,subsurface-scattering,taa", "--sun-shadows", "--no-voice", "--no-messages"]
+run_seconds = 20
+manual = "skin_shadow_face_screen.png in the run's folder: as physical-skin-shadow's still, the skin softer; no dark red or maroon inside the shadows on her face"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "Physical lighting is on with temporal anti-aliasing" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row is on, without multisampling" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names Physical lighting and the skin row" },
+  { text = "screen-space skin scattering: active (separable 17-tap diffusion profile blur after the opaque pass)", count = 1, label = "the skin's light is blurred after the opaque pass" },
+  { text = "dialogue: conversation with SunnyRef started", label = "the conversation frames her face for the blurred still" },
+]
+forbid = [
+  { re = 'screen-space skin scattering: \S+ pipeline compilation failed', label = "a screen-space pass that does not compile" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the skin's light split" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (a split skin shader that does not compile)" },
+  { text = "not as expected (Bevy changed?)", label = "a patch's anchors missing with the skin's light split" },
+  { text = "DeviceLost", label = "the GPU device was lost with the skin's light split" },
+]
+
+[[scenario]]
 name = "emote-wheel-hosted"
 source = "the emote wheel [design]: emotes from the game's idles played on the player's third-person body (engine/nvforever/src/emote_play.rs), the wheel and the loadout (engine/nvf-play/src/emotes.rs)"
 areas = ["coop", "animation"]
@@ -40598,3 +41552,35 @@ expect = [
   { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
   "run log: the game exited normally",
 ]
+
+[[scenario]]
+name = "corpse-left-falling-lies-down"
+source = "#6602: corpses the player made were drawn standing after the player left and came back (player report, 0.9.1): a ragdoll taken out of the world still falling was put back at rest in that pose. Two feral ghouls by McBride House are killed by test hits, the player leaves at once (coc into the Prospector Saloon, before the bodies land) and comes back (cow). Fixed with #6140's Ragdolls::falling start (engine/nvforever/src/ragdoll.rs); dead actors drawn again are no longer paced (creature_pace.rs) or set limping (limping.rs)"
+areas = ["world"]
+paths = ["engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/creature_pace.rs", "engine/nvforever/src/limping.rs", "crates/fnv-phys/src/ragdoll.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_HIT = "8:0x000CEA65:900:WeapSniperRifle,8.2:0x000CEA66:900:WeapSniperRifle", NVF_PLAY_TEST_CONSOLE = "8.6:coc GSProspectorSaloonInterior;8.9:close;20:cow WastelandNV 1 -9;20.3:close" }
+args = ["--play", "--world", "WastelandNV", "--pos=4700,-35300,7950", "--heading", "130", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 40
+expect = [
+  { re = 'combat: Feral Ghoul 0x000CEA6[56] killed', count = 2, label = "both ghouls are killed" },
+  { text = "console: Travelling to WastelandNV (1, -9)", label = "the player comes back" },
+  { re = 'ragdoll: actor 000CEA6[56] at rest at .*, trunk (\d+) units over its lowest bone', range = [0, 40], all = true, label = "both corpses lie down: a lying trunk height, not a standing or mid-fall one (#6602)" },
+  { re = 'ragdoll: actor 000CEA6[56] at rest at .*after (\d+\.\d) s of physics', range = [0.5, 30], all = true, label = "each falls on from where it was taken out, not held at rest at once" },
+  { re = 'creature pace: LvlFeralGhoul 0x000CEA6[56] walks', count = 2, label = "paced while alive only, not again as corpses drawn again" },
+]
+
+[[scenario]]
+name = "console-mixed-line-order"
+source = "PR #5753 (#5702, docs/spec-notes/ext-itr.md): a single console line mixing script statements and an overlay command waits for each queued script-frame reply before running the next statement so all three execute in order without stalling"
+note = "One NVF_PLAY_TEST_CONSOLE line runs `tgm; tcg; tai` (script statement, overlay word, script statement) and then closes; order asserts all three replies appear in submission order."
+areas = ["console", "scripts"]
+paths = ["engine/nvf-play/src/console.rs"]
+env = { NVF_PLAY_TEST_CONSOLE = "6:tgm; tcg; tai;8:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 14
+order = [[
+  { text = "console: God mode on", label = "first script statement (tgm) runs" },
+  { re = 'console: Collision geometry on \(within \d+ units of the camera\)', label = "overlay word (tcg) runs after tgm replies" },
+  { text = "console: Actors' AI off", label = "second script statement (tai) runs after tcg without stalling" },
+  { text = "console: close", label = "console closes cleanly after the mixed line" },
+]]
