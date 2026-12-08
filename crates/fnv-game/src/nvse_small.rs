@@ -84,9 +84,14 @@ pub struct SmallState {
     pub frame_loops: Vec<FrameLoop>,
     pub typewriters: Vec<Typewriter>,
     /// Session-only in-memory shims for New Vegas Reloaded settings
-    /// (`NVRGetSetting`, `NVRSetSetting`, `NVRSetSettingS`) keyed by lower-cased
-    /// `(section, key)`
-    /// [design, #6754: source-compiled session-only shim; IsPluginInstalled "NewVegasReloaded" and GetCommandOpcode remain 0; no third-party DLL or source consulted].
+    /// (`NVRGetSetting`, `NVRSetSetting`, `NVRSetSettingS`), keyed by lower-cased
+    /// `(section, key)`. Names and `(section, key[, value])` argument forms are
+    /// [observed: call sites in Cartographer.esp (CRTNVRSwapper) compiled plugin
+    /// script (no script text copied; New Vegas Reloaded's DLL and public source code
+    /// were NOT consulted)]. Session-only in-memory storage, default `0.0` return when
+    /// unset, and setter returning `1` (with `IsPluginInstalled "NewVegasReloaded"`
+    /// and `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback shim,
+    /// not claiming NVR parity; #6754).
     pub nvr_float_settings: HashMap<(String, String), f64>,
     pub nvr_string_settings: HashMap<(String, String), String>,
     /// SetFOVRatio's `current fov` and `strength`, for the engine's aiming field of view
@@ -925,9 +930,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
         }
         // ---- New Vegas Reloaded settings shims ----
-        // Session-only in-memory map for `NVRGetSetting`, `NVRSetSetting`, and
-        // `NVRSetSettingS`
-        // [design, #6754: source-compiled session-only shim; IsPluginInstalled "NewVegasReloaded" and GetCommandOpcode remain 0; no third-party DLL or source consulted].
+        // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and
+        // `(section, key[, value])` argument forms are [observed: call sites in
+        // Cartographer.esp (CRTNVRSwapper) compiled plugin script (no script text copied;
+        // New Vegas Reloaded's DLL and public source code were NOT consulted)].
+        // Session-only in-memory storage, default `0.0` return when unset, and setter
+        // returning `1` (with `IsPluginInstalled "NewVegasReloaded"` and
+        // `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback shim,
+        // not claiming NVR parity; #6754).
         "nvrgetsetting" => {
             let section = text(args, 0).to_ascii_lowercase();
             let key = text(args, 1).to_ascii_lowercase();
