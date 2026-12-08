@@ -2,8 +2,9 @@
 //! clock, as `NVF_PLAY_TEST_KEYS`): `open`, `close`, `tab=<tone|grading|bloom|post>`,
 //! `pick=<name>`, `set=<key>=<value>` (a preset file's key path, `exposure`,
 //! `grade.shadows.lift`, `post.vignette`; `curve` takes a curve's name), `save`, `revert`,
-//! `duplicate=<name>`, `discard`, `back`. Each asks what the panel's control
-//! asks ([`Intent`]); `open` and `close` are judged as the binding's are.
+//! `name` (Duplicate's name dialog, as the Duplicate button), `duplicate=<name>`, `discard`,
+//! `back`. Each asks what the panel's control asks ([`Intent`]); `open` and `close` are
+//! judged as the binding's are.
 
 use super::{draft, Intent, PresetEditor, TABS};
 use crate::tone_presets::{PresetCurve, TonePreset};
@@ -44,6 +45,7 @@ fn action(a: &str) -> Result<Intent, String> {
         "revert" => Intent::Revert,
         "discard" => Intent::Discard,
         "back" => Intent::Back,
+        "name" => Intent::AskName,
         "pick" => Intent::Pick(named(arg)?),
         "duplicate" => Intent::Duplicate(named(arg)?),
         "tab" => {
@@ -97,7 +99,7 @@ mod tests {
 
     #[test]
     fn aid_reads_actions() {
-        let (aid, bad) = parse("10:open, 11:pick=Smoke Dusk,12:set=exposure=0.25,12.5:set=curve=agx,13:tab=grading,14:duplicate=My Look,15:save,x:open,16:fly,17:set=nope=1,18:tab=sky,19:pick=");
+        let (aid, bad) = parse("10:open, 11:pick=Smoke Dusk,12:set=exposure=0.25,12.5:set=curve=agx,13:tab=grading,14:duplicate=My Look,14.5:name,15:save,x:open,16:fly,17:set=nope=1,18:tab=sky,19:pick=");
         assert_eq!(
             aid.0,
             vec![
@@ -107,6 +109,7 @@ mod tests {
                 (12.5, Intent::Set("curve".into(), "agx".into())),
                 (13.0, Intent::Tab(Tab::Grading)),
                 (14.0, Intent::Duplicate("My Look".into())),
+                (14.5, Intent::AskName),
                 (15.0, Intent::Save),
             ]
         );

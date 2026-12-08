@@ -7,16 +7,17 @@
 //!   [`TonePresets::draft`], which every lookup returns in the active preset's place, so
 //!   each consumer (grading, bloom, post) shows them as it shows a preset. Revert drops the
 //!   draft and the look is the saved one again, to the bit. Picking a preset drops it too;
-//!   the editor's list waits while there are unsaved edits.
+//!   the editor's presets row waits while there are unsaved edits.
 //! - **Save** writes the active preset's own file in place (`draft::save`); built-in
 //!   presets, a file with keys this build does not read and a file changed on disk since it
 //!   was read are refused (Duplicate keeps them). **Duplicate** writes a new file in the
 //!   Tonemapping folder under a new name and makes it active through the Graphics row, so
 //!   the pick is kept as the row keeps it.
-//! - **The panel** (`panel`, egui on the tool panel, `crate::tool_panel`) only asks:
-//!   it pushes [`Intent`]s, which [`apply_intents`] carries out at the next frame's
-//!   `Update`, so every consumer sees a change in the same frame. Its tabs come from one
-//!   table ([`Tab`], [`rows`], `draft::field_mut` by the files' key paths).
+//! - **The panel** (`panel`, drawn with `nvf_play::tool_kit` on the tool panel,
+//!   `crate::tool_panel`) only asks: it pushes [`Intent`]s, which [`apply_intents`]
+//!   carries out at the next frame's `Update`, so every consumer sees a change in the same
+//!   frame. Its tabs come from one table ([`Tab`], [`rows`], `draft::field_mut` by the
+//!   files' key paths).
 //! - **Opening** (the Visual Preset Editor binding, unbound until the player binds it): only
 //!   in the world with no menu, console, loading screen, camera of its own, photo mode or
 //!   fight [our choice: not in combat]; a refused open is dropped, never kept. While open,

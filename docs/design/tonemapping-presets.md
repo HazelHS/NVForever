@@ -329,3 +329,5 @@ longer on disk falls back to Default.
 
 An in-game preset editor (live sliders over the game, duplicate/save/cancel) together with
 single-file preset import and export is a later, separate piece, not part of these stages.
+The editor now exists (`engine/nvforever/src/preset_editor/`, #5831), drawn with the tool
+kit (docs/design/live-tools.md); single-file import and export are still to come.
