@@ -657,9 +657,16 @@ What the traits mean, as read:
   code writes it (the arrows by the player's heading, the lines by their direction
   [hypothesis: by what they show]). No file turns a text, a rect or a tile with children;
   none of the turned tiles has `target`.
-- [hypothesis] A positive angle turns clockwise on the screen (the view's y runs down):
-  the wiki gives no sense, and a heading runs clockwise from north. Without the axis
-  traits the point is the tile's top left (0, 0).
+- [observed: `FalloutNV.exe 1.4.0.525`, 2026-12-08, `GSDocMitchellHouse`, `1280x720`
+  windowed, `xNVSE 6.4.9`, `JIP LN 57.30`, `JohnnyGuitar 5.28`, no mods besides the script
+  extenders; `hud_main_menu.xml` edited in an isolated staging copy to add three horizontal
+  bars with `rotateangle` `0` (white), `+0.785398` rad (cyan), and `-0.785398` rad
+  (magenta), measuring the mean Y coordinate of matching-color pixels in the captured frame
+  with y running down: white `1784` px at centroid `y = 348.27`, cyan `+0.785398` rad
+  `1799` px at centroid `y = 287.5` (rotated up), magenta `-0.785398` rad `1783` px at
+  centroid `y = 397.34` (rotated down); consistent with `pipboy.md §5.3`] A positive angle
+  turns counter-clockwise on the screen (the view's y runs down). Without the axis traits
+  the point is the tile's top left (0, 0) [hypothesis: no file turns a tile without them].
 
 What the code does (`nvf-play/src/tiles/layout.rs` `Turn`, `tiles/draw.rs` `turned`):
 

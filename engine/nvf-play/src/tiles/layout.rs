@@ -115,10 +115,10 @@ pub enum Kind {
 ///
 /// - `angle`: radians [documented: GECK wiki "Rotation UI directives", `Rotateangle` "sets
 ///   the rotation degree of an element, in radians", its example 1.570796 "Pi/2
-///   rotation"]; a positive angle turns the tile clockwise on the screen, the view's y
-///   running down [hypothesis: the wiki gives no sense; `map_menu.xml` turns its player
-///   arrow by the code, and a heading runs clockwise from north; the same sense as Bevy's
-///   `UiTransform` rotation and the hand-built DATA page's arrow and dotted lines].
+///   rotation"]; a positive angle turns the tile counter-clockwise on the screen (with y
+///   running down) [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.4;
+///   pipboy.md §5.3 (`PathLineTemplate` `rotateangle` +0.377 for a target up and to the
+///   right)].
 /// - `pivot`: the point turned about, in interface units from the tile's own box's top
 ///   left: `rotateaxisx` "relative to X coordinate of an element", `rotateaxisy` the same
 ///   for Y [documented: the wiki page, its example `width` / 2 "the X center of the
@@ -140,11 +140,11 @@ pub struct Turn {
 
 impl Turn {
     /// Where the point `at` (interface units, as `rect`) of a tile whose unturned box is
-    /// `rect` stands once turned.
+    /// `rect` stands once turned (counter-clockwise on screen for positive `angle`).
     pub fn point(self, rect: Rect, at: (f64, f64)) -> (f64, f64) {
         let (ox, oy) = (rect.left + self.pivot.0, rect.top + self.pivot.1);
         let (dx, dy) = (at.0 - ox, at.1 - oy);
-        let (sin, cos) = self.angle.sin_cos();
+        let (sin, cos) = (-self.angle).sin_cos();
         (ox + dx * cos - dy * sin, oy + dx * sin + dy * cos)
     }
 
@@ -154,12 +154,12 @@ impl Turn {
         [(l, t), (r, t), (r, b), (l, b)].map(|c| self.point(rect, c))
     }
 
-    /// How far a node turned about its own box's middle (as Bevy turns a UI node) must be
-    /// moved so that it stands turned about [`Turn::pivot`] instead: `(I - R)(pivot -
-    /// middle)` for a box `width` by `height`, in interface units.
+    /// How far a node turned about its own box's middle (as Bevy turns a UI node, by
+    /// `-self.angle`) must be moved so that it stands turned about [`Turn::pivot`] instead:
+    /// `(I - R)(pivot - middle)` for a box `width` by `height`, in interface units.
     pub fn shift(self, width: f64, height: f64) -> (f64, f64) {
         let (px, py) = (self.pivot.0 - width / 2.0, self.pivot.1 - height / 2.0);
-        let (sin, cos) = self.angle.sin_cos();
+        let (sin, cos) = (-self.angle).sin_cos();
         (px - (px * cos - py * sin), py - (px * sin + py * cos))
     }
 }
@@ -833,7 +833,7 @@ mod tests {
 
     #[test]
     fn a_quarter_turn_about_a_corner_and_about_the_middle() {
-        // [design] A 40 x 10 picture at (10, 20), turned a quarter (pi / 2) clockwise.
+        // [design, #6770] A 40 x 10 picture at (10, 20), turned a quarter (+pi / 2) counter-clockwise.
         let (mut ui, root) = tree(
             r#"<menu name="M"><image name="P"><filename>p.dds</filename><x>10</x><y>20</y><width>40</width><height>10</height>
               <rotateangle>1.5707963267948966</rotateangle></image></menu>"#,
@@ -843,10 +843,10 @@ mod tests {
         assert_eq!(it.rect, Rect { left: 10.0, top: 20.0, width: 40.0, height: 10.0 }, "the box is the unturned one");
         let turn = it.turn.expect("turned");
         assert_eq!(turn.pivot, (0.0, 0.0), "no axis traits: the top left");
-        // About its top left: the right end swings down, the box now 10 wide and 40 down.
+        // About its top left (+pi/2 CCW): the right end swings up, the bottom edge swings right.
         let c = turn.corners(it.rect);
-        assert!(close(c[0], (10.0, 20.0)) && close(c[1], (10.0, 60.0)) && close(c[2], (0.0, 60.0)) && close(c[3], (0.0, 20.0)), "{c:?}");
-        assert!(close(turn.shift(40.0, 10.0), (-25.0, 15.0)), "a node turned about its middle is moved back onto the corner");
+        assert!(close(c[0], (10.0, 20.0)) && close(c[1], (10.0, -20.0)) && close(c[2], (20.0, -20.0)) && close(c[3], (20.0, 20.0)), "{c:?}");
+        assert!(close(turn.shift(40.0, 10.0), (-15.0, -25.0)), "a node turned about its middle is moved back onto the corner");
         // About its middle (the axis traits half its size, as the arrows'): the middle stays.
         let p = ui.find_tile("M/P").unwrap();
         ui.set_trait(p, "rotateaxisx", Value::Num(20.0));
@@ -856,15 +856,15 @@ mod tests {
         let turn = it.turn.unwrap();
         assert!(close(turn.point(it.rect, (30.0, 25.0)), (30.0, 25.0)));
         let c = turn.corners(it.rect);
-        assert!(close(c[0], (35.0, 5.0)) && close(c[2], (25.0, 45.0)), "{c:?}");
+        assert!(close(c[0], (25.0, 45.0)) && close(c[2], (35.0, 5.0)), "{c:?}");
         assert!(close(turn.shift(40.0, 10.0), (0.0, 0.0)), "Bevy's own pivot, nothing to move");
-        // About its left middle (the dotted lines'): that point stays, the line points down.
+        // About its left middle (the dotted lines'): that point stays, +pi/2 points up.
         ui.set_trait(p, "rotateaxisx", Value::Num(0.0));
         ui.update();
         let it = item(&ui);
         let turn = it.turn.unwrap();
         assert!(close(turn.point(it.rect, (10.0, 25.0)), (10.0, 25.0)));
-        assert!(close(turn.point(it.rect, (50.0, 25.0)), (10.0, 65.0)));
+        assert!(close(turn.point(it.rect, (50.0, 25.0)), (10.0, -15.0)));
     }
 
     #[test]
