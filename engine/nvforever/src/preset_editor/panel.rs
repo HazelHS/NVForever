@@ -196,6 +196,32 @@ mod tests {
             self.pass(vec![press(false)]);
             std::mem::take(&mut self.sent)
         }
+
+        /// A drag from `from` to `to` over three frames, the button still held; what it
+        /// sent. The release is the caller's (`release`).
+        fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) -> Vec<Intent> {
+            let press = egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+            self.pass(vec![egui::Event::PointerMoved(from), press]);
+            self.pass(vec![egui::Event::PointerMoved(from + (to - from) / 2.0)]);
+            self.pass(vec![egui::Event::PointerMoved(to)]);
+            std::mem::take(&mut self.sent)
+        }
+
+        fn release(&mut self, at: egui::Pos2) -> Vec<Intent> {
+            self.pass(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+            std::mem::take(&mut self.sent)
+        }
+    }
+
+    /// A bench whose active preset is a file's (not built in, so Save may write it), with
+    /// unsaved edits.
+    fn dirty_file_preset() -> Bench {
+        let mut b = Bench::new();
+        b.p = TonePresets { presets: vec![TonePreset { name: "Look".into(), ..TonePreset::default_preset() }], ..Default::default() };
+        assert!(b.p.pick("Look"));
+        b.p.draft = Some(TonePreset { exposure: b.p.base_preset_ref().exposure + 0.5, ..b.p.base_preset_ref().clone() });
+        assert!(b.p.is_dirty());
+        b
     }
 
     fn find<'a>(rows: &'a [RowInfo], label: &str) -> &'a RowInfo {
@@ -218,15 +244,25 @@ mod tests {
     }
 
     #[test]
-    fn a_slider_drag_emits_one_edit() {
+    fn a_slider_drag_sends_edits_that_follow_the_pointer() {
         let mut b = Bench::new();
-        let before = b.p.active_preset_ref().exposure;
+        let base = b.p.base_preset_ref().clone();
         let track = find(&b.settle(), tr("Exposure")).parts[0];
-        let sent = b.click(egui::pos2(track.left() + track.width() * 0.8, track.center().y));
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        let Intent::Edit(p) = &sent[0] else { panic!("{sent:?}") };
-        assert!(p.exposure > before, "{} after {before}", p.exposure);
-        assert_eq!(p.contrast, b.p.base_preset_ref().contrast, "only the dragged value moves");
+        let at = |share: f32| egui::pos2(track.left() + track.width() * share, track.center().y);
+        let sent = b.drag(at(0.2), at(0.9));
+        assert!(sent.len() >= 2, "{sent:?}");
+        let exposures: Vec<f32> = sent
+            .iter()
+            .map(|i| match i {
+                Intent::Edit(p) => {
+                    assert_eq!(TonePreset { exposure: base.exposure, ..(**p).clone() }, base, "only the dragged value moves");
+                    p.exposure
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(exposures.windows(2).all(|w| w[1] > w[0]), "rising with the pointer: {exposures:?}");
+        assert!(b.release(at(0.9)).is_empty(), "letting go where it was sends nothing more");
     }
 
     #[test]
@@ -243,6 +279,42 @@ mod tests {
         let rows = b.settle();
         assert!(!find(&rows, "presets").enabled);
         assert!(b.click(at).is_empty(), "dirty: the list waits");
+    }
+
+    #[test]
+    fn save_and_revert_on_a_file_preset() {
+        let mut b = dirty_file_preset();
+        let parts = bar(&b.settle()).parts.clone();
+        assert_eq!(b.click(parts[0].center()), vec![Intent::Save], "dirty and not built in: Save is on");
+        b.settle();
+        assert_eq!(b.click(parts[2].center()), vec![Intent::Revert]);
+        b.settle();
+        assert_eq!(b.click(parts[1].center()), vec![Intent::AskName], "Duplicate asks for a name");
+        b.p.draft = None;
+        b.settle();
+        assert!(b.click(parts[2].center()).is_empty(), "no draft: Revert is off");
+    }
+
+    #[test]
+    fn close_ask_saves_and_closes_a_file_preset() {
+        let mut b = dirty_file_preset();
+        b.e.modal = Modal::CloseAsk;
+        let save = bar(&b.settle()).parts[0];
+        assert_eq!(b.click(save.center()), vec![Intent::SaveAndClose]);
+    }
+
+    #[test]
+    fn nothing_behind_an_open_dialog_answers() {
+        let mut b = dirty_file_preset();
+        b.e.modal = Modal::CloseAsk;
+        let rows = b.settle();
+        let window_bar = rows.iter().find(|r| matches!(r.kind, RowKind::Buttons(4))).expect("the window's bar").parts.clone();
+        let tabs = rows.iter().find(|r| r.kind == RowKind::Tabs).expect("tabs").parts.clone();
+        let track = find(&rows, tr("Exposure")).parts[0];
+        for at in [window_bar[3].center(), window_bar[0].center(), tabs[1].center(), track.center()] {
+            assert!(b.click(at).is_empty(), "a click at {at:?} went through the dialog");
+            b.settle();
+        }
     }
 
     #[test]
@@ -295,5 +367,7 @@ mod tests {
         b.pass(vec![egui::Event::Text("My Look".into())]);
         assert_eq!(b.e.name, "My Look");
         assert_eq!(b.click(save.center()), vec![Intent::Duplicate("My Look".into())]);
+        let cancel = bar(&b.settle()).parts[1];
+        assert_eq!(b.click(cancel.center()), vec![Intent::Back]);
     }
 }
