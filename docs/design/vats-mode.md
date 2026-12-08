@@ -988,19 +988,26 @@ against FalloutNV.esm's own tree (`fnv-game` test `camera_paths`, with game data
 
 ### 19.2 When a kill camera plays [design]
 
-VATS mode fires its marks in one run (§9), so a kill camera follows only the run's last
-mark: from the frame every mark's attack has started until 2 game seconds after the mode
-is off (a slow projectile), the last mark's actor is watched, and if it dies the kill
-camera starts. With the masters' data a kill camera plays on every such kill: the
-original's chance of one is not in our notes (the tree's GetRandomPercent conditions
-only choose between shots).
+VATS mode fires its marks in one run (§9): from the frame a mark's attack starts (with
+pre-shot liveness recorded in `vats_mode` before `combat` runs) until 2 game seconds after
+the mode is off (a slow projectile), each started mark's actor is watched, and if it dies
+the kill camera starts (`kill_cam::update` runs after `dismember::resolve`, so same-frame
+kills and dismemberment outcomes trigger on that frame). While a VATS kill camera plays,
+VATS mode stays in `Phase::Firing` until the camera finishes (a slow projectile kill
+landing on or after the frame the mode ends still plays its camera via `WATCH_AFTER` once
+VATS is off; the `killed by the last mark` log phrasing is retained for compatibility).
+With the masters' data a kill camera plays on every such kill: the original's chance of
+one is not in our notes (the tree's GetRandomPercent conditions only choose between
+shots).
 
 Since 2026-11-10 (the fork owner's playtests, docs/design/vats-classic.md §8.1), in both
 styles:
 
 - A mark still to play whose actor has died is dropped, and with none left the mode ends
-  2 real seconds later. Such a kill, by an earlier mark, shows no kill camera.
-- The last mark's actor is watched while a classic attack's camera still plays, and the
+  2 real seconds later when no kill camera plays (or immediately once a VATS kill camera
+  finishes). An early mark that kills its target still triggers the kill camera when the
+  setting and remaining enemies allow it.
+- Started marks' actors are watched while a classic attack's camera still plays, and the
   kill camera takes over from it. A near target died inside that camera, was dead before
   it was watched, and got no kill camera.
 - A corpse has no hit volume once its ragdoll is in the world (`hitvol.rs`). The camera

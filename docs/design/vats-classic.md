@@ -200,7 +200,9 @@ and a burst under way on it is cut short; attacks queued on other targets play o
 none left to play the mode ends 2 real seconds later (`AFTER_KILL`), the cameras going
 on meanwhile [design: the fork owner 2026-11-10, "when the target dies, vats should
 automatically end ... currently the player character keeps shooting the dead body"].
-Dead Eye does the same. A kill by the last queued attack is the kill camera's.
+Dead Eye does the same. Any started attack that kills its target can trigger the kill
+camera (including an early mark whose remaining queued attacks are dropped), and VATS
+mode stays active until a VATS kill camera finishes before ending immediately.
 
 ### 8.2 Explosives
 

@@ -309,6 +309,9 @@ struct Spot {
     /// How much of the part is in sight (0 to 1), under the player's V.A.T.S. Throwables
     /// Use Visibility tweak for a thrown weapon that is no grenade: the chance is times it.
     seen: Option<f32>,
+    /// Non-zero once this mark's attack started while its target was alive: monotonic
+    /// serial for `crate::kill_cam` to watch it across early-mark and same-frame kills.
+    watch_serial: u64,
 }
 
 /// The weapon VATS mode was entered with.
@@ -415,6 +418,13 @@ pub struct VatsMode {
     /// The real second (`now`) the last attack left to play was dropped because its
     /// target had died: the mode ends [`AFTER_KILL`] after it.
     kill_end: Option<f64>,
+    /// Monotonic serial assigned in [`start_mark`] to marks whose target was alive before
+    /// `crate::combat` ran (`crate::kill_cam`). Never reset across stays.
+    watch_serial: u64,
+    /// A kill camera has played during this `Phase::Firing` stay; once it ends, the mode
+    /// exits without waiting another [`AFTER_LAST`] or [`AFTER_KILL`] if no living marks
+    /// remain.
+    kill_cam_held: bool,
     /// How much faster than the world's clock the player's own attack runs now: the
     /// playing camera shot's Player time multiplier (`crate::kill_cam`), else 1 (0 before
     /// the first frame).
@@ -1365,16 +1375,21 @@ fn read_keys(
     // controller's classic screen, where B is both Menu Mode and the screen's Return, it
     // returns. Used up, so its release opens no Pip-Boy and its hold switches no
     // flashlight (`crate::flashlight`) [design, #2311: B, a controller's back button, left
-    // the mode and opened the Pip-Boy on its release; Tab the same].
-    if vats.phase != Phase::Off && pressed(Control::MenuMode) {
-        if let Some(mut hold) = menu_key {
-            hold.consume();
+    // the mode and opened the Pip-Boy on its release; Tab the same]. While a kill camera
+    // plays, Menu Mode and Wait pass through so opening a menu ends both VATS and the
+    // camera together, and Quick Save / Load do not cut VATS off mid-camera.
+    let kill_playing = input.kill_cam.as_deref().is_some_and(|k| k.kill_playing());
+    if !kill_playing {
+        if vats.phase != Phase::Off && pressed(Control::MenuMode) {
+            if let Some(mut hold) = menu_key {
+                hold.consume();
+            }
         }
-    }
-    if let Some(c) = leaving_press(vats.phase, vats.queue.len(), |c| pressed(c) && !pad_screen && !(classic_marking && c == Control::ReadyItem)) {
-        vats.now = now;
-        vats.keys = Keys::default();
-        end(&mut vats, &format!("{} pressed", crate::bindings::label(c)), &mut sounds);
+        if let Some(c) = leaving_press(vats.phase, vats.queue.len(), |c| pressed(c) && !pad_screen && !(classic_marking && c == Control::ReadyItem)) {
+            vats.now = now;
+            vats.keys = Keys::default();
+            end(&mut vats, &format!("{} pressed", crate::bindings::label(c)), &mut sounds);
+        }
     }
     // Block while marking: a tap unmarks, a hold aims (the aim waits out the tap). The
     // classic style has no aiming: the press takes the last attack back at once.
@@ -1638,6 +1653,7 @@ fn update(
                     (v.aim_mark, v.sights_up) = (0, None);
                     (v.blast_seen, v.blast_until, v.blast_since, v.blast_flying) = (combat.vats_blast.went_off, None, None, 0);
                     v.kill_end = None;
+                    v.kill_cam_held = false;
                     let n = v.queue.len();
                     let style = v.weapon.as_ref().map_or(AttackStyle::Single, |w| w.style);
                     let (run, what) = match style {
@@ -1677,35 +1693,61 @@ fn update(
             let held = v.throw_holds();
             // An explosive the marks sent holds the mode's end, not the next mark.
             let blast = v.blast_holds(combat.vats_blast) && matches!(&v.run, Some(Run::Volley(vo)) if vo.all_fired());
-            // The classic style's cameras hold the next attack while they play (§8 there).
-            let wait = held || classic_cameras(v, kill_cam.as_deref(), &player) || blast;
-            // The marks' pace is the player's own (a camera shot's Player time multiplier).
-            let pace = dt * v.player_rate();
-            if let Some(since) = v.kill_end {
-                // Nothing is left to play: the cameras go on, the mode ends in a moment.
-                if v.now - since >= AFTER_KILL {
-                    end(v, "the target died", &mut sounds);
+            // Keep VATS mode active until a VATS-triggered kill camera finishes: do not
+            // launch further marks or call `end()` while `Kind::Kill` has the view.
+            let kill_playing = kill_cam.as_deref().is_some_and(|k| k.kill_playing());
+            if kill_playing {
+                v.kill_cam_held = true;
+                // A kill camera has taken over from any classic attack camera; drop the
+                // pending attack-camera state so a stale Hit stage does not play after it,
+                // and clear an unreleased Shoot lead so that mark requests its camera again.
+                (v.cam_wait, v.cam_ask) = (None, None);
+                if !v.cam_released {
+                    v.cam_led = None;
+                }
+                // Let an in-flight melee swing finish its animation stage so it does not
+                // stall on SWING_LIMIT after the kill camera ends; never approach/swing
+                // another mark or finish the run while the kill camera plays.
+                if matches!(&v.run, Some(Run::Melee(run)) if !run.all_fired() && run.approaching().is_none()) {
+                    melee_step(v, dt, &combat, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds);
                 }
             } else {
-                match v.run.as_mut() {
-                    Some(Run::Volley(vo)) => match (!wait).then_some(vo).and_then(|vo| vo.step(pace)) {
-                        // The player's tweak: the rest of a burst is held once its target is
-                        // dead [design: docs/design/tweaks.md].
-                        Some(VolleyEvent::Shot { mark, round })
-                            if round > 0
-                                && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.vats_burst_stops_on_kill)
-                                && v.queue.marks().get(mark).is_some_and(|m| crate::combat::is_dead(script.as_deref(), m.target.0)) =>
-                        {
-                            debug!("vats mode: round {} of mark {} held, the target is dead (tweak)", round + 1, mark + 1);
+                let after_kill_cam = std::mem::take(&mut v.kill_cam_held);
+                if after_kill_cam && !held && !blast && (v.kill_end.is_some() || v.run.as_ref().is_none_or(Run::all_fired)) {
+                    let why = if v.kill_end.is_some() { "the target died" } else { "all shots fired" };
+                    end(v, why, &mut sounds);
+                } else {
+                    // The classic style's cameras hold the next attack while they play (§8 there).
+                    let wait = held || classic_cameras(v, kill_cam.as_deref(), &player) || blast;
+                    // The marks' pace is the player's own (a camera shot's Player time multiplier).
+                    let pace = dt * v.player_rate();
+                    if let Some(since) = v.kill_end {
+                        // Nothing is left to play: the cameras go on, the mode ends in a moment.
+                        if v.now - since >= AFTER_KILL {
+                            end(v, "the target died", &mut sounds);
                         }
-                        Some(VolleyEvent::Shot { mark, round }) => {
-                            shoot(v, mark, round, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds);
+                    } else {
+                        match v.run.as_mut() {
+                            Some(Run::Volley(vo)) => match (!wait).then_some(vo).and_then(|vo| vo.step(pace)) {
+                                // The player's tweak: the rest of a burst is held once its target is
+                                // dead [design: docs/design/tweaks.md].
+                                Some(VolleyEvent::Shot { mark, round })
+                                    if round > 0
+                                        && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.vats_burst_stops_on_kill)
+                                        && v.queue.marks().get(mark).is_some_and(|m| crate::combat::is_dead(script.as_deref(), m.target.0)) =>
+                                {
+                                    debug!("vats mode: round {} of mark {} held, the target is dead (tweak)", round + 1, mark + 1);
+                                }
+                                Some(VolleyEvent::Shot { mark, round }) => {
+                                    shoot(v, mark, round, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds);
+                                }
+                                Some(VolleyEvent::Done) => end(v, "all shots fired", &mut sounds),
+                                None => {}
+                            },
+                            Some(Run::Melee(_)) => melee_step(v, dt, &combat, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds),
+                            None => end(v, "nothing to fire", &mut sounds),
                         }
-                        Some(VolleyEvent::Done) => end(v, "all shots fired", &mut sounds),
-                        None => {}
-                    },
-                    Some(Run::Melee(_)) => melee_step(v, dt, &combat, script.as_deref_mut(), &mut sim, &mut phys, &mut player, &control, &mut sounds),
-                    None => end(v, "nothing to fire", &mut sounds),
+                    }
                 }
             }
         }
@@ -1799,6 +1841,7 @@ fn try_enter(v: &mut VatsMode, combat: &Combat, mut script: Option<&mut ScriptSt
     v.run = None;
     v.fired = 0;
     v.started = 0;
+    v.kill_cam_held = false;
     v.spent = 0.0;
     v.entered_at = Some(v.now);
     v.left_at = None;
@@ -1850,6 +1893,7 @@ fn end(v: &mut VatsMode, why: &str, sounds: &mut Sounds) {
     v.run = None;
     v.shot = None;
     v.kill_end = None;
+    v.kill_cam_held = false;
     v.throw_held = None;
     v.shooting = None;
     v.swing_now = false;
@@ -2378,7 +2422,7 @@ fn spot_on(v: &VatsMode, combat: &Combat, parts: &ActorParts, script: Option<&mu
         }),
         _ => (HitPerks::default(), Vec::new()),
     };
-    let mut spot = Spot { point, name, part: part_name, condition, base, size, perks, earlier, chance: 0.0, landed: None, special: false, damage: 0.0, projectile: None, lost: false, seen: None };
+    let mut spot = Spot { point, name, part: part_name, condition, base, size, perks, earlier, chance: 0.0, landed: None, special: false, damage: 0.0, projectile: None, lost: false, seen: None, watch_serial: 0 };
     if let Some(w) = v.weapon.as_ref() {
         spot.chance = chance_of(&spot, w, player.eye(), combat.vats_cone);
     }
@@ -2789,7 +2833,7 @@ fn mark_object(v: &mut VatsMode, object: u32, point: [f32; 3], mut script: Optio
                 (Some(shot), Some(rt)) => with_world(rt, sim, |rt| rt.game.vats_hit_perks(shot)),
                 _ => HitPerks::default(),
             };
-            let mut spot = Spot { point, name, part: "object".into(), condition: None, base: WHOLE_TO_HIT, size: SIZE_TORSO, perks, earlier, chance: 0.0, landed: None, special: false, damage: 0.0, projectile: None, lost: false, seen: None };
+            let mut spot = Spot { point, name, part: "object".into(), condition: None, base: WHOLE_TO_HIT, size: SIZE_TORSO, perks, earlier, chance: 0.0, landed: None, special: false, damage: 0.0, projectile: None, lost: false, seen: None, watch_serial: 0 };
             if let Some(w) = v.weapon.as_ref() {
                 spot.chance = chance_of(&spot, w, player.eye(), None);
             }
@@ -2967,6 +3011,14 @@ fn face(player: &mut Player, control: &PlayerControl, point: [f32; 3]) {
 fn start_mark(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim: &mut SimState) -> f32 {
     let Some(m) = v.queue.marks().get(i).copied() else { return 0.0 };
     v.started = v.started.max(i + 1);
+    // Capture pre-shot target liveness before `crate::combat` runs on this frame, so
+    // same-frame kills and early-mark kills still trigger `crate::kill_cam`.
+    if m.target.0 != 0 && !crate::combat::is_dead(script.as_deref(), m.target.0) {
+        v.watch_serial += 1;
+        if let Some(s) = v.spots.get_mut(i) {
+            s.watch_serial = v.watch_serial;
+        }
+    }
     let Some(rt) = script.and_then(|sc| sc.rt.as_mut()) else { return 0.0 };
     let left = with_world(rt, sim, |rt| {
         fnv_game::functions::add_actor_value_damage(&mut rt.game, FormId::PLAYER_REF, ACTION_POINTS, m.cost as f64);
@@ -3047,19 +3099,66 @@ fn melee_step(v: &mut VatsMode, dt: f32, combat: &Combat, mut script: Option<&mu
 }
 
 impl VatsMode {
-    /// The last mark's shot, once every mark's attack has started (a kill camera watches
-    /// its actor, `crate::kill_cam`, §19): as the scripts see a shot, with the weapon VATS
-    /// mode was entered with, and its point now.
-    pub fn final_shot(&self, player: &Player) -> Option<(fnv_game::vats::VatsShot, [f32; 3])> {
-        let eye = player.eye();
-        let n = self.queue.len();
-        if self.phase != Phase::Firing || n == 0 || self.started < n {
-            return None;
+    /// Started marks whose target was alive when their attack began (`crate::kill_cam`,
+    /// §19): each mark's monotonic serial and shot as the scripts see it, in queue order.
+    pub fn watched_shots(&self, player: &Player) -> Vec<(u64, fnv_game::vats::VatsShot)> {
+        if self.phase != Phase::Firing {
+            return Vec::new();
         }
-        let (m, s) = (self.queue.marks().get(n - 1)?, self.spots.get(n - 1)?);
-        let d = ((s.point[0] - eye[0]).powi(2) + (s.point[1] - eye[1]).powi(2) + (s.point[2] - eye[2]).powi(2)).sqrt();
-        let shot = fnv_game::vats::VatsShot { weapon: self.weapon.as_ref()?.id, target: m.target, distance: d as f64, condition: s.condition, success: s.landed.unwrap_or(false), height: (s.point[2] - player.feet[2]) as f64 };
-        Some((shot, s.point))
+        let Some(weapon) = self.weapon.as_ref().map(|w| w.id) else {
+            return Vec::new();
+        };
+        let eye = player.eye();
+        self.queue
+            .marks()
+            .iter()
+            .zip(&self.spots)
+            .filter(|(_, s)| s.watch_serial != 0)
+            .map(|(m, s)| {
+                let d = ((s.point[0] - eye[0]).powi(2) + (s.point[1] - eye[1]).powi(2) + (s.point[2] - eye[2]).powi(2)).sqrt();
+                let shot = fnv_game::vats::VatsShot {
+                    weapon,
+                    target: m.target,
+                    distance: d as f64,
+                    condition: s.condition,
+                    success: s.landed.unwrap_or(false),
+                    height: (s.point[2] - player.feet[2]) as f64,
+                };
+                (s.watch_serial, shot)
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_test_watched_mark(&mut self, weapon: FormId, target: FormId, point: [f32; 3], started: bool, alive: bool) {
+        self.phase = Phase::Firing;
+        if self.weapon.is_none() {
+            self.weapon = Some(InHand {
+                id: weapon,
+                reach: REACH,
+                style: AttackStyle::Single,
+                melee_reach: 75.0,
+                sight_fov: 0.0,
+                skill: 50.0,
+                hit: HitTuning::default(),
+                special: None,
+            });
+        }
+        if self.queue.rounds == 0 {
+            self.queue = MarkQueue::new(20.0, 1, 100);
+        }
+        let idx = self.queue.push(target, None, f32::INFINITY).unwrap() - 1;
+        let serial = if started && alive {
+            self.started = self.started.max(idx + 1);
+            self.watch_serial += 1;
+            self.watch_serial
+        } else if started {
+            self.started = self.started.max(idx + 1);
+            0
+        } else {
+            0
+        };
+        self.spots.push(Spot { point, landed: started.then_some(true), watch_serial: serial, ..Default::default() });
     }
 }
 
@@ -4287,6 +4386,244 @@ mod tests {
         *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_classic(Phase::Marking, None);
         app.world_mut().run_system_once(|mut v: ResMut<VatsMode>, mut s: Sounds| end(&mut v, "cancel", &mut s)).unwrap();
         assert!(!app.world().resource::<VatsMode>().classic_holds_aim());
+    }
+
+    #[test]
+    fn early_mark_kill_keeps_watched_shot_exposed_when_later_marks_are_dropped() {
+        const WEAPON: FormId = FormId(0x600);
+        const TARGET: FormId = FormId(0x500);
+        let mut script = ScriptState::over_no_plugins();
+        let (forms, refs) = {
+            let game = &script.rt.as_ref().unwrap().game;
+            (game.world.forms, game.world.placed)
+        };
+        let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+        let player = Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None };
+        let parts = ActorParts::default();
+        let gun = InHand { id: WEAPON, reach: REACH, style: AttackStyle::Single, melee_reach: 75.0, sight_fov: 0.0, skill: 50.0, hit: HitTuning::default(), special: None };
+        let mut v = VatsMode {
+            phase: Phase::Firing,
+            style: VatsStyle::DeadEye,
+            queue: MarkQueue::new(20.0, 1, 100),
+            weapon: Some(gun),
+            run: Some(Run::Volley(Volley::new(3, SHOT_INTERVAL, AFTER_LAST))),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            v.queue.push(TARGET, None, f32::INFINITY).unwrap();
+            v.spots.push(Spot { point: [200.0, 0.0, 60.0], ..Default::default() });
+        }
+        // Mark 1 fires while TARGET is alive.
+        let Some(VolleyEvent::Shot { mark: 0, round: 0 }) = v.run.as_mut().and_then(|r| match r {
+            Run::Volley(vo) => vo.step(0.0),
+            _ => None,
+        }) else {
+            panic!("expected first mark to fire");
+        };
+        v.spots[0].landed = Some(true);
+        start_mark(&mut v, 0, Some(&mut script), &mut sim);
+        assert_eq!(v.started, 1);
+
+        // TARGET dies on mark 1; drop_dead_marks skips marks 2 and 3 without advancing `v.started`.
+        script.rt.as_mut().unwrap().game.extra.entry(TARGET).or_default().dead = true;
+        drop_dead_marks(&mut v, Some(&script), &parts);
+        assert_eq!(v.started, 1, "dropped marks do not advance started");
+        assert!(v.kill_end.is_some());
+        assert!(v.run.as_ref().is_some_and(Run::all_fired));
+
+        // Mark 1 remains exposed through watched_shots so kill_cam still watches TARGET.
+        let watched = v.watched_shots(&player);
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].0, 1);
+        assert_eq!(watched[0].1.target, TARGET);
+        assert_eq!(watched[0].1.weapon, WEAPON);
+        assert!(watched[0].1.success);
+    }
+
+    #[test]
+    fn vats_stays_firing_during_kill_cam_and_ends_immediately_when_it_finishes() {
+        use crate::kill_cam::KillCam;
+        use std::time::Duration;
+
+        const WEAPON: FormId = FormId(0x600);
+        const TARGET: FormId = FormId(0x500);
+
+        let mut script = ScriptState::over_no_plugins();
+        script
+            .rt
+            .as_mut()
+            .unwrap()
+            .game
+            .run_source(
+                r#"SetEventHandler "ITR:OnVATSLeave" (Begin Function {int kills}
+PrintC "leave %g" kills
+End)"#,
+                Default::default(),
+            )
+            .unwrap();
+        let (forms, refs) = {
+            let game = &script.rt.as_ref().unwrap().game;
+            (game.world.forms, game.world.placed)
+        };
+        let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+        let mut volley = Volley::new(1, SHOT_INTERVAL, AFTER_LAST);
+        let _ = volley.step(0.0); // mark 0 fired, volley now waiting AFTER_LAST -> Done
+        assert!(volley.all_fired());
+
+        let gun = InHand { id: WEAPON, reach: REACH, style: AttackStyle::Single, melee_reach: 75.0, sight_fov: 0.0, skill: 50.0, hit: HitTuning::default(), special: None };
+        let mut vats = VatsMode {
+            phase: Phase::Firing,
+            style: VatsStyle::Classic,
+            queue: MarkQueue::new(20.0, 1, 100),
+            weapon: Some(gun),
+            run: Some(Run::Volley(volley)),
+            started: 1,
+            fired: 1,
+            shooting: Some(0),
+            kills_at_fire: Some(0.0),
+            ..Default::default()
+        };
+        vats.queue.push(TARGET, None, f32::INFINITY).unwrap();
+        vats.spots.push(Spot { point: [200.0, 0.0, 60.0], landed: Some(true), watch_serial: 1, ..Default::default() });
+
+        let mut combat = Combat::from_forms(fnv_combat::CombatForms::default());
+        combat.rules.vats_classic.player_damage_mult = 0.75;
+
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<Time>()
+            .insert_resource(State::new(PlayState::Playing))
+            .insert_resource(VatsStyle::Classic)
+            .init_resource::<VatsSlowdown>()
+            .insert_resource(KillCam::test_with_kill_show())
+            .insert_resource(vats)
+            .insert_resource(combat)
+            .init_resource::<WeaponAnim>()
+            .init_resource::<ActorParts>()
+            .insert_resource(sim)
+            .insert_resource(script)
+            .insert_resource(PhysState::default())
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .insert_resource(PlayerControl { weapon_out: true, ..Default::default() })
+            .init_resource::<ControlLocks>()
+            .init_resource::<HudMessage>()
+            .add_message::<PlaySound>()
+            .add_message::<LoopSound>()
+            .add_message::<ActorFire>()
+            .add_systems(Update, update);
+
+        // Advance well past AFTER_LAST (0.3 s) and AFTER_KILL (2 s) while Kind::Kill plays.
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(5));
+        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs(5));
+        app.update();
+
+        {
+            let v = app.world().resource::<VatsMode>();
+            assert_eq!(v.phase, Phase::Firing, "VATS must stay active while Kind::Kill plays");
+            assert!(v.playing_back());
+            assert!(v.left_at.is_none(), "end() / UIVATSExit must not run mid-kill-cam");
+            let game = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+            assert_eq!(game.vats.mode, fnv_game::vats::MODE_PLAYBACK, "GetVATSMode stays in playback");
+            assert_eq!(game.vats.player_damage_mult, Some(0.75), "fVATSPlayerDamageMult stays active");
+            assert!(game.console_out.is_empty(), "ITR:OnVATSLeave waits until the kill camera ends");
+        }
+
+        // Even with kill_end stamped right at t = 5.0 s (only 16 ms before the next frame,
+        // far below AFTER_KILL = 2 s and AFTER_LAST = 0.3 s), ending Kind::Kill exits VATS
+        // on the very next frame without any extra delay.
+        app.world_mut().resource_mut::<VatsMode>().kill_end = Some(5.0);
+        app.world_mut().resource_mut::<KillCam>().clear_test_show();
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_millis(16));
+        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_millis(16));
+        app.update();
+
+        let v = app.world().resource::<VatsMode>();
+        assert_eq!(v.phase, Phase::Off, "VATS ends immediately once Kind::Kill finishes");
+        assert!(!v.playing_back());
+        assert!(v.left_at.is_some());
+        let game = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+        assert_eq!(game.vats.mode, fnv_game::vats::MODE_OFF);
+        assert_eq!(game.vats.player_damage_mult, None);
+        assert_eq!(game.console_out, vec!["leave 0"]);
+    }
+
+    #[test]
+    fn vats_pauses_next_living_mark_during_kill_cam_then_resumes_after() {
+        use crate::kill_cam::KillCam;
+        use std::time::Duration;
+
+        const ENEMY_A: FormId = FormId(0x500);
+        const ENEMY_B: FormId = FormId(0x501);
+
+        let mut script = ScriptState::over_no_plugins();
+        script.rt.as_mut().unwrap().game.extra.entry(ENEMY_A).or_default().dead = true;
+        let (forms, refs) = {
+            let game = &script.rt.as_ref().unwrap().game;
+            (game.world.forms, game.world.placed)
+        };
+        let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+
+        // 2 marks: mark 0 on ENEMY_A already fired (killed ENEMY_A); mark 1 on living ENEMY_B queued next.
+        let mut volley = Volley::new(2, SHOT_INTERVAL, AFTER_LAST);
+        let _ = volley.step(0.0);
+        assert!(!volley.all_fired());
+
+        let mut vats = VatsMode {
+            phase: Phase::Firing,
+            style: VatsStyle::DeadEye,
+            queue: MarkQueue::new(20.0, 1, 100),
+            run: Some(Run::Volley(volley)),
+            started: 1,
+            fired: 1,
+            shooting: Some(0),
+            ..Default::default()
+        };
+        vats.queue.push(ENEMY_A, None, f32::INFINITY).unwrap();
+        vats.spots.push(Spot { point: [200.0, 0.0, 60.0], landed: Some(true), watch_serial: 1, ..Default::default() });
+        vats.queue.push(ENEMY_B, None, f32::INFINITY).unwrap();
+        vats.spots.push(Spot { point: [300.0, 0.0, 60.0], chance: 95.0, ..Default::default() });
+
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<Time>()
+            .insert_resource(State::new(PlayState::Playing))
+            .insert_resource(VatsStyle::DeadEye)
+            .init_resource::<VatsSlowdown>()
+            .insert_resource(KillCam::test_with_kill_show())
+            .insert_resource(vats)
+            .insert_resource(Combat::from_forms(fnv_combat::CombatForms::default()))
+            .init_resource::<WeaponAnim>()
+            .init_resource::<ActorParts>()
+            .insert_resource(sim)
+            .insert_resource(script)
+            .insert_resource(PhysState::default())
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .insert_resource(PlayerControl { weapon_out: true, ..Default::default() })
+            .init_resource::<ControlLocks>()
+            .init_resource::<HudMessage>()
+            .add_message::<PlaySound>()
+            .add_message::<LoopSound>()
+            .add_message::<ActorFire>()
+            .add_systems(Update, update);
+
+        // While ENEMY_A's kill cam plays, mark 1 on ENEMY_B must wait.
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs(2));
+        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs(2));
+        app.update();
+        {
+            let v = app.world().resource::<VatsMode>();
+            assert_eq!(v.phase, Phase::Firing);
+            assert_eq!(v.started, 1, "mark 2 must not fire while mark 1's kill camera plays");
+        }
+
+        // Once ENEMY_A's kill cam finishes, VATS resumes and fires mark 1 on living ENEMY_B.
+        app.world_mut().resource_mut::<KillCam>().clear_test_show();
+        app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs_f32(SHOT_INTERVAL + 0.1));
+        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs_f32(SHOT_INTERVAL + 0.1));
+        app.update();
+        let v = app.world().resource::<VatsMode>();
+        assert_eq!(v.phase, Phase::Firing, "living mark 2 keeps VATS active after mark 1's kill cam");
+        assert_eq!(v.started, 2, "mark 2 fires once mark 1's kill cam finishes");
     }
 
 }
