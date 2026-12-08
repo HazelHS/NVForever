@@ -1945,7 +1945,7 @@ fn try_enter(v: &mut VatsMode, combat: &Combat, mut script: Option<&mut ScriptSt
     let deferred_entry_ap = if v.style == VatsStyle::Classic {
         ready.entry_ap
     } else {
-        deduct_entry_ap(script.as_deref_mut(), sim, ready.entry_ap);
+        deduct_entry_ap(script, sim, ready.entry_ap);
         0.0
     };
     v.phase = Phase::Marking;

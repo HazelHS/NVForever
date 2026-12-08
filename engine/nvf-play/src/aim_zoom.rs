@@ -216,7 +216,7 @@ impl Plugin for AimZoomPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn zoom(
     time: Res<Time<Real>>,
     state: Res<State<PlayState>>,
