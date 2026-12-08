@@ -54,6 +54,12 @@ impl Plugin for NifMirrorPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MirrorSystems;
 
+/// Monotonic counter bumped whenever `nif_mirror` writes bit 0 (`NifHidden`) on a node,
+/// so temporary overrides like Pip-Boy glow unhiding can detect a script's later flag write
+/// even when `NifHidden` was already absent on the entity [design, #6697].
+#[derive(Component, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NifHiddenRevision(pub u64);
+
 /// Cache key for the last published drawn-tree snapshot of `(ref, view)` [design].
 #[derive(Clone, Copy, PartialEq)]
 struct PublishedModelKey {
@@ -1289,6 +1295,8 @@ fn mirror_game_impl(
                             node.remove::<NifHidden>();
                             Visibility::Inherited
                         };
+                        let next_rev = node.get::<NifHiddenRevision>().map_or(1, |r| r.0.wrapping_add(1));
+                        node.insert(NifHiddenRevision(next_rev));
                         if !node.get_mut::<crate::player_body::BipedShape>().is_some_and(|mut shape| shape.remember_visibility(visibility)) {
                             node.insert(visibility);
                         }
