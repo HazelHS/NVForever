@@ -299,7 +299,7 @@ impl Rows<'_> {
             })
             .inner;
         let full_w = right.painter().layout_no_wrap(shown.to_string(), FontId::proportional(ENTRY_EM), c).size().x;
-        let value = if full_w + 2.0 * GAP > value.rect.width() + 0.5 { value.on_hover_text(shown) } else { value };
+        let value = if full_w > value.rect.width() + 0.5 { value.on_hover_text(shown) } else { value };
         let lt = step(&mut right, "<");
         // The label in what is left, cut short when long (egui shows all of it on hover).
         let label_rect = Rect::from_min_max(egui::pos2(row.rect.left() + MARKER_W, row.rect.top()), egui::pos2((lt.rect.left() - GAP).max(row.rect.left() + MARKER_W), row.rect.bottom()));
@@ -398,12 +398,43 @@ impl Rows<'_> {
         }
         let style = self.track_style.as_ref().map(|(_, s)| s.clone()).expect("made above");
         let mut track = self.ui.new_child(UiBuilder::new().max_rect(track_rect).layout(Layout::left_to_right(Align::Center)).style(style));
+        let before = *v;
         let slid = track.add(Slider::new(v, range.clone()).show_value(false).clamping(SliderClamping::Always));
-        let lit = row.lit || slid.dragged() || slid.has_focus();
+        // egui marks a press on a widget without asking whether it is switched off, and its
+        // slider follows such a press (a switched-off window in a dialog's first frame,
+        // hit-tested on the pass before): a row that cannot be used changes nothing.
+        let usable = track.is_enabled();
+
+        // The value box, made before the colours are chosen so its keys count: egui's
+        // drag-or-type box with no frame, at the speed egui's slider gives its own (value
+        // per point along the rail). Its id is the one its Ui hands out next.
+        let mut value = self.ui.new_child(UiBuilder::new().max_rect(value_rect).layout(Layout::right_to_left(Align::Center)));
+        let typed_id = value.next_auto_id();
+        let typing = value.ctx().memory(|m| m.has_focus(typed_id));
+        let lit = row.lit || slid.dragged() || slid.has_focus() || typing;
         let c = self.row_color(lit);
+        let style = match self.value_styles.iter().find(|(k, _)| *k == c) {
+            Some((_, s)) => s.clone(),
+            None => {
+                let mut s = (**self.ui.style()).clone();
+                s.visuals.button_frame = false;
+                s.visuals.override_text_color = Some(c);
+                let s = std::sync::Arc::new(s);
+                self.value_styles.push((c, s.clone()));
+                s
+            }
+        };
+        value.set_style(style);
         let rr = slid.rect;
         // egui's slider keeps the handle's half width off each end of the rail.
         let half = rr.height() / 2.5 * (TICK.x / TICK.y);
+        let speed = (hi - lo) / (rr.width() - 2.0 * half).max(1.0);
+        let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed));
+        if !usable {
+            *v = before;
+        }
+
+        // The track, drawn by the kit at the value as it now is.
         let share = if hi > lo { ((*v - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
         let x = egui::lerp((rr.left() + half)..=(rr.right() - half), share);
         let cy = rr.center().y;
@@ -416,27 +447,9 @@ impl Rows<'_> {
         let mut name = self.inside(label_rect, Layout::left_to_right(Align::Center));
         name.add(Label::new(RichText::new(label).color(c)).truncate());
 
-        // The value: egui's drag-or-type box with no frame, at the speed egui's slider
-        // gives its own (value per point along the rail).
-        let style = match self.value_styles.iter().find(|(k, _)| *k == c) {
-            Some((_, s)) => s.clone(),
-            None => {
-                let mut s = (**self.ui.style()).clone();
-                s.visuals.button_frame = false;
-                s.visuals.override_text_color = Some(c);
-                let s = std::sync::Arc::new(s);
-                self.value_styles.push((c, s.clone()));
-                s
-            }
-        };
-        let mut value = self.ui.new_child(UiBuilder::new().max_rect(value_rect).layout(Layout::right_to_left(Align::Center)).style(style));
-        let speed = (hi - lo) / (rr.width() - 2.0 * half).max(1.0);
-        let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed));
-
-        let lit = lit || typed.has_focus();
         self.light(&row, lit);
         self.nav.end(row.i, r, vec![rr, typed.rect], lit);
-        slid.changed() || typed.changed()
+        usable && (slid.changed() || typed.changed())
     }
 
     /// A row that does something when clicked: its label in the text column.

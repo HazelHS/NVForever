@@ -36,6 +36,12 @@
 //!   0.36.2 `context.rs`]), so the first frame shown already has the measured width and
 //!   room. bevy_egui runs each frame through `Context::run_ui`, which honours it
 //!   [documented: bevy_egui 0.43.1 `lib.rs`, `run_egui_context_pass_loop_system`].
+//!   Not so the very first frame of a freshly opened tool panel [hypothesis]: its first
+//!   pass installs the fonts and the scale and already spends the frame's one discard on
+//!   the scale (`super::theme::keep`), so the window first appears in the second pass,
+//!   where egui refuses another discard; that frame may show nothing (egui's unseen sizing
+//!   pass of a new area) and the next is settled. The headless tests do not run `keep`,
+//!   so they do not see this.
 
 use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
@@ -138,11 +144,13 @@ impl<'a> ToolWindow<'a> {
                         let sheet = ui.painter().add(Shape::Noop);
                         if !self.enabled {
                             // No interaction, no fade of its own; rows switched off inside
-                            // still fade by the theme's amount.
-                            let fade = ui.visuals().disabled_alpha;
-                            ui.visuals_mut().disabled_alpha = 1.0;
+                            // still fade by the theme's amount (one copy of the style).
+                            let theme = ui.style().clone();
+                            let mut unfaded = (*theme).clone();
+                            unfaded.visuals.disabled_alpha = 1.0;
+                            ui.set_style(unfaded);
                             ui.disable();
-                            ui.visuals_mut().disabled_alpha = fade;
+                            ui.set_style(theme);
                         }
                         let inner_w = width - 2.0 * PAD;
                         ui.set_width(inner_w);
@@ -426,6 +434,23 @@ mod tests {
         h.pass(Vec::new(), |_| ());
         let first = h.pass(Vec::new(), |ctx| tall_with_footer(ctx, "reopen", &mut v));
         assert_eq!(first.rect, settled.rect, "no frame with the guessed footer room or out of place");
+    }
+
+    #[test]
+    fn the_first_frame_after_a_reopen_has_the_tabs_width() {
+        let h = Headless::new();
+        let long = ["A rather long first tab", "And a second tab, longer", "Third"];
+        let draw = |ctx: &egui::Context| {
+            ToolWindow::new("reopen-tabs", "Tool").show(ctx, |s| {
+                s.tabs(&long, 0);
+            })
+        };
+        let settled = h.settle(draw);
+        assert!(settled.rect.width() > PANEL_W + 50.0);
+        // Closed for a frame, then the first frame shown (egui's kept pass) of the reopen.
+        h.pass(Vec::new(), |_| ());
+        let first = h.pass(Vec::new(), draw);
+        assert_eq!(first.rect, settled.rect, "no frame at the narrow width or out of place");
     }
 
     #[test]

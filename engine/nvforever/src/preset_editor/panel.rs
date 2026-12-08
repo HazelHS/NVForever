@@ -388,6 +388,19 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_a_slider_in_a_dialogs_first_frame_moves_nothing() {
+        let mut b = Bench::new();
+        let track = find(&b.settle(), tr("Exposure")).parts[0];
+        let at = |share: f32| egui::pos2(track.left() + track.width() * share, track.center().y);
+        // The dialog comes up and, in its first frame, a press lands on the track behind
+        // it (hit-tested on the pass before, when the window was usable) and drags.
+        b.e.modal = Modal::Name;
+        assert!(b.drag(at(0.1), at(0.9)).is_empty(), "the slider behind the dialog moved");
+        assert!(b.release(at(0.9)).is_empty());
+        assert!(b.p.draft.is_none(), "no edit was laid");
+    }
+
+    #[test]
     fn a_dialogs_first_frame_is_already_drawn_in_place() {
         let mut b = Bench::new();
         b.settle();
