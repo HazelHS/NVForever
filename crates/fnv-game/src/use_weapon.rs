@@ -402,6 +402,7 @@ pub fn use_weapon(g: &mut Game, ctx: &crate::functions::Ctx, a: &crate::function
     // The weapon in hand, when it carries one.
     let inventory = |g: &mut Game| g.world.get(actor).ok().and_then(|s| s.inventory.as_ref()).map(|i| (weapon.is_some_and(|w| i.count(w) > 0), weapon.is_some_and(|w| i.equipped().contains(&w))));
     if let (Some(w), Some((true, false))) = (weapon, inventory(g)) {
+        g.itr_before_weapon_equip(actor, w, fnv_sim::inventory::Pick::ANY, false);
         let _ = g.world.equip(actor, w);
     }
     let use_ = WeaponUse::of_script(weapon, stand, target, shots, flag(4, true), flag(5, true), flag(6, false), flag(7, false), target_here);

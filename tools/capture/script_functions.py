@@ -791,6 +791,30 @@ NAME_FIXES = {
 }
 
 
+# Drivables 1.0.2 NPC ride and route opcodes and author-guide source signatures.
+DRIVABLES_RIDES = (
+    ("DrvStartRide", 0x42D8, "int", None, [_R("vehicle"), _p("driver", "reference", "Actor"), _S("route file", True)]),
+    ("DrvStartRideTo", 0x42D9, "int", None, [_R("vehicle"), _p("driver", "reference", "Actor"), _R("destination")]),
+    ("DrvStartChase", 0x42DA, "int", None, [_R("vehicle"), _p("driver", "reference", "Actor"), _R("target")]),
+    ("DrvStopRide", 0x42DB, "int", "vehicle", [_R("vehicle", True), _I("retain motion", True)]),
+    ("DrvGetRideState", 0x42DC, "int", None, [_R("vehicle")]),
+    ("DrvGetRideDriver", 0x42DD, "ref", None, [_R("vehicle")]),
+    ("DrvGetRideTarget", 0x42DE, "ref", None, [_R("vehicle")]),
+    ("DrvSetRideSpeed", 0x42DF, "int", None, [_R("vehicle"), _F("value")]),
+    ("DrvSetRideAggression", 0x42E0, "int", None, [_R("vehicle"), _F("value")]),
+    ("DrvSeatPlayer", 0x40EC, "int", "vehicle", [_I("seat", True), _R("vehicle", True)]),
+    ("DrvRecordRoute", 0x40ED, "int", None, [_S("route name", True)]),
+    ("DrvMarkRoute", 0x40EE, "int", None, [_S("mark name"), _F("wait seconds", True)]),
+    ("DrvContinueRide", 0x40EF, "int", "vehicle", [_R("vehicle", True)]),
+)
+for name, opcode, returns, receiver, params in DRIVABLES_RIDES:
+    record = _x(name, "Drivables", returns, params, ref=receiver)
+    record.update(opcodes=[f"0x{opcode:04X}"], opcode_evidence="observed",
+                  wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}")
+    if params:
+        record["native_decode_deferred"] = True
+    PAGELESS.append(record)
+
 
 # Drivables 1.0.2 GetCommandOpcode observations and documented command signatures.
 DRIVABLES_STATUS = (
@@ -1087,6 +1111,23 @@ def scan_masters(data_dir, canonical):
 
 
 # --------------------------------------------------------------------------- merge
+
+# Drivables 1.0.2 encounter and race opcodes and author-guide source signatures.
+DRIVABLES_ENCOUNTERS = (
+    ("DrvAddDriver", 0x42EF, "ref", "vehicle", [_p("driver base", "form", "AnyForm", True)]),
+    ("DrvStartEncounter", 0x42F0, "ref", None, [_p("encounter quest", "form", "Quest")]),
+    ("DrvGetEncounterAlive", 0x42F1, "int", None, [_p("encounter quest", "form", "Quest")]),
+    ("DrvStartRace", 0x42F6, "int", None, [_I("laps", True), _p("player vehicle base", "form", "AnyForm", True), _p("opponent vehicle list", "form", "FormList", True)]),
+    ("DrvEndRace", 0x42F7, "int", None, []),
+)
+for name, opcode, returns, receiver, params in DRIVABLES_ENCOUNTERS:
+    record = _x(name, "Drivables", returns, params, ref=receiver)
+    record.update(opcodes=[f"0x{opcode:04X}"], opcode_evidence="observed",
+                  wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}")
+    if params:
+        record["native_decode_deferred"] = True
+    PAGELESS.append(record)
+
 
 def canonical_map(wiki, xedit):
     """Lowercase identifier -> function key (lowercase documented name)."""

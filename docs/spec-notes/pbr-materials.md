@@ -1258,3 +1258,11 @@ such as a model's clips driving a material's alpha. Its counts are per NIF shape
 engine's exit summary ("game height maps: N material builds draw a NIF's own height map")
 counts material builds, one per shape each time a model is built, so the two differ in
 size.
+
+### Mesh-terrain blend diagnostics
+
+[design] The ready summary counts every tracked shape even when per-shape
+diagnostics are disabled. Per-shape census rows and their cap notice are DEBUG
+events. Deduplication and formatting run only when DEBUG is enabled for the
+mesh-terrain blend module. The smoke scenarios that inspect these rows enable
+that module's DEBUG events explicitly.

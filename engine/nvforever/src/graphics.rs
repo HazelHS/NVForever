@@ -1322,6 +1322,9 @@ fn apply(
 mod tests {
     use super::*;
 
+    /// `apply` reads the process-wide HDR flag (`crate::hdr::on`), so every test built on this
+    /// app holds `crate::hdr::test_lock()`: another test flipping the flag mid-test would
+    /// make `apply` run in full again and move change ticks (#6814).
     fn aa_app(screen_aa: ScreenAa, supported: bool) -> (App, Entity) {
         let mut app = App::new();
         let mut graphics = Graphics::preset(Preset::Vanilla);
@@ -1353,6 +1356,7 @@ mod tests {
 
     #[test]
     fn fsr_exclusively_owns_aa_and_off_restores_the_saved_native_choice() {
+        let _hdr = crate::hdr::test_lock();
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             for quality in FSR_CHOICES.into_iter().filter_map(|(_, m)| m.quality()) {
                 let (mut app, camera) = aa_app(selected, true);
@@ -1381,6 +1385,7 @@ mod tests {
 
     #[test]
     fn dlss_owns_aa_like_fsr_without_fsr_components_and_off_restores_the_saved_native_choice() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
         let ready = Session { streamline_loaded: true, dlss: DlssState::Ready, fsr: None, sgsr2: None, metalfx: None };
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
@@ -1434,6 +1439,7 @@ mod tests {
     /// frame generation's question stays yes) until the restart.
     #[test]
     fn fsr_keeps_drawing_while_dlss_waits_for_a_restart() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::{DlssState, Session, UpscaleQuality};
         let (mut app, camera) = aa_app(ScreenAa::Smaa, true);
         let stock = Session { streamline_loaded: false, dlss: DlssState::NotLoaded, fsr: None, sgsr2: None, metalfx: None };
@@ -1461,6 +1467,7 @@ mod tests {
     /// pass gives up (`EvaluateFailed`) the camera draws natively, not with FSR.
     #[test]
     fn a_dlss_camera_from_the_setting_gets_dlsss_policy_and_no_fsr_and_draws_natively_once_dlss_fails() {
+        let _hdr = crate::hdr::test_lock();
         use crate::upscaler::prep::{self, UpscaleSettings};
         use crate::upscaler::{DlssState, Session, Unavailable};
         let (mut app, camera) = aa_app(ScreenAa::Fxaa, true);
@@ -1506,6 +1513,7 @@ mod tests {
 
     #[test]
     fn fsr_aa_is_applied_without_a_sun_to_replacement_cameras_and_repairs_conflicting_components() {
+        let _hdr = crate::hdr::test_lock();
         let (mut app, old) = aa_app(ScreenAa::Off, true);
         let suns: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<Sun>>().iter(app.world()).collect();
         for sun in suns { app.world_mut().despawn(sun); }
@@ -1539,6 +1547,7 @@ mod tests {
 
     #[test]
     fn unsupported_fsr_keeps_native_aa_active() {
+        let _hdr = crate::hdr::test_lock();
         for selected in [ScreenAa::Off, ScreenAa::Taa, ScreenAa::Fxaa, ScreenAa::Smaa] {
             let (mut app, camera) = aa_app(selected, false);
             app.world_mut().resource_mut::<Graphics>().set_fsr(Some(FsrQuality::Quality));

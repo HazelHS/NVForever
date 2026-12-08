@@ -647,7 +647,7 @@ impl Game<'_> {
     /// middle of the killing script [hypothesis: One for My Baby's victim scripts call
     /// `KillActor` and only then set Boone's `bGotRevenge`, while their OnDeath clears
     /// the accused (`nAccusedIndex`) when `bGotRevenge` is still 0; run at once, every
-    /// revenge kill would clear it and Boone's "I found the bill of sale" line, which
+    /// revenge kill would clear it and Boone's line about finding the bill of sale, which
     /// needs it, would never show].
     pub(crate) fn on_death(&mut self, r: FormId, killer: Option<FormId>) {
         // The extender's OnDeath handlers, before the block [hypothesis on the order;

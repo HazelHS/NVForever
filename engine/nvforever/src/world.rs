@@ -1516,7 +1516,13 @@ pub fn loading_gate(
     mut loading: ResMut<nvf_play::loading::Loading>,
     gate: Res<crate::pipeline_gate::PipelineGate>,
     mut wait: ResMut<nvf_play::seamless::RenderWait>,
+    mut last_busy: Local<u32>,
 ) {
+    // macOS: the render thread spreads pipeline creates over a loading screen's frames
+    // (vendored bevy_render `nvf_set_loading_screen`), so the screen keeps drawing.
+    if cfg!(target_os = "macos") {
+        bevy::render::render_resource::nvf_set_loading_screen(loading.starting() || loading.travelling());
+    }
     let now = nvf_play::seamless::RenderWait { frames: gate.frames(), pipelines: gate.busy_for_travel(), cells: streamer.cells_to_draw() };
     if *wait != now {
         *wait = now;
@@ -1530,6 +1536,11 @@ pub fn loading_gate(
     // The start's screen waits for all of them, a travel under it included.
     let busy_now = if loading.travelling() && !loading.starting() { gate.busy_for_travel() } else { gate.busy() };
     let pipelines = gate.frames() == 0 || busy_now > 0;
+    // macOS: pipelines are created a few a frame under the screen; progress restarts the cap.
+    if cfg!(target_os = "macos") && busy_now < *last_busy {
+        loading.pipelines_progressed();
+    }
+    *last_busy = busy_now;
     if loading.pipelines_busy != pipelines {
         loading.pipelines_busy = pipelines;
     }

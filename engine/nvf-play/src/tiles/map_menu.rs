@@ -1126,6 +1126,29 @@ fn unclip_map_window_children(ui: &mut Ui) {
     }
 }
 
+/// Exempt an outboard `MM_TextScrollbar` placed outside its parent `<clipwindow>`
+/// (`MM_DataTextRect`, e.g. `x = parent.width`) from `MM_DataTextRect`'s clip rect so
+/// the scrollbar remains visible and draggable while `MM_DataText` stays clipped [design].
+fn unclip_outboard_text_scrollbar(ui: &mut Ui) {
+    let (Some(rect), Some(bar)) = (resolve_tile(ui, TEXT_RECT), resolve_tile(ui, TEXT_BAR)) else { return };
+    if !ui.tile(rect).get("clipwindow").is_some_and(Value::truthy) {
+        return;
+    }
+    let rect_w = num(ui, rect, "width");
+    let bar_x = num(ui, bar, "x");
+    if bar_x < rect_w - 1.0 {
+        return;
+    }
+    let mut stack = vec![bar];
+    while let Some(tile) = stack.pop() {
+        if !ui.is_live(tile) {
+            continue;
+        }
+        ui.write_changed(tile, fnv_ui::input::OUTSIDE_CLIP, Value::Num(1.0));
+        stack.extend(ui.tile(tile).children.iter().copied());
+    }
+}
+
 /// The World Map's places, put right on every pass as the hints are: the file works the picture's
 /// place out from its drag and its size from its magnification, and the highlight box's place and
 /// the windows' `visible` from the tab, again whenever what they read changes [design: as
@@ -1588,7 +1611,8 @@ fn pane_shows(ui: &Ui, w: &Written, pane: &Pane, pieces: &[Piece], texts: &HashM
             // Use `tile_box` so a `<hotrect>` marker container works identically to an `<image>` [design].
             if w.pane_most > 0.0 {
                 let marker = resolve_tile(ui, TEXT_BAR).and_then(|b| list::child(ui, b, list::MARKER)).ok_or("the text's scroll bar is gone")?;
-                let shown = super::layout::tile_box(ui, marker, &|_, _, _| (0.0, 0.0), true).is_some_and(|b| b.visible);
+                let shown = super::layout::tile_box(ui, marker, &|_, _, _| (0.0, 0.0), true)
+                    .is_some_and(|b| b.visible && b.clip.is_none_or(|c| c.width > 0.0 && c.height > 0.0));
                 if !shown {
                     return Err("the text scrolls and its scroll bar is not shown".into());
                 }
@@ -1857,6 +1881,7 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut MapT
         // The clip windows on before the panes read what clips them.
         super::item_menu::mark_menu(ui, MAP_MENU, &[QUESTS_LIST, NOTES_LIST, CHALLENGE_LIST, STATIONS_LIST]);
         unclip_map_window_children(ui);
+        unclip_outboard_text_scrollbar(ui);
         if let Some(objectives) = resolve_tile(ui, OBJECTIVES) {
             list::unclip_row_children(ui, objectives, w.objectives.iter().map(|r| r.tile));
         }
@@ -4471,5 +4496,51 @@ mod tests {
         keep_lists(&mut ui, &off);
         ui.update();
         assert_eq!(at(&ui, WAVE_CENTER_LINE, "visible"), 1.0, "center line restores when radio trace is off");
+    }
+
+    #[test]
+    fn outboard_text_scrollbar_gets_outside_clip_while_inboard_stays_clipped() {
+        let make_ui = |bar_x: f32| {
+            let mut ui = Ui::new();
+            let marker_name = list::MARKER;
+            let xml = format!(
+                r#"<menu name="MapMenu">
+                  <rect name="GLOW_BRANCH">
+                    <rect name="MM_MainRect">
+                      <rect name="MM_DataRect">
+                        <rect name="MM_DataTextRect">
+                          <clipwindow>1</clipwindow><width>400</width><height>200</height>
+                          <text name="MM_DataText"><clips>1</clips><string>Note</string></text>
+                          <rect name="MM_TextScrollbar">
+                            <x>{bar_x}</x><width>24</width><height>200</height>
+                            <image name="{marker_name}"><clips>1</clips><width>24</width><height>32</height></image>
+                          </rect>
+                        </rect>
+                      </rect>
+                    </rect>
+                  </rect>
+                </menu>"#
+            );
+            let src = fnv_ui::MemSource::default().with(r"menus\main\map_menu.xml", &xml);
+            ui.load_menu(&src, r"menus\main\map_menu.xml").unwrap();
+            ui.update();
+            ui
+        };
+
+        let mut outboard = make_ui(400.0);
+        unclip_outboard_text_scrollbar(&mut outboard);
+        let bar = resolve_tile(&outboard, TEXT_BAR).unwrap();
+        let marker = list::child(&outboard, bar, list::MARKER).unwrap();
+        let text = resolve_tile(&outboard, DATA_TEXT).unwrap();
+        assert_eq!(outboard.tile(bar).get(fnv_ui::input::OUTSIDE_CLIP), Some(&Value::Num(1.0)));
+        assert_eq!(outboard.tile(marker).get(fnv_ui::input::OUTSIDE_CLIP), Some(&Value::Num(1.0)));
+        assert_eq!(outboard.tile(text).get(fnv_ui::input::OUTSIDE_CLIP), None);
+
+        let mut inboard = make_ui(360.0);
+        unclip_outboard_text_scrollbar(&mut inboard);
+        let bar_in = resolve_tile(&inboard, TEXT_BAR).unwrap();
+        let marker_in = list::child(&inboard, bar_in, list::MARKER).unwrap();
+        assert_eq!(inboard.tile(bar_in).get(fnv_ui::input::OUTSIDE_CLIP), None);
+        assert_eq!(inboard.tile(marker_in).get(fnv_ui::input::OUTSIDE_CLIP), None);
     }
 }

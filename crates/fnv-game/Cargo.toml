@@ -165,3 +165,8 @@ path = "tests/jg8_texture_format.rs"
 [[test]]
 name = "jg8_file_hashes"
 path = "tests/jg8_file_hashes.rs"
+
+# ppNVSE Devkit Data-root fixtures own and restore process-wide Data read roots.
+[[test]]
+name = "pp_devkit_data"
+path = "tests/pp_devkit_data.rs"

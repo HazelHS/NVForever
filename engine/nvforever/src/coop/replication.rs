@@ -1609,17 +1609,18 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
     }
 }
 
-/// A projectile's, throw's or charge's blast (`shared`: it has a cause and no destructible
-/// emitted it) is shown and heard in the other players' games too. A projectile exists
-/// only in its shooter's game (the others see the muzzle flash alone), so each such blast
-/// has one source and nothing is shown twice [design]: the host sends its own (its
-/// player's and its NPCs') to the guests ([`Repl::blasts`]); a guest sends those its own
-/// player caused to the host, which shows them and passes them on to the other guests,
-/// never back to the sender. Their damage already reaches the host as hits, so only the
-/// look and the sound go. What each game sets off by itself as before (a mine nobody
-/// placed, a script's, a destructible's stage blast, gas) does not go, and neither does a
-/// body part's own blast (`gore`: it goes as its part does, `Effect::Dismember`) or one
-/// [`blasts_in`] showed (`remote`).
+/// A blast this game's simulation makes (`shared`: any but a destructible's stage blast
+/// and a mine's) is shown and heard in the other players' games too, caused or not. A
+/// projectile exists only in its shooter's game (the others see the muzzle flash alone), and
+/// a guest runs no world scripts, so the host's scripted blasts (an artillery barrage)
+/// exist only there: each such blast has one source and nothing is shown twice [design].
+/// The host sends all of its own (its player's, its NPCs' and its scripts') to the guests
+/// ([`Repl::blasts`]); a guest sends those its own player caused to the host, which shows
+/// them and passes them on to the other guests, never back to the sender. Their damage
+/// already reaches the host as hits, so only the look and the sound go. What each game
+/// sets off by itself as before (a mine, a destructible's stage blast, gas) does not go,
+/// and neither does a body part's own blast (`gore`: it goes as its part does,
+/// `Effect::Dismember`) or one [`blasts_in`] showed (`remote`).
 pub(super) fn blasts_out(mut coop: ResMut<Coop>, mut booms: MessageReader<nvf_play::combat::ExplosionFx>) {
     let Some(link) = coop.link.as_ref() else {
         booms.clear();
@@ -1956,7 +1957,9 @@ mod tests {
         assert!(blast_goes(true, false, false, true, true) && blast_goes(true, false, false, true, false), "the host sends its player's and its NPCs'");
         assert!(blast_goes(false, false, false, true, true), "a guest sends its own player's, its water splash too (it carries its blast's own)");
         assert!(!blast_goes(false, false, false, true, false), "...and not another actor's");
-        assert!(!blast_goes(true, false, false, false, true), "a destructible's, a script's or a mine stays in its game");
+        assert!(!blast_goes(true, false, false, false, true), "a destructible's or a mine's stays in its game");
+        assert!(blast_goes(true, false, false, true, false), "the host's scripted blast has no cause (own is false) and goes");
+        assert!(!blast_goes(false, false, false, true, false), "a guest sends no blast of a cause that is not its player's");
         assert!(!blast_goes(true, true, false, true, true), "gore goes as its part does");
         assert!(!blast_goes(true, false, true, true, true), "one shown for another game goes no further");
     }

@@ -81,6 +81,33 @@ pub fn focus_tile(g: &mut Game, tile: TileId, by_key: bool) -> bool {
     true
 }
 
+/// Focus `tile` and unconditionally dispatch `mouseoverchange` (+ `SetOnKBCTrlUIDeltaHandler`
+/// when `by_key` is true) when `tile` is live, even if `tile` already held focus (for example
+/// when a different item slides into the same list row slot after offering or moving an item)
+/// [design, #6788].
+pub fn notify_focus_tile(g: &mut Game, tile: TileId, by_key: bool) -> bool {
+    if !g.ui_tree.is_live(tile) {
+        return false;
+    }
+    let _ = g.ui_pointer.focus_tile(&mut g.ui_tree, tile, by_key);
+    let id = menu_id(&g.ui_tree, tile);
+    g.jip_event("mouseoverchange", None, vec![XVal::Num(id)]);
+    if by_key {
+        g.jg8_keyboard_selection(id);
+    }
+    true
+}
+
+/// Clear `mouseover` focus when no item is selected and fire `mouseoverchange` with `-1` so
+/// handlers clear stale item-card widgets [design, #6788].
+pub fn clear_focus(g: &mut Game) -> bool {
+    if !g.ui_pointer.clear_focus(&mut g.ui_tree) {
+        return false;
+    }
+    g.jip_event("mouseoverchange", None, vec![XVal::Num(-1.0)]);
+    true
+}
+
 /// A frame with no menu taking tile input. A highlight left from the last menu that took
 /// it goes (mouseover back to 0, its event fired), and the clicks left over (`clicked`
 /// pulses, the scripts' ClickMenuButton and ClickMenuTile) end and fire their events, so a

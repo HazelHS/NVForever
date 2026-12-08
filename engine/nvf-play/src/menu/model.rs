@@ -142,6 +142,11 @@ pub struct Row {
     /// A live explosive planted in this pocket (`Extra::live`): a row of its own, named
     /// with [`LIVE_NOTE`], that no command takes, moves or puts up (#1640).
     pub live: bool,
+    /// Inventory container holding this row's units (for example the player, a merchant's
+    /// main stock container, or an extra `also_from` merchant container) so `GetSelectedItemRef`
+    /// resolves the true owner across multi-container merchants and staged barter offers
+    /// [design, #6788].
+    pub source: Option<FormId>,
     /// Resolved ySI sorting tag, icon texture path, and XML template when ySI is active
     /// (`None` in vanilla sessions without ySI) [design: `docs/spec-notes/ysi-filename.md`].
     pub ysi: Option<fnv_game::ui_ysi::YsiItemDisplay>,
@@ -215,7 +220,7 @@ impl Row {
             FolderRow::Open(f) => f.name().to_string(),
             FolderRow::Back => BACK.to_string(),
         };
-        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, ysi: None }
+        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, source: None, ysi: None }
     }
 
     /// A clickable ySI category or subfolder row carrying its resolved display name, member
@@ -243,6 +248,7 @@ impl Row {
             folder: Some(FolderRow::Open(Folder::Ysi(id))),
             reference: None,
             live: false,
+            source: None,
             ysi: Some(fnv_game::ui_ysi::YsiItemDisplay {
                 tag: Some(cat.tag.clone()),
                 icon: cat.row_icon.clone(),
@@ -486,6 +492,7 @@ pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimErro
             folder: None,
             reference: None,
             live: extra.live,
+            source: Some(holder),
             ysi: None,
         });
     }
@@ -531,6 +538,7 @@ fn add_dropped_beside(world: &World<'_>, holder: FormId, l: &mut Listing) {
             folder: None,
             reference: Some(r),
             live: false,
+            source: None,
             ysi: None,
         };
         l.weight += f64::from(row.weight.unwrap_or(0.0)) * f64::from(row.count);
@@ -1186,6 +1194,7 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
             folder: None,
             reference: Some(r),
             live: false,
+            source: None,
             ysi: None,
         });
         added = true;
@@ -2024,6 +2033,7 @@ impl MenuModel {
                             folder: None,
                             reference: None,
                             live: false,
+                            source: None,
                             ysi: None,
                         }),
                     }
@@ -2066,6 +2076,7 @@ impl MenuModel {
                                 folder: None,
                                 reference: None,
                                 live: false,
+                                source: None,
                                 ysi: None,
                             }),
                         }
@@ -2371,6 +2382,29 @@ impl MenuModel {
             amount: max,
             label: None,
         })
+    }
+
+    /// The weapon units an inventory drop is about to commit, if any.
+    pub(super) fn itr_inventory_drop(&self, world: &World<'_>, cmd: Command) -> Option<(FormId, i32, Pick)> {
+        if self.mode != Mode::Inventory {
+            return None;
+        }
+        let (row, count) = if let Some(q) = self.quantity {
+            if cmd != Command::AmountOk || q.cmd != Command::Drop {
+                return None;
+            }
+            (self.lists[q.side as usize].rows.get(q.row)?, q.amount)
+        } else {
+            if !matches!(cmd, Command::Drop | Command::DropSingle | Command::DropStack)
+                || self.asks_quantity(world, cmd).is_some()
+            {
+                return None;
+            }
+            let row = self.selected_row(self.focus)?;
+            (row, if cmd == Command::DropStack { row.count } else { 1 })
+        };
+        (row.kind == Some(ItemKind::Weapon) && !world.is_quest_item(row.item))
+            .then(|| (row.item, count, row.pick()))
     }
 
     /// A command while the prompt is open: only the prompt's own (and Close, as Cancel).
@@ -2762,6 +2796,7 @@ pub fn report_progress_fixture(mode: Mode, step: usize) -> MenuModel {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         })
         .collect();

@@ -266,7 +266,7 @@ use nvf_play::script::{with_world, ByHand, ScriptState};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlaySet, PlayState, Travel};
 use serde_json::{json, Map, Value as Json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const REPORT_FORMAT: &str = "fnv.pilot.report/1";
 /// A path longer than this is cut to its last [`WALK_TAIL`] units.
@@ -405,6 +405,8 @@ pub const FIGHT_NEAREST: f32 = 120.0;
 pub const THREAT_RANGE: f32 = 2500.0;
 pub const DEFEND_SECS: f64 = 60.0;
 
+pub mod batch;
+
 pub struct PilotPlugin {
     /// A co-op guest's pilot that follows the host's player instead of playing chains
     /// (`--pilot-follow`, [`follow_host`]).
@@ -457,19 +459,31 @@ impl Plugin for PilotPlugin {
                     info!("pilot: the first chain begins at step {from} (--pilot-from)");
                     pilot.i = from;
                 }
-                if let Some(path) = &self.known {
-                    match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Json>(&t).map_err(|e| e.to_string())) {
-                        Ok(Json::Array(list)) => pilot.known = list,
-                        Ok(_) => error!("pilot: {}: expected a list of known differences", path.display()),
-                        Err(e) => error!("pilot: {}: {e}", path.display()),
-                    }
-                }
-                app.insert_resource(pilot).add_systems(Update, (drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks), held, close_engine_menus, out_of_time, story_log)).add_systems(Last, report_on_exit);
+                pilot.known = read_known(self.known.as_deref());
+                install(app, pilot);
+                app.add_systems(Update, story_log);
             }
             Ok(_) => error!("pilot: no chain"),
             Err(e) => error!("pilot: {e}"),
         }
     }
+}
+
+fn install(app: &mut App, pilot: Pilot) {
+    app.insert_resource(pilot)
+        .add_systems(Update, (drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks), held, close_engine_menus, out_of_time))
+        .add_systems(Last, report_on_exit);
+}
+
+fn read_known(path: Option<&Path>) -> Vec<Json> {
+    if let Some(path) = path {
+        match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Json>(&t).map_err(|e| e.to_string())) {
+            Ok(Json::Array(list)) => return list,
+            Ok(_) => error!("pilot: {}: expected a list of known differences", path.display()),
+            Err(e) => error!("pilot: {}: {e}", path.display()),
+        }
+    }
+    Vec::new()
 }
 
 /// One chain to play.
@@ -764,6 +778,9 @@ struct Pilot {
     chain: String,
     chains_done: usize,
     campaign: bool,
+    /// A batch has one independent pilot per save load.
+    batch: bool,
+    engine_menu_since: Option<f64>,
     /// Since when a message box nobody waits for has been up.
     box_since: Option<f64>,
     /// A button of that box was picked and waits to be read.
@@ -925,6 +942,8 @@ impl Pilot {
             chain: String::new(),
             chains_done: 0,
             campaign,
+            batch: false,
+            engine_menu_since: None,
             box_since: None,
             box_picked: false,
             terminal_at: 0.0,
@@ -1029,6 +1048,23 @@ impl Pilot {
     fn finding(&mut self, kind: &str, text: String) {
         warn!("pilot: finding {kind}: step {} {}: {text}", self.i, self.ops.get(self.i).map_or("", String::as_str));
         self.findings.push(json!({"kind": kind, "chain": self.chain, "step": self.i, "op": self.ops.get(self.i), "text": text}));
+    }
+
+    fn write_report(&self, softlocks: u32) -> Result<(), String> {
+        let Some(out) = &self.out else { return Ok(()) };
+        let result = (|| {
+            let body = serde_json::to_vec_pretty(&self.report(softlocks)).map_err(|e| e.to_string())?;
+            if self.batch {
+                batch::publish(out, &body)
+            } else {
+                std::fs::write(out, body)
+            }.map_err(|e| e.to_string())
+        })();
+        match &result {
+            Ok(()) => info!("pilot: report written to {}", out.display()),
+            Err(e) => error!("pilot: report {}: {e}", out.display()),
+        }
+        result
     }
 
     /// The walk's own "unreachable" finding for this step taken back: the step that walked
@@ -7699,18 +7735,18 @@ fn walk_phase(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
 /// A menu of the engine's own up (the container menu Simon's search at the Silver Rush
 /// opens): the pilot cannot act behind it, and no step works it. After [`BOX_SECS`] it is
 /// closed as a player closes it, with a finding (the run was held for good before).
-fn close_engine_menus(real: Res<Time<Real>>, mut pilot: ResMut<Pilot>, active: Res<nvf_play::menu::ActiveMenu>, mut input: MessageWriter<nvf_play::menu::MenuInput>, mut since: Local<Option<f64>>) {
+fn close_engine_menus(real: Res<Time<Real>>, mut pilot: ResMut<Pilot>, active: Res<nvf_play::menu::ActiveMenu>, mut input: MessageWriter<nvf_play::menu::MenuInput>) {
     if pilot.done || active.0.is_none() {
-        *since = None;
+        pilot.engine_menu_since = None;
         return;
     }
     let now = real.elapsed_secs_f64();
-    let t = *since.get_or_insert(now);
+    let t = *pilot.engine_menu_since.get_or_insert(now);
     if now - t > BOX_SECS * 2.0 {
         input.write(nvf_play::menu::MenuInput(nvf_play::menu::model::Command::Close));
         let p = &mut *pilot;
         info!("pilot: step {}: closes a menu of the engine's own (inventory or container) that no step works", p.i);
-        *since = Some(now);
+        p.engine_menu_since = Some(now);
     }
 }
 
@@ -7743,13 +7779,7 @@ fn report_on_exit(mut exits: MessageReader<AppExit>, mut pilot: ResMut<Pilot>, w
         p.finding("run_ended", format!("the game exited at step {i} of {total} of chain {} (the time limit, or a script's ExitGame): the steps after it were not played", p.chain));
     }
     let softlocks = watch.map_or(0, |w| w.found);
-    if let Some(out) = &p.out {
-        if let Err(e) = serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
-            error!("pilot: report {}: {e}", out.display());
-        } else {
-            info!("pilot: report written to {} (the game exited at step {i})", out.display());
-        }
-    }
+    let _ = p.write_report(softlocks);
 }
 
 /// The run ends when the pilot has not been able to act for [`HELD_SECS`] of real time.
@@ -7763,11 +7793,7 @@ fn held(real: Res<Time<Real>>, mut pilot: ResMut<Pilot>, watch: Option<Res<nvf_p
     p.done = true;
     p.finding("pilot_held", format!("the pilot could not act for {HELD_SECS:.0} s of real time (the game's state: {:?}): the run ends here", state.map(|s| *s.get())));
     let softlocks = watch.map_or(0, |w| w.found);
-    if let Some(out) = &p.out {
-        if let Err(e) = serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
-            error!("pilot: report {}: {e}", out.display());
-        }
-    }
+    let _ = p.write_report(softlocks);
     info!("pilot: done (held): {} chain(s), {} steps, {} divergences, {} findings, {softlocks} soft locks in {:.0} s", p.chains_done, p.steps.len(), p.divergences.len(), p.findings.len(), p.now);
     exit.write(AppExit::Success);
 }
@@ -8326,13 +8352,10 @@ fn drive(
     let failed = p.steps.iter().filter(|s| s.get("error").is_some()).count();
     info!("pilot: done: {} chain(s), {} steps ({failed} failed), {} divergences, {} findings, {softlocks} soft locks in {:.0} s", p.chains_done, p.steps.len(), p.divergences.len(), p.findings.len(), p.now);
     info!("pilot: done the headless way: {}", if p.headless.is_empty() { "nothing".to_string() } else { p.headless.iter().map(|(op, n)| format!("{op} x{n}")).collect::<Vec<_>>().join(", ") });
-    if let Some(out) = &p.out {
-        match serde_json::to_string_pretty(&p.report(softlocks)).map_err(|e| e.to_string()).and_then(|t| std::fs::write(out, t).map_err(|e| e.to_string())) {
-            Ok(()) => info!("pilot: report written to {}", out.display()),
-            Err(e) => error!("pilot: report {}: {e}", out.display()),
-        }
+    let reported = p.write_report(softlocks);
+    if !p.batch || reported.is_err() {
+        exit.write(if p.batch { AppExit::error() } else { AppExit::Success });
     }
-    exit.write(AppExit::Success);
 }
 
 /// The co-op follower (`--pilot-follow`) stops this near the host's player.

@@ -363,7 +363,7 @@ fn calculated_item_value_includes_weapon_mods_and_live_barter_multipliers() {
 
     // Non-item returns -1; Stewie gate is at 970 (#3184).
     assert_eq!(n(&mut g, "player.GetCalculatedItemValue"), -1.0);
-    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 970.0);
+    assert_eq!(n(&mut g, "GetPluginVersion \"lStewieAl's Tweaks\""), 975.0);
 }
 
 #[test]

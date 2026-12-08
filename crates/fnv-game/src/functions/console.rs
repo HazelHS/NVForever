@@ -15,6 +15,37 @@ use fnv_script::vm::Value;
 use fnv_sim::settings::Setting;
 use fnv_sim::FormId;
 
+/// Split a command's first word from an optional calling-reference prefix.
+fn itr_console_head(head: &str, reference_prefix: bool) -> (Option<&str>, &str) {
+    match head.rsplit_once('.') {
+        Some((reference, command)) if reference_prefix && !reference.is_empty() && !command.is_empty() && head.parse::<f64>().is_err() => (Some(reference), command),
+        _ => (None, head),
+    }
+}
+
+/// Dispatch the submitted line before its command runs. Engine-only console words
+/// can contain a dot without a calling-reference prefix.
+pub fn itr_console_command(game: &mut Game, line: &str, selected: Option<FormId>, reference_prefix: bool) {
+    use fnv_script::vm::XVal;
+    if !game.handled("itr:onconsolecommand") {
+        return;
+    }
+    let Some(head) = line.split_whitespace().next() else { return };
+    let (prefix, command) = itr_console_head(head, reference_prefix);
+    let caller = match prefix {
+        Some(name) if game.has_console_local(name) => game.console_local_ref(name),
+        Some(name) => form(game, name).ok(),
+        None => selected,
+    };
+    game.dispatch_event("ITR:OnConsoleCommand", vec![
+        XVal::Str(command.to_ascii_lowercase()), XVal::Str(line.to_string()), XVal::Ref(caller.map_or(0, |r| r.0)),
+    ], None);
+}
+
+#[cfg(test)]
+#[path = "console/itr_command_tests.rs"]
+mod itr_command_tests;
+
 /// What a console command runs with.
 #[derive(Debug, Clone, Default)]
 pub struct ConsoleCtx {

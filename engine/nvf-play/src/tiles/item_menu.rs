@@ -105,12 +105,19 @@ pub fn rows_shown(rows: &[Row]) -> Vec<RowShown> {
     out
 }
 
+/// Identity of the currently focused item-menu selection so Barter and Container menus keep
+/// `MenuPicks`, `ui_pointer` focus, and `mouseoverchange` script handlers synchronized across
+/// side switches, category changes, offers, synthetic `Hover` commands, and empty sides
+/// [design, #6788].
+pub(super) type FocusSyncKey = (Side, usize, fnv_sim::FormId, bool, Option<fnv_sim::FormId>, TileId);
+
 /// The tile menu's state: what input and the writer share.
 #[derive(Resource)]
 pub struct MenuTiles {
     /// The menu while it is drawn from tiles (the adapter's decision this frame).
     pub menu: Option<TileId>,
     pub(super) rows: [Vec<RowTile<RowKey>>; 2],
+    pub(super) last_key_focus: Option<FocusSyncKey>,
     paths: &'static Paths,
     views: [ListView<RowKey>; 2],
     shown: Option<Snapshot>,
@@ -155,8 +162,67 @@ impl MenuTiles {
     pub fn name(&self) -> &'static str { self.paths.menu }
 
     pub fn new(paths: &'static Paths) -> Self {
-        Self { paths, menu: None, rows: Default::default(), views: Default::default(), shown: None,
+        Self { paths, menu: None, rows: Default::default(), last_key_focus: None, views: Default::default(), shown: None,
             written_in: None, sizes: Default::default(), text_scale:1.0, drag: None, drawn: [None; 2], warned: false }
+    }
+
+    /// Look up the instantiated row tile for `side` at `index`.
+    pub(super) fn row_tile(&self, side: Side, index: usize) -> Option<&RowTile<RowKey>> {
+        self.rows[side as usize].get(index)
+    }
+
+    /// Synchronize active `MenuPicks` and tile `mouseover` focus for `BarterMenu` and
+    /// `ContainerMenu` so pointer hover, keyboard navigation, synthetic `Command::Hover`, side
+    /// switches, staged offers, and empty-side transitions agree on the selected row without
+    /// pulling unchanged pointer hover away from empty space or non-row controls (`Exit`,
+    /// `Accept`, `Take All`) [design, #6788].
+    pub(super) fn sync_focus(&mut self, m: &MenuModel, card: &str, game: &mut fnv_game::Game<'_>) {
+        if m.quantity.is_some() {
+            return;
+        }
+        crate::menu::publish_active_menu_picks(m, game);
+        let Some(selected) = m.selected_row(m.focus) else {
+            if let Some(prev) = self.last_key_focus.take() {
+                let active = game.ui_pointer.active(&game.ui_tree);
+                // Only clear focus if it still points at the stale row; never steal hover
+                // away from a non-row button (`Exit`, `Accept`, `Take All`).
+                if active.is_none_or(|t| t == prev.5) {
+                    fnv_game::ui_input::clear_focus(game);
+                }
+            }
+            // Clear any stale optional `AddictionInfo` banner when switching onto an empty list
+            // so handlers that return early on `GetSelectedItemRef == 0` leave none behind
+            // [design, #6788].
+            if let Some(addiction) = game.ui_tree.find_tile(&format!("{card}/AddictionInfo")) {
+                game.ui_tree.write_changed(addiction, "visible", Value::Num(0.0));
+                game.ui_tree.update();
+            }
+            return;
+        };
+        let sel = m.selected[m.focus as usize];
+        let Some(row) = self.row_tile(m.focus, sel) else {
+            return;
+        };
+        let target = row.tile;
+        let key: FocusSyncKey = (m.focus, sel, selected.item, selected.bartered, selected.reference, target);
+        if self.last_key_focus == Some(key) {
+            // Model selection and row contents are unchanged: never pull hardware pointer hover
+            // back off empty space or non-row controls (`Exit`, `Accept`, `Take All`) [design, #6788].
+            return;
+        }
+        let active = game.ui_pointer.active(&game.ui_tree);
+        let genuine_pointer_hover = !game.ui_pointer.is_keyed() && active == Some(target);
+        if m.pointer_pick && genuine_pointer_hover {
+            // Real hardware pointer already moved `mouseover` onto `target` in `tiles::input::feed`.
+            // Only re-notify if a different item slid into that same row slot (for example after offering).
+            let replaced_under_cursor = self.last_key_focus.is_some_and(|prev| prev.5 == target);
+            if replaced_under_cursor {
+                fnv_game::ui_input::notify_focus_tile(game, target, false);
+            }
+        } else {
+            fnv_game::ui_input::notify_focus_tile(game, target, !m.pointer_pick);
+        }
+        self.last_key_focus = Some(key);
     }
 }
 
@@ -177,6 +243,16 @@ pub fn write_lists(ui: &mut Ui, s: &Snapshot, st: &mut MenuTiles) {
         let wanted: Vec<Wanted<'_, RowKey>> = s.lists[i].rows.iter().map(|r| Wanted { key: &r.key, name: &r.name }).collect();
         list::reconcile(ui, st.paths.lists[i], st.paths.template, &mut st.rows[i], &wanted);
         for (row, shown) in st.rows[i].iter().zip(&s.lists[i].rows) {
+            // Assign built-in tile ID 29 to `InventoryMenu` list rows when the XML template omits
+            // `<id>` so `GetActiveUIComponentID` and `"InventoryMenu#29"` selectors match
+            // [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE
+            // 57.30 + JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only,
+            // isolated staging copy, read-only,
+            // tools/capture/nvse/catalogs/wave4_inventory_row_id29.json:
+            // IM_InventoryListTemplateRect:0 and :1 report id=29.0].
+            if st.paths.menu == super::inventory_menu::INVENTORY_MENU && ui.tile(row.tile).get("id").is_none() {
+                ui.set_trait(row.tile, "id", Value::Num(29.0));
+            }
             if let Some(t) = list::child(ui, row.tile, st.paths.row_text) {
                 ui.set_trait(t, "string", Value::Str(shown.text.clone()));
                 ui.set_trait(t, "alpha", Value::Num(if shown.dim { 128.0 } else { 255.0 }));
@@ -476,6 +552,7 @@ mod tests {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         };
         let shown = rows_shown(&[row(1, false, false), row(2, false, true), row(3, true, false)]);

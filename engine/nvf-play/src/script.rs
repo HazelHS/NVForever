@@ -302,6 +302,26 @@ impl ScriptState {
         self.pending_game.is_some()
     }
 
+    /// Start the usual load path again with a fresh runtime and the already decoded plugins.
+    pub(crate) fn queue_pilot_reload(&mut self, pending: PendingGame) -> Result<(), String> {
+        let data = self.rt.as_ref().ok_or("the script runtime is unavailable")?.game.data;
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok((data, 0.0))).map_err(|e| e.to_string())?;
+        self.rt = None;
+        self.loader = Some(Mutex::new(rx));
+        self.pending_game = Some(pending);
+        self.new_game = false;
+        self.aids_started = false;
+        self.gates.clear();
+        self.on_screen = None;
+        self.walks.clear();
+        self.used.clear();
+        self.console.clear();
+        self.console_out.clear();
+        self.mod_log = None;
+        Ok(())
+    }
+
     /// A script message box owns pause/main-menu input through its answer frame.
     pub fn pause_message_has_input(&self) -> bool {
         self.rt.as_ref().is_some_and(Runtime::pause_message_has_input)
@@ -720,6 +740,14 @@ fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f:
         })
     };
     fnv_game::ray::with_caster(&caster, f)
+}
+
+pub(crate) fn with_itr_weapon_events(
+    script: Option<&mut ScriptState>, sim: &mut SimState, f: impl FnOnce(&mut Game),
+) {
+    if let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_itr_weapon_listeners()) {
+        with_world(rt, sim, |rt| f(&mut rt.game));
+    }
 }
 
 pub fn with_world<R>(rt: &mut Runtime, sim: &mut SimState, f: impl FnOnce(&mut Runtime) -> R) -> R {
@@ -2442,6 +2470,7 @@ type ScreenAndMenus<'w, 's> = (
     Res<'w, crate::pause::Page>,
     ResMut<'w, crate::tiles::mods::ModsPage>,
     Option<Res<'w, crate::main_menu::MainMenuStart>>,
+    Option<Res<'w, crate::voice::VoiceSettings>>,
     Option<ResMut<'w, ActiveMenu>>,
 );
 
@@ -2552,7 +2581,7 @@ pub(crate) fn run_scripts(
     mut used: MessageReader<ItemUsed>,
     (mut sit, mut terminals, mut lockpicks, mut doors, mut refused, pending_engine, joining, tweak_settings, new_game_clock): UsesAndLoads,
     (paused, hold, (mut seamless, staged_phys, real)): (Res<crate::pause::Paused>, Option<Res<crate::coop_hold::CoopHold>>, SeamlessScripts),
-    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, mut active): ScreenAndMenus,
+    (mut screen, bindings, tiles, page, mut mods_ticks, menu_to_open, voice, mut active): ScreenAndMenus,
 ) {
     // Items the player used up in the inventory menu (the menu already removed them),
     // kept until the runtime runs.
@@ -2584,6 +2613,7 @@ pub(crate) fn run_scripts(
                 let mut rt = Runtime::new(data, &mut sim, st.new_game, play.0.packages, tweaks);
                 // A save loaded later keeps the game's configuration (`Runtime::restore_save`).
                 rt.game.cfg.answer_ok_boxes = st.no_messages;
+                rt.game.cfg.fast_silent_voice = voice.is_some_and(|settings| settings.fast_silent);
                 rt.start = st.start.clone();
                 // Before any script runs, so the restart's and the load's questions count.
                 if crate::mod_log::on() {

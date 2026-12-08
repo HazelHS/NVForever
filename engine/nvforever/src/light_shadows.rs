@@ -783,13 +783,17 @@ impl LampShadowState {
         // Keep the transients' reserve while there are lamps so a muzzle flash can use
         // the existing texture. A transient casting now holds a slot of its own, which the
         // reserve is for: counted once, not on top of it (#6611: a burst of fire took a room
-        // of 8 to 12, 576 MB more, and back after the shrink window).
+        // of 8 to 12, 576 MB more, and back after the shrink window). The alignment round-up
+        // is capped at the pool's steady-state ceiling (placed + transients) so e.g. 16 + 1
+        // does not round up to 20 or 8 + 2 to 12 (#6218).
         let transients_held = self.slots.keys().filter(|&&e| self.lamps.get(&e).is_some_and(|s| s.transient)).count() as u32;
         let lamps_held = self.slots.len() as u32 - transients_held;
         let reserve = transient_reserve(lamps_held, transients_held, tune.transients as u32);
-        self.capacity = resize_shadow_pool(self.capacity, &mut self.slots, &mut self.lamps, reserve, dt, &mut self.point_shrink);
+        let near_cap = if far_side > 0 { tune.near as u32 } else { tune.lights as u32 } + tune.transients as u32;
+        self.capacity = resize_shadow_pool_capped(self.capacity, &mut self.slots, &mut self.lamps, reserve, near_cap, dt, &mut self.point_shrink);
         if far_side > 0 {
-            self.far_capacity = resize_shadow_pool(self.far_capacity, &mut self.far_slots, &mut self.lamps, 0, dt, &mut self.far_shrink);
+            let far_cap = tune.lights.saturating_sub(tune.near) as u32;
+            self.far_capacity = resize_shadow_pool_capped(self.far_capacity, &mut self.far_slots, &mut self.lamps, 0, far_cap, dt, &mut self.far_shrink);
         } else {
             self.far_capacity = 0;
             self.far_shrink = PoolShrinkHysteresis::default();
@@ -1019,7 +1023,17 @@ struct PoolShrinkHysteresis {
     peaks: VecDeque<(f64, u32)>,
 }
 
+/// Round `needed_count` up to `align`, without overshooting a steady-state `soft_cap`
+/// (e.g., 16 placed + 1 transient stays 17 instead of rounding to 20; 8 near + 2 transients
+/// stays 10 instead of 12). When `needed_count` itself exceeds `soft_cap` (fading-out lamps),
+/// normal alignment still applies (#6218).
+fn aligned_demand(needed_count: u32, align: u32, soft_cap: u32) -> u32 {
+    let rounded = needed_count.div_ceil(align) * align;
+    if soft_cap > 0 && needed_count <= soft_cap { rounded.min(soft_cap) } else { rounded }
+}
+
 /// Grow immediately, or give back whole groups of slots after a window of lower demand.
+#[cfg_attr(not(test), allow(dead_code))]
 fn hysteresis_room_timed(
     room: u32,
     needed_count: u32,
@@ -1027,7 +1041,18 @@ fn hysteresis_room_timed(
     dt_secs: f32,
     window: &mut PoolShrinkHysteresis,
 ) -> u32 {
-    let needed_rounded = needed_count.div_ceil(align) * align;
+    hysteresis_room_timed_capped(room, needed_count, align, 0, dt_secs, window)
+}
+
+fn hysteresis_room_timed_capped(
+    room: u32,
+    needed_count: u32,
+    align: u32,
+    soft_cap: u32,
+    dt_secs: f32,
+    window: &mut PoolShrinkHysteresis,
+) -> u32 {
+    let needed_rounded = aligned_demand(needed_count, align, soft_cap);
     if needed_rounded > room {
         window.elapsed_secs = Some(0.0);
         window.peaks.clear();
@@ -1082,6 +1107,7 @@ fn compact_slots_to_capacity(slots: &mut EntityHashMap<u32>, new_capacity: u32) 
     moved
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn resize_shadow_pool(
     room: u32,
     slots: &mut EntityHashMap<u32>,
@@ -1090,8 +1116,20 @@ fn resize_shadow_pool(
     dt: f32,
     window: &mut PoolShrinkHysteresis,
 ) -> u32 {
+    resize_shadow_pool_capped(room, slots, lamps, reserved, 0, dt, window)
+}
+
+fn resize_shadow_pool_capped(
+    room: u32,
+    slots: &mut EntityHashMap<u32>,
+    lamps: &mut EntityHashMap<LampState>,
+    reserved: u32,
+    soft_cap: u32,
+    dt: f32,
+    window: &mut PoolShrinkHysteresis,
+) -> u32 {
     // Demand is the number of occupied slots, including lamps still fading out.
-    let next_room = hysteresis_room_timed(room, slots.len() as u32 + reserved, POOL_ALIGN, dt, window);
+    let next_room = hysteresis_room_timed_capped(room, slots.len() as u32 + reserved, POOL_ALIGN, soft_cap, dt, window);
     // Recreating the pool discards the old maps. Keep them until its lamps finish fading.
     if next_room < room && slots.keys().any(|entity| {
         let lamp = &lamps[entity];
@@ -1675,18 +1713,19 @@ fn set_casting(c: &mut EntityCommands, cast: bool, placed: Option<&PlaceLayered>
 ///
 /// | Choice | Near | Far |
 /// |---|---|---|
-/// | Performance | 512 (1024 with Shadow resolution 4096) | none: one texture |
+/// | Performance | 512 (even with Shadow resolution 4096, #6218) | none: one texture |
 /// | Quality | 1024 | 512 |
 ///
 /// With a lamp close over a caster a 512 map's texels showed as blocks along its shadow's
 /// edge; such a lamp is a near one. A far lamp's shadow covers few pixels. A cube costs its
 /// side squared: Quality with every lamp at 1024 took 1.4 GB for 28 lamps with their
 /// static caches ([`cube_texture_mb`], logged), the near eight at 1024 and the rest at 512
-/// take 0.7 GB.
-pub fn cube_sides(choice: usize, directional: usize) -> (usize, usize) {
+/// take 0.7 GB. Performance stays at 512 at every directional shadow resolution so it never
+/// allocates more cube VRAM than Quality (#6218).
+pub fn cube_sides(choice: usize, _directional: usize) -> (usize, usize) {
     match choice {
         2 => (1024, 512),
-        _ => (if directional >= 4096 { 1024 } else { 512 }, 0),
+        _ => (512, 0),
     }
 }
 
@@ -3203,9 +3242,17 @@ mod tests {
         assert_eq!(free_slot([3, 1, 0, 2].into_iter()), 4);
         assert_eq!(free_slot([1, 2].into_iter()), 0);
         assert_eq!(cube_sides(1, 2048), (512, 0));
-        assert_eq!(cube_sides(1, 4096), (1024, 0));
+        assert_eq!(cube_sides(1, 4096), (512, 0));
         assert_eq!(cube_sides(2, 2048), (1024, 512));
         assert_eq!(cube_sides(2, 4096), (1024, 512));
+        // #6218: Performance stays well under Quality's cube VRAM even at 4096 directional
+        // shadows, and aligned_demand does not round steady-state pools past their cap.
+        assert_eq!(aligned_demand(17, POOL_ALIGN, 17), 17);
+        assert_eq!(aligned_demand(10, POOL_ALIGN, 10), 10);
+        assert_eq!(aligned_demand(18, POOL_ALIGN, 17), 20);
+        let perf_peak = 2.0 * cube_texture_mb(cube_sides(1, 4096).0, aligned_demand(17, POOL_ALIGN, 17));
+        let qual_peak = 2.0 * (cube_texture_mb(cube_sides(2, 4096).0, aligned_demand(10, POOL_ALIGN, 10)) + cube_texture_mb(cube_sides(2, 4096).1, 24));
+        assert!(perf_peak < qual_peak, "Performance ({perf_peak:.1} MB) stays below Quality ({qual_peak:.1} MB)");
         // The near eight of 28 lamps at 1024 and the rest at 512, with their caches, against
         // all at 1024.
         let tiered = 2.0 * (cube_texture_mb(1024, 8) + cube_texture_mb(512, 20));

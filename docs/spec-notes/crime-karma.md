@@ -199,6 +199,17 @@ a terminal that opens at its menu (unlocked, hacked before, password held) is no
   does; the flag is short-lived (owner's ruling on #2498, owner-review item 65). The
   rule #2498 first had, never flagging a faction that is no side, is dropped: the
   original sets that flag.
+- **Unseen, the flag still goes up, briefly** [observed: disguises.md §3 "The
+  Mojave Outpost captures", `kilborn_disguise_unseen` and `kilborn_disguise_loud`, 2026-12-08]: Sgt.
+  Kilborn killed 3,000 units east of the Mojave Outpost with nobody detecting the
+  player (a silent kill, and a frag grenade) made IsPCAMurderer 1 and flagged
+  NCRFactionNV with no infamy, for about 0.06 game hours after the silent kill and 0.03
+  after the grenade; the troopers read Enemy meanwhile but were too far off to fight.
+  NVForever flags the victim's crime-tracking factions for 0.05 game hours after a
+  murder no witness who cares saw (`crime::UNSEEN_FACTION_FLAG_DAYS`); a longer flag
+  already up keeps its span. That every unseen murder does so is a [hypothesis]: one
+  victim's was timed. Seen, the flag held at least 0.23 game hours there (against
+  0.18 at Cottonwood Cove, §3.7); the constant is left as check 203 timed it.
 
 ### 3.5 Assault
 
@@ -268,7 +279,7 @@ turn.
   murder's was timed.
 - **What NVForever keeps** [design: the wiki's crime list reduced to what it decides]:
   for each faction a crime made the player an enemy of (a seen murder, §3.4, also one
-  seen only by witnesses already hostile; the Evil faction's area alert, combat-ai.md),
+  seen only by witnesses already hostile, an unseen one for its shorter span; the Evil faction's area alert, combat-ai.md),
   the game day (GameDaysPassed) of the last such crime; for each crime enemy (§3.6: theft, opened lock, trespass, murder witnessed,
   SendTrespassAlarm, SendAssaultAlarm), the day of the last crime that made it one. A
   later crime restarts the count. The faction flag is cleared 0.18 game hours after the

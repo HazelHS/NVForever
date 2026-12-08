@@ -4,8 +4,30 @@ use super::{
 };
 use fnv_game::functions::codemod::ParamKind;
 use std::future::{poll_fn, Future};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
+
+/// Upper bound on consecutive cooperative self-yields (e.g. Wasmtime's internal
+/// async GC `yield_now()` while collecting `exnref` handles) before treating a
+/// future as stuck. Reset whenever a real gameplay import runs [design, #6712].
+const MAX_COOPERATIVE_YIELDS: usize = 65_536;
+
+/// Tracks synchronous self-wakes (`cx.waker().wake_by_ref()`) so `Bridge` can
+/// distinguish Wasmtime's cooperative `yield_now()` from a genuinely blocking
+/// async import that left no pending gameplay task [design, #6712].
+#[derive(Default)]
+struct SelfWake(AtomicBool);
+
+impl Wake for SelfWake {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 type Task = Box<dyn FnOnce(&mut Host, Option<&mut Game<'_>>) + Send>;
 
@@ -62,15 +84,30 @@ impl Bridge {
     ) -> wasmtime::Result<T> {
         let _pending = PendingImport(self);
         let mut future = std::pin::pin!(future);
-        let mut cx = Context::from_waker(Waker::noop());
+        let wake = Arc::new(SelfWake::default());
+        let waker = Waker::from(Arc::clone(&wake));
+        let mut cx = Context::from_waker(&waker);
+        let mut coop_yields = 0usize;
         loop {
+            wake.0.store(false, Ordering::Relaxed);
             match future.as_mut().poll(&mut cx) {
                 Poll::Ready(result) => return result,
                 Poll::Pending => {
-                    let task = self.take().ok_or_else(|| {
-                        wasmtime::Error::msg("guest yielded without a pending gameplay import")
-                    })?;
-                    task(host, game.as_deref_mut());
+                    if let Some(task) = self.take() {
+                        coop_yields = 0;
+                        task(host, game.as_deref_mut());
+                    } else if wake.0.swap(false, Ordering::Acquire) {
+                        coop_yields += 1;
+                        if coop_yields > MAX_COOPERATIVE_YIELDS {
+                            return Err(wasmtime::Error::msg(
+                                "guest exceeded cooperative yield limit",
+                            ));
+                        }
+                    } else {
+                        return Err(wasmtime::Error::msg(
+                            "guest yielded without a pending gameplay import",
+                        ));
+                    }
                 }
             }
         }
@@ -80,12 +117,27 @@ impl Bridge {
         future: impl Future<Output = wasmtime::Result<T>>,
     ) -> wasmtime::Result<T> {
         let mut future = std::pin::pin!(future);
-        match future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(result) => result,
-            Poll::Pending => Err(wasmtime::Error::msg("visual guest yielded unexpectedly")),
+        let wake = Arc::new(SelfWake::default());
+        let waker = Waker::from(Arc::clone(&wake));
+        let mut cx = Context::from_waker(&waker);
+        let mut coop_yields = 0usize;
+        loop {
+            wake.0.store(false, Ordering::Relaxed);
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(result) => return result,
+                Poll::Pending => {
+                    if wake.0.swap(false, Ordering::Acquire) {
+                        coop_yields += 1;
+                        if coop_yields > MAX_COOPERATIVE_YIELDS {
+                            return Err(wasmtime::Error::msg(
+                                "visual guest exceeded cooperative yield limit",
+                            ));
+                        }
+                    } else {
+                        return Err(wasmtime::Error::msg("visual guest yielded unexpectedly"));
+                    }
+                }
+            }
         }
     }
 }
@@ -205,5 +257,83 @@ impl GuestCall<'_> {
             }
         }
         Ok(GuestOutput::Unit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn cooperative_yield_once() {
+        let mut yielded = false;
+        poll_fn(|cx| {
+            if yielded {
+                Poll::Ready(())
+            } else {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    #[test]
+    fn bridge_drive_and_without_game_tolerate_cooperative_self_yields() {
+        let mut host = super::super::tests::host();
+        let bridge = Bridge::default();
+
+        let drive_val = bridge
+            .drive(&mut host, None, async {
+                for _ in 0..8 {
+                    cooperative_yield_once().await;
+                }
+                Ok(42u32)
+            })
+            .expect("cooperative self-yields must succeed in Bridge::drive");
+        assert_eq!(drive_val, 42);
+
+        let visual_val = Bridge::without_game(async {
+            for _ in 0..8 {
+                cooperative_yield_once().await;
+            }
+            Ok(99u32)
+        })
+        .expect("cooperative self-yields must succeed in Bridge::without_game");
+        assert_eq!(visual_val, 99);
+    }
+
+    #[test]
+    fn bridge_rejects_unwoken_yield_and_unbounded_spin() {
+        let mut host = super::super::tests::host();
+        let bridge = Bridge::default();
+
+        let err = bridge
+            .drive(&mut host, None, async {
+                std::future::pending::<()>().await;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("guest yielded without a pending gameplay import"),
+            "unexpected error: {err}"
+        );
+
+        let spin_err = Bridge::without_game(async {
+            poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                Poll::<()>::Pending
+            })
+            .await;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            spin_err
+                .to_string()
+                .contains("visual guest exceeded cooperative yield limit"),
+            "unexpected spin error: {spin_err}"
+        );
     }
 }
