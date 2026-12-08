@@ -1494,3 +1494,51 @@ fn knvse_play_animation_path_pre_tick_neg_flt_max_and_frequency_scaled_delta() {
         assert!((last2 - (t1_l + dg)).abs() < 1e-6, "{path} lastTime must remain unscaled ({}), got {last2}", t1_l + dg);
     }
 }
+
+#[test]
+fn nvr_setting_shims_round_trip_without_claiming_nvr_installed() {
+    let f = fixture();
+    let mut g = game(&f);
+
+    // NewVegasReloaded must remain uninstalled, and unconfirmed native opcodes remain 0.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (IsPluginInstalled "NewVegasReloaded")"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetCommandOpcode "NVRGetSetting")"#), n(0.0));
+
+    // Unset numeric NVR settings default to 0.0.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (NVRGetSetting "SecAlpha" "fParam")"#), n(0.0));
+
+    // NVRSetSetting / NVRGetSetting round-trip case-insensitively.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (NVRSetSetting "SecAlpha" "fParam" 0.75)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (NVRGetSetting "secalpha" "FPARAM")"#), n(0.75));
+
+    // Non-finite floats on NVRSetSetting return 0 and preserve existing stored values.
+    for bad_val in [XVal::Num(f64::NAN), XVal::Num(f64::INFINITY), XVal::Num(f64::NEG_INFINITY)] {
+        assert_eq!(
+            fnv_game::nvse::call(
+                &mut g,
+                &Default::default(),
+                "nvrsetsetting",
+                None,
+                &[XVal::Str("SecAlpha".into()), XVal::Str("fParam".into()), bad_val],
+            ),
+            Some(Ok(n(0.0)))
+        );
+    }
+    assert_eq!(q(&mut g, r#"SetFunctionValue (NVRGetSetting "SecAlpha" "fParam")"#), n(0.75));
+
+    // NVRSetSettingS stores string settings without aborting scripts.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (NVRSetSettingS "SecBeta" "sMode" "ModeA")"#), n(1.0));
+    assert_eq!(
+        g.small.nvr_string_settings.get(&("secbeta".to_string(), "smode".to_string())).map(String::as_str),
+        Some("ModeA")
+    );
+
+    // Empty section or key returns 0 cleanly without mutating state.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (NVRSetSetting "" "fParam" 2.0)"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (NVRSetSettingS "SecBeta" "" "Bad")"#), n(0.0));
+
+    // Session-scoped state resets cleanly on a fresh Game.
+    let mut g_reloaded = game(&f);
+    assert_eq!(q(&mut g_reloaded, r#"SetFunctionValue (NVRGetSetting "SecAlpha" "fParam")"#), n(0.0));
+    assert!(g_reloaded.small.nvr_string_settings.is_empty());
+}

@@ -47,6 +47,7 @@ game except AnhNVSE (`GetCameraFOV` below), so nothing else here is `[observed]`
 | ToggleContainerMenuItemTransfer, ToggleItemQuantitySuffix `state`; ToggleMuzzleFlashLights `[state]` | kept (1 off); the last switches without a state [documented; hypothesis: 1 means off; follow-up: the engine's menus and lights do not read them] |
 | GetGameHotReloaded, ToGECK | 0 [decision: NVForever does not hot-reload scripts and has no GECK beside it] |
 | GetOCSettings / SetOCSettings `trait [value]` | what SetOCSettings put (traits 1-12), else 0 [decision: Overcharge's files are not read] |
+| NVRGetSetting / NVRSetSetting / NVRSetSettingS `section key [value]` | session-only case-insensitive in-memory store (`0.0` when unset; empty section/key or non-finite float returns `0`) [design, #6754: source-compiled session-only shim; IsPluginInstalled "NewVegasReloaded" and GetCommandOpcode remain 0; no third-party DLL or source consulted] |
 | GetOCWeaponConfig | 0 [decision: the same] |
 | GetOCWeaponState / SetOCWeaponState `weapon trait [value]` | by actor, weapon and trait (1-19); the setter returns the value [hypothesis] |
 | CreateOCLightClone `light actor` | a TempCloneForm copy of the light [documented: "Returns with the cloned light form"; decision: its colour stays, no Overcharge heat is kept] |
