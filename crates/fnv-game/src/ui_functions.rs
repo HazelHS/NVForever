@@ -58,6 +58,16 @@ fn default_visibility_tile(g: &Game<'_>, path: &str, count: Count) -> Option<Til
         .filter(|&tile| crate::ui_loading::accepts_default_visibility(g, g.ui_tree.root_of(tile)))
 }
 
+/// Non-root child tiles of always-loaded resident menus remain readable (`1.0`) and
+/// writable by numeric `SetUIFloat` / `SetUIFloatAlt` for omitted `visible` while the
+/// menu is closed outside a synchronous `OnMenuClose` callback [observed: Fallout: New
+/// Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528,
+/// 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated staging copy,
+/// tools/capture/nvse/catalogs/wave4_closed_resident_visible.json: closed MessageMenu
+/// root/children remain -999.0, while closed resident InventoryMenu omitted child
+/// IM_MainRect/IM_HeadlineRect/visible reads 1.0 and writes 1.0 -> 0.0 -> 1.0; design,
+/// #6747: keep menu roots and synchronous `OnMenuClose` callbacks gated by
+/// `default_visibility_tile`].
 fn closed_resident_child_visibility_tile(g: &Game<'_>, path: &str, count: Count) -> Option<TileId> {
     if g.closing_menu.is_some() {
         return None;

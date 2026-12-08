@@ -739,6 +739,46 @@ pub struct Agent {
     pub(crate) held: bool,
 }
 
+/// Movement pace for a Code Mods 0.2 `ai-patrols` directive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodemodMoveSpeed {
+    Walk,
+    Jog,
+    Run,
+}
+
+/// Active session-owned AI directive from Code Mods 0.2 (`ai-patrols`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CodemodDirectiveKind {
+    Follow {
+        target: FormId,
+        distance: f32,
+    },
+    Patrol {
+        waypoints: Vec<[f32; 3]>,
+        loop_route: bool,
+        speed: CodemodMoveSpeed,
+        wait_secs: f32,
+        current_wp: usize,
+        wait_remaining: f32,
+    },
+    Guard {
+        pos: [f32; 3],
+        radius: f32,
+    },
+    MoveTo {
+        pos: [f32; 3],
+        speed: CodemodMoveSpeed,
+    },
+    Sandbox {
+        pos: [f32; 3],
+        radius: f32,
+    },
+    Attack {
+        target: FormId,
+    },
+}
+
 /// Session-owned AI directive arbitrated ahead of authored `PACK` resolution
 /// while preserving `Agent::package` / `Agent::goal` progress.
 #[derive(Debug, Clone, PartialEq)]
