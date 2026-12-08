@@ -483,11 +483,13 @@ fn layer_normal_grad(k: u32, instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, 
     return depth;
 }
 
-// The march's grazing clamp and relief search (terrain.rs PARALLAX_GRAZING,
-// PARALLAX_RELIEF_STEPS, whose tests read these lines): the NIF shapes' march's values
-// (vendored parallax_mapping.wesl "NVForever grazing clamp", nvf-assets authored.rs
-// PARALLAX_METHOD relief:4) [design, #3322 round 2].
-const PARALLAX_GRAZING: f32 = 0.15;
+// The march's grazing clamp, fade window, and relief search (terrain.rs PARALLAX_GRAZING,
+// PARALLAX_GRAZING_FADE_LO/HI, PARALLAX_RELIEF_STEPS, whose tests read these lines): keeps
+// exact ray-cast parallax at >= 20 deg elevation while capping the divisor at 0.25 and fading
+// smoothly to zero at shallow cliff/horizon angles so silhouettes never stretch [design, #6375].
+const PARALLAX_GRAZING: f32 = 0.25;
+const PARALLAX_GRAZING_FADE_LO: f32 = 0.08;
+const PARALLAX_GRAZING_FADE_HI: f32 = 0.34;
 const PARALLAX_RELIEF_STEPS: u32 = 4u;
 
 // How far the texture coordinate `uv` moves: steep parallax (a linear search through
@@ -531,7 +533,8 @@ const PARALLAX_RELIEF_STEPS: u32 = 4u;
     // full-depth shift stays under 1 / 0.15, about 6.7 x the depth).
     let layer_count = mix(values.y, 1.0, steepness);
     let layer_depth = 1.0 / layer_count;
-    var delta = values.x * fade * layer_depth * Vt.xy * vec2(1.0, -1.0) / max(steepness, PARALLAX_GRAZING);
+    let grazing_fade = smoothstep(PARALLAX_GRAZING_FADE_LO, PARALLAX_GRAZING_FADE_HI, steepness);
+    var delta = values.x * fade * grazing_fade * layer_depth * Vt.xy * vec2(1.0, -1.0) / max(steepness, PARALLAX_GRAZING);
     var shift = vec2(0.0);
     var current = 0.0;
     var depth = parallax_depth_at(instance_index, uv, w, n, scale, footprint);

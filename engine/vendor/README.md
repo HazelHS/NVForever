@@ -1096,15 +1096,17 @@ fixture), and the only maps set now are the authored `_p` and the game's own slo
 maps (#2979; nvf-assets `authored.rs`, `nif_spawn.rs`). Keep it while NVForever's height maps
 are heights; drop it if they are ever converted to depth on the CPU instead.
 
-A third change in the same file (#2979), in `parallaxed_uv`, marked `NVForever grazing
-clamp`: the step's divisor is `max(view_steepness, 0.15)` instead of `view_steepness`, so a
-shallow view no longer throws the samples several texture repeats away and a view along the
-surface no longer gives non-finite coordinates (the full-depth shift stays under about 6.6 x
-the depth scale). The layer count still mixes by the unclamped steepness. nvf-assets
-`authored::Parallax::full_depth_shift` mirrors the step on the CPU and its test checks this line. Drop
-it when upstream bounds the division. It applies to every height map, the authored `_p` too: an
-intentional change to authored materials (at |Vt.z| = 0.05 a floor's step is a third of
-upstream's), kept for both so no view gives runaway or non-finite coordinates.
+A third change in the same file (#2979, #6375), in `parallaxed_uv`, marked `NVForever grazing
+attenuation & clamp`: the step is multiplied by `smoothstep(0.10, 0.45, view_steepness)`
+(`PARALLAX_GRAZING_FADE_LO = 0.10`, `PARALLAX_GRAZING_FADE_HI = 0.45`) and its divisor is
+`max(view_steepness, 0.35)` (`PARALLAX_MIN_STEEPNESS = 0.35`) instead of `view_steepness`. Views
+steeper than ~63 deg (`|Vt.z| >= 0.45`) keep exact ray-cast parallax, while shallower views cap
+the divisor and smoothly taper to zero at rock and prop silhouettes so curved edges never stretch
+and a view along the surface stays finite. The layer count still mixes by the unclamped
+steepness. nvf-assets `authored::Parallax::full_depth_shift` mirrors the step on the CPU and its
+test checks these lines. Drop it when upstream bounds and attenuates grazing parallax. It applies
+to every height map, the authored `_p` too: an intentional change to authored materials, kept for
+both so no view gives runaway shifts, silhouette swimming, or non-finite coordinates.
 
 Two guards in the same file (#2979): `sample_depth_map` holds the sampled height to 0..1
 before the inversion (`1.0 - clamp(r, 0.0, 1.0)`, comment `NVForever height range`), so a
