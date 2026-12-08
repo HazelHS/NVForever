@@ -1942,6 +1942,67 @@ expect = [
 ]
 
 [[scenario]]
+name = "third-person-motion"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/third_motion.rs, player_body.rs; NVF Features › Visual Only): with Third-person body motion on, in third person the body leans into a run (about 6 degrees at a full run, at most 12), turns its legs into a forward-right run (at most 40 degrees), and sways against a quick turn of the view (at most 15)"
+note = "the view goes to third person at 3 s; the run is ahead from 5 s, ahead and to the right from 7 s, ahead again from 9.5 s with the view turned 60 degrees right in 0.6 s and back, then a stop; the screenshots are taken mid-lean, mid-diagonal and mid-turn"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view", NVF_PLAY_TEST_LOOK = "4:0:0,10:0:0,10.1:10:0,10.2:20:0,10.3:30:0,10.4:40:0,10.5:50:0,10.6:60:0,11:50:0,11.1:40:0,11.2:30:0,11.3:20:0,11.4:10:0,11.5:0:0", NVF_PLAY_TEST_MOVE = "5:1:0,7:1:1,9.5:1:0,12:0:0", NVF_PLAY_TEST_SHOTS = "6.5:third_motion_lean.png,8.5:third_motion_diagonal.png,10.5:third_motion_turn.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--third-person-motion"]
+run_seconds = 15
+expect = [
+  { text = "third-person motion: on", label = "the main switch is on from the command line" },
+  { re = 'third-person motion: lean -?[\d.]+ -?[\d.]+ deg, diagonal -?[\d.]+ deg, sway -?[\d.]+ deg, lag -?[\d.]+ units, camera -?[\d.]+ units, head -?[\d.]+ deg', label = "the debug line while the motion is active" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [100, 1e9], label = "the motion was active in third person" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the run, within the 12 degree limit" },
+  { re = 'third-person motion summary: .*most diagonal (?P<n>[\d.]+) degrees', range = [5, 40.01], label = "the forward-right run turns the legs, within the 40 degree limit" },
+  { re = 'third-person motion summary: .*most turn sway (?P<n>[\d.]+) degrees', range = [0.5, 15.01], label = "the quick turn sways the body, within the 15 degree limit" },
+]
+
+[[scenario]]
+name = "third-person-motion-off"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/third_motion.rs, player_body.rs): Third-person body motion is off by default; the same third-person run and turns without its switch move nothing"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view", NVF_PLAY_TEST_LOOK = "4:0:0,10:0:0,10.1:10:0,10.2:20:0,10.3:30:0,10.4:40:0,10.5:50:0,10.6:60:0,11:50:0,11.1:40:0,11.2:30:0,11.3:20:0,11.4:10:0,11.5:0:0", NVF_PLAY_TEST_MOVE = "5:1:0,7:1:1,9.5:1:0,12:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { text = "third-person motion: off", label = "off by default (owner 2026-12-07, #6536)" },
+  { text = "third-person motion summary", count = 0, label = "no frame of motion: the summary is printed only when it was active" },
+  { re = 'third-person motion: lean ', count = 0, label = "no debug line: never active" },
+]
+
+[[scenario]]
+name = "third-person-motion-settings"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/settings.rs, crates/nvf-settings-layout/src/lib.rs; docs/settings-reference.md, NVF Features › Visual Only): Third-person body motion turned on on the settings page takes effect in play; Body lean set to 200% and Head follows the view set to While moving on the page are taken; the main switch turned off again mid-run in third person is taken too"
+areas = ["player-body", "settings"]
+paths = ["engine/nvforever/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs", "engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:5,13:14", NVF_PLAY_TEST_SETTINGS = "4:third-person-motion,4.3:third-person-lean=1,4.6:third-person-head-look=While moving,13.4:third-person-motion", NVF_PLAY_TEST_CONTROL = "6:view", NVF_PLAY_TEST_MOVE = "8:1:0,17:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 19
+order = [[
+  "third-person motion: off",
+  "settings: third-person-motion on",
+  "third-person motion: on",
+], [
+  { text = "third-person motion: on", label = "the motion is on in play first" },
+  { text = "settings: third-person-motion off", label = "the main switch is turned off on the page mid-run in third person" },
+  { text = "third-person motion: off", label = "play takes the switch turned off while the player keeps running" },
+]]
+expect = [
+  { text = "settings: third-person-motion on", label = "the main switch is turned on on the page" },
+  { text = "settings: third-person-lean 200%", label = "Body lean taken at 200% once the main switch is on" },
+  { text = "settings: third-person-head-look While moving", label = "Head follows the view takes its list choice" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [50, 1e9], label = "the motion was active in third person after the page turned it on" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the run, within the 12 degree limit at 200%" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'NVF_PLAY_TEST_SETTINGS: \S+ is greyed now', label = "no step meets a greyed row: the main switch goes on first" },
+]
+
+[[scenario]]
 name = "first-person-pistol-step-rate"
 source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace; docs/spec-notes/animation.md §9.5): with the 9mm Pistol out, the first-person movement clips step at the original's rate, 1.94 a second walking forward and 2.81-2.91 running; the exit summary counts the arms rig's steps (the start is on the main street clear of the rough ground by the west houses, so the run is one steady stretch)"
 areas = ["player-body"]
@@ -2372,7 +2433,7 @@ forbid = [
 [[scenario]]
 name = "advanced-movement-menu"
 source = "owner 2026-11-15 (\"simplify the Advanced Movement menu\"; engine/nvf-play/src/settings_layout.rs, settings_view.rs; docs/design/player-body.md §1.4a.3): the NVF Features tab lists the Global Toggle and Movement Weight (owner 2026-11-15) under Advanced Movement, then an empty line, Gameplay's three switches, an empty line and Visual Only's three, in the owner's order"
-note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
+note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28; with Third-person body motion's eight rows after Camera Motion (owner 2026-12-07, #6536, #6510) 36. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
 areas = ["player-body", "settings"]
 paths = ["engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:15", NVF_PLAY_TEST_SETTINGS = "11:tab:NVF Features", NVF_PLAY_TEST_PAUSE_MENU = "12:inspect", NVF_PLAY_TEST_SHOTS = "13:advanced_movement_menu.png" }
@@ -2380,7 +2441,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
   { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 28$', label = "twenty-eight lines in the tab (24, Sprint, Light campfires, Poker tables and Pip-Boy glance); lines 1 to 11 drawn (the note)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 36$', label = "thirty-six lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance and Third-person body motion's eight); lines 1 to 11 drawn (the note)" },
   { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
@@ -3814,6 +3875,38 @@ forbid = [
   { text = "terrain shadows: textures do not fit the job", label = "the producer's textures did not match its job" },
   { re = 'NVF_PLAY_TEST_(SETTINGS|PAUSE_MENU): ("|no switch|\S+ is a (list|slider):)', label = "every aid step is understood" },
 ]
+
+[[scenario]]
+name = "terrain-shadows-physical-low-sun"
+source = "[design, #6482] docs/design/terrain-shadows.md (\"Under Physical lighting\", object occluders), engine/nvforever/src/sun_heightfield.rs `publish` and the object cut: with Physical lighting, sun shadows and the Terrain shadows row on, at Goodsprings at 18:00 looking east (the issue's view: the saloon's sunlit wall under the porch and the building behind it, which went dark a second time with the row on), the heightfield is published with the Level-4 object occluders left out of the cells the cascades reach, the terrain variant of the sun visibility comes on and nothing fails to compile. What it cannot show: the log names the cut, not what the receivers draw; whether the saloon wall and the ground beside it look as with the row off, and the far objects keep their long shadows, is checked by hand in the screenshot (target/smoke) against a run without terrain-shadows"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sun_heightfield.rs", "engine/nvforever/src/sun_visibility.rs", "engine/nvforever/src/sun_visibility.wesl", "engine/nvforever/src/terrain_shadows.rs", "engine/nvforever/src/terrain_shadows.wesl", "docs/design/terrain-shadows.md"]
+env = { NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_SHOTS = "14:terrain_shadows_physical_18h_east.png" }
+args = ["--cell", "Goodsprings", "--world", "WastelandNV", "--play", "--no-actors", "--no-voice", "--no-messages", "--size", "1280x720", "--weather", "NVWastelandClear", "--hour", "18", "--heading", "90", "--pitch", "-6", "--sun-shadows", "--graphics-only", "glow,eye-adaptation,physical-pbr,terrain-shadows"]
+run_seconds = 20
+order = [[
+  { text = "sun visibility: cloud off terrain on debug off", label = "the row turned the plumbing's terrain variant on" },
+  { re = 'sun heightfield: origin .*; no object occluders within \d+ cells of \(-?\d+,-?\d+\)', label = "a publication with the object occluders cut from the cells the cascades reach (#6482)" },
+]]
+expect = [
+  { re = 'graphics: .*terrain shadows.*physical PBR lighting', label = "the graphics line names both rows" },
+  { text = "physical PBR: on", count = 1, label = "the run's Physical lighting switch is on" },
+  { text = "sun visibility: cloud off terrain on debug off", count = 1, label = "on once: a publication with a new cut does not toggle the pipelines" },
+  { re = 'sun heightfield: origin .*; no object occluders within \d+ cells of \(-?\d+,-?\d+\)', label = "with sun shadows on under Physical lighting the published map leaves the near cells' object occluders out (#6482)" },
+  { text = "terrain shadows: published", label = "the producer computed a shadow-height map from it and published it" },
+]
+forbid = [
+  { text = "panicked", label = "a panic (the cut's rings or the LAND tiles kept beside the merged ones)" },
+  { text = "anchors not found", label = "the terrain receivers' hook did not apply to bevy_pbr's lighting" },
+  { text = "not as expected (Bevy changed?)", label = "a physical patch's anchors missing with the terrain variant on" },
+  { text = "DeviceLost", label = "the GPU device was lost with terrain shadows under Physical lighting" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the terrain binding under Physical lighting" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good" },
+  { text = "still being retried after", label = "a pipeline of the terrain variant still retried at the cap" },
+  { text = "sun visibility: cloud off terrain off", label = "the terrain variant went off while the row stayed on" },
+  { text = "terrain shadows: textures do not fit the job", label = "the producer's textures did not match its job (the physical 1,024-texel grid)" },
+]
+note = "Written 2026-12-08 for #6482; not run yet. The view and hour are the issue's (its 07:00 pair is the same view at --hour 7)."
 
 [[scenario]]
 name = "sun-shadow-hold-flashlight"
@@ -16030,6 +16123,8 @@ expect = [
   "settings layout: weapon-inertia -> NVF Features > Visual Only",
   "settings layout: animation-smoothing -> NVF Features > Visual Only",
   "settings layout: camera-motion -> NVF Features > Visual Only",
+  "settings layout: third-person-motion -> NVF Features > Visual Only",
+  "settings layout: third-person-interior-drop -> NVF Features > Visual Only",
   { text = "settings layout: inertia-weight", count = 0, label = "the inertia weight is gone (owner 2026-11-15)" },
   "settings layout: resolution -> Display > Screen",
   "settings layout: hud-colour -> Display > Colours",
@@ -37051,7 +37146,7 @@ expect = [
 ]
 forbid = [
   { re = 'combat: .* hits the player', label = "the NCR shoot the disguised player" },
-  { re = 'alert: .* → Combat: detects the player', label = "an NCR soldier starts fighting the disguised player" },
+  { re = 'alert: .* → Combat: detects the player', label = "an NCR soldier starts fighting the disguised player", known_failing = "#6699 (disguises.md §3): the original decides a faction enemy flag against the disguise friendship by the order of the actor's factions; the pre-battle engineers list NCRFactionNV before ArmorNCRFactionNV, so with this scenario's stand-in flag (SetPCEnemyOfFaction NCRFactionNV) one 449 units off turns, as the Mojave Outpost's troopers did in the original. The stand-in no longer fits: what the Legion route sets at the dam is open (owner-review item 81)" },
   { re = 'combat group: .* about the player', label = "an alarm about the player goes round" },
 ]
 
@@ -39820,6 +39915,55 @@ forbid = [
 note = "Written 2026-11-26 (the volumetric rows under Physical lighting), replacing physical-lighting-no-volumetric; first run 2026-11-26 on vanilla data: PASS."
 
 [[scenario]]
+name = "physical-skin-shadow"
+source = "#6466 (engine/nvforever/src/sss.wesl `nvf_skin_shadow_physical`, the Physical lighting branch of `nvf_skin_eval`): with --graphics-only physical-pbr,subsurface-scattering and sun shadows at Goodsprings at noon (the default multisampling, so the skin keeps the pre-integration and no screen-space pass runs), Sunny Smiles is put in front of the player and talked to, and the dialogue camera's close view of her face, lit from above with her brow, nose and chin casting shadows on it, is shot. The skin shaders compile and draw without a rendering error. Whether a cast shadow on skin is neutral inside and warm only at its edge is checked in the picture by hand"
+note = "Written 2026-12-08 for #6466, not yet run. Sunny (SunnyRef) is moved 120 units to the player's front at 3 s, as in upright-talk-from-the-side, and talked to at 5 s; the choices stay 8 s for the shot at 10 s. A before/after pair: the same run on main and on the branch, skin_shadow_face.png from each"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss.rs", "engine/nvforever/src/sss/hook.rs"]
+env = { NVFOREVER_HOME = "physical-skin-shadow-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:SunnyRef:player:120:0:0", NVF_PLAY_TEST_TALK = "5:SunnyRef=", NVF_PLAY_TEST_TALK_DELAY = "8", NVF_PLAY_TEST_SHOTS = "10:skin_shadow_face.png" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--graphics-only", "physical-pbr,subsurface-scattering", "--sun-shadows", "--no-voice", "--no-messages"]
+run_seconds = 20
+manual = "skin_shadow_face.png in the run's folder: Sunny's face close up; the shadows under her brow, nose and chin dim and neutral like the rest of her skin in shade, a thin warm line at most where each meets the lit skin, no dark red or maroon inside them"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "the run's switch is on" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row is on under Physical lighting" },
+  { text = "lights: subsurface scattering hook installed", label = "the skin's light loop is in place" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names both rows" },
+  { text = "dialogue: conversation with SunnyRef started", label = "the conversation frames her face" },
+]
+forbid = [
+  { text = "Caught rendering error", label = "a rendering (validation) error in the skin's draws" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (a skin shader that does not compile)" },
+  { text = "not as expected (Bevy changed?)", label = "a physical or skin patch's anchors missing" },
+  { text = "DeviceLost", label = "the GPU device was lost under the skin row" },
+]
+
+[[scenario]]
+name = "physical-skin-shadow-screen"
+source = "#6466 (engine/nvforever/src/sss.wesl `nvf_skin_shadow_physical` at the screen-space scattering's narrower share, sss/screen.rs): as physical-skin-shadow with temporal anti-aliasing instead of multisampling, so the skin's light is split and blurred after the opaque pass (NVF_SKIN_SPLIT). The screen-space pass runs and the skin shaders compile and draw without a rendering error. Whether the blurred shadow on skin is neutral inside and warm only at its edge is checked in the picture by hand"
+note = "Written 2026-12-08 for #6466, not yet run. The same moves and shot as physical-skin-shadow"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/sss.wesl", "engine/nvforever/src/sss.rs", "engine/nvforever/src/sss/hook.rs", "engine/nvforever/src/sss/screen.rs", "engine/nvforever/src/sss_screen.wesl"]
+env = { NVFOREVER_HOME = "physical-skin-shadow-screen-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:SunnyRef:player:120:0:0", NVF_PLAY_TEST_TALK = "5:SunnyRef=", NVF_PLAY_TEST_TALK_DELAY = "8", NVF_PLAY_TEST_SHOTS = "10:skin_shadow_face_screen.png" }
+args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--hour", "12", "--graphics-only", "physical-pbr,subsurface-scattering,taa", "--sun-shadows", "--no-voice", "--no-messages"]
+run_seconds = 20
+manual = "skin_shadow_face_screen.png in the run's folder: as physical-skin-shadow's still, the skin softer; no dark red or maroon inside the shadows on her face"
+expect = [
+  { text = "physical PBR: on", count = 1, label = "Physical lighting is on with temporal anti-aliasing" },
+  { text = "subsurface scattering: on", count = 1, label = "the skin row is on, without multisampling" },
+  { re = 'graphics: .*physical PBR lighting, subsurface scattering', label = "the graphics line names Physical lighting and the skin row" },
+  { text = "screen-space skin scattering: active (separable 17-tap diffusion profile blur after the opaque pass)", count = 1, label = "the skin's light is blurred after the opaque pass" },
+  { text = "dialogue: conversation with SunnyRef started", label = "the conversation frames her face for the blurred still" },
+]
+forbid = [
+  { re = 'screen-space skin scattering: \S+ pipeline compilation failed', label = "a screen-space pass that does not compile" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with the skin's light split" },
+  { text = "failed and will not be tried again", label = "a pipeline that failed for good (a split skin shader that does not compile)" },
+  { text = "not as expected (Bevy changed?)", label = "a patch's anchors missing with the skin's light split" },
+  { text = "DeviceLost", label = "the GPU device was lost with the skin's light split" },
+]
+
+[[scenario]]
 name = "emote-wheel-hosted"
 source = "the emote wheel [design]: emotes from the game's idles played on the player's third-person body (engine/nvforever/src/emote_play.rs), the wheel and the loadout (engine/nvf-play/src/emotes.rs)"
 areas = ["coop", "animation"]
@@ -41145,3 +41289,35 @@ expect = [
   { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
   "run log: the game exited normally",
 ]
+
+[[scenario]]
+name = "corpse-left-falling-lies-down"
+source = "#6602: corpses the player made were drawn standing after the player left and came back (player report, 0.9.1): a ragdoll taken out of the world still falling was put back at rest in that pose. Two feral ghouls by McBride House are killed by test hits, the player leaves at once (coc into the Prospector Saloon, before the bodies land) and comes back (cow). Fixed with #6140's Ragdolls::falling start (engine/nvforever/src/ragdoll.rs); dead actors drawn again are no longer paced (creature_pace.rs) or set limping (limping.rs)"
+areas = ["world"]
+paths = ["engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/creature_pace.rs", "engine/nvforever/src/limping.rs", "crates/fnv-phys/src/ragdoll.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_HIT = "8:0x000CEA65:900:WeapSniperRifle,8.2:0x000CEA66:900:WeapSniperRifle", NVF_PLAY_TEST_CONSOLE = "8.6:coc GSProspectorSaloonInterior;8.9:close;20:cow WastelandNV 1 -9;20.3:close" }
+args = ["--play", "--world", "WastelandNV", "--pos=4700,-35300,7950", "--heading", "130", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 40
+expect = [
+  { re = 'combat: Feral Ghoul 0x000CEA6[56] killed', count = 2, label = "both ghouls are killed" },
+  { text = "console: Travelling to WastelandNV (1, -9)", label = "the player comes back" },
+  { re = 'ragdoll: actor 000CEA6[56] at rest at .*, trunk (\d+) units over its lowest bone', range = [0, 40], all = true, label = "both corpses lie down: a lying trunk height, not a standing or mid-fall one (#6602)" },
+  { re = 'ragdoll: actor 000CEA6[56] at rest at .*after (\d+\.\d) s of physics', range = [0.5, 30], all = true, label = "each falls on from where it was taken out, not held at rest at once" },
+  { re = 'creature pace: LvlFeralGhoul 0x000CEA6[56] walks', count = 2, label = "paced while alive only, not again as corpses drawn again" },
+]
+
+[[scenario]]
+name = "console-mixed-line-order"
+source = "PR #5753 (#5702, docs/spec-notes/ext-itr.md): a single console line mixing script statements and an overlay command waits for each queued script-frame reply before running the next statement so all three execute in order without stalling"
+note = "One NVF_PLAY_TEST_CONSOLE line runs `tgm; tcg; tai` (script statement, overlay word, script statement) and then closes; order asserts all three replies appear in submission order."
+areas = ["console", "scripts"]
+paths = ["engine/nvf-play/src/console.rs"]
+env = { NVF_PLAY_TEST_CONSOLE = "6:tgm; tcg; tai;8:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 14
+order = [[
+  { text = "console: God mode on", label = "first script statement (tgm) runs" },
+  { re = 'console: Collision geometry on \(within \d+ units of the camera\)', label = "overlay word (tcg) runs after tgm replies" },
+  { text = "console: Actors' AI off", label = "second script statement (tai) runs after tcg without stalling" },
+  { text = "console: close", label = "console closes cleanly after the mixed line" },
+]]

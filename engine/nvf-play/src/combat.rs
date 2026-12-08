@@ -1925,13 +1925,24 @@ impl Combat {
         (fov > 0.0).then_some((w, fov))
     }
 
-    /// The scope model and night vision for a weapon with an eligible Sight FOV.
+    /// The scope model and night vision for a weapon with an eligible Sight FOV,
+    /// honoring live `DNAM/flags1`, `DNAM/flags2`, and `MOD3` session overrides [design, #5680].
     pub(crate) fn player_scope(&self, weapon: FormId, game: Option<&fnv_game::Game<'_>>) -> Option<(String, bool)> {
         let stats = self.player_stats(weapon)?;
         let has_scope = game.and_then(|g| g.weapon_flags1_override(weapon))
             .map_or_else(|| stats.has_flag("Has Scope"), |flags| flags & (1 << 2) != 0);
-        let model = stats.scope_model_with_has_scope(has_scope)?;
-        Some((model.to_owned(), stats.has_flag("Scope has NightVision")))
+        let flags2 = game.and_then(|g| g.weapon_flags2_override(weapon));
+        let scope_from_mod = flags2.map_or_else(|| stats.has_flag("Scope from Mod"), |f| f & (1 << 13) != 0);
+        let night_vision = flags2.map_or_else(|| stats.has_flag("Scope has NightVision"), |f| f & (1 << 12) != 0);
+        let there = has_scope && (!scope_from_mod || stats.zoom_mod_on);
+        if !there {
+            return None;
+        }
+        let model = match game.and_then(|g| g.weapon_scope_model_override(weapon)) {
+            Some(m) => (!m.is_empty()).then_some(m),
+            None => stats.scope_nif.as_deref().filter(|m| !m.is_empty()),
+        }?;
+        Some((model.to_owned(), night_vision))
     }
 
     /// The gun in use has a scope (weapon-scopes.md §2), including live Has Scope edits.

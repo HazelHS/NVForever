@@ -2155,6 +2155,78 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Off by default (the owner, 2026-11-16: every Advanced Movement part off by default but Advanced Recoil).
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `third-person-motion`: Third-person body motion
+
+- On the page: On: in third person your body leans into a run, trails its movement, turns
+  into diagonals and sways on quick turns, and the camera follows softly. Off by default.
+  Visual only.
+- In full: On: in third person your body tilts toward the way you run, trails a little behind
+  as you start, stop and turn, turns its legs into a diagonal run while the upper body keeps
+  facing your aim, and sways against a quick turn of the view; the camera trails a climb or a
+  fall, bobs with your steps and comes down indoors, and the head turns to where the camera
+  looks. The rows below set each part. It changes only how the body and the camera move;
+  first person is not touched. Not in the original.
+- Command-line switches: `--third-person-motion`, `--no-third-person-motion`
+- Off by default (owner decision 2026-12-07, #6536: NVF Features › Visual Only, after Camera Motion,
+  off by default).
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-head-look`: Head follows the view
+
+- On the page: Where your head turns while your weapon is away: Off, Always (to where the
+  camera looks), or While moving (only as you move).
+- In full: A list: Off, Always, While moving; Always by default. With your weapon away the
+  head turns up and down to where the camera looks (Always), or only while you move (While
+  moving); with the weapon out the upper body follows the view's quick tilts instead.
+  Greyed while Third-person body motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-diagonal`: Diagonal body turn
+
+- On the page: On: running forward at an angle turns your legs toward where you go while
+  your upper body keeps facing your aim. Off: the body stays square to the view.
+- On by default. Greyed while Third-person body motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-lean`: Body lean
+
+- On the page: How far your body tilts into the way you run, forward and to the sides; at
+  100% about 6 degrees at a full run.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-lag`: Movement lag
+
+- On the page: How far your body trails behind as you start, stop and turn your run, and how
+  far the camera trails a climb or a fall.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-turn-sway`: Turn sway
+
+- On the page: How far your body sways against a quick turn of the view, less while aiming;
+  your head keeps facing the view.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-head-bob`: Third-person head bob
+
+- On the page: How far the third-person camera rises and falls with your steps as you move.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-interior-drop`: Lower camera indoors
+
+- On the page: How far the third-person camera comes down indoors, so rooms are seen from
+  nearer your shoulder.
+- A slider: 0 to 16 units in steps of 1; 8 units by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
 ## NVF Features › World Interaction
 
 ### `grass-fire`: Grass fires

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use fnv_esm::{LoadOrder, Record, Schema};
 use fnv_sim::extract::{self, all, first, global, has_flag, int, local_fid, num, text, Decoded, Issues};
+use fnv_sim::race_merge::{RaceHairEyeData, RaceHairEyeMerge};
 use fnv_sim::FormId;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -367,6 +368,9 @@ pub struct ActorForms {
     /// (`fnv_world::alt_textures`, docs/spec-notes/texture-swaps.md). Only lists that
     /// have entries are kept.
     pub alt_textures: HashMap<(FormId, [u8; 4]), Vec<fnv_world::alt_textures::AltTexture>>,
+    /// Precomputed winning & load-order-merged `RACE` `HNAM`/`ENAM` lists and playable
+    /// `HAIR`/`EYES` pools (`fnv_sim::race_merge`), shared with `fnv-game` [design, #6768].
+    pub race_hair_eye: RaceHairEyeData,
 }
 
 const SIGS: &[&[u8; 4]] = &[b"NPC_", b"RACE", b"HAIR", b"EYES", b"HDPT", b"ARMO", b"ARMA", b"WEAP", b"LVLN", b"CREA", b"LVLC"];
@@ -402,6 +406,15 @@ impl ActorForms {
     }
 
     pub fn build(lo: &LoadOrder, schema: &Schema) -> ActorForms {
+        Self::build_with_race_merge(lo, schema, RaceHairEyeMerge::default())
+    }
+
+    /// [`ActorForms::build`] with opt-in multi-plugin `RACE` `HNAM`/`ENAM` union merging
+    /// and/or playable hair/eye sharing (`fnv_sim::race_merge`). When `merge` is default
+    /// (both flags off), `Race::hairs` and `Race::eyes` are identical to the winning
+    /// record's subrecords [design, #6768: opt-in tweak off by default; no third-party DLL
+    /// or source consulted].
+    pub fn build_with_race_merge(lo: &LoadOrder, schema: &Schema, merge: RaceHairEyeMerge) -> ActorForms {
         let mut out = ActorForms::default();
         let mut wanted: Vec<(FormId, usize, &Record)> = Vec::new();
         for (&g, defs) in &lo.index {
@@ -499,7 +512,25 @@ impl ActorForms {
             // The explosion its projectile sets off, for the weapon choice (actors.md §9.3).
             w.explosion_damage = w.projectile.map_or(0.0, |p| fnv_sim::forms::explosion_damage(lo, schema, p));
         }
+        out.race_hair_eye = RaceHairEyeData::build(lo, schema);
+        if merge.is_active() {
+            out.apply_race_merge(merge);
+        }
         out
+    }
+
+    /// Re-apply `merge` to every loaded `Race::hairs` and `Race::eyes` from
+    /// [`Self::race_hair_eye`]. Passing `RaceHairEyeMerge::default()` restores each
+    /// race's winning record lists.
+    pub fn apply_race_merge(&mut self, merge: RaceHairEyeMerge) {
+        for (&id, race) in &mut self.races {
+            if let Some(hairs) = self.race_hair_eye.hairs_for(id, merge) {
+                race.hairs = hairs;
+            }
+            if let Some(eyes) = self.race_hair_eye.eyes_for(id, merge) {
+                race.eyes = eyes;
+            }
+        }
     }
 
     /// [`Weapon::forget_missing_mod_models`] for every weapon: each (weapon, path)

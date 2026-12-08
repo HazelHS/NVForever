@@ -15,7 +15,9 @@
 //!     taken to an `FST<family><gait><side>` record. The gait is the clip's (its
 //!     `Armor…`/`Foley…` keys, else its name). Swimming is water. Ground with no
 //!     material (a placed object's box or capsule) is concrete; nothing under the
-//!     feet, or the default landscape texture, is dirt [design].
+//!     feet, or the default landscape texture, is dirt [design]. Each footfall of the
+//!     player's body in view is told as [`PlayerFootstep`] too, whatever its sound: the
+//!     third-person body motion bobs the camera on it (`third_motion.rs`).
 //!   - `Enum: ArmorWalk` … `FoleySneak` play the rustle of the armour worn (ARMO SNAM,
 //!     its own or its template's), at its chance.
 //! - **Doors** that open in place (`nvf_play::doors`): the sound keys their sequences
@@ -119,6 +121,13 @@ const RUSTLE: u32 = 101;
 /// [`SoundSource::key`] kinds: a creature's conscious and movement loops.
 const CONSCIOUS: u8 = 2;
 const MOVEMENT: u8 = 3;
+
+/// A footfall of the player's body in view landed: one of its clips' `Left`/`Right` keys
+/// passed and was due (spaced as its footsteps are, [`MIN_STEP_GAP`]), whether or not a
+/// sound was found for the ground. At most one a frame. The third-person body motion bobs
+/// the camera on it (`player_body.rs`, `third_motion.rs`).
+#[derive(Message, Clone, Copy, Debug)]
+pub struct PlayerFootstep;
 
 /// Whose clips: the player's rig (true: the first-person one) or an actor's.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -453,6 +462,7 @@ fn player_keys(
     d: Res<PlayWorld>,
     location: Res<Location>,
     mut out: MessageWriter<PlaySound>,
+    mut footsteps: MessageWriter<PlayerFootstep>,
     mut seen: Local<Vec<(Playing, f32)>>,
 ) {
     let (Some(sfx), Some(body), Some(player)) = (sfx, body, player) else { return };
@@ -486,6 +496,8 @@ fn player_keys(
     let swimming = phys.as_deref().and_then(|p| p.player.as_ref()).is_some_and(|c| c.swimming);
     let exclude: Vec<Key> = phys.as_deref().and_then(|p| p.player.as_ref()).map(|c| c.key()).into_iter().collect();
     let mut stepped = HashSet::new();
+    // A footfall due marks its time ([`AnimSounds::step_due`]): a new mark is a step.
+    let last_step = s.steps.get(&(who, FOOT)).copied();
     for (clip, key) in heard {
         // One footfall a side a frame, whatever the clips.
         if let KeySound::Foot(side) = key {
@@ -494,6 +506,9 @@ fn player_keys(
             }
         }
         sound_heard(s, &mut out, None, &mut phys, &d, location.world, Heard { who, clip, key }, None, player.feet, exclude.clone(), &foley, swimming, FormId::PLAYER_REF);
+    }
+    if s.steps.get(&(who, FOOT)).copied() != last_step {
+        footsteps.write(PlayerFootstep);
     }
 }
 
@@ -1052,6 +1067,7 @@ pub struct AnimSoundsPlugin;
 impl Plugin for AnimSoundsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AnimSounds>()
+            .add_message::<PlayerFootstep>()
             .add_systems(
                 Update,
                 (player_keys.after(BodySet), actor_keys.after(crate::locomotion::drive), run_script_lines.after(BodySet).after(crate::locomotion::drive), actor_jumps, door_sounds.after(nvf_play::doors::DoorSystems), creature_hits, tell_game).chain().before(nvf_play::sfx::SfxSet),
