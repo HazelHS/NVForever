@@ -387,3 +387,38 @@ fn classification_bridge_uses_the_same_report_before_clock_cadence() {
     a.update();
     assert_eq!(classes(&mut a.world_mut().non_send_mut::<Session>().0), [0.0, 0.75, 0.0]);
 }
+
+#[test]
+fn report_script_weather_syncs_outgoing_with_sky_prev_across_three_way_fade() {
+    const WEATHER_A: u32 = 0x920;
+    const WEATHER_B: u32 = 0x921;
+    const WEATHER_C: u32 = 0x922;
+    let f = fixture();
+    let mut g = game(&f);
+    let mut s = sky();
+    s.weather = Weather { form_id: WEATHER_A, ..Default::default() };
+    report(&mut g, &s);
+    assert_eq!(g.weather.outgoing, None);
+
+    // A -> B fade, advance to 25% (< 0.5).
+    s.script_weather(Weather { form_id: WEATHER_B, trans_delta: Some(255), ..Default::default() }, [None; 6], false, true);
+    s.advance_fade(0.0625);
+    assert!((s.fade - 0.25).abs() < 1e-5);
+    report(&mut g, &s);
+    assert_eq!(g.weather.outgoing, Some(FormId(WEATHER_A)));
+
+    // Switch to C while fade < 0.5: SkyState::fade_to keeps A as prev, so GetOutgoingWeather
+    // must report A rather than B.
+    s.script_weather(Weather { form_id: WEATHER_C, trans_delta: Some(255), ..Default::default() }, [None; 6], false, true);
+    assert_eq!(s.prev.as_ref().map(|w| w.form_id), Some(WEATHER_A));
+    report(&mut g, &s);
+    assert_eq!(g.weather.shown, Some(FormId(WEATHER_C)));
+    assert_eq!(g.weather.outgoing, Some(FormId(WEATHER_A)));
+    assert_eq!(query(&mut g, "SetFunctionValue (GetOutgoingWeather)"), XVal::Ref(WEATHER_A));
+
+    // Once C settles, last outgoing (A) remains available.
+    s.advance_fade(1.0);
+    assert!(s.prev.is_none());
+    report(&mut g, &s);
+    assert_eq!(query(&mut g, "SetFunctionValue (GetOutgoingWeather)"), XVal::Ref(WEATHER_A));
+}
