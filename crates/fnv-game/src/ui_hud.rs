@@ -115,8 +115,18 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
             ("CNDArrows", right - 253.0, 886.0, 1.0),
         ] {
             if let Some(tile) = ui.find_child_path(root, name) {
-                ui.set_trait(tile, "x", Value::Num(x));
-                ui.set_trait(tile, "y", Value::Num(y + down(anchor)));
+                // `Info` and `ReticleCenter` coordinates only rewrite when the computed
+                // screen-anchored position changes (resolution or UI scale change) so
+                // one-shot mod overrides such as `SetUIFloatMultiple "HUDMainMenu/Info"
+                // "x" -5000` or centered-mode crosshair hiding persist across frames
+                // [design: matches `HardcoreMode` `write_changed` below].
+                if matches!(name, "Info" | "ReticleCenter") {
+                    ui.write_changed(tile, "x", Value::Num(x));
+                    ui.write_changed(tile, "y", Value::Num(y + down(anchor)));
+                } else {
+                    ui.set_trait(tile, "x", Value::Num(x));
+                    ui.set_trait(tile, "y", Value::Num(y + down(anchor)));
+                }
             }
         }
         if let Some(tile) = ui.find_child_path(root, "Subtitles") {

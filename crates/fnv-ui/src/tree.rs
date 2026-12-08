@@ -754,6 +754,10 @@ pub struct Ui {
     /// What the game's own code last wrote to a tile's trait, for the writes it makes only
     /// when its value changes, so a script's value in between lasts (`Ui::write_changed`).
     code_written: HashMap<(TileId, String), Value>,
+    /// Traits seeded at menu build time before the first [`Ui::write_changed`] runs: maps
+    /// `(tile, trait)` to the write serial of the seed so a startup script override written
+    /// before the first frame is preserved when `write_changed` runs for the first time [design].
+    code_seeded: HashMap<(TileId, String), TraitWriteSerial>,
     /// Expressions [`Ui::update`] worked out (not skipped), for the tests.
     #[cfg(test)]
     pub(crate) evaluations: usize,
@@ -795,6 +799,22 @@ impl Ui {
         self.instance_id
     }
 
+    /// Seed an engine-owned trait on `tile` when absent in XML so scripts running before the
+    /// first frame (e.g. `SetUIFloatMultiple` in startup `ln_*.txt` scripts) find and write
+    /// the trait; the first [`Self::write_changed`] call preserves any intervening script
+    /// write while still updating on later computed value changes [design].
+    #[track_caller]
+    pub fn seed_code_trait(&mut self, tile: TileId, name: &str, v: Value) {
+        self.entered("seed_code_trait");
+        if !self.is_live(tile) || self.tile(tile).get(name).is_some() {
+            return;
+        }
+        self.set_trait(tile, name, v);
+        if let Some(serial) = self.trait_write_serial(tile, name) {
+            self.code_seeded.insert((tile, name.to_string()), serial);
+        }
+    }
+
     /// Sets a trait as the game's code does for a value it writes only when the value
     /// changes: nothing when `v` is what the code wrote last, whatever a script set since.
     #[track_caller]
@@ -806,6 +826,12 @@ impl Ui {
         let key = (tile, name.to_string());
         if self.code_written.get(&key) == Some(&v) {
             return;
+        }
+        if let Some(seed_serial) = self.code_seeded.remove(&key) {
+            if self.trait_write_serial(tile, name) != Some(seed_serial) {
+                self.code_written.insert(key, v);
+                return;
+            }
         }
         self.set_trait(tile, name, v.clone());
         self.code_written.insert(key, v);
@@ -1444,10 +1470,11 @@ impl Ui {
             self.free.push(Reverse(t.index));
         }
         // Forget what was kept by the tiles' ids, so nothing grows as menus open and close.
-        if !self.uio_tiles.is_empty() || !self.code_written.is_empty() {
+        if !self.uio_tiles.is_empty() || !self.code_written.is_empty() || !self.code_seeded.is_empty() {
             let gone: IndexSet<TileId> = gone.into_iter().collect();
             self.uio_tiles.retain(|t| !gone.contains(t));
             self.code_written.retain(|(t, _), _| !gone.contains(t));
+            self.code_seeded.retain(|(t, _), _| !gone.contains(t));
         }
         self.gen += 1;
     }
