@@ -5,13 +5,14 @@
 //!   it) and the engine's own state ([`EngineSnapshot`]) at the end of a frame, after the
 //!   script frame's effects have reached the world, so nothing a script asked for is
 //!   still queued (design §5 q1). It is allowed in the world, from the pause menu and from
-//!   the console; not in a conversation, another menu, a script's message box or under a
-//!   loading screen. Requests: [`SaveRequest`] (the console's `save <name>`), the
-//!   QuickSave key (F5, slot `quicksave`) and autosaves (slot `autosave`): after each
-//!   travel behind a loading screen (a fast travel has its own switch), after a wait and
-//!   after a sleep that passed at least an hour (`crate::wait::RestEnded`), and when a
-//!   script calls `Autosave` [documented: GECK wiki Autosave], each behind a switch on the
-//!   settings page. A script's `SystemSave`
+//!   the console; not in a conversation, another menu, a script's message box, under a
+//!   loading screen or while a seamless door's fade moves the player (#5771). Requests:
+//!   [`SaveRequest`] (the console's `save <name>`), the QuickSave key (F5, slot
+//!   `quicksave`) and autosaves (slot `autosave`): after each travel behind a loading
+//!   screen or through a seamless door (`crate::seamless::PlaceSwap`; a fast travel has its
+//!   own switch), after a wait and after a sleep that passed at least an hour
+//!   (`crate::wait::RestEnded`), and when a script calls `Autosave` [documented: GECK wiki
+//!   Autosave], each behind a switch on the settings page. A script's `SystemSave`
 //!   writes the one system slot (`systemsave`), overwritten by each later call; it waits
 //!   for a moment saving is allowed, as autosaves do [documented: GECK wiki SystemSave;
 //!   the waiting is a hypothesis]. A script's `ForceSave` is a save by hand under a new
@@ -484,6 +485,7 @@ impl Plugin for SavePlugin {
             .init_resource::<death_recovery::RecoveryPolicy>()
             .init_resource::<death_recovery::DeathRecovery>()
             .add_message::<crate::wait::RestEnded>()
+            .add_message::<crate::seamless::PlaceSwap>()
             .add_message::<SaveRequest>()
             .add_message::<SaveDone>()
             .add_message::<LoadRequest>()
@@ -507,7 +509,7 @@ impl Plugin for SavePlugin {
         let setting = |key, label, note, get: fn(&World) -> bool, set: fn(&mut World, bool)| crate::settings::Setting { key, group: GROUP, label, note, switches: "", get, set, slider: None };
         crate::settings::add_setting(
             app,
-            setting("autosave-travel", "Autosave after travel", "On: the game saves to the autosave slot after each loading screen (doors, coc, a script moving you); fast travel has its own row.", |w| w.resource::<SaveConfig>().autosave_travel, |w, on| w.resource_mut::<SaveConfig>().autosave_travel = on),
+            setting("autosave-travel", "Autosave after travel", "On: the game saves to the autosave slot after each loading screen or seamless door (doors, coc, a script moving you); fast travel has its own row.", |w| w.resource::<SaveConfig>().autosave_travel, |w, on| w.resource_mut::<SaveConfig>().autosave_travel = on),
         );
         crate::settings::add_setting(
             app,
@@ -555,14 +557,15 @@ fn requests(input: crate::bindings::ControlInput, state: Res<State<PlayState>>, 
     }
 }
 
-/// Autosaves: after a loading screen comes down, after a wait or a sleep, and on a
-/// script's `Autosave`; a script's `SystemSave` and `ForceSave`.
+/// Autosaves: after a loading screen comes down or a seamless door moved the player, after
+/// a wait or a sleep, and on a script's `Autosave`; a script's `SystemSave` and `ForceSave`.
 #[allow(clippy::too_many_arguments)]
 fn autosaves(
     loading: Res<crate::loading::Loading>,
     mut was: Local<bool>,
     mut fast: ResMut<FastTravelLanding>,
     mut rested: MessageReader<crate::wait::RestEnded>,
+    mut seamless: MessageReader<crate::seamless::PlaceSwap>,
     script: Option<ResMut<ScriptState>>,
     cfg: Res<SaveConfig>,
     mut queue: ResMut<SaveQueue>,
@@ -583,6 +586,12 @@ fn autosaves(
         }
     }
     *was = active;
+    // A seamless door is travel with no loading screen: the same switch; the save waits
+    // for the fade to clear (`not_now`) [design, #5771].
+    if seamless.read().count() > 0 && cfg.autosave_travel {
+        info!("save: autosave after a seamless door");
+        queue.0.push(auto());
+    }
     for r in rested.read() {
         if (r.sleep && cfg.autosave_sleep) || (!r.sleep && cfg.autosave_wait) {
             info!("save: autosave after {} ({} hour(s))", if r.sleep { "sleep" } else { "wait" }, r.hours);
@@ -626,6 +635,9 @@ pub fn not_now(world: &World) -> Option<String> {
     let Some(rt) = st.rt.as_ref() else { return Some("the scripts are not running yet".into()) };
     if world.resource::<crate::loading::Loading>().active() {
         return Some("a loading screen is up".into());
+    }
+    if world.get_resource::<crate::seamless::Staged>().is_some_and(|s| s.crossing()) {
+        return Some("a seamless door is moving you".into());
     }
     if player_dead(world) {
         return Some(DEAD.into());
@@ -677,7 +689,10 @@ fn write_saves(world: &mut World) {
             let line = format!("Cannot save {:?} now: {why}", r.name);
             info!("save: not now: {why}");
             world.resource_mut::<SaveLog>().0.push(line);
-            say_in_the_corner(world, format!("Cannot save now: {why}"));
+            // At once, ahead of the messages waiting: it answers the player's own key (#5771).
+            if let Some(mut c) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
+                c.show_now(format!("{REFUSED}: {why}").into());
+            }
             // The pause menu's status line says it too, instead of "Saving..." for good.
             let path = world.resource::<SaveConfig>().path_of(&r.name).unwrap_or_default();
             world.write_message(SaveDone { path, result: Err(format!("not now: {why}")) });
@@ -1146,6 +1161,9 @@ fn failed_note(kind: SaveKind, error: &str) -> String {
     }
 }
 
+/// The corner message of a save asked for by hand and refused, before its reason.
+const REFUSED: &str = "Cannot save now";
+
 /// The characters of an error a corner message shows.
 const REASON_CHARS: usize = 120;
 
@@ -1176,6 +1194,11 @@ fn report_written(world: &mut World) {
                     rt.game.save_files.saved = Some(fnv_game::nvse_sup4::SaveFile { name, bytes: *bytes as u64 });
                 }
                 if let Some(mut c) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
+                    // The player's own save went through: a refusal still to be read is no
+                    // longer true (#5771).
+                    if !matches!(d.kind, SaveKind::Auto | SaveKind::System) {
+                        c.withdraw(|n| n.text.starts_with(REFUSED));
+                    }
                     c.push(tr(if d.kind == SaveKind::Auto { "Autosaved" } else { "Game saved" }).to_string().into());
                 }
                 format!("Saved {}", d.path.display())
@@ -1406,6 +1429,9 @@ fn apply_engine(world: &mut World) {
     if let Some(q) = e.active_quest {
         crate::pipboy::data::DataState::restore_active_quest(world, q);
     }
+    if let Some(mut falls) = world.get_resource_mut::<crate::falls::Falls>() {
+        falls.reset_landing_airtime();
+    }
     let hooks = world.resource::<SaveHooks>().0.clone();
     for h in hooks {
         if let Some(v) = e.extra.get(h.key) {
@@ -1425,9 +1451,19 @@ fn apply_engine(world: &mut World) {
         let text = missing_content_text(&o.missing);
         world.resource_mut::<SaveLog>().0.push(text.clone());
         if let Some(mut c) = world.get_resource_mut::<crate::corner_messages::CornerMessages>() {
-            c.push(crate::script_events::Note { text, icon: None, seconds: Some(6.0) });
+            c.push(crate::script_events::Note { text, seconds: Some(6.0), ..Default::default() });
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn restore_engine_for_test(world: &mut World) {
+    world.init_resource::<SaveHooks>();
+    world.init_resource::<SaveLog>();
+    let engine = EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() };
+    world.insert_resource(PendingEngine(engine, PathBuf::from("restore.nvfsave"), None));
+    apply_engine(world);
+    assert!(!world.contains_resource::<PendingEngine>());
 }
 
 /// What the player is told when a save's plugins are missing (design §4.1).
@@ -1832,6 +1868,32 @@ mod tests {
             assert!(e.contains(why) && e.contains(&format!("{name}.nvfsave")), "{name}: {e}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn itr_actor_landed_load_preserves_vanilla_fall_apex_without_listener() {
+        let mut physics = fnv_phys::PhysWorld::new(Default::default());
+        let mut character = physics.add_character(0, Default::default(), [0.0, 0.0, 900.0]);
+        let mut step = physics.move_character(&mut character, Default::default());
+        let mut falls = crate::falls::Falls::default();
+        falls.note_player(character.id);
+        assert!(falls.step(character.id, 900.0, &step, physics.params.dt).is_none());
+        assert_eq!(falls.player_top(), Some(900.0));
+
+        let mut world = World::new();
+        let script = ScriptState::over_no_plugins();
+        assert!(!script.rt.as_ref().unwrap().game.has_itr_actor_landed_handlers());
+        world.insert_resource(script);
+        world.insert_resource(falls);
+        restore_engine_for_test(&mut world);
+
+        let mut falls = world.resource_mut::<crate::falls::Falls>();
+        assert_eq!(falls.player_top(), Some(900.0));
+        let start = step.feet[2];
+        step.feet[2] = 0.0;
+        step.grounded = true;
+        step.landed_speed = Some(100.0);
+        assert_eq!(falls.step(character.id, start, &step, physics.params.dt), Some((900.0, 0.0)));
     }
 
     /// A restore refused late leaves no runtime: the engine part stays unapplied, its

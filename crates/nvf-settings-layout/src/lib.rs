@@ -130,7 +130,7 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 19] = [
+pub const NVF_FEATURES_KEYS: [&str; 20] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
@@ -145,6 +145,8 @@ pub const NVF_FEATURES_KEYS: [&str; 19] = [
     "grass-fire",
     // Lighting cold campfires (#4884) [owner 2026-11-28, #4885].
     "light-campfires",
+    // Seamless doors (#5771) [owner 2026-12-04; confirmed on its tab, owner 2026-12-06, #6118].
+    "seamless-doors",
     // The Quick Loot menu and its columns [design, #2933].
     "quick-loot",
     "quick-loot-scale",
@@ -174,14 +176,44 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Bug Reports"), &["send-reports", "reports-delete"]),
     // Co-op: its switch, its networking (docs/design/coop-networking.md §10), then what only
     // a co-op game uses: the name tags (their switch first, its two distances right after),
-    // then who may hurt an NPC in a conversation. Those last are greyed while the Co-op switch
-    // is off ([`NEEDS`]: the launcher greys them too).
-    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "coop-ask", "name-tags", "name-tag-near", "name-tag-far", "kill-in-conversation", "extra-coop-games"]),
+    // (the host's lobby choices are rows of the Lobby menu, not here).
+    section("Gameplay", Some("Co-op"), &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far"]),
     section("Display", Some("Screen"), &["monitor", "resolution", "hdr-output", "borderless", "split-layout"]),
     section("Display", Some("Frame Rate"), &["display-sync", "frame-cap", "physics-rate"]),
     section("Display", Some("Upscaling and Anti-Aliasing"), &["upscaler", "upscaler-quality", "dlss-model", "fsr-library", "anti-aliasing", "sharpen"]),
     section("Display", Some("Frame Generation and Latency"), &["frame-generation", "frame-generation-frames", "latency-reduction"]),
-    section("Display", Some("Interface"), &["language", "menu-font", "sneak-gauges", "caravan-tips", "dynamic-crosshair", "crosshair-style", "location-load-screens", "ui-scale", "menu-scale"]),
+    section("Display", Some("Interface"), &["language", "menu-font", "sneak-gauges", "caravan-tips", "location-load-screens", "ui-scale", "menu-scale"]),
+    // The crosshair's own category (#6663): the switch first, the style right after it;
+    // the look's lists, Own opacity with its Opacity right after it; what shows in each
+    // situation; how the spread moves it; then the switches.
+    section(
+        "Display",
+        Some("Crosshair"),
+        &[
+            "dynamic-crosshair",
+            "crosshair-style",
+            "crosshair-size",
+            "crosshair-thickness",
+            "crosshair-gap",
+            "crosshair-colour",
+            "crosshair-own-opacity",
+            "crosshair-opacity",
+            "crosshair-first-person",
+            "crosshair-third-person",
+            "crosshair-aim-first-person",
+            "crosshair-aim-third-person",
+            "crosshair-scoped",
+            "crosshair-no-gun",
+            "crosshair-spread-shows",
+            "crosshair-spread-limit",
+            "crosshair-spread-speed",
+            "crosshair-spread-scale",
+            "crosshair-shotguns",
+            "crosshair-shotgun-style",
+            "crosshair-outline",
+            "crosshair-aim-no-sights",
+        ],
+    ),
     section("Display", Some("Colours"), &["hud-colour", "hud-red", "hud-green", "hud-blue", "pipboy-colour", "pipboy-red", "pipboy-green", "pipboy-blue"]),
     section(
         "Display",
@@ -201,7 +233,7 @@ pub const SECTIONS: &[Section] = &[
         ],
     ),
     section("Audio", Some("Volume"), &["volume-master", "volume-music", "volume-footstep", "volume-voice", "volume-effects", "volume-radio"]),
-    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb"]),
+    section("Audio", Some("Sound"), &["music", "voice", "reverb", "voice-reverb", "sound-occlusion"]),
     // Hold time, Double-tap window and Combo window: the controller's binding kinds
     // (controller.md §2a).
     section("Controls", Some("Input"), &["controls:device", "button-style", "controls:automatic-input", "controls:rumble", "controls:hold-time", "controls:double-tap", "controls:combo-window"]),
@@ -299,6 +331,7 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Accept",
             "controls:bind:Decline",
             "controls:bind:Toggle Visual Preset",
+            "controls:bind:Visual Preset Editor",
             "controls:bind:Console",
             "controls:bind:Screenshot",
         ],
@@ -316,7 +349,7 @@ pub const SECTIONS: &[Section] = &[
     // Sprint after Advanced Recoil (#3000).
     section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance"]),
     section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion"]),
-    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires"]),
+    section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires", "seamless-doors"]),
     // The Quick Loot menu (docs/design/quick-loot.md) [design, #2933].
     section(NVF_FEATURES_TAB, Some("Quick Loot"), &["quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]),
     // The Tweaks tab (#1892), placed ahead of it: Stewie's Tweaks' groups, each in its
@@ -1083,14 +1116,29 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("name-tags", "coop", "Needs Co-op."),
     ("name-tag-near", "coop", "Needs Co-op."),
     ("name-tag-far", "coop", "Needs Co-op."),
-    ("kill-in-conversation", "coop", "Needs Co-op."),
-    ("extra-coop-games", "coop", "Needs Co-op."),
     ("name-tag-near", "name-tags", "Needs Player name tags."),
     ("name-tag-far", "name-tags", "Needs Player name tags."),
     ("split-layout", "coop", "Needs Co-op."),
     ("volume-music", "music", "Needs Play Music."),
     ("volume-voice", "voice", "Needs Dialogue Voice."),
     ("crosshair-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-size", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-thickness", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-gap", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-outline", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-opacity", "crosshair-own-opacity", "Needs Own opacity."),
+    ("crosshair-first-person", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-third-person", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-no-gun", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-spread-shows", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-spread-limit", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-spread-speed", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-spread-scale", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-shotguns", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-shotgun-style", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-aim-third-person", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-scoped", "dynamic-crosshair", "Needs Dynamic Crosshair."),
+    ("crosshair-aim-no-sights", "dynamic-crosshair", "Needs Dynamic Crosshair."),
     ("quick-loot-scale", "quick-loot", "Needs Quick Loot."),
     ("quick-loot-background", "quick-loot", "Needs Quick Loot."),
     ("quick-loot-weight", "quick-loot", "Needs Quick Loot."),
@@ -1181,7 +1229,7 @@ pub const CONTROLLER_DEVICE: &str = "Controller";
 /// (`nvf_play::settings::Settings::hidden`) and the launcher both go by this table: a row
 /// hidden by another row's choice is written here, not in code, so the two stay one.
 pub const SHOWN_WITH: &[(&str, &str, &[&str])] = &[
-    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS", "SGSR 2"]),
+    ("upscaler-quality", "upscaler", &["FSR 3.1", "DLSS", "SGSR 2", "MetalFX"]),
     ("dlss-model", "upscaler", &["DLSS"]),
     ("fsr-library", "upscaler", &["FSR 3.1"]),
     ("anti-aliasing", "upscaler", &["Off"]),
@@ -1198,6 +1246,12 @@ const FLASHLIGHT_COLOUR_NAMES: &[&str] = &["Warm white", "Cool white", "Amber", 
 /// (`nvf_play::settings::Settings::disabled_status`) and the launcher both go by it.
 pub const NEEDS_CHOICE: &[(&str, &str, &[&str], &str)] = &[
     ("vats-slowdown", "vats-style", &["Classic"], "Classic V.A.T.S. only."),
+    // The drawn crosshair's rows: the arrows are the game's picture (#6663).
+    ("crosshair-size", "crosshair-style", &["Cross", "Dot", "Cross and dot", "Circle"], "Not with the Arrows style."),
+    ("crosshair-thickness", "crosshair-style", &["Cross", "Cross and dot", "Circle"], "Not with the Dot or Arrows style."),
+    ("crosshair-gap", "crosshair-style", &["Cross", "Cross and dot"], "Cross styles only."),
+    ("crosshair-outline", "crosshair-style", &["Cross", "Dot", "Cross and dot", "Circle"], "Not with the Arrows style."),
+    ("crosshair-spread-shows", "crosshair-style", &["Cross", "Dot", "Cross and dot"], "Not with the Circle or Arrows style."),
     // A point light has no cone (Bevy's `PointLight`).
     ("flashlight-beam-width", "flashlight-type", &["Spot"], "Spot flashlight only."),
     // The light takes the Pip-Boy's colour, not the sliders'.
