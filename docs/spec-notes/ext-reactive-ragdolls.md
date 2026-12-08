@@ -9,9 +9,19 @@ the Reactive Ragdolls mod's INI configuration.
 No third-party mod DLL or script source was consulted
 (`docs/design/extender-compat.md`).
 
-The INI file paths and `[Settings]` key names below are
-`[observed: Reactive Ragdolls mod INI files present in modded Data/Config/Ragdolls/]`.
-No values from the mod's shipped INI files are copied into NVForever or its tests.
+- **Mod page & version:** Reactive Ragdolls v1.8 (Nexus Mods #81591,
+  <https://www.nexusmods.com/newvegas/mods/81591>).
+- **How read:** `[documented: Reactive Ragdolls v1.8 (Nexus Mods #81591),
+  Config\Ragdolls\RagdollSettings.ini read directly as plain text; no mod DLL or
+  scripts consulted]`.
+- **No INI comments / no copied values:** The shipped `RagdollSettings.ini`
+  contains no comments explaining any of the four keys (`fProjectileForce`,
+  `bExtraDeathForce`, `fExtraDeathForceAmount`, `fLandFriction`). Zero values
+  from the mod's shipped INI files are quoted or copied into NVForever or its
+  tests.
+- Because `RagdollSettings.ini` provides only the section/key names and no
+  explanatory comments, all four behavioral formulas below are tagged
+  `[hypothesis]` or `[design]`.
 
 | File | Status in NVForever |
 |---|---|

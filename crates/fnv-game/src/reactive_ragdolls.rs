@@ -1,9 +1,14 @@
-//! Clean-room INI loader for Reactive Ragdolls settings consumed by NVForever:
+//! Clean-room INI loader for Reactive Ragdolls v1.8 (Nexus Mods #81591,
+//! <https://www.nexusmods.com/newvegas/mods/81591>) settings consumed by NVForever:
 //! - `Data\Config\Ragdolls\RagdollSettings.ini`
 //!
-//! File path and key names are `[observed: Reactive Ragdolls mod INI files present in
-//! modded Data/Config/Ragdolls/]`; no third-party DLL or script source was consulted
-//! (`docs/design/extender-compat.md`, `docs/spec-notes/ext-reactive-ragdolls.md`).
+//! File path and `[Settings]` key names (`fProjectileForce`, `bExtraDeathForce`,
+//! `fExtraDeathForceAmount`, `fLandFriction`) are `[documented: Reactive Ragdolls v1.8
+//! (Nexus Mods #81591), Config\Ragdolls\RagdollSettings.ini read directly as plain text;
+//! no mod DLL or scripts consulted]` (`docs/design/extender-compat.md`,
+//! `docs/spec-notes/ext-reactive-ragdolls.md`). The shipped `RagdollSettings.ini` contains
+//! no comments explaining any of the four keys, and zero shipped values are quoted or
+//! copied here; all four runtime formulas are tagged `[hypothesis]` / `[design]`.
 //!
 //! Only keys with live engine consumers are parsed; unconsumed keys and
 //! `RagdollReactionSettings.ini` are ignored. When `RagdollSettings.ini` is absent from
