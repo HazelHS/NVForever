@@ -4,9 +4,11 @@
 //! - **An egui `Area`, not an egui `Window`** [design]: no title bar, frame, resize or
 //!   collapse to strip; anchored at the view's top right as Photo Mode's panel (70 units
 //!   from the right, 210 from the top unless the tool asks for another top) and not
-//!   movable. It is placed from the width known before it is laid out (egui's own anchor
-//!   places an area from its last pass's size, a pass late when the width changes
-//!   [documented: egui 0.36.2 `containers/area.rs`]).
+//!   movable. It is placed from the width known before it is laid out: its own width
+//!   (widened to fit its tabs) or, when its content ran wider in the last pass, that width;
+//!   a pass whose content comes out wider or narrower than it was placed for is laid out
+//!   again (egui's own anchor places an area from its last pass's size, a pass late when
+//!   the width changes [documented: egui 0.36.2 `containers/area.rs`]).
 //! - **The sheet is one blurred rectangle** [design]: drawn behind the content through a
 //!   placeholder shape set once the content is laid out, so it fits this frame's content;
 //!   no texture to make, upload or free. egui's blur is a straight ramp and at most the
@@ -25,7 +27,8 @@
 //!   below the view; in the next egui keeps the grown window on screen by moving it up
 //!   while the body has already shrunk, leaving a one-frame gap at the bottom; from the
 //!   frame after that it is settled at its anchor.
-//! - **Kept while open** [design]: the widest tabs, the tallest body and what follows each
+//! - **Kept while open** [design]: the tabs' width (measured again every pass), the width
+//!   its content overflowed to in the last pass, the tallest body and what follows each
 //!   body live in the window's [`Nav`] and are forgotten when the window opens again (it
 //!   was not drawn in the egui pass before). On that pass the window asks egui to discard
 //!   it and lay out once more within the frame (`Context::request_discard`: at most one
@@ -150,9 +153,10 @@ impl<'a> ToolWindow<'a> {
             });
         let drawn = shown.response.rect.width();
         nav.overflow_w = if drawn > width + 0.5 { drawn } else { 0.0 };
-        if drawn > placed_w + 0.5 {
-            // It ran wider than it was placed for: lay out again, placed for that width.
-            ctx.request_discard("a tool window's content ran wider than the window");
+        if (drawn - placed_w).abs() > 0.5 {
+            // It ran wider or narrower than it was placed for (an overflowing line came or
+            // went): lay out again, placed for the width it has now.
+            ctx.request_discard("a tool window's content changed width from its placing");
         }
         let rows = nav.rows().to_vec();
         put_nav(ctx, id, nav);
@@ -419,7 +423,8 @@ mod tests {
         let first = h.pass(Vec::new(), |ctx| draw(ctx, &long));
         let right = crate::tool_kit::headless::VIEW.x - PANEL_RIGHT;
         // egui rounds an area's left edge to whole pixels, so the right edge may be off by
-        // half a unit at one pixel per unit.
+        // half a unit at one pixel per unit [documented: egui 0.36.2 `containers/area.rs`,
+        // `round_area_position`].
         assert!((narrow.rect.right() - right).abs() <= 0.5 + 1e-3);
         assert!((first.rect.right() - right).abs() <= 0.5 + 1e-3, "the first wide frame keeps the right edge: {:?}", first.rect);
         assert!(first.rect.width() > PANEL_W + 50.0, "and is already wide: {:?}", first.rect);
@@ -442,6 +447,17 @@ mod tests {
         assert!(first.rect.width() > PANEL_W + 10.0, "the content runs wider: {:?}", first.rect);
         assert!((first.rect.right() - right).abs() <= 0.5 + 1e-3, "the right edge stays at the margin: {:?}", first.rect);
         assert_eq!(h.settle(draw).rect, first.rect, "and nothing moves after");
+        // The long line goes (a tab switch): the first frame without it is already back at
+        // the window's own width with the right edge at the margin.
+        let short = |ctx: &egui::Context| {
+            ToolWindow::new("overflow", "Tool").show(ctx, |s| {
+                s.ui.add(Label::new("Short"));
+            })
+        };
+        let back = h.pass(Vec::new(), short);
+        assert!(back.rect.width() < first.rect.width() - 10.0, "narrow again at once: {:?}", back.rect);
+        assert!((back.rect.right() - right).abs() <= 0.5 + 1e-3, "the right edge stays at the margin: {:?}", back.rect);
+        assert_eq!(h.settle(short).rect, back.rect, "and nothing moves after");
     }
 
     #[test]
