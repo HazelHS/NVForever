@@ -4836,6 +4836,14 @@ pub fn keeps_condition(actor: FormId, god: bool) -> bool {
     god && actor == FormId::PLAYER_REF
 }
 
+/// [hypothesis] Whether a hit's damage actually lands on the target (neither immune via god
+/// mode / ghost nor reduced to zero by resistances such as 100% EMP Resistance). Used to
+/// gate worn-armour degradation and world-surface blood decals so zero-damage immune hits
+/// leave armour condition and floors untouched.
+fn hit_deals_damage(r: Option<&HitResult>, dealt: f32) -> bool {
+    dealt > 0.0 && r.is_none_or(|r| !r.immune)
+}
+
 /// A hit of `damage` (before armour) wears the armour `target` wears in `zone` (§17):
 /// the player's only. Another actor's armour keeps its condition [observed: Cook-Cook's
 /// armour stayed at health 85 and his DT at 13 through 60 hits, and the troopers' and
@@ -6006,7 +6014,7 @@ fn melee(
                 crit_gib(c, &parts, script.as_deref(), d.critical && !a.sneaking, &mut check);
                 dm.checks.push(check);
             }
-            if r.as_ref().is_none_or(|r| !r.immune) {
+            if hit_deals_damage(r.as_ref(), d.dealt) {
                 wear_armor(c, &mut sim, &mut stats, target, Zone::of(bp.as_ref()), d.raw);
             }
             match r {
@@ -6517,7 +6525,7 @@ fn actor_attacks(
             }
         }
         spread_hit_areas(script.as_deref_mut(), &mut sim, &mut stats, b.target, &items, info.attacker);
-        if r.as_ref().is_none_or(|r| !r.immune) {
+        if hit_deals_damage(r.as_ref(), d.dealt) {
             wear_armor(c, &mut sim, &mut stats, b.target, Zone::Body, d.raw);
         }
         // A living actor struck (the player too) is pushed back by the knockback; not the
@@ -7365,7 +7373,7 @@ fn fly(
                 messages.write(rh);
             }
             let mut hit = hit.flatten();
-            if r.as_ref().is_none_or(|r| !r.immune) {
+            if hit_deals_damage(r.as_ref(), dealt) {
                 wear_armor(c, &mut sim, &mut stats, target, Zone::All, b.damage);
             }
             // A blast that kills (or hits a corpse) may dismember the part facing it, by
@@ -7609,6 +7617,7 @@ fn fly(
         // The player's tweak: a shot on the weapon in an actor's hand strikes metal, sparks
         // and no blood [design: docs/design/tweaks.md].
         let on_weapon = p.part == Some(crate::hitvol::WEAPON_PART) && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.weapon_impacts);
+        let mut impact_material: Option<&'static str> = None;
         if let Some(s) = sfx.as_deref() {
             let (impact, material) = if on_weapon {
                 let set = s.forms.weapons.get(&id).and_then(|w| w.impact_dataset);
@@ -7616,35 +7625,9 @@ fn fly(
             } else {
                 impact_for(s, script.as_deref(), &sim, id, p.actor, p.material)
             };
+            impact_material = Some(material);
             if let Some(impact) = impact {
                 show_impact(s, script.as_deref(), &sim, ImpactFx { impact, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: on_weapon, no_decal: stopped || on_weapon, splatter: false }, &mut effects.0, &mut effects.1);
-            }
-            // Blood on the wall or floor behind or below an organic actor ([`world_blood`]),
-            // whatever the weapon's own impact: the struck part's blood impact (a hit on
-            // the whole volume of an actor with published parts reads the first part
-            // [design]); none for a harmless shot, nor where the actor's own blood decal
-            // is suppressed (No Blood Decal, the armour tweak).
-            let no_decal = stopped || struck.is_some_and(|r| blood_flags(script.as_deref(), &sim, r).1);
-            let body = bp.clone().or_else(|| p.actor.and_then(|a| body_part(c, &parts, a, Some(0))));
-            if let Some(blood) = splatter_impact(&s.forms, p.part, body.as_ref(), material).filter(|_| p.actor.is_some() && !p.by.harmless && !no_decal) {
-                let setting = sim.world.setting_f32("fCombatEnvironmentBloodChance");
-                let chance = blood_chance(setting);
-                if !c.blood_chance_logged {
-                    c.blood_chance_logged = true;
-                    info!("combat: blood on the world behind shot actors: chance {chance:.2} (fCombatEnvironmentBloodChance {}), within {WORLD_BLOOD_REACH:.0} units along the shot, else below", setting.map_or("not set".to_string(), |v| format!("{v}")));
-                }
-                let roll = c.blood_rng.next_f32();
-                stats.blood_rolls += 1;
-                stats.blood_won += u32::from(roll < chance);
-
-                let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false };
-                let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| world_surface(&mut phys, from, d, reach));
-                let by = stats.blood_by.entry(struck.unwrap_or(0)).or_default();
-                *by = (by.0 + 1, by.1 + u32::from(fx.is_some()));
-                if let Some(fx) = fx {
-                    stats.blood_sent += 1;
-                    effects.1.write(fx);
-                }
             }
             let hit = p.actor.map(|a| a as u32).or(p.object.map(|o| o as u32));
             effects.4.write(crate::world_sounds::log_impact(s, hit, p.actor.is_some(), p.material, material, impact));
@@ -7799,7 +7782,37 @@ fn fly(
             crit_gib(c, &parts, script.as_deref(), d.critical && !a.sneaking, &mut check);
             dm.checks.push(check);
         }
-        if r.as_ref().is_none_or(|r| !r.immune) {
+        if hit_deals_damage(r.as_ref(), d.dealt) {
+            // Blood on the wall or floor behind or below an organic actor ([`world_blood`]),
+            // whatever the weapon's own impact: the struck part's blood impact (a hit on
+            // the whole volume of an actor with published parts reads the first part
+            // [design]); none for a harmless or zero-damage immune shot [hypothesis], nor
+            // where the actor's own blood decal is suppressed (No Blood Decal, the armour
+            // tweak).
+            if let (Some(s), Some(material)) = (sfx.as_deref(), impact_material) {
+                let no_decal = stopped || struck.is_some_and(|r| blood_flags(script.as_deref(), &sim, r).1);
+                let body = bp.clone().or_else(|| body_part(c, &parts, actor, Some(0)));
+                if let Some(blood) = splatter_impact(&s.forms, p.part, body.as_ref(), material).filter(|_| !no_decal) {
+                    let setting = sim.world.setting_f32("fCombatEnvironmentBloodChance");
+                    let chance = blood_chance(setting);
+                    if !c.blood_chance_logged {
+                        c.blood_chance_logged = true;
+                        info!("combat: blood on the world behind shot actors: chance {chance:.2} (fCombatEnvironmentBloodChance {}), within {WORLD_BLOOD_REACH:.0} units along the shot, else below", setting.map_or("not set".to_string(), |v| format!("{v}")));
+                    }
+                    let roll = c.blood_rng.next_f32();
+                    stats.blood_rolls += 1;
+                    stats.blood_won += u32::from(roll < chance);
+
+                    let hit = ImpactFx { impact: blood, shooter, point: p.point, normal: p.normal, dir: p.dir, actor: struck, no_spray: false, no_decal, splatter: false };
+                    let fx = world_blood(&hit, blood, roll, chance, |from, d, reach| world_surface(&mut phys, from, d, reach));
+                    let by = stats.blood_by.entry(struck.unwrap_or(0)).or_default();
+                    *by = (by.0 + 1, by.1 + u32::from(fx.is_some()));
+                    if let Some(fx) = fx {
+                        stats.blood_sent += 1;
+                        effects.1.write(fx);
+                    }
+                }
+            }
             wear_armor(c, &mut sim, &mut stats, target, Zone::of(bp.as_ref()), d.raw);
         }
         match r {
@@ -8253,6 +8266,18 @@ mod tests {
     fn a_shot_on_the_player_reads_the_players_reference() {
         assert_eq!(super::actor_ref(super::PLAYER), fnv_sim::FormId::PLAYER_REF.0);
         assert_eq!(super::actor_ref(0xA46), 0xA46);
+    }
+
+    #[test]
+    fn zero_damage_or_immune_hits_do_not_wear_armor_or_splatter_blood() {
+        let normal = HitResult { dealt: 10.0, immune: false, ..HitResult::default() };
+        let zero = HitResult { dealt: 0.0, immune: false, ..HitResult::default() };
+        let immune = HitResult { dealt: 0.0, immune: true, ..HitResult::default() };
+        assert!(super::hit_deals_damage(Some(&normal), 10.0));
+        assert!(super::hit_deals_damage(None, 10.0));
+        assert!(!super::hit_deals_damage(Some(&zero), 0.0));
+        assert!(!super::hit_deals_damage(None, 0.0));
+        assert!(!super::hit_deals_damage(Some(&immune), 10.0));
     }
 
     use super::*;
