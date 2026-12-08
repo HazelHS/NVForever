@@ -150,6 +150,13 @@ The summary's fields:
 Not in it: save names, character name, screenshots, typed console text (console
 *commands* are recorded by name and arguments' form IDs, not free text).
 
+[design: `engine/nvforever/src/main.rs`, `tools/ios/README.md`] On iPad, reports stay off:
+the app always sets `NVFOREVER_DATA` (its `Documents/Game/Data`), which counts as a
+scripted run (§1). Should they ever run there, the iOS summary leaves out the `system`
+fields read through sysinfo (OS name and build, CPU model, core count, RAM): iOS builds do
+not link it, since its Apple CPU reader calls macOS-only symbols [observed: building
+`aarch64-apple-ios`, 2026-11-20] (`reports/mod.rs` `base_summary`).
+
 ### 3.2 Crash report (automatic when opted in)
 
 [documented: `engine/nvforever/src/crash.rs`] Local panic reports keep the established

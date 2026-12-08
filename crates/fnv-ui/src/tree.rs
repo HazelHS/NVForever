@@ -1852,6 +1852,27 @@ impl Ui {
     pub fn missing_builtin_numeric_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
         self.unique_missing_trait_target(path, count, is_builtin_numeric_trait)
     }
+
+    /// The live tile and missing standard string tile trait matching the tile's kind
+    /// (`string` on `<text>`, `filename` on `<image>`) named by a path with exactly one
+    /// complete tile match under a menu root [observed: Fallout: New Vegas 1.4.0.525
+    /// (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528, 2026-12-08,
+    /// GSDocMitchellHouse, FalloutNV.esm only, isolated staging copy,
+    /// tools/capture/nvse/catalogs/wave4_ui_string_omitted_traits.json; stock XML
+    /// omission verified via Python BSA inspection of `Fallout - Misc.bsa`
+    /// `menus\main\hud_main_menu.xml` (`XPAmount` omits `<string>`) and
+    /// `menus\main\inventory_menu.xml` (`IM_ItemIcon` omits `<filename>`): `<text>`
+    /// omitted `string` writes `"" -> "probe_txt_1" -> "probe_txt_2"`,
+    /// `IM_ItemIcon/filename` `SetUIString`/`SetUIStringAlt` writes succeed starting from
+    /// `"Interface\\Shared\\empty.dds"`, while omitted `texatlas`, `clicksound`,
+    /// mismatched kinds, and unknown traits (`bogustrait`) stay `""` (no-op);
+    /// hypothesis: materializing omitted `<image>` `filename` when initially absent and
+    /// `SetUIStringEx` sharing the same setter path].
+    pub fn missing_builtin_string_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        let (tile, name) = self.unique_missing_trait_target(path, count, is_builtin_string_trait)?;
+        let kind = self.tile(tile).kind.as_str();
+        is_builtin_string_trait_for_kind(kind, name).then_some((tile, name))
+    }
     fn unique_missing_trait_target<'a>(
         &self, path: &'a str, count: Count, accepts: impl FnOnce(&str) -> bool,
     ) -> Option<(TileId, &'a str)> {
@@ -3037,6 +3058,20 @@ fn is_builtin_numeric_trait(name: &str) -> bool {
         }
     }
     false
+}
+
+fn is_builtin_string_trait(name: &str) -> bool {
+    name.eq_ignore_ascii_case("string") || name.eq_ignore_ascii_case("filename")
+}
+
+fn is_builtin_string_trait_for_kind(kind: &str, name: &str) -> bool {
+    if name.eq_ignore_ascii_case("string") {
+        kind.eq_ignore_ascii_case("text")
+    } else if name.eq_ignore_ascii_case("filename") {
+        kind.eq_ignore_ascii_case("image")
+    } else {
+        false
+    }
 }
 
 fn split_slice<'a, 'b>(path: &'a str, stack: &'b mut [&'a str; 16], heap: &'b mut Vec<&'a str>) -> &'b [&'a str] {

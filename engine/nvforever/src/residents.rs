@@ -1982,8 +1982,12 @@ impl Residents {
     /// Resolve the named actors and, without `--play` (`shared` false), build the game
     /// state the package choice runs in.
     pub fn build(world: &WorldData, names: &[String], clock: Clock, walk_speed: f32, shared: bool) -> Result<Residents, String> {
-        let t0 = std::time::Instant::now();
         let refs: &'static RefTable = Box::leak(Box::new(RefTable::from_index(world.lo, world.schema, world.index)));
+        Self::build_with_refs(world, names, clock, walk_speed, shared, refs)
+    }
+
+    pub(crate) fn build_with_refs(world: &WorldData, names: &[String], clock: Clock, walk_speed: f32, shared: bool, refs: &'static RefTable) -> Result<Residents, String> {
+        let t0 = std::time::Instant::now();
         let mut all = false;
         let mut core = Core {
             // Test aid: conversations between NPCs anywhere in the loaded area.
@@ -2114,6 +2118,14 @@ impl Residents {
         }
         let start = StartPlacing { on: under_screen, game_frames: 0, placed: 0, told: false };
         Ok(Residents { own, core, remote: None, all, started: false, warned: false, startup, start })
+    }
+
+    pub(crate) fn clear_pilot_draws(&mut self, world: &mut bevy::prelude::World) {
+        for actor in &mut self.core.list {
+            if let Some(entity) = actor.root.take() {
+                world.despawn(entity);
+            }
+        }
     }
 
     /// The named references the cell streamer must leave to this module (with `all` it

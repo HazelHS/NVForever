@@ -1127,6 +1127,9 @@ pub struct GameData {
     /// [documented: xEdit wbDefinitionsFNV.pas RACE "Older", "Younger"].
     pub race_older: HashMap<FormId, FormId>,
     pub race_younger: HashMap<FormId, FormId>,
+    /// Precomputed winning & load-order-merged `RACE` `HNAM`/`ENAM` lists and playable
+    /// `HAIR`/`EYES` pools (`fnv_sim::race_merge`), shared with `fnv-actor`.
+    pub race_hair_eye: fnv_sim::race_merge::RaceHairEyeData,
     /// FACT XNAM: (other faction, group combat reaction 0 neutral, 1 enemy, 2 ally,
     /// 3 friend).
     pub faction_reactions: HashMap<FormId, Vec<(FormId, i64)>>,
@@ -2070,6 +2073,7 @@ impl GameData {
             }
         }
         clock.lap("radiation markers");
+        let race_hair_eye = fnv_sim::race_merge::RaceHairEyeData::build(lo, schema);
         let mut d = GameData {
             table,
             param_types: param_types.clone(),
@@ -2138,6 +2142,7 @@ impl GameData {
             child_races: HashSet::new(),
             race_older: HashMap::new(),
             race_younger: HashMap::new(),
+            race_hair_eye,
             faction_reactions: HashMap::new(),
             faction_modifiers: HashMap::new(),
             faction_flags: HashMap::new(),
@@ -2779,8 +2784,8 @@ impl GameData {
 
     /// The lines an actor can say for `topic`, in the order they are tried: its own lines
     /// and the lines it shares from other topics (INFC / INFX, [`GameData::shared_lines`])
-    /// [observed: Red Lucy's choice "What's this place?" (VMS38VMS38RedLucyTopic047) has
-    /// no line of its own and shares the answer of the topic of the same name; of the 257
+    /// [observed: Red Lucy's choice VMS38VMS38RedLucyTopic047 has no line of its own and
+    /// shares the answer of the topic with the same prompt (VMS38VMS38RedLucyTopic004); of the 257
     /// player lines whose choices all lack lines of their own, 250 get a choice with
     /// lines this way, dialogue.md §1.2], sorted as [`GameData::lines_by_priority`].
     pub fn lines_tried(&self, topic: FormId) -> Vec<FormId> {

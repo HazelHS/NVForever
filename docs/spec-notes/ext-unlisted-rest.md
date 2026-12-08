@@ -404,12 +404,14 @@ commands that touch the menus, the sky or the minimap ran one per launch].
 
 - **ToggleHitEffects** `[enable]`: starts enabled (`1`), returns the previous enabled state (`1` or `0`), and when given an argument updates the session toggle (`0` disables, non-zero enables; `rest5.toggle.hiteffects` had probed only the initial `1`) [observed: 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 10 official base masters, read-only `PrintToConsole` probe `w6d12_23_toggle_hit_effects_and_highlight_bodypart_alt` (`tools/capture/nvse/catalogs/wave6d12_magic_effects_explosions_proj.json`): `hit(q0=1,off=1,qOff=0,on=0,qOn=1)|hlDone=1`; no DLL or source consulted]. NVForever currently tracks only the script-visible session toggle state and return value in `Unlisted2State::hit_effects_disabled`; visual hit-effect suppression in the renderer is not yet wired [design].
 
+- **EnableImprovedRecipeMenu**: enables JIP LN's improved Recipe Menu behavior for the session (extending the crafting menu with usability improvements such as preserving menu selection state and streamlining crafting) and returns `0` [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu (JIP LN NVSE); `0` return observed in the `rest5` probe in this section; no third-party DLL or source consulted]. NVForever's session-flag wiring (`Unlisted2State::improved_recipe_menu`) and concrete menu behavior — per-category filter and selection memory across re-opens, skipping the "How many?" prompt when `most == 1`, resetting on new session/load, and leaving vanilla RecipeMenu behavior unchanged until a script calls `EnableImprovedRecipeMenu` — are [design].
+
 **Constant answers** (each [observed] for the inputs probed; what each changes is not seen):
 
 | Answer | Commands |
 |---|---|
 | 1 | GetQuestTargetsChanged |
-| 0 | GetScriptBlockDisabled, SetScriptBlockDisabled, IsAttackQueued, GetRecipeMenuNumSubcategories, SetWaterTrait, ToggleDepthClear, ToggleNoMovementCombat, ToggleNoZPosReset, ToggleNodeCollision, SuppressQuestMessages, UnlockRecipeMenuQuantity, SetItemFilter, InitItemFilter, SetTextureTransformKey, ClearModelAltTextures, InitRockItLauncher, EnableImprovedRecipeMenu, SetWindSpeedMult, SwapObjectLOD, ScrollMouseWheel, InitMiniMap, UpdateMiniMap, ReloadCharController, ReloadCloudTextures, ResetClouds, ShowLevelUpMenuEx |
+| 0 | GetScriptBlockDisabled, SetScriptBlockDisabled, IsAttackQueued, GetRecipeMenuNumSubcategories, SetWaterTrait, ToggleDepthClear, ToggleNoMovementCombat, ToggleNoZPosReset, ToggleNodeCollision, SuppressQuestMessages, UnlockRecipeMenuQuantity, SetItemFilter, InitItemFilter, SetTextureTransformKey, ClearModelAltTextures, InitRockItLauncher, SetWindSpeedMult, SwapObjectLOD, ScrollMouseWheel, InitMiniMap, UpdateMiniMap, ReloadCharController, ReloadCloudTextures, ResetClouds, ShowLevelUpMenuEx |
 | no array | GetObjectiveTeleportLinks (quest VMS01, objective 10) |
 
 Note on **SetWaterTrait**: the historical `rest5` probe observation above (`0` return)

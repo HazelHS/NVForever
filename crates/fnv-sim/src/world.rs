@@ -2060,6 +2060,11 @@ impl<'a> World<'a> {
         self.equip_check_inner(actor, item, at, false)
     }
 
+    /// The preflight used by scripted EquipItem, including its broken-weapon rule.
+    pub fn equip_scripted_check(&self, actor: FormId, item: FormId) -> Result<bool, SimError> {
+        self.equip_check_inner(actor, item, Pick::ANY, true)
+    }
+
     fn equip_check_inner(&self, actor: FormId, item: FormId, at: Pick, allow_broken: bool) -> Result<bool, SimError> {
         let it = self.resolve_item(item).ok_or(SimError::NotAnItem(item))?;
         let state = self.refs.get(&actor).ok_or(SimError::UnknownRef(actor))?;

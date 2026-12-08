@@ -1131,6 +1131,10 @@ Only the gameplay overlays keep player look when their camera track ends.
 Vanilla camera idles, including non-holding activation idles, still transfer
 their final camera direction to the player's look.
 
+[design] A script's looking lock discards look input and any pending Smooth
+Camera motion. Releasing the lock resumes look from the next input during
+an overlay.
+
 [design] For first-person Inspect, aim, trigger and an accepted player holster
 end the idle before the requested weapon pose is rendered, even if holstering
 switches the view to third person. A scripted fighting lock alone is not a

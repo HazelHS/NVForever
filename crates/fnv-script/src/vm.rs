@@ -421,6 +421,11 @@ pub enum Exit {
     Waiting,
 }
 
+/// Descent path of `(stmt_idx, arm_idx)` from a block or loop-body root to a visited `Label`.
+type LabelPath = Vec<(usize, usize)>;
+/// Dynamically visited `(label_number, path)` entries within a single block or loop-body scope.
+type LabelTable = Vec<(i32, LabelPath)>;
+
 pub struct Vm<'t, 'h> {
     table: &'t FunctionTable,
     host: &'h mut dyn Host,
@@ -439,6 +444,22 @@ pub struct Vm<'t, 'h> {
     /// format temporary arrays before cleanup.
     capture_last: bool,
     last_value: Option<XVal>,
+    /// Current descent path of enclosing `Stmt::If` arms `(stmt_idx, arm_idx)` from the
+    /// active root (block root or active loop body root, where `arm_idx == arms.len()` means
+    /// `otherwise`), used to record the exact runtime-visited location of each `Stmt::Label`.
+    if_path: LabelPath,
+    /// Dynamically visited `Label n` locations for the current block invocation: populated
+    /// only when execution actually passes over `Stmt::Label { n }` (or seeded from the
+    /// linear prefix of a `ScriptWait` resume point) [observed: 2026-12-08, xNVSE 6.4.9,
+    /// `wave4_nested_if_label_goto.json`].
+    labels: LabelTable,
+    /// Active loop-local label scope stack for `Stmt::While` / `Stmt::ForEach` bodies; each
+    /// frame records labels visited in that loop body (relative to the loop body root) so
+    /// `GoTo` inside nested `If` or inner loops resolves both loop-local and outer labels.
+    loop_labels: Vec<LabelTable>,
+    /// Nesting depth inside `stray_chain` subslices; prevents a `Stmt::Label` inside a stray
+    /// arm from recording a subslice-relative index into `labels` or `loop_labels`.
+    in_stray_arm: u32,
 }
 
 impl<'t, 'h> Vm<'t, 'h> {
@@ -454,6 +475,63 @@ impl<'t, 'h> Vm<'t, 'h> {
             skips_told: 0,
             capture_last: false,
             last_value: None,
+            if_path: Vec::new(),
+            labels: Vec::new(),
+            loop_labels: Vec::new(),
+            in_stray_arm: 0,
+        }
+    }
+
+    fn record_label(&mut self, n: i32, path: Vec<(usize, usize)>) {
+        let table = self.loop_labels.last_mut().unwrap_or(&mut self.labels);
+        if let Some(entry) = table.iter_mut().find(|(m, _)| *m == n) {
+            entry.1 = path;
+        } else {
+            table.push((n, path));
+        }
+    }
+
+    fn lookup_label(&self, n: i32) -> Option<Vec<(usize, usize)>> {
+        self.labels.iter().find(|(m, _)| *m == n).map(|(_, p)| p.clone())
+    }
+
+    fn lookup_loop_label(&self, n: i32) -> Option<Vec<(usize, usize)>> {
+        self.loop_labels
+            .last()
+            .and_then(|frame| frame.iter().find(|(m, _)| *m == n).map(|(_, p)| p.clone()))
+    }
+
+    fn has_label(&self, n: i32) -> bool {
+        self.loop_labels.iter().rev().any(|frame| frame.iter().any(|(m, _)| *m == n))
+            || self.labels.iter().any(|(m, _)| *m == n)
+    }
+
+    /// Seed labels linearly preceding a `ScriptWait` resume point `at` along its `If` chain
+    /// (without descending into unentered `If` branches or scanning forward past `at`).
+    fn seed_resume_labels(&mut self, stmts: &[Stmt], at: &[(usize, usize)]) {
+        let mut cur = stmts;
+        let mut prefix: Vec<(usize, usize)> = Vec::new();
+        for (depth, &(idx, arm)) in at.iter().enumerate() {
+            for (j, stmt) in cur.iter().take(idx).enumerate() {
+                if let Stmt::Label { n } = stmt {
+                    let mut path = prefix.clone();
+                    path.push((j, 0));
+                    self.record_label(*n, path);
+                }
+            }
+            if depth + 1 == at.len() {
+                break;
+            }
+            let Some(Stmt::If { arms, otherwise }) = cur.get(idx) else {
+                break;
+            };
+            let next = match arms.get(arm) {
+                Some(a) => Some(a.body.as_slice()),
+                None => otherwise.as_deref(),
+            };
+            let Some(body) = next else { break };
+            prefix.push((idx, arm));
+            cur = body;
         }
     }
 
@@ -489,7 +567,12 @@ impl<'t, 'h> Vm<'t, 'h> {
     /// [`Vm::take_wait`]). The `If` arms on the way are not tested again; a place that no
     /// longer names an `If` arm ends the run.
     pub fn resume(&mut self, stmts: &[Stmt], at: &[(usize, usize)]) -> Result<Exit, VmError> {
-        Ok(Self::exit(self.list_resume(stmts, false, at)?))
+        self.labels.clear();
+        self.if_path.clear();
+        self.loop_labels.clear();
+        self.in_stray_arm = 0;
+        self.seed_resume_labels(stmts, at);
+        Ok(Self::exit(self.run_root(stmts, Some(at), true)?))
     }
 
     fn exit(f: Flow) -> Exit {
@@ -498,6 +581,54 @@ impl<'t, 'h> Vm<'t, 'h> {
             Flow::Wait => Exit::Waiting,
             Flow::Normal | Flow::Leave | Flow::Break | Flow::Continue | Flow::GoTo(_) => Exit::Finished,
         }
+    }
+
+    /// Execute a block root and follow any `Flow::GoTo(n)` trampolines iteratively so
+    /// chained jumps across nested `If` branches never grow the Rust call stack.
+    fn run_root(&mut self, stmts: &[Stmt], start_at: Option<&[(usize, usize)]>, resume_after: bool) -> Result<Flow, VmError> {
+        let mut flow = match start_at {
+            Some(at) if resume_after => self.list_resume(stmts, false, at)?,
+            Some(at) => self.list_jump(stmts, false, at)?,
+            None => self.list_from(stmts, false, 0)?,
+        };
+        while let Flow::GoTo(n) = flow {
+            let Some(path) = self.lookup_label(n) else {
+                return Ok(Flow::Normal);
+            };
+            self.if_path.clear();
+            flow = self.list_jump(stmts, false, &path)?;
+        }
+        Ok(flow)
+    }
+
+    /// Enter a previously-visited `Label` at `at` (possibly inside nested `If`/`ElseIf`/`Else`
+    /// branches) without re-evaluating enclosing `If` conditions, then continue cleanly past
+    /// each enclosing `EndIf` (skipping sibling `ElseIf`/`Else` branches).
+    fn list_jump(&mut self, stmts: &[Stmt], in_else: bool, at: &[(usize, usize)]) -> Result<Flow, VmError> {
+        let Some(&(i, arm)) = at.first() else { return Ok(Flow::Normal) };
+        if at.len() == 1 {
+            return self.list_from(stmts, in_else, i);
+        }
+        let Some(Stmt::If { arms, otherwise }) = stmts.get(i) else { return Ok(Flow::Normal) };
+        let body = match arms.get(arm) {
+            Some(a) => Some((&a.body, false)),
+            None => otherwise.as_ref().map(|o| (o, true)),
+        };
+        let Some((b, is_else)) = body else { return Ok(Flow::Normal) };
+        self.if_path.push((i, arm));
+        let res = self.list_jump(b, is_else, &at[1..]);
+        self.if_path.pop();
+        match res? {
+            Flow::Wait => {
+                if let Some(w) = self.wait.as_mut() {
+                    w.1.push((i, arm));
+                }
+                return Ok(Flow::Wait);
+            }
+            f @ (Flow::Return | Flow::Break | Flow::Continue | Flow::GoTo(_)) => return Ok(f),
+            Flow::Normal | Flow::Leave => {}
+        }
+        self.list_from(stmts, in_else, i + 1)
     }
 
     fn list_resume(&mut self, stmts: &[Stmt], in_else: bool, at: &[(usize, usize)]) -> Result<Flow, VmError> {
@@ -511,18 +642,17 @@ impl<'t, 'h> Vm<'t, 'h> {
             None => otherwise.as_ref().map(|o| (o, true)),
         };
         let Some((b, is_else)) = body else { return Ok(Flow::Normal) };
-        match self.list_resume(b, is_else, &at[1..])? {
-            Flow::GoTo(n) => match resolve_label(stmts, &[], i, n) {
-                Some(to) => return self.list_from(stmts, in_else, to),
-                None => return Ok(Flow::GoTo(n)),
-            },
+        self.if_path.push((i, arm));
+        let res = self.list_resume(b, is_else, &at[1..]);
+        self.if_path.pop();
+        match res? {
             Flow::Wait => {
                 if let Some(w) = self.wait.as_mut() {
                     w.1.push((i, arm));
                 }
                 return Ok(Flow::Wait);
             }
-            f @ (Flow::Return | Flow::Break | Flow::Continue) => return Ok(f),
+            f @ (Flow::Return | Flow::Break | Flow::Continue | Flow::GoTo(_)) => return Ok(f),
             Flow::Normal | Flow::Leave => {}
         }
         self.list_from(stmts, in_else, i + 1)
@@ -533,9 +663,34 @@ impl<'t, 'h> Vm<'t, 'h> {
         self.steps
     }
 
+    /// Run one iteration of a `While`/`ForEach` body with its own loop-local label frame.
+    /// Jumps targeting a label visited inside this loop body trampoline iteratively within
+    /// `body`; jumps targeting an outer loop or block label bubble up as `Flow::GoTo(n)`.
+    fn run_loop_body(&mut self, body: &[Stmt]) -> Result<Flow, VmError> {
+        let prev_if_path = std::mem::take(&mut self.if_path);
+        let prev_stray = std::mem::replace(&mut self.in_stray_arm, 0);
+        self.loop_labels.push(Vec::new());
+        let mut flow = self.list_from(body, false, 0);
+        while let Ok(Flow::GoTo(n)) = flow {
+            let Some(path) = self.lookup_loop_label(n) else {
+                break;
+            };
+            self.if_path.clear();
+            flow = self.list_jump(body, false, &path);
+        }
+        self.loop_labels.pop();
+        self.in_stray_arm = prev_stray;
+        self.if_path = prev_if_path;
+        flow
+    }
+
     /// Run a statement list (a block body, or the top of a result script).
     pub fn run(&mut self, stmts: &[Stmt]) -> Result<Exit, VmError> {
-        Ok(Self::exit(self.list(stmts, false)?))
+        self.labels.clear();
+        self.if_path.clear();
+        self.loop_labels.clear();
+        self.in_stray_arm = 0;
+        Ok(Self::exit(self.run_root(stmts, None, false)?))
     }
 
     /// Run a statement list and return the value produced by the last value-producing
@@ -545,7 +700,11 @@ impl<'t, 'h> Vm<'t, 'h> {
     pub fn run_capturing_last(&mut self, stmts: &[Stmt]) -> Result<(Exit, Option<XVal>), VmError> {
         let prev_capture = std::mem::replace(&mut self.capture_last, true);
         let prev_value = self.last_value.take();
-        let res = self.list(stmts, false);
+        self.labels.clear();
+        self.if_path.clear();
+        self.loop_labels.clear();
+        self.in_stray_arm = 0;
+        let res = self.run_root(stmts, None, false);
         self.capture_last = prev_capture;
         let captured = std::mem::replace(&mut self.last_value, prev_value);
         match res {
@@ -658,7 +817,6 @@ impl<'t, 'h> Vm<'t, 'h> {
     /// [`Vm::list`] from the statement at `start`.
     fn list_from(&mut self, stmts: &[Stmt], in_else: bool, start: usize) -> Result<Flow, VmError> {
         let mut i = start;
-        let mut seen_labels: Vec<(i32, usize)> = Vec::new();
         while i < stmts.len() {
             self.step()?;
             let mark = self.skips;
@@ -690,14 +848,11 @@ impl<'t, 'h> Vm<'t, 'h> {
                     }
                     let body = taken.or(otherwise.as_ref().map(|o| (o, true, arms.len())));
                     if let Some((b, is_else, k)) = body {
-                        match self.list(b, is_else)? {
-                            Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
-                                Some(at) => {
-                                    i = at;
-                                    continue;
-                                }
-                                None => return Ok(Flow::GoTo(n)),
-                            },
+                        self.if_path.push((i, k));
+                        let res = self.list(b, is_else);
+                        self.if_path.pop();
+                        match res? {
+                            Flow::GoTo(n) => return Ok(Flow::GoTo(n)),
                             Flow::Wait => {
                                 if let Some(w) = self.wait.as_mut() {
                                     w.1.push((i, k));
@@ -738,69 +893,56 @@ impl<'t, 'h> Vm<'t, 'h> {
                 // Each round counts against the step budget, so a loop that never ends
                 // stops the script there [decision: what the original does is to be
                 // observed, extender-core-tasks.md B4].
-                Stmt::While { cond, body } => {
-                    let mut goto_target = None;
-                    loop {
-                        self.step()?;
-                        let go = match self.xeval_truthy(cond) {
-                            Ok((_, truthy)) => truthy,
-                            Err(err @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
-                                self.skip(&err);
-                                false
-                            }
-                            Err(err) => return Err(err),
-                        };
-                        if self.host.take_return() {
-                            return Ok(Flow::Return);
+                Stmt::While { cond, body } => loop {
+                    self.step()?;
+                    let go = match self.xeval_truthy(cond) {
+                        Ok((_, truthy)) => truthy,
+                        Err(err @ (VmError::Type(_) | VmError::MissingElement(_) | VmError::NotBuilt(_) | VmError::Expression(_) | VmError::Host(_))) if !self.opts.strict => {
+                            self.skip(&err);
+                            false
                         }
-                        if !go {
-                            break;
-                        }
-                        self.no_wait += 1;
-                        let f = self.list(body, false);
-                        self.no_wait -= 1;
-                        match f? {
-                            Flow::Return => return Ok(Flow::Return),
-                            Flow::Break => break,
-                            Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
-                                Some(at) => {
-                                    goto_target = Some(at);
-                                    break;
-                                }
-                                None => return Ok(Flow::GoTo(n)),
-                            },
-                            Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
-                        }
+                        Err(err) => return Err(err),
+                    };
+                    if self.host.take_return() {
+                        return Ok(Flow::Return);
                     }
-                    if let Some(at) = goto_target {
-                        i = at;
-                        continue;
+                    if !go {
+                        break;
                     }
-                }
+                    self.no_wait += 1;
+                    let f = self.run_loop_body(body);
+                    self.no_wait -= 1;
+                    match f? {
+                        Flow::Return => return Ok(Flow::Return),
+                        Flow::Break => break,
+                        Flow::GoTo(n) => return Ok(Flow::GoTo(n)),
+                        Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
+                    }
+                },
                 Stmt::ForEach { head, body } => {
                     self.no_wait += 1;
                     let f = self.foreach(head, body);
                     self.no_wait -= 1;
                     match f? {
                         Flow::Return => return Ok(Flow::Return),
-                        Flow::GoTo(n) => match resolve_label(stmts, &seen_labels, i, n) {
-                            Some(at) => {
-                                i = at;
-                                continue;
-                            }
-                            None => return Ok(Flow::GoTo(n)),
-                        },
+                        Flow::GoTo(n) => return Ok(Flow::GoTo(n)),
                         _ => {}
                     }
                 }
-                Stmt::Label { n } => record_label(&mut seen_labels, *n, i),
-                Stmt::GoTo { n } => match resolve_label(stmts, &seen_labels, i, *n) {
-                    Some(at) => {
-                        i = at;
-                        continue;
+                Stmt::Label { n } => {
+                    if self.in_stray_arm == 0 {
+                        let mut path = self.if_path.clone();
+                        path.push((i, 0));
+                        self.record_label(*n, path);
                     }
-                    None => return Ok(Flow::GoTo(*n)),
-                },
+                }
+                Stmt::GoTo { n } => {
+                    if self.has_label(*n) {
+                        return Ok(Flow::GoTo(*n));
+                    }
+                    // Unvisited or undefined label: fall through cleanly without aborting
+                    // [observed: 2026-12-08, xNVSE 6.4.9, `wave4_nested_if_label_goto.json`].
+                }
                 Stmt::GoToExpr { expr } => {
                     let target = match self.xeval(expr).and_then(|v| v.num()) {
                         Ok(n) => {
@@ -821,12 +963,8 @@ impl<'t, 'h> Vm<'t, 'h> {
                         return Ok(Flow::Return);
                     }
                     if let Some(n) = target {
-                        match resolve_label(stmts, &seen_labels, i, n) {
-                            Some(at) => {
-                                i = at;
-                                continue;
-                            }
-                            None => return Ok(Flow::GoTo(n)),
+                        if self.has_label(n) {
+                            return Ok(Flow::GoTo(n));
                         }
                     }
                 }
@@ -847,7 +985,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                     let r = self.stray_chain(stmts, i);
                     self.no_wait -= 1;
                     let (flow, next) = r?;
-                    if matches!(flow, Flow::Return | Flow::Break | Flow::Continue) {
+                    if matches!(flow, Flow::Return | Flow::Break | Flow::Continue | Flow::GoTo(_)) {
                         return Ok(flow);
                     }
                     // `next` is the closing stray EndIf (or the end of the list).
@@ -910,8 +1048,11 @@ impl<'t, 'h> Vm<'t, 'h> {
             };
             let next = next_marker(at);
             if hold {
-                let f = self.list(&stmts[at + 1..next], false)?;
-                if matches!(f, Flow::Return | Flow::Break | Flow::Continue) {
+                self.in_stray_arm += 1;
+                let res = self.list(&stmts[at + 1..next], false);
+                self.in_stray_arm -= 1;
+                let f = res?;
+                if matches!(f, Flow::Return | Flow::Break | Flow::Continue | Flow::GoTo(_)) {
                     return Ok((f, stmts.len()));
                 }
                 let close = stmts[next..]
@@ -2251,7 +2392,7 @@ impl Vm<'_, '_> {
             let store = self.store()?;
             let e = store.new_array(ArrayKind::StringMap, vec![(XKey::Str("key".into()), k.value()), (XKey::Str("value".into()), v)]);
             self.write_var(var, XVal::Array(e))?;
-            match self.list(body, false)? {
+            match self.run_loop_body(body)? {
                 f @ (Flow::Return | Flow::GoTo(_)) => return Ok(f),
                 Flow::Break => return Ok(Flow::Normal),
                 Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
@@ -2283,7 +2424,7 @@ impl Vm<'_, '_> {
                 for ch in s.chars() {
                     self.step()?;
                     self.write_var(var, XVal::Str(ch.to_string()))?;
-                    match self.list(body, false)? {
+                    match self.run_loop_body(body)? {
                         f @ (Flow::Return | Flow::GoTo(_)) => return Ok(f),
                         Flow::Break => break,
                         Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
@@ -2303,7 +2444,7 @@ impl Vm<'_, '_> {
                 for m in members {
                     self.step()?;
                     self.write_var(var, XVal::Ref(m))?;
-                    match self.list(body, false)? {
+                    match self.run_loop_body(body)? {
                         f @ (Flow::Return | Flow::GoTo(_)) => return Ok(f),
                         Flow::Break => break,
                         Flow::Normal | Flow::Leave | Flow::Continue | Flow::Wait => {}
@@ -4134,37 +4275,6 @@ fn out_params(lname: &str) -> Option<&'static [usize]> {
         "getcameramovement" => &[0, 1],
         _ => return None,
     })
-}
-
-/// Record the statement index where `Label n` just executed in the current statement list,
-/// overwriting any earlier occurrence of the same label number.
-fn record_label(seen: &mut Vec<(i32, usize)>, n: i32, at: usize) {
-    if let Some(entry) = seen.iter_mut().find(|(m, _)| *m == n) {
-        entry.1 = at;
-    } else {
-        seen.push((n, at));
-    }
-}
-
-/// Resolve `GoTo n` from statement index `ip` in `stmts`:
-/// 1. If `Label n` has already executed in this statement list, jump to its most recently
-///    executed index (so consecutive loops reusing the same label number each jump to their
-///    own `Label`).
-/// 2. Otherwise search backward (`stmts[..ip]`) for the nearest preceding `Label n` (e.g.
-///    when resuming after `ScriptWait`, where `seen` starts empty).
-/// 3. Finally fall back to searching forward (`stmts[ip + 1..]`) for a not-yet-executed
-///    `Label n` when no preceding `Label n` exists.
-fn resolve_label(stmts: &[Stmt], seen: &[(i32, usize)], ip: usize, n: i32) -> Option<usize> {
-    if let Some(&(_, at)) = seen.iter().find(|(m, _)| *m == n) {
-        return Some(at);
-    }
-    if let Some(at) = stmts.get(..ip).and_then(|head| head.iter().rposition(|s| matches!(s, Stmt::Label { n: m } if *m == n))) {
-        return Some(at);
-    }
-    stmts
-        .get(ip + 1..)
-        .and_then(|tail| tail.iter().position(|s| matches!(s, Stmt::Label { n: m } if *m == n)))
-        .map(|k| ip + 1 + k)
 }
 
 /// The binary operator of a compound assignment.

@@ -142,9 +142,8 @@ fn floored(code: u16) -> bool {
 /// Whether a base effect that restores `code` acts over and over while a permanent effect
 /// (an ability, a stage of radiation sickness) is active: a Value Modifier on Health with
 /// No Duration, without Recover, neither Hostile nor Detrimental [hypothesis; aid-items.md
-/// §3]. In the masters that is one base effect, `Regen` ("Regeneration"), whose users'
-/// own words ask for it ("you will regenerate more and more health", "slowly regenerate
-/// lost Health") [observed: FalloutNV.esm and the add-ons]. The plain "Restore Health"
+/// §3]. In the masters that is one base effect, `Regen`, whose users' own descriptions
+/// say health comes back over time [observed: FalloutNV.esm and the add-ons]. The plain "Restore Health"
 /// (no such flag) and the 10,000 damage of the fatal stages stay at once.
 pub fn regenerates(m: &MagicEffectDef, code: u16) -> bool {
     const UNWANTED: u32 = MagicEffectDef::RECOVER | MagicEffectDef::HOSTILE | MagicEffectDef::DETRIMENTAL;

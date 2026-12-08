@@ -1050,6 +1050,8 @@ fn write_container(
         menus::write_text_sizes_of(ui, &texts, sizes, &size)
     };
     st.settle_shown(ui, &mut write_sizes);
+    st.sync_focus(m, container_menu::CARD, &mut rt.game);
+    let ui = &mut rt.game.ui_tree;
     if let (true, Some(s)) = (told, st.shown()) {
         // New rows are marked before this frame's input (the clip) too.
         container_menu::mark_tiles(ui);

@@ -1037,10 +1037,10 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "getchildblocks" | "getnifblockparentnodes" | "getnifblockscale" | "removenifblock" => 1,
         "getnifblocktranslation" | "getnifblockrotation" => if axis(args.get(1)).is_some() { 3 } else { 2 },
         "getnifblocktranslationalt" | "getnifblockrotationalt" | "getnifblockflag"
-        | "setnifblockscale" | "renamenifblock" => 2,
+        | "setnifblockscale" | "renamenifblock" | "getmaterialpropertyvalue" => 2,
         "setnifblocktranslation" => 4,
         "setnifblockrotation" => 5,
-        "setnifblockflag" => 3,
+        "setnifblockflag" | "setmaterialpropertyvalue" => 3,
         _ => usize::MAX,
     };
     let view = match num(args, selector, 0.0) {
