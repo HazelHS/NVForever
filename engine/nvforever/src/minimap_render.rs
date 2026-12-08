@@ -217,6 +217,21 @@ fn publish_image(runtime: &mut nvf_play::tiles::runtime_images::RuntimeImages, i
     runtime.set(IMAGE, image.handle.clone(), Vec2::splat(image.size as f32))
 }
 
+/// Whether a local-map render request still holds the XML's uninitialized `(0, 0, 0)`
+/// defaults while the live player stands elsewhere (`> 1` unit away from the origin)
+/// [design: waiting until the first pose write avoids a stale `(0, 0, 0)` render while still
+/// honoring a genuine player standing at `(0, 0, 0)`].
+fn waiting_for_initial_pose(centre: [f32; 3], player_pos: Option<[f32; 3]>) -> bool {
+    if centre != [0.0, 0.0, 0.0] {
+        return false;
+    }
+    let Some(p) = player_pos else {
+        return false;
+    };
+    let dist_sq = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    dist_sq.is_finite() && dist_sq > 1.0
+}
+
 /// Render when the window asks (`request`), then write the render's centre and the
 /// picture's name to the window (`rendered`); otherwise the camera stays off.
 fn update(
@@ -235,6 +250,11 @@ fn update(
         cam.is_active = false;
         return;
     };
+    let player_pos = rt.game.ref_pos_rot(fnv_sim::FormId::PLAYER_REF).map(|(p, _)| p);
+    if waiting_for_initial_pose(r.centre, player_pos) {
+        cam.is_active = false;
+        return;
+    }
     let (place, view) = camera_for(&r);
     *t = place;
     *gt = GlobalTransform::from(place);
@@ -308,6 +328,15 @@ mod tests {
         assert!(t.up().as_vec3().abs_diff_eq(Vec3::NEG_Z, 1e-5), "north (game +y) is Bevy -z");
         assert!(matches!(p.scaling_mode, ScalingMode::Fixed { width, height } if width == 4096.0 && height == 4096.0));
         assert!(p.far >= 10300.0);
+    }
+
+    #[test]
+    fn initial_pose_guard_skips_uninitialized_origin_but_allows_real_origin_and_nonzero_poses() {
+        assert!(waiting_for_initial_pose([0.0, 0.0, 0.0], Some([66480.0, -38896.0, 12365.0])));
+        assert!(waiting_for_initial_pose([0.0, 0.0, 0.0], Some([0.0, 0.0, 64.0])), "interior nonzero Z");
+        assert!(!waiting_for_initial_pose([0.0, 0.0, 0.0], Some([0.0, 0.0, 0.0])), "real player at origin");
+        assert!(!waiting_for_initial_pose([0.0, 0.0, 0.0], None), "no live player pose");
+        assert!(!waiting_for_initial_pose([1000.0, -500.0, 300.0], Some([66480.0, -38896.0, 12365.0])), "script-written nonzero pose");
     }
 
     #[test]
