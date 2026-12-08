@@ -240,12 +240,21 @@ fn failed_source_compile_falls_back_to_decode_ext_for_nvse_opcodes() {
     assert!(
         matches!(&body[0], Stmt::If { arms, .. } if matches!(
             arms[0].cond.0.as_slice(),
-            [fnv_script::ir::Token::X { e: fnv_script::ir::XExpr::Call { call } }]
-                if matches!(&call.func, fnv_script::ir::FuncId::Name(n) if n.eq_ignore_ascii_case("IsKeyPressed"))
+            [fnv_script::ir::Token::Call { call }]
+                if call.opcode == IS_KEY_PRESSED
+                    && matches!(call.args.as_slice(), [fnv_script::ir::Arg::Int(45)])
         )),
         "0x1453 inside If condition must decode to IsKeyPressed: {:?}",
         body[0]
     );
-    assert_eq!(body[1], Stmt::Label { n: 20 });
-    assert_eq!(body[2], Stmt::GoTo { n: 20 });
+    assert!(
+        matches!(&body[1], Stmt::Call { call } if call.opcode == LABEL && matches!(call.args.as_slice(), [fnv_script::ir::Arg::Int(20)])),
+        "0x149E must decode to Label 20: {:?}",
+        body[1]
+    );
+    assert!(
+        matches!(&body[2], Stmt::Call { call } if call.opcode == GOTO && matches!(call.args.as_slice(), [fnv_script::ir::Arg::Int(20)])),
+        "0x149F must decode to GoTo 20: {:?}",
+        body[2]
+    );
 }
