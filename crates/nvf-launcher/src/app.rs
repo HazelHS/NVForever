@@ -5,12 +5,8 @@ use crate::catalog::{self, Catalog, Kind, Row};
 use crate::catalog::rule_holds;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
-<<<<<<< HEAD
 use crate::theme;
-=======
-use crate::theme::{self, BAD, CARD, GOLD, GOOD, LINE, WEAK};
 use crate::tools::{self, Tool};
->>>>>>> refs/pr/6646
 use crate::update::{self, Msg, Phase};
 
 mod themes;
@@ -3555,9 +3551,9 @@ impl App {
                     "Optional community frame generation (ANR FG-V.B20) for NVIDIA RTX 20–50 / GTX 16, AMD RX 5000–9000, and Intel Arc GPUs on Vulkan. Select ANR (Experimental) under Display → Frame generation after installing.",
                 )
                 .small()
-                .color(WEAK),
+                .color(theme::p().weak),
             );
-            ui.label(RichText::new(self.anr.summary()).small().color(if self.anr.complete() { theme::GOOD } else { WEAK }));
+            ui.label(RichText::new(self.anr.summary()).small().color(if self.anr.complete() { theme::p().good } else { theme::p().weak }));
             if self.anr_rx.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -3611,7 +3607,7 @@ impl App {
         }
         let modal = egui::Modal::new(egui::Id::unique("anr-consent")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
             ui.set_width(600.0);
-            ui.label(RichText::new("Download Apex Neural Rendering (FG-V.B20)?").size(20.0).strong().color(GOLD));
+            ui.label(RichText::new("Download Apex Neural Rendering (FG-V.B20)?").size(20.0).strong().color(theme::p().gold));
             ui.add_space(6.0);
             ui.label(crate::anr::CONSENT_NOTICE);
             ui.add_space(10.0);
@@ -4396,7 +4392,7 @@ impl App {
     /// arguments and folder. A tool sees the game folder's Data as it is; the mod list's
     /// layers are not visible to it.
     fn tools_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Programs started here see the game folder's Data as it is: files a mod adds are not visible to them yet.").small().color(WEAK)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
+        ui.label(RichText::new("Programs started here see the game folder's Data as it is: files a mod adds are not visible to them yet.").small().color(theme::p().weak)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 190.0).max(80.0);
@@ -4409,7 +4405,7 @@ impl App {
         });
         ui.add_space(6.0);
         if self.tools.is_empty() {
-            ui.label(RichText::new("No tools yet. FNVEdit, BSArch, bsatool and an archive tool can be added here; each keeps its own arguments and folder.").small().color(WEAK));
+            ui.label(RichText::new("No tools yet. FNVEdit, BSArch, bsatool and an archive tool can be added here; each keeps its own arguments and folder.").small().color(theme::p().weak));
             return;
         }
         let mut act: Option<ToolAct> = None;
@@ -4421,9 +4417,9 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&tool.name).strong());
                     let shown = if tool.path.trim().is_empty() { path.display().to_string() } else { tool.path.clone() };
-                    ui.add(egui::Label::new(RichText::new(shown).small().color(WEAK)).truncate()).on_hover_text(path.display().to_string());
+                    ui.add(egui::Label::new(RichText::new(shown).small().color(theme::p().weak)).truncate()).on_hover_text(path.display().to_string());
                     if !found {
-                        ui.label(RichText::new("not found").small().color(BAD));
+                        ui.label(RichText::new("not found").small().color(theme::p().bad));
                     }
                     if ui.add_enabled(found, egui::Button::new("Run")).on_hover_text("Starts the program with the arguments on its row.").clicked() {
                         act = Some(ToolAct::Run(index));
@@ -4443,7 +4439,7 @@ impl App {
                     if !tool.workdir.trim().is_empty() {
                         line = format!("{line} · in {}", tool.workdir.trim());
                     }
-                    ui.label(RichText::new(line).small().color(WEAK));
+                    ui.label(RichText::new(line).small().color(theme::p().weak));
                 }
                 ui.separator();
             }
@@ -4475,13 +4471,13 @@ impl App {
         }
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("Edit {}", self.tool_edit_name)).small().color(GOLD));
+            ui.label(RichText::new(format!("Edit {}", self.tool_edit_name)).small().color(theme::p().gold));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Name").small().color(WEAK));
+                ui.label(RichText::new("Name").small().color(theme::p().weak));
                 ui.add(egui::TextEdit::singleline(&mut self.tool_edit_name).desired_width((ui.available_width() - 60.0).max(80.0)));
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Program").small().color(WEAK));
+                ui.label(RichText::new("Program").small().color(theme::p().weak));
                 ui.add(egui::TextEdit::singleline(&mut self.tool_edit_path).desired_width((ui.available_width() - 130.0).max(80.0)));
                 if ui.button("Locate…").clicked() {
                     if let Some(path) = pick_file("Locate the tool") {
@@ -4491,11 +4487,11 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Arguments").small().color(WEAK));
+                ui.label(RichText::new("Arguments").small().color(theme::p().weak));
                 ui.add(egui::TextEdit::singleline(&mut self.tool_edit_args).hint_text("for example -FNV -edit").desired_width((ui.available_width() - 90.0).max(80.0)));
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Folder").small().color(WEAK));
+                ui.label(RichText::new("Folder").small().color(theme::p().weak));
                 ui.add(egui::TextEdit::singleline(&mut self.tool_edit_work).hint_text("the program's own folder when empty").desired_width((ui.available_width() - 90.0).max(80.0)));
             });
             ui.horizontal(|ui| {
@@ -4605,8 +4601,8 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_min_width(380.0);
                 ui.label(format!("{} may change files in the game's Data folder.", tool.name));
-                ui.label(RichText::new("That is up to the program you picked: NVForever itself writes nothing there, and it cannot undo what the program changes. Keep a copy of Data if you want to go back.").small().color(WEAK));
-                ui.label(RichText::new("Asked once for each program. A tool moved to another path asks again.").small().color(WEAK));
+                ui.label(RichText::new("That is up to the program you picked: NVForever itself writes nothing there, and it cannot undo what the program changes. Keep a copy of Data if you want to go back.").small().color(theme::p().weak));
+                ui.label(RichText::new("Asked once for each program. A tool moved to another path asks again.").small().color(theme::p().weak));
                 ui.horizontal(|ui| {
                     if ui.button("Run it").clicked() {
                         answer = Some(true);
