@@ -3379,6 +3379,13 @@ fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
 struct DetailLine;
 
 
+type PauseOpenBlocks<'w> = (
+    Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::live_tool::LiveTool>>,
+    Option<Res<'w, crate::codemod_p3f::Phase3fBridge>>,
+    Option<Res<'w, crate::codemod_p3g::Phase3gBridge>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn open(
     keys: crate::pad::ActionButtons<KeyCode>,
@@ -3391,11 +3398,7 @@ fn open(
     mut next: ResMut<NextState<PlayState>>,
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
-    (photo, live_tool, phase3f): (
-        Option<Res<crate::photo_mode::PhotoMode>>,
-        Option<Res<crate::live_tool::LiveTool>>,
-        Option<Res<crate::codemod_p3f::Phase3fBridge>>,
-    ),
+    (photo, live_tool, phase3f, phase3g): PauseOpenBlocks<'_>,
 ) {
     let keys = keys.snapshot();
     let by_aid = fire(&mut aid.open, time.elapsed_secs());
@@ -3427,7 +3430,8 @@ fn open(
     if (wheel.is_some_and(|w| w.holds_input())
         || photo.is_some_and(|p| p.on)
         || live_tool.is_some_and(|t| t.holds())
-        || phase3f.is_some_and(|b| b.has_modal_open()))
+        || phase3f.is_some_and(|b| b.has_modal_open())
+        || phase3g.is_some_and(|b| b.is_devtools_open()))
         && !by_aid
         && by_script.is_none()
     {

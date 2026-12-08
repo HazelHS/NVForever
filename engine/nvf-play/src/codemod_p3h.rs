@@ -168,6 +168,24 @@ impl Phase3hBridge {
         !self.lock().agents.is_empty()
     }
 
+    /// Read-only snapshot of all registered A-Life sim agents for DevTools inspection & gizmos.
+    pub fn snapshot_agents(&self) -> Vec<(String, SimAgentSnapshot)> {
+        self.lock()
+            .agents
+            .values()
+            .map(|rt| (rt.owner.mod_id.to_string(), rt.snapshot()))
+            .collect()
+    }
+
+    /// Read-only snapshot of all registered spatial reverb zones for DevTools gizmos.
+    pub fn snapshot_reverb_zones(&self) -> Vec<(String, String, ReverbZoneSpec)> {
+        self.lock()
+            .reverb_zones
+            .iter()
+            .map(|((owner, layer), spec)| (owner.mod_id.to_string(), layer.clone(), spec.clone()))
+            .collect()
+    }
+
     /// Advance all off-screen & online A-Life agents deterministically, update
     /// streaming hysteresis, and queue engine materialization ops & `events-v03`.
     pub fn step_simulation(

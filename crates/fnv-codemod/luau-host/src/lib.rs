@@ -25,6 +25,7 @@ mod bindings {
         world sandbox {
             include nvforever:api/rust-sdk-v03@0.3.0;
             export prepare-scripts: func(files: list<tuple<string, list<u8>>>) -> result<_, string>;
+            export eval-repl: func(source: string) -> result<string, string>;
         }
     "#,
         world: "sandbox",
@@ -345,6 +346,107 @@ impl Guest for GuestHost {
         }
         HOST.set(None);
     }
+
+    fn eval_repl(source: String) -> Result<String, String> {
+        HOST.with_borrow_mut(|slot| {
+            if slot.is_none() {
+                *slot = Some(ScriptHost::prepare(Vec::new())?);
+            }
+            let host = slot.as_mut().expect("repl host initialized");
+            let trimmed = source.trim();
+            let expr_src = format!("return ({trimmed})");
+            let func = match host.lua.load(&expr_src).set_name("repl").into_function() {
+                Ok(f) => f,
+                Err(_) => host
+                    .lua
+                    .load(trimmed)
+                    .set_name("repl")
+                    .into_function()
+                    .map_err(|e| e.to_string())?,
+            };
+            // Bounded Luau VM interrupt so infinite loops unwind cleanly inside the
+            // guest without trapping Wasmtime or retiring a live targeted mod.
+            const REPL_MAX_INTERRUPTS: u32 = 1_000;
+            let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let ticks_cb = std::sync::Arc::clone(&ticks);
+            host.lua.set_interrupt(move |_| {
+                if ticks_cb.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    >= REPL_MAX_INTERRUPTS
+                {
+                    return Err(mlua::Error::RuntimeError(
+                        "REPL execution limit exceeded".into(),
+                    ));
+                }
+                Ok(mlua::VmState::Continue)
+            });
+            let call_res: mlua::Result<MultiValue> = func.call(());
+            host.lua.remove_interrupt();
+            let values = call_res.map_err(|e| e.to_string())?;
+            if values.is_empty() {
+                return Ok("nil".into());
+            }
+            let mut parts = Vec::with_capacity(values.len());
+            for val in values {
+                parts.push(format_lua_repl_value(&val));
+            }
+            Ok(truncate_repl_str(parts.join(", ")))
+        })
+    }
+}
+
+fn format_lua_repl_value(val: &LuaValue) -> String {
+    match val {
+        LuaValue::Nil => "nil".into(),
+        LuaValue::Boolean(b) => b.to_string(),
+        LuaValue::Integer(i) => i.to_string(),
+        LuaValue::Number(n) => {
+            if n.fract() == 0.0 && n.abs() < 1e15 {
+                format!("{:.0}", n)
+            } else {
+                format!("{n}")
+            }
+        }
+        LuaValue::String(s) => format!("{:?}", s.to_string_lossy()),
+        LuaValue::Table(t) => {
+            let mut items = Vec::new();
+            for (i, pair) in t.clone().pairs::<LuaValue, LuaValue>().enumerate() {
+                if i >= 16 {
+                    items.push("...".into());
+                    break;
+                }
+                if let Ok((k, v)) = pair {
+                    let ks = match k {
+                        LuaValue::String(s) => s.to_string_lossy().to_string(),
+                        LuaValue::Integer(n) => n.to_string(),
+                        other => format!("{other:?}"),
+                    };
+                    let vs = match v {
+                        LuaValue::Table(_) => "{...}".into(),
+                        other => format_lua_repl_value(&other),
+                    };
+                    items.push(format!("{ks}={vs}"));
+                }
+            }
+            format!("{{{}}}", items.join(", "))
+        }
+        LuaValue::Function(_) => "<function>".into(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn truncate_repl_str(mut s: String) -> String {
+    const MAX: usize = 4096;
+    if s.len() <= MAX {
+        return s;
+    }
+    let suffix = "... [truncated]";
+    let mut end = MAX.saturating_sub(suffix.len()).min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s.push_str(suffix);
+    s
 }
 
 bindings::export!(GuestHost with_types_in bindings);

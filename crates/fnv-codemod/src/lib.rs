@@ -20,6 +20,7 @@ pub mod phase3c;
 pub mod phase3d;
 pub mod phase3e;
 pub mod phase3f;
+pub mod phase3g;
 pub mod phase3h;
 mod plan;
 mod runtime;

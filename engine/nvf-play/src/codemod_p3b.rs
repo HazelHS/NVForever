@@ -484,6 +484,11 @@ impl Phase3bBridge {
         (s.visual_generation, s.interior_cells.values().cloned().collect())
     }
 
+    /// Snapshot all currently registered runtime baked navmesh regions for DevTools gizmos.
+    pub fn snapshot_navmesh_regions(&self) -> Vec<NavmeshRegionRecord> {
+        self.lock().navmesh_regions.values().cloned().collect()
+    }
+
     /// Snapshot all active terrain sculpt layers in deterministic ascending `(mod_id, layer)` order.
     pub fn snapshot_sculpt_layers(&self) -> (u64, Vec<TerrainSculptRecord>) {
         let s = self.lock();

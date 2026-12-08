@@ -367,6 +367,17 @@ impl OwnedHandleRegistry {
             .count()
     }
 
+    /// Aggregated live handle counts grouped by `(mod_id, HandleKind)` in deterministic order.
+    pub fn counts_by_owner_kind(&self) -> BTreeMap<(String, HandleKind), usize> {
+        let mut counts = BTreeMap::new();
+        for entry in self.by_token.values() {
+            *counts
+                .entry((entry.owner.mod_id.to_string(), entry.resource.kind))
+                .or_insert(0) += 1;
+        }
+        counts
+    }
+
     /// Register a resource that depends on existing handles of the same owner.
     pub fn insert(
         &mut self,

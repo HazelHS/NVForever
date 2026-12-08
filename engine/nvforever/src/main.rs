@@ -52,6 +52,7 @@ mod nif_mirror;
 mod codemod_anim;
 mod codemod_anim_ik;
 mod codemod_ui_menus;
+mod codemod_devtools;
 mod codemod_world_sim;
 mod codemod_gltf;
 mod codemod_content;
@@ -405,6 +406,12 @@ struct Args {
     /// Load an extra code-mod folder and allow reloading that folder from the console.
     #[arg(long, value_name = "FOLDER")]
     codemod: Option<PathBuf>,
+    /// Enable Code Mods 0.3 live dev mode (file-watcher hot-reload & sandboxed REPL).
+    #[arg(long)]
+    codemod_dev: bool,
+    /// Automatically open the F9 Code Mod DevTools window on boot (test aid).
+    #[arg(long)]
+    codemod_dev_open: bool,
     /// Record schema directory.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv"))]
     esm_schema: PathBuf,
@@ -3169,6 +3176,18 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(tool_panel::ToolPanelPlugin);
         // The visual preset editor (#5831) on that panel; closed until its binding.
         app.add_plugins(preset_editor::PresetEditorPlugin);
+        let dev_cfg = codemod_devtools::CodemodDevToolsConfig::from_args_and_env(
+            args.codemod_dev,
+            args.codemod_dev_open,
+        );
+        let bridge3g = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+            .cloned()
+            .unwrap_or_default();
+        bridge3g.set_dev_mode(dev_cfg.dev_mode);
+        app.insert_resource(bridge3g);
+        app.add_plugins(codemod_devtools::CodemodDevToolsPlugin { config: dev_cfg });
     }
     if play_settings {
         settings::register(&mut app);
@@ -3493,6 +3512,16 @@ fn install_code_mods(
         launch.set_phase3f_bridge(bridge3f.clone());
         app.insert_resource(bridge3f);
         app.add_plugins(codemod_ui_menus::CodemodUiMenusPlugin);
+        let bridge3g = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+            b2b.set_phase3g_bridge(bridge3g.clone());
+        }
+        launch.set_phase3g_bridge(bridge3g.clone());
+        app.insert_resource(bridge3g);
         let bridge3h = app
             .world()
             .get_resource::<nvf_play::codemod_p3h::Phase3hBridge>()

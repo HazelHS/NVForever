@@ -2460,6 +2460,7 @@ pub struct Phase2bBridge {
     input: Arc<RwLock<InputSnapshotMirror>>,
     nav_provider: Arc<RwLock<Option<NavPathProvider>>>,
     terrain_sculpt_provider: Arc<RwLock<Option<TerrainSculptProvider>>>,
+    phase3g: Arc<RwLock<Option<crate::codemod_p3g::Phase3gBridge>>>,
 }
 
 impl Phase2bBridge {
@@ -2477,6 +2478,14 @@ impl Phase2bBridge {
             .terrain_sculpt_provider
             .write()
             .unwrap_or_else(PoisonError::into_inner) = provider;
+    }
+
+    /// Attach the Pillar 7 (`3G`) DevTools bridge to record raycasts for debug gizmos.
+    pub fn set_phase3g_bridge(&self, bridge: crate::codemod_p3g::Phase3gBridge) {
+        *self
+            .phase3g
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(bridge);
     }
 
     pub fn drain_play(&self) -> Vec<Phase2bAction> {
@@ -2652,7 +2661,25 @@ impl Phase2bHost for Phase2bBridge {
     }
 
     fn raycast(&self, from: [f32; 3], to: [f32; 3]) -> Result<Option<HostRayHit>, String> {
-        Ok(with_lent_queries(|q| q.raycast(from, to)).flatten())
+        let hit = with_lent_queries(|q| q.raycast(from, to)).flatten();
+        if let Some(p3g) = self
+            .phase3g
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let dx = to[0] - from[0];
+            let dy = to[1] - from[1];
+            let dz = to[2] - from[2];
+            let len = (dx * dx + dy * dy + dz * dz).sqrt();
+            let dir = if len > 1e-6 {
+                [dx / len, dy / len, dz / len]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            p3g.record_raycast_now(from, dir, len, hit.as_ref().map(|h| h.point));
+        }
+        Ok(hit)
     }
 
     fn find_navmesh_path(

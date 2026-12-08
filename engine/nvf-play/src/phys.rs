@@ -1309,6 +1309,21 @@ impl PhysState {
         self.codemod_character(ref_id).and_then(Character::tether_state)
     }
 
+    /// Snapshot all active Phase 2B tether segments `(actor_attach_pos, anchor_pos)`
+    /// across the player and NPCs for Pillar 7 (`3G`) DevTools wireframe gizmos.
+    pub fn codemod_tether_segments(&self) -> Vec<([f32; 3], [f32; 3])> {
+        let mut out = Vec::new();
+        if let Some(t) = self.player.as_ref().and_then(Character::tether_state) {
+            out.push((t.committed_actor_attach_pos, t.committed_anchor_pos));
+        }
+        for npc in self.npcs.values() {
+            if let Some(t) = npc.ch.tether_state() {
+                out.push((t.committed_actor_attach_pos, t.committed_anchor_pos));
+            }
+        }
+        out
+    }
+
     /// Set an owner-keyed ground friction scale layer (`0.0..=10.0`) on a character.
     #[allow(clippy::too_many_arguments)]
     pub fn codemod_set_friction_scale(

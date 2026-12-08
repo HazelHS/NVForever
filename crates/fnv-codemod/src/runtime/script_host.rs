@@ -121,3 +121,14 @@ pub(super) async fn prepare(
     let (result,) = prepare.call_async(store, (files,)).await?;
     Ok(result)
 }
+
+pub(super) async fn eval_repl(
+    instance: &Instance,
+    store: &mut Store<Data>,
+    source: &str,
+) -> wasmtime::Result<Result<String, String>> {
+    let func = instance
+        .get_typed_func::<(&str,), (Result<String, String>,)>(&mut *store, "eval-repl")?;
+    let (result,) = func.call_async(store, (source,)).await?;
+    Ok(result)
+}

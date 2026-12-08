@@ -353,6 +353,18 @@ impl InteropRegistry {
             .unwrap_or_default()
     }
 
+    /// List all active subscriptions as `(subscriber_mod_id, publisher_mod_id, topic)`.
+    pub fn list_subscriptions(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for ((publisher, topic), subs) in &self.subscriptions {
+            for sub in subs {
+                out.push((sub.clone(), publisher.clone(), topic.clone()));
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// Check & consume topic publish rate limit for `publisher_mod_id`.
     pub fn check_topic_rate(&mut self, publisher_mod_id: &str, byte_cost: usize) -> bool {
         self.topic_rate.allow(publisher_mod_id, byte_cost)

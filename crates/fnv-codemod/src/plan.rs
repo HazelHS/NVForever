@@ -148,6 +148,10 @@ pub struct PinnedPackage {
 }
 
 impl PinnedPackage {
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn reopen(&self) -> Result<Package> {
         let folder = self.requested.canonicalize()?;
         ensure!(folder == self.folder, "code-mod folder was retargeted after discovery");

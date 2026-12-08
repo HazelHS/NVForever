@@ -203,3 +203,23 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
 - **Real Engine Audio Integration:** evaluates listener eye position each frame across box/sphere zones with smooth `fade-distance` (`0..=1024`) blending and deterministic `(priority DESC, mod_id ASC, layer ASC)` tie-breaking, applying the winning I3DL2 `Preset` + `wet_scale * blend_factor` gain scaling to `RoomReverb` / `Sfx` (in both interiors and exteriors) and blending `occlusion_boost * blend_factor` into `SoundCover`.
 - **Exact Vanilla Restoration:** leaving all zones, clearing zones, or retiring the owning mod restores the exact vanilla `XCAS` `RoomReverb` preset, `room_reverb_wet_scale = 1.0`, and `SoundCover::mod_occlusion_boost = 0.0` (zero change when no mod reverb zones exist).
 - **Showcase:** `examples/codemods/mojave-alife-caravan/` (3 live A-Life agents with an auto-materializing Merchant Convoy on the starting road, off-screen Ridge Scout Patrol & Supply Runner Convoy, live `canyon_basin` I3DL2 reverb zone, and real-time HUD telemetry).
+
+## 9. Pillar 7 (`3G`): Live Mod DevTools, `bevy_egui` `F9` Inspector & `<100 ms` Hot-Reload (`dev-tools`)
+
+### Engine Dev Mode (`--codemod-dev`) & `<100 ms` Hot-Reload Preserving Session + Storage
+- **CLI & Env Flags:** `--codemod-dev` (`NVF_CODEMOD_DEV=1`) enables live file-watching hot-reload and the sandboxed REPL; `--codemod-dev-open` (`NVF_CODEMOD_DEV_OPEN=1`) and `NVF_CODEMOD_DEV_GIZMOS=all` provide automated live-capture aids without altering normal play.
+- **Zero-Dep File Watcher (`CodemodDevWatcher`):** polls active loaded mod folders (`codemod.toml`, `.luau`, `.lua`, `.js`, `.mjs`, `.wasm`) every `40 ms` with `50 ms` debounce on `(mtime, size)` changes.
+- **Session- & Storage-Preserving Reload (`reload_in_game_timed` + `reload_with_dependents`):**
+  - Reloads the modified mod (plus any `3D` dependent mods in deterministic topological load order) without restarting the game or reloading a save.
+  - Snapshots persistent `ModStorage` KV entries & RNG state before retiring the old generation (`RetireReason::Reload`) and restores them directly into the new generation, ensuring zero duplicate handles, modifier layers, HUD panels, or sim agents.
+  - **Fault-safe recovery:** syntax or init errors are reported cleanly in red in the DevTools panel and log ring buffer without crashing the game, and saving a valid edit automatically recovers with storage intact.
+
+### In-Game `F9` Code Mod Inspector (`tool_panel.rs` + `codemod_devtools.rs`)
+- **Built directly on `tool_panel.rs` (`bevy_egui 0.43.1`, `"nvf"` bundled font):** extends `ToolPanel` with multi-owner coordination (`open` + `spike_open` + `devtools_open` via `any_open()`) and `is_ready()`, preserving the zero-cost-when-closed `PrimaryEguiContext` invariant and `drop_stale_view` render-world cleanup (`0` stale `EguiCameraView` warnings) while coexisting cleanly with the `F8` Visual Preset Editor.
+- **Safe Modal Input Isolation (`Phase3gBridge::is_devtools_open()`):** unlocks cursor grab and isolates movement, mouse look, weapon fire/aim, Pip-Boy (`flashlight.rs`), and vanilla Pause (`Escape` closes `F9` DevTools first without opening Pause); closing DevTools 100% restores gameplay controls.
+- **5 Live Inspector Tabs inside `Code Mod DevTools [F9]`:**
+  1. **`Profiler`:** real-time per-mod table (`mod_id`, `version`, `api`, `runtime`, `ACTIVE`/`FAULTED`/`DISABLED` status, rolling 64-sample `avg_us` & `peak_us`, frame fuel vs `FRAME_FUEL` progress bar, `ticks`, `events`, `faults`, inline `Reload` button) plus top toolbar (`--codemod-dev` status, `Reload All`, last reload latency badge).
+  2. **`Registries`:** live read-only inspector for `LayeredModifierRegistry`, `OwnedHandleRegistry` (grouped by `mod_id`, `HandleKind`, `CleanupDomain`), `3D` `ModInterop` exports/subscriptions, and `3H` A-Life sim agents & reverb zones.
+  3. **`REPL`:** interactive sandboxed Luau (`mlua`) and QuickJS (`rquickjs`) console via the script-host internal `eval-repl` export (zero changes to frozen `0.1`/`0.2`/`0.3` WIT contracts). Strictly gated to `--codemod-dev`, bounded by `REPL_FUEL_BUDGET = 500_000` (infinite loops trap cleanly in milliseconds) and `REPL_MAX_OUTPUT_BYTES = 4096`.
+  4. **`Gizmos`:** 5 independent 3D wireframe debug overlays via Bevy `Gizmos` (all `false` by default -> `0` runtime cost when disabled): `Raycasts`, `Capsules & Agents`, `Tethers & Joints`, `Navmesh Regions`, and `Triggers & Reverb Zones`.
+  5. **`Logs`:** bounded ring buffer (`<= 256` entries) of codemod logs, hot-reload timings, and fault diagnostics with severity filter & `Clear`.

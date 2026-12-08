@@ -365,6 +365,58 @@ impl ScopeState {
             .and_then(|h| h.get_active_reverb_zone())
     }
 
+    pub(super) fn inspect_modifiers(&self) -> Vec<crate::phase3g::ModifierLayerSnapshot> {
+        self.layers
+            .iter_all()
+            .map(|(target, id, entry)| {
+                let mode = match entry.layer.mode {
+                    crate::modifiers::BlendMode::Add => "add",
+                    crate::modifiers::BlendMode::Multiply => "multiply",
+                    crate::modifiers::BlendMode::Override => "override",
+                };
+                crate::phase3g::ModifierLayerSnapshot {
+                    mod_id: id.owner.mod_id.to_string(),
+                    target: target.clone(),
+                    layer: id.name.as_str().to_owned(),
+                    priority: entry.layer.priority,
+                    weight: entry.layer.weight,
+                    mode,
+                    value: entry.layer.value,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn inspect_handles(&self) -> (Vec<crate::phase3g::OwnedHandleSummary>, usize) {
+        let total = self.handles.len();
+        let summary = self
+            .handles
+            .counts_by_owner_kind()
+            .into_iter()
+            .map(|((mod_id, kind), count)| crate::phase3g::OwnedHandleSummary {
+                mod_id,
+                kind,
+                domain: kind.domain(),
+                count,
+            })
+            .collect();
+        (summary, total)
+    }
+
+    pub(super) fn inspect_interop(&self) -> crate::phase3g::InteropInspectorSnapshot {
+        let exports = self
+            .interop
+            .list_exports(None)
+            .into_iter()
+            .map(|e| (e.mod_id, e.fn_name, e.schema_hint))
+            .collect();
+        let subscriptions = self.interop.list_subscriptions();
+        crate::phase3g::InteropInspectorSnapshot {
+            exports,
+            subscriptions,
+        }
+    }
+
     pub(super) fn has_sim_agent_key(&self, owner: &OwnerScope, key: &str) -> bool {
         let tx = self.open.get(owner);
         if let Some(tx) = tx {

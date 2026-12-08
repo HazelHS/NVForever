@@ -166,6 +166,7 @@ pub struct Launch {
     phase3c: Option<crate::codemod_p3c::Phase3cBridge>,
     phase3e: Option<crate::codemod_p3e::Phase3eBridge>,
     phase3f: Option<crate::codemod_p3f::Phase3fBridge>,
+    phase3g: Option<crate::codemod_p3g::Phase3gBridge>,
     phase3h: Option<crate::codemod_p3h::Phase3hBridge>,
 }
 
@@ -273,6 +274,7 @@ impl Launch {
             phase3c: None,
             phase3e: None,
             phase3f: None,
+            phase3g: None,
             phase3h: None,
         };
         launch.resolve();
@@ -389,6 +391,14 @@ impl Launch {
 
     pub fn phase3f_bridge(&self) -> Option<&crate::codemod_p3f::Phase3fBridge> {
         self.phase3f.as_ref()
+    }
+
+    pub fn set_phase3g_bridge(&mut self, bridge: crate::codemod_p3g::Phase3gBridge) {
+        self.phase3g = Some(bridge);
+    }
+
+    pub fn phase3g_bridge(&self) -> Option<&crate::codemod_p3g::Phase3gBridge> {
+        self.phase3g.as_ref()
     }
 
     pub fn set_phase3h_bridge(&mut self, bridge: crate::codemod_p3h::Phase3hBridge) {
@@ -594,6 +604,10 @@ pub(crate) struct Session {
     parked: Records,
     status: BTreeMap<String, ModStatus>,
     dev: Option<(String, PinnedPackage)>,
+    pinned: BTreeMap<String, PinnedPackage>,
+    load_order: Vec<String>,
+    dependents: BTreeMap<String, Vec<String>>,
+    phase3g: Option<crate::codemod_p3g::Phase3gBridge>,
     engine_frame: Option<u32>,
 }
 
@@ -621,6 +635,10 @@ impl Session {
             parked: saved.records,
             status: BTreeMap::new(),
             dev: None,
+            pinned: BTreeMap::new(),
+            load_order: Vec::new(),
+            dependents: BTreeMap::new(),
+            phase3g: launch.and_then(|l| l.phase3g.clone()),
             engine_frame: None,
         });
         if let Some(launch) = launch {
@@ -648,7 +666,23 @@ impl Session {
                         .map(|folder| (id.to_owned(), launch.discovery.packages[id].pin(folder)));
                 }
             }
-            if !launch.plan.order.is_empty() {
+            session.load_order = launch.plan.order.clone();
+            for id in &launch.plan.order {
+                if let Some(pkg) = launch.discovery.packages.get(id) {
+                    let folder = pkg.folder().to_path_buf();
+                    session.pinned.insert(id.clone(), pkg.pin(folder));
+                    for dep_id in pkg.manifest.dependencies.keys() {
+                        session
+                            .dependents
+                            .entry(dep_id.clone())
+                            .or_default()
+                            .push(id.clone());
+                    }
+                }
+            }
+            if !launch.plan.order.is_empty()
+                || launch.phase3g.as_ref().is_some_and(|b| b.is_dev_mode())
+            {
                 match Host::new(None, game.world.config().seed, Duration::ZERO) {
                     Ok(mut host) => {
                         if let Some(adapter) = &launch.visual {
@@ -698,6 +732,9 @@ impl Session {
                         if let Some(bridge) = &launch.phase3f {
                             host.set_phase3f_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
+                        }
+                        if let Some(bridge) = &launch.phase3g {
+                            host.set_dev_mode(bridge.is_dev_mode());
                         }
                         if let Some(bridge) = &launch.phase3h {
                             host.set_phase3h_host(Arc::new(bridge.clone()))
@@ -812,17 +849,57 @@ impl Session {
             .collect()
     }
 
-    fn reload(&mut self, id: &str, game: &mut Game<'_>) -> Result<String, String> {
-        let Some((dev_id, pinned)) = &self.dev else {
+    fn reload_targets_for(&self, id: &str) -> Vec<String> {
+        let mut affected = std::collections::BTreeSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        affected.insert(id.to_owned());
+        queue.push_back(id.to_owned());
+        while let Some(curr) = queue.pop_front() {
+            if let Some(deps) = self.dependents.get(&curr) {
+                for dep in deps {
+                    if affected.insert(dep.clone()) {
+                        queue.push_back(dep.clone());
+                    }
+                }
+            }
+        }
+        let mut ordered: Vec<String> = self
+            .load_order
+            .iter()
+            .filter(|m| affected.contains(*m))
+            .cloned()
+            .collect();
+        if ordered.is_empty() {
+            ordered.push(id.to_owned());
+        }
+        ordered
+    }
+
+    fn reload_one_timed(&mut self, id: &str, game: &mut Game<'_>) -> Result<f64, String> {
+        let dev_mode = self.phase3g.as_ref().is_some_and(|b| b.is_dev_mode());
+        let pinned = if let Some((dev_id, p)) = &self.dev {
+            if dev_id == id {
+                Some(p)
+            } else if dev_mode {
+                self.pinned.get(id)
+            } else {
+                None
+            }
+        } else if dev_mode {
+            self.pinned.get(id)
+        } else {
+            None
+        };
+        let Some(pinned) = pinned else {
+            if let Some((dev_id, _)) = &self.dev {
+                return Err(format!(
+                    "codemod[{id}]: reload is only for the --codemod package ({dev_id}) unless --codemod-dev is enabled"
+                ));
+            }
             return Err(format!(
-                "codemod[{id}]: reload requires --codemod for this mod"
+                "codemod[{id}]: reload requires --codemod or --codemod-dev"
             ));
         };
-        if dev_id != id {
-            return Err(format!(
-                "codemod[{id}]: reload is available only for the --codemod package"
-            ));
-        }
         let host = self
             .host
             .as_ref()
@@ -836,12 +913,25 @@ impl Session {
             ));
         }
         let mut host = host.lock().unwrap();
-        let status = self.status.get_mut(id).expect("dev package");
-        match host.reload_in_game(&package, game) {
-            Ok(()) => {
+        let status = self
+            .status
+            .entry(id.to_owned())
+            .or_insert_with(|| ModStatus {
+                version: package.manifest.version.clone(),
+                state: PlannedState::Enabled,
+            });
+        match host.reload_in_game_timed(&package, game) {
+            Ok(elapsed_ms) => {
                 status.version = package.manifest.version;
                 status.state = PlannedState::Enabled;
-                Ok(format!("codemod[{id}]: reloaded {}", status.version))
+                if let Some(p3g) = &self.phase3g {
+                    p3g.push_log(
+                        fnv_codemod::phase3g::DevLogLevel::Reload,
+                        id,
+                        format!("reloaded {} in {:.2} ms", status.version, elapsed_ms),
+                    );
+                }
+                Ok(elapsed_ms)
             }
             Err(e) => {
                 let error = format!("{e:#}");
@@ -849,8 +939,42 @@ impl Session {
                     status.version = package.manifest.version;
                     status.state = PlannedState::Faulted(error.clone());
                 }
+                if let Some(p3g) = &self.phase3g {
+                    p3g.push_log(
+                        fnv_codemod::phase3g::DevLogLevel::Error,
+                        id,
+                        format!("reload failed: {error}"),
+                    );
+                }
                 Err(format!("codemod[{id}]: reload failed: {error}"))
             }
+        }
+    }
+
+    pub(crate) fn reload_with_dependents(
+        &mut self,
+        id: &str,
+        game: &mut Game<'_>,
+    ) -> Result<f64, String> {
+        let targets = self.reload_targets_for(id);
+        let mut total_ms = 0.0;
+        for target in targets {
+            total_ms += self.reload_one_timed(&target, game)?;
+        }
+        Ok(total_ms)
+    }
+
+    fn reload(&mut self, id: &str, game: &mut Game<'_>) -> Result<String, String> {
+        let ms = self.reload_with_dependents(id, game)?;
+        let version = self
+            .status
+            .get(id)
+            .map(|s| s.version.to_string())
+            .unwrap_or_default();
+        if self.phase3g.as_ref().is_some_and(|b| b.is_dev_mode()) {
+            Ok(format!("codemod[{id}]: reloaded {version} ({ms:.1} ms)"))
+        } else {
+            Ok(format!("codemod[{id}]: reloaded {version}"))
         }
     }
 
@@ -1056,6 +1180,90 @@ pub fn frame_times(script: &crate::script::ScriptState, frame: u32) -> BTreeMap<
             )
         })
         .collect()
+}
+
+/// Pull a live read-only Pillar 7 (`3G`) DevTools inspector snapshot from the active session.
+pub fn devtools_snapshot(
+    script: &crate::script::ScriptState,
+) -> Option<fnv_codemod::phase3g::DevToolsSnapshot> {
+    let session = script.rt.as_ref()?.codemods.as_deref()?;
+    let host = session.host.as_ref()?;
+    let guard = host.try_lock().ok()?;
+    Some(guard.devtools_snapshot())
+}
+
+/// List `(mod_id, folder)` pairs of loaded on-disk code mods for `--codemod-dev` file watching.
+pub fn watched_mod_dirs(script: &crate::script::ScriptState) -> Vec<(String, PathBuf)> {
+    let Some(session) = script.rt.as_ref().and_then(|rt| rt.codemods.as_deref()) else {
+        return Vec::new();
+    };
+    session
+        .pinned
+        .iter()
+        .map(|(id, pin)| (id.clone(), pin.folder().to_path_buf()))
+        .collect()
+}
+
+/// Hot-reload one code mod (and its `3D` dependents in topological order), returning
+/// elapsed wall-clock milliseconds on success.
+pub fn reload_mod(
+    script: &mut crate::script::ScriptState,
+    sim: &mut crate::sim::SimState,
+    id: &str,
+) -> Result<f64, String> {
+    let Some(rt) = script.rt.as_mut() else {
+        return Err("script runtime unavailable".into());
+    };
+    crate::script::with_world(rt, sim, |rt| match rt.codemods.as_deref_mut() {
+        Some(session) => session.reload_with_dependents(id, &mut rt.game),
+        None => Err(format!("codemod[{id}]: no active code-mod session")),
+    })
+}
+
+/// Hot-reload all loaded on-disk code mods in topological load order.
+pub fn reload_all_mods(
+    script: &mut crate::script::ScriptState,
+    sim: &mut crate::sim::SimState,
+) -> Vec<(String, Result<f64, String>)> {
+    let Some(rt) = script.rt.as_mut() else {
+        return Vec::new();
+    };
+    let order: Vec<String> = rt
+        .codemods
+        .as_deref()
+        .map(|s| s.load_order.clone())
+        .unwrap_or_default();
+    let mut results = Vec::with_capacity(order.len());
+    for id in order {
+        let res = crate::script::with_world(rt, sim, |rt| match rt.codemods.as_deref_mut() {
+            Some(session) => session.reload_one_timed(&id, &mut rt.game),
+            None => Err(format!("codemod[{id}]: no active code-mod session")),
+        });
+        results.push((id, res));
+    }
+    results
+}
+
+/// Evaluate a sandboxed Luau or QuickJS snippet in the DevTools REPL.
+pub fn eval_repl(
+    script: &mut crate::script::ScriptState,
+    sim: &mut crate::sim::SimState,
+    runtime: fnv_codemod::phase3g::ReplRuntime,
+    target_mod: Option<&str>,
+    source: &str,
+) -> Result<fnv_codemod::phase3g::ReplResult, String> {
+    let Some(rt) = script.rt.as_mut() else {
+        return Err("script runtime unavailable".into());
+    };
+    let Some(host) = rt.codemods.as_deref().and_then(|s| s.host.clone()) else {
+        return Err("no active code-mod host".into());
+    };
+    let Ok(mut guard) = host.try_lock() else {
+        return Err("code-mod host is busy".into());
+    };
+    crate::script::with_world(rt, sim, |rt| {
+        guard.eval_repl(runtime, target_mod, source, Some(&mut rt.game))
+    })
 }
 
 #[cfg(test)]

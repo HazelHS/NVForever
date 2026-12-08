@@ -281,6 +281,13 @@ impl<K: Ord + Clone, T: LayerValue> LayeredModifierRegistry<K, T> {
         self.by_target.contains_key(target)
     }
 
+    /// Iterate over every active `(target, layer_id, entry)` in deterministic order.
+    pub fn iter_all(&self) -> impl Iterator<Item = (&K, &ModifierLayerId, &LayerEntry<T>)> {
+        self.by_target.iter().flat_map(|(target, map)| {
+            map.iter().map(move |(id, entry)| (target, id, entry))
+        })
+    }
+
     /// Insert or replace each `(target, owner, name)` row. Every row is
     /// validated against values, weights and quotas before any change.
     pub fn upsert_batch(
