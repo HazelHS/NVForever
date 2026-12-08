@@ -6,6 +6,8 @@
 name = "Deutsch"
 
 [words]
+"Virtualize long menu lists" = "Lange Menülisten virtualisieren"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "An: Lange Listen bauen nur sichtbare und benachbarte Zeilen auf. Mods, die Listenzeilen lesen, können fehlschlagen. Aus: Alle Zeilen bleiben verfügbar."
 # Load Game: original save import
 "Import original game save" = "Originalspielstand importieren"
 "Browse for save file..." = "Datei auswählen..."

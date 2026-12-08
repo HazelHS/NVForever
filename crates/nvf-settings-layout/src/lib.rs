@@ -888,6 +888,7 @@ pub const SECTIONS: &[Section] = &[
             "tweak-show-poison-effects",
             "tweak-book-effects",
             "tweak-usable-ammo-first",
+            "menu-list-virtualization",
         ],
     ),
     group_section(

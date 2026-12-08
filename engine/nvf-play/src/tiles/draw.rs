@@ -260,6 +260,7 @@ pub(crate) struct FontKit<'w> {
     formats: Option<Res<'w, CompressedImageFormatSupport>>,
     /// The pictures the code made (`super::runtime_images`).
     runtime: Option<Res<'w, super::runtime_images::RuntimeImages>>,
+    tweaks: Option<Res<'w, crate::tweaks::TweakSettings>>,
 }
 
 /// Path passed to [`interface::face`] for resolved slot `n`: vanilla slots `1..=9` pass the
@@ -278,7 +279,36 @@ fn face_slot_path(slot: u8, extra: Option<&BTreeMap<u8, String>>) -> &str {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TextMetricsRevision {
+    loaded_faces: usize,
+    extended_slots: bool,
+    game_data_available: bool,
+    cjk: u32,
+}
+
+#[cfg(test)]
+impl TextMetricsRevision {
+    pub(super) fn for_test(loaded_faces: usize) -> Self {
+        Self { loaded_faces, ..Self::default() }
+    }
+}
+
 impl FontKit<'_> {
+    pub(super) fn virtualize_lists(&self) -> bool {
+        self.tweaks.as_deref().is_some_and(|settings| settings.menu_list_virtualization)
+    }
+
+    pub(super) fn text_metrics(&self) -> TextMetricsRevision {
+        // Faces and extended slot mappings are populated lazily and retained.
+        TextMetricsRevision {
+            loaded_faces: self.fonts.faces.len(),
+            extended_slots: self.fonts.extra.is_some(),
+            game_data_available: self.data.is_some(),
+            cjk: crate::cjk_font::revision(),
+        }
+    }
+
     fn ensure_xfonts(&mut self) {
         if self.fonts.extra.is_none() {
             if let Some(data) = self.data.as_deref() {

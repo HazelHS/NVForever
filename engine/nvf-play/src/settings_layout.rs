@@ -566,6 +566,7 @@ mod shared_table_tests {
         ("coop-connection", "Gameplay"),
         ("coop-router-port", "Gameplay"),
         ("coop-relay", "Gameplay"),
+        ("menu-list-virtualization", "Tweaks"),
         // #3280's flashlight rows, as on the desktop page.
         ("flashlight-shadows", "Flashlight"),
         ("flashlight-type", "Flashlight"),
@@ -706,6 +707,22 @@ mod shared_table_tests {
     pub(super) const TWEAK_GROUPS: [&str; 8] = ["Gameplay", "Combat", "Quality of Life", "HUD", "Menus", "Hotkeys", "Cheats", "Misc"];
 
     #[test]
+    fn menu_list_virtualization_is_registered_and_off_by_default() {
+        let mut app = bevy::prelude::App::new();
+        app.add_plugins(crate::tweaks::TweaksPlugin);
+        let world = app.world_mut();
+        let settings = world.resource::<Settings>();
+        let index = settings.index("menu-list-virtualization").unwrap();
+        let row = &settings.list()[index];
+        let (get, set) = (row.get, row.set);
+        assert!(row.note.contains("Mods that read list rows may break"));
+        assert!(row.note.chars().count() <= 200);
+        assert!(!get(world));
+        set(world, true);
+        assert!(get(world));
+    }
+
+    #[test]
     fn the_table_names_each_key_once_in_one_of_the_tabs() {
         assert_eq!(check(SECTIONS), Ok(()));
         let twice = [section("Gameplay", Some("A"), &["a"]), section("Debug", None, &["a"])];
@@ -818,10 +835,11 @@ mod shared_table_tests {
         );
         assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]);
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
-        // The Tweaks tab without #1892: the flashlight's category alone.
-        let mut flashlight = vec!["[Flashlight]"];
-        flashlight.extend(FLASHLIGHT_ROWS);
-        assert_eq!(keys(&list, &l, "Tweaks"), flashlight);
+        // These registry rows cover the flashlight and the optional list setting.
+        let mut tweaks = vec!["[Flashlight]"];
+        tweaks.extend(FLASHLIGHT_ROWS);
+        tweaks.extend(["", "[Pip-Boy Items]", "menu-list-virtualization"]);
+        assert_eq!(keys(&list, &l, "Tweaks"), tweaks);
         assert_eq!(at("flashlight-shadows"), "Tweaks > Quality of Life > Flashlight");
         assert!(needs("flashlight-shadows").is_empty(), "the rows apply at once, no main switch");
         assert!(needs("flashlight-beam-width").iter().any(|r| r.parent == "flashlight-type" && r.choices == ["Spot"]), "a point light has no cone");
@@ -961,7 +979,7 @@ mod shared_table_tests {
             assert!(s.placement.subgroup.is_some() && s.placement.heading.is_some(), "{}: a group and a heading", s.placement.path());
             assert!(s.placement.closed_by_default());
         }
-        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len() + FLASHLIGHT_ROWS.len(), "the tweaks and the flashlight's rows, and only they, on the tab");
+        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len() + FLASHLIGHT_ROWS.len() + 1, "the tweaks, flashlight rows and list virtualization");
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         assert_eq!(at("tweak-no-xp-messages"), "Tweaks > HUD > Messages");
         assert_eq!(at("tweak-weightless-ammo"), "Tweaks > Cheats > Weight");
@@ -1206,9 +1224,10 @@ mod android_profile_tests {
         );
         assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]);
         // The Tweaks tab holds the flashlight's category alone (#3280), no #1892 tweak.
-        let mut flashlight = vec!["[Flashlight]"];
-        flashlight.extend(FLASHLIGHT_ROWS);
-        assert_eq!(keys(&list, &l, "Tweaks"), flashlight);
+        let mut tweaks = vec!["[Flashlight]"];
+        tweaks.extend(FLASHLIGHT_ROWS);
+        tweaks.extend(["", "[Pip-Boy Items]", "menu-list-virtualization"]);
+        assert_eq!(keys(&list, &l, "Tweaks"), tweaks);
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         assert_eq!(at("menu-pause"), "Gameplay > Dialogue");
         assert_eq!(at("hud-red"), "Display > Colours");
@@ -1316,7 +1335,7 @@ mod android_profile_tests {
             assert!(s.placement.subgroup.is_some() && s.placement.heading.is_some(), "{}: a group and a heading", s.placement.path());
             assert!(s.placement.closed_by_default());
         }
-        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len() + FLASHLIGHT_ROWS.len(), "the tweaks and the flashlight rows, and only they, on the tab");
+        assert_eq!(t.sections.iter().map(|s| s.rows.len()).sum::<usize>(), tweaks.len() + FLASHLIGHT_ROWS.len() + 1, "the tweaks, flashlight rows and list virtualization");
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         assert_eq!(at("tweak-no-xp-messages"), "Tweaks > HUD > Messages");
         assert_eq!(at("tweak-weightless-ammo"), "Tweaks > Cheats > Weight");

@@ -6,6 +6,8 @@
 name = "Italiano"
 
 [words]
+"Virtualize long menu lists" = "Virtualizza gli elenchi lunghi dei menu"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "Sì: gli elenchi lunghi creano solo le righe visibili e vicine. Le mod che leggono le righe potrebbero non funzionare. No: tutte le righe restano disponibili."
 # Load Game: original save import
 "Import original game save" = "Importa un salvataggio originale"
 "Browse for save file..." = "Scegli un file..."

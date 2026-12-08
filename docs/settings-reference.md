@@ -2313,6 +2313,14 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Greyed while Quick Loot is off. Off by default.
 - Registered in `engine/nvf-play/src/quick_loot.rs`
 
+## Tweaks › Pip-Boy Items
+
+### `menu-list-virtualization`: Virtualize long menu lists
+
+- On the page: On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available.
+- Under the Menus category in Tweaks. Off by default.
+- Registered in `engine/nvf-play/src/tweaks.rs`.
+
 ## Tweaks › Flashlight
 
 The rows of the player's flashlight (`engine/nvforever/src/flashlight.rs`), in the Tweaks

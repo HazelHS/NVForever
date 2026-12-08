@@ -6,6 +6,8 @@
 name = "Español"
 
 [words]
+"Virtualize long menu lists" = "Virtualizar listas largas de menús"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "Sí: las listas largas solo crean las filas visibles y cercanas. Los mods que leen filas pueden fallar. No: todas las filas siguen disponibles."
 # Load Game: original save import
 "Import original game save" = "Importar partida original"
 "Browse for save file..." = "Buscar archivo de guardado..."

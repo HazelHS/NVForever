@@ -187,7 +187,7 @@ impl BarterTiles {
                         let price=now.price.map_or_else(||"--".into(),barter::price_text);
                         if painted.text!=crate::menu::look::row_text(now)
                             || shown.rows[side as usize].get(index)!=Some(&(price,now.bartered)) {return None}
-                        (Target::Row(side,index),Some(side),self.view.rows[side as usize].get(index)?.tile)
+                        (Target::Row(side,index),Some(side),self.view.row_tile(side, index)?.tile)
                     }
                     MenuTile::Arrow(side,by)=>(Target::Command(Command::Category(side,by)),None,picked.tile),
                     MenuTile::Title(side)=>(Target::CategoryHeader(side),None,picked.tile),
@@ -264,14 +264,10 @@ impl BarterTiles {
     }
 }
 
-/// [design] File places and textures stay in the tree. Section 9 distinguishes measured
-/// barter writes from remaining container hypotheses; selection and affordability are the model's.
-fn write(ui: &mut Ui, s: &Snapshot, st: &mut BarterTiles) {
-    item_menu::write_lists(ui, &s.common, &mut st.view);
+fn write_row_amounts(ui: &mut Ui, s: &Snapshot, view: &item_menu::MenuTiles) {
     for side in SIDES {
         let i = side as usize;
-        set(ui, PURSES[i], "string", Value::Str(s.purses[i].clone()));
-        for ((row, (price, bartered)), shown) in st.view.rows[i].iter().zip(&s.rows[i]).zip(&s.common.lists[i].rows) {
+        for ((row, (price, bartered)), shown) in view.rows[i].iter().zip(s.rows[i].iter().skip(view.row_start(side))).zip(s.common.lists[i].rows.iter().skip(view.row_start(side))) {
             if let Some(t) = super::list::child(ui, row.tile, PRICE) {
                 ui.set_trait(t, "string", Value::Str(price.clone()));
             }
@@ -282,6 +278,17 @@ fn write(ui: &mut Ui, s: &Snapshot, st: &mut BarterTiles) {
             }
         }
     }
+}
+
+/// [design] File places and textures stay in the tree. Section 9 distinguishes measured
+/// barter writes from remaining container hypotheses; selection and affordability are the model's.
+fn write(ui: &mut Ui, s: &Snapshot, st: &mut BarterTiles) {
+    item_menu::write_lists(ui, &s.common, &mut st.view);
+    for side in SIDES {
+        let i = side as usize;
+        set(ui, PURSES[i], "string", Value::Str(s.purses[i].clone()));
+    }
+    write_row_amounts(ui, s, &st.view);
     if s.common.lists[s.common.focus as usize].selected.is_some() {
         st.last_focus = Some(s.common.focus);
     }
@@ -333,6 +340,7 @@ pub(super) fn write_system(
     if !switch.barter { return; }
     let scale=crate::menu::readability::size(readability.as_deref(),crate::menu_readability::MenuKind::Barter);
     st.view.set_text_scale(scale);
+    let mode_changed = st.view.set_virtualization(fonts.virtualize_lists());
     let model = active.0.as_ref().filter(|_| is_barter(active.0.as_ref()));
     let Some(rt) = script.rt.as_ref() else { return };
     let game = &rt.game;
@@ -366,6 +374,11 @@ pub(super) fn write_system(
         let changed_menu = st.view.needs_snapshot(menu);
         st.view.is_new(menu, &s.common);
         if changed_menu || st.shown.as_ref() != Some(&s) {
+            let resized = st.shown.as_ref().is_none_or(|old| old.common.lists.iter().zip(&s.common.lists)
+                .any(|(before, after)| before.rows != after.rows));
+            if changed_menu || mode_changed || resized {
+                item_menu::measure_list_rows(ui, &s.common, &mut st.view, &mut fonts);
+            }
             write(ui, &s, &mut st);
             told = true;
                 st.shown = Some(s);
@@ -375,6 +388,10 @@ pub(super) fn write_system(
             if st.normal_quote.as_ref() != m.trade.as_ref() {
                 st.normal_quote = m.trade.clone();
             }
+    }
+    let rows_changed = item_menu::refresh_shown_windows(ui, &mut st.view, &mut fonts);
+    if let Some(shown) = st.shown.as_ref().filter(|_| rows_changed) {
+        write_row_amounts(ui, shown, &st.view);
     }
     let texts = super::menus::texts(ui, menu);
     st.view.settle_shown(ui, &mut |ui, sizes| {

@@ -5,6 +5,8 @@
 name = "简体中文"
 
 [words]
+"Virtualize long menu lists" = "虚拟化长菜单列表"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "开启：长列表仅创建可见行及附近的行。读取列表行的模组可能无法正常工作。关闭：所有行均可用。"
 # Load Game: original save import
 "Import original game save" = "导入原版游戏存档"
 "Browse for save file..." = "浏览存档文件..."

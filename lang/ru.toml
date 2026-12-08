@@ -6,6 +6,8 @@
 name = "Русский"
 
 [words]
+"Virtualize long menu lists" = "Виртуализация длинных списков меню"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "Вкл.: создаются только видимые и соседние строки длинных списков. Моды, читающие строки, могут перестать работать. Выкл.: доступны все строки."
 # Load Game: original save import
 "Import original game save" = "Импорт сохранения оригинала"
 "Browse for save file..." = "Выбрать файл сохранения..."

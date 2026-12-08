@@ -263,6 +263,7 @@ pub struct TweakSettings {
     pub repair_all_threshold: f32,
     /// `bHideEquippedItemsInBarter`: equipped items are not offered in barter.
     pub hide_equipped_barter: bool,
+    pub menu_list_virtualization: bool,
     /// `bHideEquippedItemsInContainers`: equipped items are not listed in containers.
     pub hide_equipped_containers: bool,
     /// `bNoCapitaliseContainerCategories`: category titles in title case.
@@ -915,6 +916,7 @@ impl Default for TweakSettings {
             repair_all_confirm: false,
             repair_all_threshold: 0.0,
             hide_equipped_barter: false,
+            menu_list_virtualization: false,
             hide_equipped_containers: false,
             title_case_categories: false,
             no_right_click_drop: false,
@@ -1752,6 +1754,20 @@ impl Plugin for TweaksPlugin {
         switch!(app, "repair-all-confirm", "Repair All Confirmation", "Repair All at a vendor asks first; press it again to pay. (Stewie's Tweaks bRepairAllConfirmation)", repair_all_confirm);
         amount!(app, "repair-all-threshold", "Repair All Confirmation: From This Price", "Repair All asks only when it costs at least this many caps. (Stewie's Tweaks bRepairAllConfirmation, iPriceThreshold)", 5000.0, f32, repair_all_threshold);
         switch!(app, "take-all-stays", "Take All Stays Open", "Take All leaves the container open. (Stewie's Tweaks bContainerTakeAllDoesntCloseMenu)", take_all_stays);
+        add_setting(app, Setting {
+            key: "menu-list-virtualization",
+            group: GROUP,
+            label: "Virtualize long menu lists",
+            note: "On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available.",
+            switches: "",
+            get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.menu_list_virtualization),
+            set: |w, on| {
+                if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                    t.menu_list_virtualization = on;
+                }
+            },
+            slider: None,
+        });
         switch!(app, "hide-equipped-barter", "Hide Worn Items in Barter", "Equipped items are not offered in barter. (Stewie's Tweaks bHideEquippedItemsInBarter)", hide_equipped_barter);
         switch!(app, "hide-equipped-containers", "Hide Worn Items in Containers", "Equipped items are not listed on the player's side of a container. (Stewie's Tweaks bHideEquippedItemsInContainers)", hide_equipped_containers);
         switch!(app, "title-case-categories", "Quiet Category Titles", "Container category titles in title case, not capitals. (Stewie's Tweaks bNoCapitaliseContainerCategories)", title_case_categories);
