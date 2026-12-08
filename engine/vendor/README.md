@@ -325,6 +325,15 @@ The game selects this for submerged world marks so the water shades their color
 with the lakebed. Cameras without screen-space transmission use the decal's usual
 alpha blending.
 
+Decal front fade (#6939), marked `NVForever decal front fade` in `src/decal/forward.rs`
+and `forward.wesl`: `ForwardDecalMaterialExt::front_fade_factor` (`Option<f32>`, `None` by
+default) is how far a surface in front of the decal's plane (the side its normal faces)
+may stand and still show it; behind the plane `depth_fade_factor` holds as before. The
+uniform gains `inv_front_fade_factor`, and the shader picks the factor by the sign of the
+surface's offset along the normal. Upstream fades both sides over `depth_fade_factor`, so
+a body lying over a ground decal was painted with it. The game sets 3 units on world
+decals. Not upstream; keep it on an upgrade.
+
 Both FSR changes are already in Bevy's `main`, written almost the same way: bevyengine/bevy#26235
 (transmission, merged 2026-10-26) and bevyengine/bevy#26236 (cluster lookup, merged
 2026-10-20). Neither is in a release yet; 0.20.1 is the latest. Drop those two with the first
