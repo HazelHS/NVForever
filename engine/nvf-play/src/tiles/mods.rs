@@ -176,8 +176,16 @@ pub fn close(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
 
 /// Whether a `StartMenu` mod overlay has taken over Pause on `Page::Main` by disabling
 /// the main menu column (`StartMenu/NOGLOW_BRANCH/main_container/_enabled == 0`) [design].
+///
+/// `_enabled` 0 alone is no sign of a mod: the original's file leaves it false and the code
+/// writes 1 [observed: menu-xml.md §10.1], which here only [`prepare_column`] does (with
+/// `childcount`). So it counts only on a start menu with a mod's tiles whose column was
+/// made ready first; otherwise the unmodded pause menu lost every entry (#6798).
 pub fn pause_overlay_active(ui: &Ui) -> bool {
-    ui.menu(START_MENU).is_some()
+    let Some(menu) = ui.menu(START_MENU) else { return false };
+    let Some(column) = ui.find_tile(COLUMN) else { return false };
+    ui.has_mod_added_tiles(menu)
+        && ui.tile(column).get("childcount").is_some()
         && ui.get_float(&format!("{COLUMN}/_enabled")).is_some_and(|v| v == 0.0)
 }
 
@@ -356,6 +364,36 @@ mod tests {
         assert!(ui.inject_text(&src, "StartMenu", r#"<rect name="MCM"/>"#));
         assert!(available(on, &ui, Some(&src), &mut kept));
         assert!(!available(off, &ui, Some(&src), &mut kept), "the switch off");
+    }
+
+    /// #6798: the original's start menu (its column's `_enabled` left false, no mod's tiles)
+    /// is no overlay, nor is a modded one whose column was never made ready; a mod turning
+    /// off the column [`prepare_column`] enabled is.
+    #[test]
+    fn only_a_mod_turning_off_the_ready_column_is_a_pause_overlay() {
+        let path = r"menus\options\start_menu.xml";
+        let vanilla = r#"<menu name="StartMenu">
+            <rect name="NOGLOW_BRANCH"> <rect name="main_container"> <_enabled>&false;</_enabled> </rect> </rect>
+        </menu>"#;
+        let src = MemSource::default().with(path, vanilla);
+        let mut ui = Ui::new();
+        assert!(!pause_overlay_active(&ui), "no start menu");
+        ui.load_menu(&src, path).unwrap();
+        ui.update();
+        assert_eq!(ui.get_float(&format!("{COLUMN}/_enabled")), Some(0.0), "the file leaves the column off");
+        assert!(!pause_overlay_active(&ui), "the original's start menu is no overlay");
+        // A mod's tile (MCM's), the column not made ready yet: still none.
+        assert!(ui.inject_text(&src, "StartMenu", r#"<rect name="MCM"/>"#));
+        ui.update();
+        assert!(!pause_overlay_active(&ui), "a modded start menu before the column is ready");
+        // Made ready (`_enabled` 1), then a mod's overlay turns the column off.
+        assert!(prepare_column(&mut ui, Some(&src)));
+        ui.update();
+        assert!(!pause_overlay_active(&ui), "the column on");
+        let column = ui.find_tile(COLUMN).unwrap();
+        ui.set_trait(column, "_enabled", fnv_ui::value::Value::Num(0.0));
+        ui.update();
+        assert!(pause_overlay_active(&ui), "a mod turned the ready column off");
     }
 
     #[test]
