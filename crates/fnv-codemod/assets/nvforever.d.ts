@@ -783,7 +783,8 @@ declare namespace NVForever {
     | "peer-joined"
     | "peer-left"
     | "portal-traversed"
-    | "interop-topic";
+    | "interop-topic"
+    | "ui-menu";
 
   export interface PeerInfo {
     peerId: number;
@@ -1067,12 +1068,118 @@ declare namespace NVForever {
     clearActiveRagdoll(layer: string): void;
   }
 
+  // API 0.3 Pillar 6 (ui.menus): Full Interactive UI Framework
+  export interface UiMenuOwnedHandle {
+    readonly __brand: "UiMenuOwnedHandle";
+  }
+
+  export type UiLayoutMode = "flex-column" | "flex-row" | "grid";
+  export type UiMenuEventKind =
+    | "clicked"
+    | "tab-changed"
+    | "slider-changed"
+    | "toggle-changed"
+    | "text-changed"
+    | "text-submitted"
+    | "list-selected"
+    | "grid-dropped"
+    | "panel-closed";
+
+  export interface UiPanelSpec {
+    panelKey: string;
+    title?: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    modal?: boolean;
+    layout?: UiLayoutMode;
+    gridColumns?: number;
+    bgColor?: Rgba;
+    borderColor?: Rgba;
+    accentColor?: Rgba;
+    visible?: boolean;
+  }
+
+  export interface UiListItem {
+    id: string;
+    label: string;
+    sublabel?: string | null;
+    badge?: string | null;
+  }
+
+  export interface UiGridSlot {
+    index: number;
+    itemId: string;
+    label?: string;
+    count?: number;
+    iconPath?: string | null;
+    tint?: Rgba | null;
+  }
+
+  export interface UiWidgetSpec {
+    widgetId: string;
+    kind: "label" | "tabs" | "button" | "slider" | "toggle" | "text-input" | "scroll-list" | "inventory-grid" | "preview-3d";
+    parentTab?: number | null;
+    order?: number;
+    gridSpan?: number;
+    text?: string;
+    fontSize?: number;
+    color?: Rgba;
+    align?: TextAlign;
+    labels?: string[];
+    activeIndex?: number;
+    label?: string;
+    enabled?: boolean;
+    accent?: boolean;
+    min?: number;
+    max?: number;
+    step?: number;
+    value?: number;
+    checked?: boolean;
+    placeholder?: string;
+    maxLen?: number;
+    items?: UiListItem[];
+    selectedId?: string | null;
+    maxHeightPx?: number;
+    cols?: number;
+    rows?: number;
+    slots?: UiGridSlot[];
+    assetPath?: string;
+    widthPx?: number;
+    heightPx?: number;
+    yawDeg?: number;
+    pitchDeg?: number;
+    zoom?: number;
+    autoSpinDegPerSec?: number;
+    bgColor?: Rgba;
+  }
+
+  export type UiWidgetValue =
+    | { kind: "text"; value: string }
+    | { kind: "slider"; value: number }
+    | { kind: "toggle"; value: boolean }
+    | { kind: "active-tab"; value: number }
+    | { kind: "list-selection"; value?: string | null }
+    | { kind: "grid-slots"; slots: UiGridSlot[] }
+    | { kind: "preview-angles"; yawDeg: number; pitchDeg: number; zoom: number };
+
+  export interface UiMenusApi {
+    createPanel(spec: UiPanelSpec): UiMenuOwnedHandle;
+    setPanelVisible(panel: UiMenuOwnedHandle, visible: boolean): void;
+    upsertWidget(panel: UiMenuOwnedHandle, widget: UiWidgetSpec): void;
+    removeWidget(panel: UiMenuOwnedHandle, widgetId: string): void;
+    setWidgetValue(panel: UiMenuOwnedHandle, widgetId: string, value: UiWidgetValue): void;
+    destroyPanel(panel: UiMenuOwnedHandle): void;
+  }
+
   export interface Api {
     readonly coopNet?: CoopNetApi;
     readonly worldBuilder?: WorldBuilderApi;
     readonly renderFx?: RenderFxApi;
     readonly modInterop?: ModInteropApi;
     readonly animIk?: AnimIkApi;
+    readonly uiMenus?: UiMenusApi;
     readonly eventsV03?: EventsV03Api;
   }
 }

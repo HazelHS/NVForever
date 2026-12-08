@@ -25,6 +25,10 @@ use crate::phase3a::{ModRateLimiter, Phase3aAction, Phase3aCommand, Phase3aHost}
 use crate::phase3b::{Phase3bAction, Phase3bCommand, Phase3bHost};
 use crate::phase3c::{Phase3cAction, Phase3cCommand, Phase3cHost};
 use crate::phase3e::{Phase3eAction, Phase3eCommand, Phase3eHost};
+use crate::phase3f::{
+    Phase3fAction, Phase3fCommand, Phase3fHost, UiMenuEvent, MAX_GLOBAL_PREVIEW_3D,
+    MAX_PREVIEW_3D_PER_PANEL, MAX_WIDGETS_PER_PANEL,
+};
 use crate::phase3d::{ExportedFnInfo, InteropRegistry, InteropTopicDelivery, InteropUndo};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -151,6 +155,10 @@ enum ScopeAction {
         owner: OwnerScope,
         command: Phase3eCommand,
     },
+    Phase3f {
+        owner: OwnerScope,
+        command: Phase3fCommand,
+    },
     InteropPublish {
         publisher_mod_id: String,
         topic: String,
@@ -184,6 +192,9 @@ struct Transaction {
     staged_ik_cleared_all: bool,
     staged_ragdoll_sets: BTreeSet<String>,
     staged_ragdoll_clears: BTreeSet<String>,
+    staged_ui_upserts: BTreeMap<(HandleToken, String), bool>,
+    staged_ui_removes: BTreeSet<(HandleToken, String)>,
+    staged_ui_destroyed_panels: BTreeSet<HandleToken>,
 }
 
 /// Registries and adapter shared by every store of one host.
@@ -201,6 +212,7 @@ pub struct ScopeState {
     phase3b: Option<Arc<dyn Phase3bHost>>,
     phase3c: Option<Arc<dyn Phase3cHost>>,
     phase3e: Option<Arc<dyn Phase3eHost>>,
+    phase3f: Option<Arc<dyn Phase3fHost>>,
     interop: InteropRegistry,
     rate_limiter: ModRateLimiter,
     open: BTreeMap<OwnerScope, Transaction>,
@@ -229,6 +241,7 @@ impl ScopeState {
             phase3b: None,
             phase3c: None,
             phase3e: None,
+            phase3f: None,
             interop: InteropRegistry::default(),
             rate_limiter: ModRateLimiter::default(),
             open: BTreeMap::new(),
@@ -302,6 +315,157 @@ impl ScopeState {
 
     pub(super) fn set_phase3e(&mut self, host: Arc<dyn Phase3eHost>) {
         self.phase3e = Some(host);
+    }
+
+    pub(super) fn set_phase3f(&mut self, host: Arc<dyn Phase3fHost>) {
+        self.phase3f = Some(host);
+    }
+
+    pub(super) fn drain_phase3f_events(&self) -> Vec<UiMenuEvent> {
+        self.phase3f
+            .as_ref()
+            .map_or_else(Vec::new, |h| h.drain_events())
+    }
+
+    /// Check per-panel widget (`<= 128`), per-panel 3D preview (`<= 2`), and global
+    /// 3D preview (`<= 4`) quotas, accounting for same-tick staged upserts/removes.
+    pub(super) fn check_ui_widget_quotas(
+        &self,
+        owner: &OwnerScope,
+        token: HandleToken,
+        widget_id: &str,
+        is_preview: bool,
+    ) -> Result<(), String> {
+        let tx = self.open.get(owner);
+        let key = (token, widget_id.to_owned());
+
+        // Determine whether this widget already exists on the panel (and if it was a preview).
+        let existing_preview: Option<bool> = if let Some(tx) = tx {
+            if tx.staged_ui_destroyed_panels.contains(&token) {
+                None
+            } else if let Some(&staged_is_preview) = tx.staged_ui_upserts.get(&key) {
+                Some(staged_is_preview)
+            } else if tx.staged_ui_removes.contains(&key) {
+                None
+            } else {
+                self.phase3f
+                    .as_ref()
+                    .and_then(|h| h.panel_widget_info(owner, token, widget_id))
+            }
+        } else {
+            self.phase3f
+                .as_ref()
+                .and_then(|h| h.panel_widget_info(owner, token, widget_id))
+        };
+
+        // Compute effective widget count on this panel.
+        let mut effective_widgets = if tx.is_some_and(|t| t.staged_ui_destroyed_panels.contains(&token)) {
+            0usize
+        } else {
+            self.phase3f
+                .as_ref()
+                .map_or(0, |h| h.panel_widget_count(owner, token))
+        };
+        if let Some(tx) = tx {
+            if !tx.staged_ui_destroyed_panels.contains(&token) {
+                for (t, wid) in &tx.staged_ui_removes {
+                    if *t == token
+                        && self
+                            .phase3f
+                            .as_ref()
+                            .and_then(|h| h.panel_widget_info(owner, token, wid))
+                            .is_some()
+                    {
+                        effective_widgets = effective_widgets.saturating_sub(1);
+                    }
+                }
+                for (t, wid) in tx.staged_ui_upserts.keys() {
+                    if *t == token
+                        && self
+                            .phase3f
+                            .as_ref()
+                            .and_then(|h| h.panel_widget_info(owner, token, wid))
+                            .is_none()
+                    {
+                        effective_widgets += 1;
+                    }
+                }
+            }
+        }
+        if existing_preview.is_none() && effective_widgets >= MAX_WIDGETS_PER_PANEL {
+            return Err(format!(
+                "panel widget quota exceeded (max {MAX_WIDGETS_PER_PANEL} widgets per panel)"
+            ));
+        }
+
+        if is_preview && existing_preview != Some(true) {
+            let mut panel_previews = if tx.is_some_and(|t| t.staged_ui_destroyed_panels.contains(&token)) {
+                0usize
+            } else {
+                self.phase3f
+                    .as_ref()
+                    .map_or(0, |h| h.panel_preview_count(owner, token))
+            };
+            let mut global_previews = self
+                .phase3f
+                .as_ref()
+                .map_or(0, |h| h.global_preview_count());
+            if let Some(tx) = tx {
+                for &destroyed in &tx.staged_ui_destroyed_panels {
+                    let count = self
+                        .phase3f
+                        .as_ref()
+                        .map_or(0, |h| h.panel_preview_count(owner, destroyed));
+                    global_previews = global_previews.saturating_sub(count);
+                }
+                for (t, wid) in &tx.staged_ui_removes {
+                    if !tx.staged_ui_destroyed_panels.contains(t)
+                        && self
+                            .phase3f
+                            .as_ref()
+                            .and_then(|h| h.panel_widget_info(owner, *t, wid))
+                            == Some(true)
+                    {
+                        global_previews = global_previews.saturating_sub(1);
+                        if *t == token {
+                            panel_previews = panel_previews.saturating_sub(1);
+                        }
+                    }
+                }
+                for ((t, wid), &staged_is_preview) in &tx.staged_ui_upserts {
+                    if tx.staged_ui_destroyed_panels.contains(t) {
+                        continue;
+                    }
+                    let was_preview = self
+                        .phase3f
+                        .as_ref()
+                        .and_then(|h| h.panel_widget_info(owner, *t, wid))
+                        == Some(true);
+                    if staged_is_preview && !was_preview {
+                        global_previews += 1;
+                        if *t == token {
+                            panel_previews += 1;
+                        }
+                    } else if !staged_is_preview && was_preview {
+                        global_previews = global_previews.saturating_sub(1);
+                        if *t == token {
+                            panel_previews = panel_previews.saturating_sub(1);
+                        }
+                    }
+                }
+            }
+            if panel_previews >= MAX_PREVIEW_3D_PER_PANEL {
+                return Err(format!(
+                    "panel 3D preview quota exceeded (max {MAX_PREVIEW_3D_PER_PANEL} per panel)"
+                ));
+            }
+            if global_previews >= MAX_GLOBAL_PREVIEW_3D {
+                return Err(format!(
+                    "global 3D preview quota exceeded (max {MAX_GLOBAL_PREVIEW_3D} active globally)"
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn interop(&self) -> &InteropRegistry {
@@ -853,6 +1017,11 @@ impl ScopeState {
                             phase3e.apply_actions(&[Phase3eAction::Command { owner, command }]);
                         }
                     }
+                    ScopeAction::Phase3f { owner, command } => {
+                        if let Some(phase3f) = &self.phase3f {
+                            phase3f.apply_actions(&[Phase3fAction::Command { owner, command }]);
+                        }
+                    }
                     ScopeAction::InteropPublish {
                         publisher_mod_id,
                         topic,
@@ -891,7 +1060,10 @@ impl ScopeState {
                             phase3c.apply_actions(&[Phase3cAction::Scope(event.clone())]);
                         }
                         if let Some(phase3e) = &self.phase3e {
-                            phase3e.apply_actions(&[Phase3eAction::Scope(event)]);
+                            phase3e.apply_actions(&[Phase3eAction::Scope(event.clone())]);
+                        }
+                        if let Some(phase3f) = &self.phase3f {
+                            phase3f.apply_actions(&[Phase3fAction::Scope(event)]);
                         }
                     }
                 }
@@ -950,6 +1122,11 @@ impl ScopeState {
         }
         if let Some(phase3e) = &self.phase3e {
             for (owner, token) in phase3e.drain_finished_handles() {
+                released_count += self.handles.release_any(&owner, token).len();
+            }
+        }
+        if let Some(phase3f) = &self.phase3f {
+            for (owner, token) in phase3f.drain_finished_handles() {
                 released_count += self.handles.release_any(&owner, token).len();
             }
         }
@@ -1012,7 +1189,10 @@ impl ScopeState {
                     phase3c.apply_actions(&[Phase3cAction::Scope(event.clone())]);
                 }
                 if let Some(phase3e) = &self.phase3e {
-                    phase3e.apply_actions(&[Phase3eAction::Scope(event)]);
+                    phase3e.apply_actions(&[Phase3eAction::Scope(event.clone())]);
+                }
+                if let Some(phase3f) = &self.phase3f {
+                    phase3f.apply_actions(&[Phase3fAction::Scope(event)]);
                 }
             }
         }
@@ -1304,6 +1484,47 @@ impl ScopeState {
         }
     }
 
+    pub(super) fn record_phase3f_command(&mut self, owner: &OwnerScope, command: Phase3fCommand) {
+        match self.open.get_mut(owner) {
+            Some(transaction) => {
+                match &command {
+                    Phase3fCommand::UpsertWidget { token, widget } => {
+                        let key = (*token, widget.widget_id.clone());
+                        transaction.staged_ui_removes.remove(&key);
+                        transaction
+                            .staged_ui_upserts
+                            .insert(key, widget.kind.is_preview_3d());
+                    }
+                    Phase3fCommand::RemoveWidget { token, widget_id } => {
+                        let key = (*token, widget_id.clone());
+                        transaction.staged_ui_upserts.remove(&key);
+                        transaction.staged_ui_removes.insert(key);
+                    }
+                    Phase3fCommand::DestroyPanel { token } => {
+                        transaction.staged_ui_destroyed_panels.insert(*token);
+                        transaction.staged_ui_upserts.retain(|(t, _), _| t != token);
+                        transaction.staged_ui_removes.retain(|(t, _)| t != token);
+                    }
+                    Phase3fCommand::CreatePanel { .. }
+                    | Phase3fCommand::SetPanelVisible { .. }
+                    | Phase3fCommand::SetWidgetValue { .. } => {}
+                }
+                transaction.actions.push(ScopeAction::Phase3f {
+                    owner: owner.clone(),
+                    command,
+                });
+            }
+            None => {
+                if let Some(phase3f) = &self.phase3f {
+                    phase3f.apply_actions(&[Phase3fAction::Command {
+                        owner: owner.clone(),
+                        command,
+                    }]);
+                }
+            }
+        }
+    }
+
     pub(super) fn clear_all_layers_prefix(&mut self, owner: &OwnerScope, prefix: &str) -> bool {
         let removed = self
             .layers
@@ -1486,7 +1707,10 @@ impl ScopeState {
             phase3c.apply_actions(&[Phase3cAction::Scope(event.clone())]);
         }
         if let Some(phase3e) = &self.phase3e {
-            phase3e.apply_actions(&[Phase3eAction::Scope(event)]);
+            phase3e.apply_actions(&[Phase3eAction::Scope(event.clone())]);
+        }
+        if let Some(phase3f) = &self.phase3f {
+            phase3f.apply_actions(&[Phase3fAction::Scope(event)]);
         }
         self.rate_limiter.remove_mod(&owner.mod_id);
         if owner.tier == TierKind::Gameplay {

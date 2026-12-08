@@ -676,12 +676,13 @@ pub fn read_controls(
     stance: Option<Res<crate::inertia::MovementInertia>>,
     campfire: Option<Res<crate::campfire::SecondAction>>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
+    phase3f: Option<Res<crate::codemod_p3f::Phase3fBridge>>,
 ) {
     control.holstered_by_input = false;
     if let Some(held) = held_sneak.as_deref_mut() {
         control.sneak = held.base(control.sneak);
     }
-    if *state.get() != PlayState::Playing {
+    if *state.get() != PlayState::Playing || phase3f.as_deref().is_some_and(|b| b.has_modal_open()) {
         if (cfg!(target_os = "android") || held_sneak.is_some()) && std::mem::take(&mut *native_sneak_hold) {
             control.sneak = false;
         }

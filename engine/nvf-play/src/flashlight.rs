@@ -117,6 +117,7 @@ impl Plugin for FlashlightPlugin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn menu_key(
     input: ControlInput,
     time: Res<Time<Real>>,
@@ -125,6 +126,7 @@ pub(crate) fn menu_key(
     mut light: ResMut<Flashlight>,
     mut inventory: MessageWriter<OpenInventory>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
+    phase3f: Option<Res<crate::codemod_p3f::Phase3fBridge>>,
 ) {
     // The player's Night Vision Toggle tweak: with a night-vision scope up, the light's
     // key switches its night vision instead [design: docs/design/tweaks.md].
@@ -136,7 +138,8 @@ pub(crate) fn menu_key(
         }
         None => light.toggle(),
     };
-    let playing = *state.get() == PlayState::Playing;
+    let playing = *state.get() == PlayState::Playing
+        && !phase3f.is_some_and(|b| b.has_modal_open());
     let light_on_hold = !input.bindings.split_moved(Control::ToggleLight);
     match hold.step_with(input.pressed(Control::MenuMode), input.just_pressed(Control::MenuMode), time.delta_secs(), playing, light_on_hold) {
         KeyOutcome::Nothing => {}

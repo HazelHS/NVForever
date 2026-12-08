@@ -376,9 +376,191 @@ interface anim-ik {
     clear-active-ragdoll: func(layer: string) -> result<_, error>;
 }
 
+// Gated by `ui.menus` (api = "0.3").
+interface ui-menus {
+    use nvforever:api/types@0.1.0.{error};
+    use nvforever:api/hud-overlay@0.2.0.{rgba, text-align};
+
+    enum ui-handle-kind {
+        ui-panel,
+    }
+
+    record owned-handle {
+        token: u64,
+        kind: ui-handle-kind,
+    }
+
+    enum ui-layout-mode {
+        flex-column,
+        flex-row,
+        grid,
+    }
+
+    record ui-panel-spec {
+        panel-key: string,
+        title: string,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        modal: bool,
+        layout: ui-layout-mode,
+        grid-columns: u32,
+        bg-color: rgba,
+        border-color: rgba,
+        accent-color: rgba,
+        visible: bool,
+    }
+
+    record ui-label-spec {
+        text: string,
+        font-size: f32,
+        color: rgba,
+        align: text-align,
+    }
+
+    record ui-tabs-spec {
+        labels: list<string>,
+        active-index: u32,
+    }
+
+    record ui-button-spec {
+        label: string,
+        enabled: bool,
+        accent: bool,
+    }
+
+    record ui-slider-spec {
+        label: string,
+        min: f32,
+        max: f32,
+        step: f32,
+        value: f32,
+    }
+
+    record ui-toggle-spec {
+        label: string,
+        checked: bool,
+    }
+
+    record ui-text-input-spec {
+        label: string,
+        placeholder: string,
+        text: string,
+        max-len: u32,
+    }
+
+    record ui-list-item {
+        id: string,
+        label: string,
+        sublabel: option<string>,
+        badge: option<string>,
+    }
+
+    record ui-scroll-list-spec {
+        items: list<ui-list-item>,
+        selected-id: option<string>,
+        max-height-px: f32,
+    }
+
+    record ui-grid-slot {
+        index: u32,
+        item-id: string,
+        label: string,
+        count: u32,
+        icon-path: option<string>,
+        tint: option<rgba>,
+    }
+
+    record ui-inventory-grid-spec {
+        cols: u32,
+        rows: u32,
+        slots: list<ui-grid-slot>,
+    }
+
+    record ui-preview-3d-spec {
+        asset-path: string,
+        width-px: u32,
+        height-px: u32,
+        yaw-deg: f32,
+        pitch-deg: f32,
+        zoom: f32,
+        auto-spin-deg-per-sec: f32,
+        bg-color: rgba,
+    }
+
+    variant ui-widget-kind {
+        label(ui-label-spec),
+        tabs(ui-tabs-spec),
+        button(ui-button-spec),
+        slider(ui-slider-spec),
+        toggle(ui-toggle-spec),
+        text-input(ui-text-input-spec),
+        scroll-list(ui-scroll-list-spec),
+        inventory-grid(ui-inventory-grid-spec),
+        preview-3d(ui-preview-3d-spec),
+    }
+
+    record ui-widget-spec {
+        widget-id: string,
+        kind: ui-widget-kind,
+        parent-tab: option<u32>,
+        order: s32,
+        grid-span: u32,
+    }
+
+    record ui-preview-angles {
+        yaw-deg: f32,
+        pitch-deg: f32,
+        zoom: f32,
+    }
+
+    variant ui-widget-value {
+        text(string),
+        slider(f32),
+        toggle(bool),
+        active-tab(u32),
+        list-selection(option<string>),
+        grid-slots(list<ui-grid-slot>),
+        preview-angles(ui-preview-angles),
+    }
+
+    enum ui-menu-event-kind {
+        clicked,
+        tab-changed,
+        slider-changed,
+        toggle-changed,
+        text-changed,
+        text-submitted,
+        list-selected,
+        grid-dropped,
+        panel-closed,
+    }
+
+    record ui-menu-event {
+        panel: owned-handle,
+        panel-key: string,
+        widget-id: string,
+        kind: ui-menu-event-kind,
+        int-value: s32,
+        float-value: f32,
+        text-value: string,
+        from-slot: u32,
+        to-slot: u32,
+    }
+
+    create-panel: func(spec: ui-panel-spec) -> result<owned-handle, error>;
+    set-panel-visible: func(panel: owned-handle, visible: bool) -> result<_, error>;
+    upsert-widget: func(panel: owned-handle, widget: ui-widget-spec) -> result<_, error>;
+    remove-widget: func(panel: owned-handle, widget-id: string) -> result<_, error>;
+    set-widget-value: func(panel: owned-handle, widget-id: string, value: ui-widget-value) -> result<_, error>;
+    destroy-panel: func(panel: owned-handle) -> result<_, error>;
+}
+
 // Gated by `events` (api = "0.3").
 interface events-v03 {
     use coop-net.{peer-info, replicated-entity-state};
+    use ui-menus.{ui-menu-event};
 
     enum event-kind-v03 {
         net-message,
@@ -388,6 +570,7 @@ interface events-v03 {
         peer-left,
         portal-traversed,
         interop-topic,
+        ui-menu,
     }
 
     record net-message-info {
@@ -437,6 +620,7 @@ interface events-v03 {
         peer-left(peer-left-info),
         portal-traversed(portal-traversed-info),
         interop-topic(interop-topic-event),
+        ui-menu(ui-menu-event),
     }
 
     subscribe-v03: func(kind: event-kind-v03);
@@ -451,6 +635,7 @@ world code-mod-host-v03 {
     import render-fx;
     import mod-interop;
     import anim-ik;
+    import ui-menus;
     import events-v03;
 }
 
@@ -461,6 +646,7 @@ world code-mod-v03 {
     import render-fx;
     import mod-interop;
     import anim-ik;
+    import ui-menus;
     import events-v03;
     use nvforever:api/types@0.1.0.{error};
     use events-v03.{event-v03};

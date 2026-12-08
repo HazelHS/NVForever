@@ -62,7 +62,7 @@ pub mod bindings {
 }
 
 pub use bindings::nvforever::api0_3_0::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder,
 };
 pub use coop_net::{
     LobbyStatus, ModSyncEntry, ModSyncStatus, NetHandleKind, OwnedHandle as NetOwnedHandle,
@@ -85,6 +85,12 @@ pub use render_fx::{
 pub use anim_ik::{
     ActiveRagdollSpec, AnimIkHandleKind, IkLimb, IkSolver, IkSubject, IkTargetSpec,
     OwnedHandle as AnimIkOwnedHandle, RagdollBoneGroup, SkinnedRigSpec,
+};
+pub use ui_menus::{
+    OwnedHandle as UiMenuOwnedHandle, UiButtonSpec, UiGridSlot, UiHandleKind,
+    UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem, UiMenuEvent, UiMenuEventKind,
+    UiPanelSpec, UiPreview3dSpec, UiPreviewAngles, UiScrollListSpec, UiSliderSpec, UiTabsSpec,
+    UiTextInputSpec, UiToggleSpec, UiWidgetKind, UiWidgetSpec, UiWidgetValue,
 };
 
 use crate::v02::{DamageDecision, DialogueChoiceEvent, DialogueResponse, EventV02, PreDamageEvent};

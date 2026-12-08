@@ -158,3 +158,24 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
   - `set-active-ragdoll`, `impulse-active-ragdoll`, `clear-active-ragdoll` driving per-actor, per-bone-group (`upper-body`, `head`, `left-arm`, `right-arm`, `torso`, `full-body`) substepped semi-implicit Euler spring-damper deflections excited by both explicit impulses and combat `ActorPush` hits, blended via `BoneOverrides` without disturbing vanilla death `ragdoll.rs` (`Without<Corpse>`).
   - Full `OwnerRetired` / `RetireReason::Restore` cleanup reverts all rigs, IK layers, and active ragdoll overrides with zero residual drift.
 - **Showcase:** `examples/codemods/automaton-rig-showcase/` (`assets/automaton.glb`, 9-joint skinned & animated robot blending `idle_sway` + `arm_wave`, live 2-bone IK right arm reaching toward a glowing beacon, active ragdoll spring-damper, and 2D HUD telemetry).
+
+## 7. Pillar 6 (`3F`): Full Interactive UI Framework (`ui-menus`)
+
+### Capability & Handle Isolation
+- **Permission token:** `ui.menus` (requires `api = "0.3"`).
+  - Approval label: `"Open interactive custom UI panels, controls, inventory grids, and 3D model previews"`.
+  - Unlocks `nvforever:api/ui-menus@0.3.0`.
+- **Owned handle kind (`OwnedHandleRegistry`, `CleanupDomain::Ui`):**
+  - `HandleKind::UiPanel` (`<= 8`/mod, `<= 16` global), with `<= 128` retained widgets/panel (idempotent `upsert-widget` updates never double-count) and `<= 2` `preview-3d` viewports/panel (`<= 4` global).
+  - Frozen `0.1` and `0.2` WIT contracts remain untouched; `ui_menus` / `nvforever.uiMenus` never leak to `api = "0.1"` or `api = "0.2"` guests.
+
+### WIT `0.3.0` Surface (`ui-menus` & `events-v03::ui-menu`)
+- **Panel & Widget Lifecycle:** `create-panel`, `set-panel-visible`, `upsert-widget`, `remove-widget`, `set-widget-value`, `destroy-panel`.
+- **Retained Widget Set:** `label`, `tabs` (automatically filtering child widgets carrying `parent-tab: Some(i)`), `button`, `slider`, `toggle`, `text-input` (keyboard editing with `max-len` clamp), `scroll-list` (mouse wheel & keyboard scrollable), `inventory-grid` (mouse click-drag-drop and gamepad pick/move/drop), and `preview-3d` (sandboxed `.glb`/`.gltf` turntable viewport).
+- **Events (`events-v03::ui-menu`):** delivers `clicked`, `tab-changed`, `slider-changed`, `toggle-changed`, `text-changed`, `text-submitted`, `list-selected`, `grid-dropped`, and `panel-closed` strictly to the owning `mod_id` (gated by `events` + `ui.menus` + `api == "0.3"` + `events_v03_mask`).
+
+### Engine Renderer, Modal Input Capture & Isolated 3D Previews (`codemod_ui_menus.rs`)
+- **Pure Bevy UI Flex/Grid Renderer:** renders responsive `FlexColumn`, `FlexRow`, and `Grid` panels on `GlobalZIndex(260)` with mouse, keyboard (`Tab`/`Arrow`/`Enter`/`Space`/`Escape`), and gamepad (`D-Pad`/`South`/`East`/`LB`/`RB`) navigation and focus outlines.
+- **Safe Modal Cursor & Input Capture:** `CodemodUiMenusState::has_modal_open()` syncs lock-free into `Phase3fBridge::has_modal_open()`, unlocking cursor grab and blocking gameplay movement/look in `player.rs` while a modal panel is visible, and 100% restoring cursor grab and controls on close, hide, destroy, or `OwnerRetired`.
+- **Isolated `preview-3d` Viewports:** each active 3D preview allocates a dedicated unused `RenderLayers` layer (`5`, `6`, `24`, `27`) with off-world turntable stage, bounding-box auto-framing, dedicated preview studio lights, and an `Rgba8UnormSrgb` `ImageRenderTarget` displayed via `ImageNode` (full entity/camera/light/image cleanup on remove/destroy/`OwnerRetired`).
+- **Showcase:** `examples/codemods/cyberware-loadout-ui/` (`assets/cyberware_core.glb` metallic titanium/cyan/amber neuro-core turntable, `Loadout | Implants | Diagnostics` tabs, live slider, toggle, text input, scrollable implant list, and `4x2` drag-and-drop inventory grid).

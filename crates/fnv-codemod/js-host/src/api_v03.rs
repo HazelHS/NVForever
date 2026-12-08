@@ -4,15 +4,19 @@
 
 use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
-use nvforever_codemod::v02::{Quat, Rgba};
+use nvforever_codemod::v02::{Quat, Rgba, TextAlign};
 use nvforever_codemod::v03::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder, ActiveRagdollSpec,
-    AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo, HudRttSpec,
-    IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
-    MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec,
-    NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup, RenderCameraSpec,
-    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
-    SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder,
+    ActiveRagdollSpec, AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo,
+    HudRttSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo,
+    LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad,
+    NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup,
+    RenderCameraSpec, RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec,
+    ReplicatedEntityState, SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
+    UiButtonSpec, UiGridSlot, UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem,
+    UiMenuEventKind, UiMenuOwnedHandle, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles,
+    UiScrollListSpec, UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind,
+    UiWidgetSpec, UiWidgetValue, WorldOwnedHandle,
 };
 use rquickjs::{
     class::Trace, function::Opt, Array, Class, Ctx, Exception, Function, JsLifetime, Object,
@@ -45,6 +49,136 @@ pub struct JsRenderFxOwnedHandle {
 pub struct JsAnimIkOwnedHandle {
     #[qjs(skip_trace)]
     inner: AnimIkOwnedHandle,
+}
+
+#[derive(Clone, Copy, Trace, JsLifetime)]
+#[rquickjs::class(rename = "UiMenuOwnedHandle")]
+pub struct JsUiMenuOwnedHandle {
+    #[qjs(skip_trace)]
+    inner: UiMenuOwnedHandle,
+}
+
+fn extract_ui_menu_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<UiMenuOwnedHandle> {
+    let cls = Class::<JsUiMenuOwnedHandle>::from_value(&value)
+        .map_err(|_| Exception::throw_type(ctx, "expected a uiMenus panel handle"))?;
+    let inner = cls.borrow().inner;
+    Ok(inner)
+}
+
+fn wrap_ui_menu_handle<'js>(
+    ctx: Ctx<'js>,
+    inner: UiMenuOwnedHandle,
+) -> Result<Class<'js, JsUiMenuOwnedHandle>> {
+    Class::instance(ctx, JsUiMenuOwnedHandle { inner })
+}
+
+fn ui_menu_event_kind_str(kind: UiMenuEventKind) -> &'static str {
+    match kind {
+        UiMenuEventKind::Clicked => "clicked",
+        UiMenuEventKind::TabChanged => "tab-changed",
+        UiMenuEventKind::SliderChanged => "slider-changed",
+        UiMenuEventKind::ToggleChanged => "toggle-changed",
+        UiMenuEventKind::TextChanged => "text-changed",
+        UiMenuEventKind::TextSubmitted => "text-submitted",
+        UiMenuEventKind::ListSelected => "list-selected",
+        UiMenuEventKind::GridDropped => "grid-dropped",
+        UiMenuEventKind::PanelClosed => "panel-closed",
+    }
+}
+
+fn parse_ui_layout_mode(ctx: &Ctx<'_>, name: &str) -> Result<UiLayoutMode> {
+    match name {
+        "flex-column" => Ok(UiLayoutMode::FlexColumn),
+        "flex-row" => Ok(UiLayoutMode::FlexRow),
+        "grid" => Ok(UiLayoutMode::Grid),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown ui layout mode {name:?}"),
+        )),
+    }
+}
+
+fn parse_text_align(ctx: &Ctx<'_>, name: &str) -> Result<TextAlign> {
+    match name {
+        "left" => Ok(TextAlign::Left),
+        "center" => Ok(TextAlign::Center),
+        "right" => Ok(TextAlign::Right),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown text align {name:?}"),
+        )),
+    }
+}
+
+fn checked_bool(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<bool> {
+    v.as_bool()
+        .ok_or_else(|| Exception::throw_type(ctx, &format!("expected boolean for {field}")))
+}
+
+fn opt_checked_bool(ctx: &Ctx<'_>, obj: &Object<'_>, key: &str, default: bool) -> Result<bool> {
+    let v: Value<'_> = obj.get(key)?;
+    if v.is_undefined() || v.is_null() {
+        return Ok(default);
+    }
+    checked_bool(ctx, &v, key)
+}
+
+fn req_string(ctx: &Ctx<'_>, obj: &Object<'_>, key: &str) -> Result<String> {
+    let v: Value<'_> = obj.get(key)?;
+    let Some(s) = v.as_string() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected string for {key}"),
+        ));
+    };
+    s.to_string()
+}
+
+fn parse_ui_grid_slots(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Vec<UiGridSlot>> {
+    if v.is_undefined() || v.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = v.as_array() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected array for {field}"),
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for i in 0..arr.len() {
+        let elem: Value<'_> = arr.get(i)?;
+        let Some(st) = elem.as_object() else {
+            return Err(Exception::throw_type(
+                ctx,
+                &format!("expected object element in {field}"),
+            ));
+        };
+        let index = checked_u32(ctx, &st.get::<_, Value<'_>>("index")?, "slot.index")?;
+        let item_id = req_string(ctx, st, "itemId")?;
+        let label = opt_js_string(ctx, st, "label")?.unwrap_or_default();
+        let cnt_v: Value<'_> = st.get("count")?;
+        let count = if cnt_v.is_undefined() || cnt_v.is_null() {
+            1
+        } else {
+            checked_u32(ctx, &cnt_v, "slot.count")?
+        };
+        let icon_path = opt_js_string(ctx, st, "iconPath")?;
+        let tint_v: Value<'_> = st.get("tint")?;
+        let tint = if tint_v.is_undefined() || tint_v.is_null() {
+            None
+        } else {
+            Some(parse_rgba(ctx, &tint_v, "slot.tint")?)
+        };
+        out.push(UiGridSlot {
+            index,
+            item_id,
+            label,
+            count,
+            icon_path,
+            tint,
+        });
+    }
+    Ok(out)
 }
 
 fn extract_anim_ik_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<AnimIkOwnedHandle> {
@@ -407,6 +541,7 @@ fn parse_event_kind_v03(ctx: &Ctx<'_>, name: &str) -> Result<EventKindV03> {
         "peer-left" => Ok(EventKindV03::PeerLeft),
         "portal-traversed" => Ok(EventKindV03::PortalTraversed),
         "interop-topic" => Ok(EventKindV03::InteropTopic),
+        "ui-menu" => Ok(EventKindV03::UiMenu),
         _ => Err(Exception::throw_range(
             ctx,
             &format!("unknown eventsV03 kind {name:?}"),
@@ -464,6 +599,18 @@ pub fn event_v03_args<'js>(ctx: &Ctx<'js>, event: EventV03) -> Result<Vec<Value<
             o.set("publisherModId", info.publisher_mod_id)?;
             o.set("topic", info.topic)?;
             o.set("payload", bytes_to_js(ctx, &info.payload)?)?;
+        }
+        EventV03::UiMenu(info) => {
+            o.set("kind", "ui-menu")?;
+            o.set("panel", wrap_ui_menu_handle(ctx.clone(), info.panel)?)?;
+            o.set("panelKey", info.panel_key)?;
+            o.set("widgetId", info.widget_id)?;
+            o.set("eventKind", ui_menu_event_kind_str(info.kind))?;
+            o.set("intValue", f64::from(info.int_value))?;
+            o.set("floatValue", f64::from(info.float_value))?;
+            o.set("textValue", info.text_value)?;
+            o.set("fromSlot", f64::from(info.from_slot))?;
+            o.set("toSlot", f64::from(info.to_slot))?;
         }
     }
     Ok(vec![o.into_value()])
@@ -1640,11 +1787,359 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
         })?,
     )?;
 
+    let uim = Object::new(ctx.clone())?;
+
+    uim.set(
+        "createPanel",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let panel_key = req_string(&ctx, &spec, "panelKey")?;
+            let title = opt_js_string(&ctx, &spec, "title")?.unwrap_or_default();
+            let x = checked_f32(&ctx, &spec.get::<_, Value<'js>>("x")?, "x")?;
+            let y = checked_f32(&ctx, &spec.get::<_, Value<'js>>("y")?, "y")?;
+            let w = checked_f32(&ctx, &spec.get::<_, Value<'js>>("w")?, "w")?;
+            let h = checked_f32(&ctx, &spec.get::<_, Value<'js>>("h")?, "h")?;
+            let modal = opt_checked_bool(&ctx, &spec, "modal", true)?;
+            let layout = match opt_js_string(&ctx, &spec, "layout")? {
+                Some(s) => parse_ui_layout_mode(&ctx, &s)?,
+                None => UiLayoutMode::FlexColumn,
+            };
+            let gc_v: Value<'js> = spec.get("gridColumns")?;
+            let grid_columns = if gc_v.is_undefined() || gc_v.is_null() {
+                2
+            } else {
+                checked_u32(&ctx, &gc_v, "gridColumns")?
+            };
+            let bg_v: Value<'js> = spec.get("bgColor")?;
+            let bg_color = if bg_v.is_undefined() || bg_v.is_null() {
+                Rgba { r: 0.06, g: 0.07, b: 0.09, a: 0.94 }
+            } else {
+                parse_rgba(&ctx, &bg_v, "bgColor")?
+            };
+            let bc_v: Value<'js> = spec.get("borderColor")?;
+            let border_color = if bc_v.is_undefined() || bc_v.is_null() {
+                Rgba { r: 0.95, g: 0.68, b: 0.22, a: 0.95 }
+            } else {
+                parse_rgba(&ctx, &bc_v, "borderColor")?
+            };
+            let ac_v: Value<'js> = spec.get("accentColor")?;
+            let accent_color = if ac_v.is_undefined() || ac_v.is_null() {
+                Rgba { r: 0.22, g: 0.85, b: 0.95, a: 1.0 }
+            } else {
+                parse_rgba(&ctx, &ac_v, "accentColor")?
+            };
+            let visible = opt_checked_bool(&ctx, &spec, "visible", true)?;
+            let handle = ui_menus::create_panel(&UiPanelSpec {
+                panel_key,
+                title,
+                x,
+                y,
+                w,
+                h,
+                modal,
+                layout,
+                grid_columns,
+                bg_color,
+                border_color,
+                accent_color,
+                visible,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_ui_menu_handle(ctx, handle)
+        })?,
+    )?;
+
+    uim.set(
+        "setPanelVisible",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, panel: Value<'js>, visible: Value<'js>| {
+                let h = extract_ui_menu_handle(&ctx, panel)?;
+                let visible = checked_bool(&ctx, &visible, "visible")?;
+                ui_menus::set_panel_visible(h, visible).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    uim.set(
+        "upsertWidget",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, panel: Value<'js>, w: Object<'js>| {
+                let h = extract_ui_menu_handle(&ctx, panel)?;
+                let widget_id = req_string(&ctx, &w, "widgetId")?;
+                let kind_str = req_string(&ctx, &w, "kind")?;
+                let pt_v: Value<'js> = w.get("parentTab")?;
+                let parent_tab = if pt_v.is_undefined() || pt_v.is_null() {
+                    None
+                } else {
+                    Some(checked_u32(&ctx, &pt_v, "parentTab")?)
+                };
+                let ord_v: Value<'js> = w.get("order")?;
+                let order = if ord_v.is_undefined() || ord_v.is_null() {
+                    0
+                } else {
+                    checked_i32(&ctx, &ord_v, "order")?
+                };
+                let gs_v: Value<'js> = w.get("gridSpan")?;
+                let grid_span = if gs_v.is_undefined() || gs_v.is_null() {
+                    1
+                } else {
+                    checked_u32(&ctx, &gs_v, "gridSpan")?
+                };
+                let kind = match kind_str.as_str() {
+                    "label" => {
+                        let text = req_string(&ctx, &w, "text")?;
+                        let fs_v: Value<'js> = w.get("fontSize")?;
+                        let font_size = if fs_v.is_undefined() || fs_v.is_null() {
+                            15.0
+                        } else {
+                            checked_f32(&ctx, &fs_v, "fontSize")?
+                        };
+                        let c_v: Value<'js> = w.get("color")?;
+                        let color = if c_v.is_undefined() || c_v.is_null() {
+                            Rgba { r: 0.95, g: 0.95, b: 0.92, a: 1.0 }
+                        } else {
+                            parse_rgba(&ctx, &c_v, "color")?
+                        };
+                        let align = match opt_js_string(&ctx, &w, "align")? {
+                            Some(a) => parse_text_align(&ctx, &a)?,
+                            None => TextAlign::Left,
+                        };
+                        UiWidgetKind::Label(UiLabelSpec { text, font_size, color, align })
+                    }
+                    "tabs" => {
+                        let labels = parse_string_array(&ctx, &w.get::<_, Value<'js>>("labels")?, "labels")?;
+                        let ai_v: Value<'js> = w.get("activeIndex")?;
+                        let active_index = if ai_v.is_undefined() || ai_v.is_null() {
+                            0
+                        } else {
+                            checked_u32(&ctx, &ai_v, "activeIndex")?
+                        };
+                        UiWidgetKind::Tabs(UiTabsSpec { labels, active_index })
+                    }
+                    "button" => {
+                        let label = req_string(&ctx, &w, "label")?;
+                        let enabled = opt_checked_bool(&ctx, &w, "enabled", true)?;
+                        let accent = opt_checked_bool(&ctx, &w, "accent", false)?;
+                        UiWidgetKind::Button(UiButtonSpec { label, enabled, accent })
+                    }
+                    "slider" => {
+                        let label = opt_js_string(&ctx, &w, "label")?.unwrap_or_default();
+                        let min = checked_f32(&ctx, &w.get::<_, Value<'js>>("min")?, "min")?;
+                        let max = checked_f32(&ctx, &w.get::<_, Value<'js>>("max")?, "max")?;
+                        let step_v: Value<'js> = w.get("step")?;
+                        let step = if step_v.is_undefined() || step_v.is_null() {
+                            1.0
+                        } else {
+                            checked_f32(&ctx, &step_v, "step")?
+                        };
+                        let value = checked_f32(&ctx, &w.get::<_, Value<'js>>("value")?, "value")?;
+                        UiWidgetKind::Slider(UiSliderSpec { label, min, max, step, value })
+                    }
+                    "toggle" => {
+                        let label = opt_js_string(&ctx, &w, "label")?.unwrap_or_default();
+                        let checked = checked_bool(&ctx, &w.get::<_, Value<'js>>("checked")?, "checked")?;
+                        UiWidgetKind::Toggle(UiToggleSpec { label, checked })
+                    }
+                    "text-input" => {
+                        let label = opt_js_string(&ctx, &w, "label")?.unwrap_or_default();
+                        let placeholder = opt_js_string(&ctx, &w, "placeholder")?.unwrap_or_default();
+                        let text = opt_js_string(&ctx, &w, "text")?.unwrap_or_default();
+                        let ml_v: Value<'js> = w.get("maxLen")?;
+                        let max_len = if ml_v.is_undefined() || ml_v.is_null() {
+                            64
+                        } else {
+                            checked_u32(&ctx, &ml_v, "maxLen")?
+                        };
+                        UiWidgetKind::TextInput(UiTextInputSpec { label, placeholder, text, max_len })
+                    }
+                    "scroll-list" => {
+                        let items_v: Value<'js> = w.get("items")?;
+                        let mut items = Vec::new();
+                        if !items_v.is_undefined() && !items_v.is_null() {
+                            let Some(arr) = items_v.as_array() else {
+                                return Err(Exception::throw_type(&ctx, "expected array for items"));
+                            };
+                            for i in 0..arr.len() {
+                                let elem: Value<'js> = arr.get(i)?;
+                                let Some(it) = elem.as_object() else {
+                                    return Err(Exception::throw_type(
+                                        &ctx,
+                                        "expected object element in items",
+                                    ));
+                                };
+                                items.push(UiListItem {
+                                    id: req_string(&ctx, it, "id")?,
+                                    label: req_string(&ctx, it, "label")?,
+                                    sublabel: opt_js_string(&ctx, it, "sublabel")?,
+                                    badge: opt_js_string(&ctx, it, "badge")?,
+                                });
+                            }
+                        }
+                        let selected_id = opt_js_string(&ctx, &w, "selectedId")?;
+                        let mh_v: Value<'js> = w.get("maxHeightPx")?;
+                        let max_height_px = if mh_v.is_undefined() || mh_v.is_null() {
+                            180.0
+                        } else {
+                            checked_f32(&ctx, &mh_v, "maxHeightPx")?
+                        };
+                        UiWidgetKind::ScrollList(UiScrollListSpec {
+                            items,
+                            selected_id,
+                            max_height_px,
+                        })
+                    }
+                    "inventory-grid" => {
+                        let cols = checked_u32(&ctx, &w.get::<_, Value<'js>>("cols")?, "cols")?;
+                        let rows = checked_u32(&ctx, &w.get::<_, Value<'js>>("rows")?, "rows")?;
+                        let slots = parse_ui_grid_slots(&ctx, &w.get::<_, Value<'js>>("slots")?, "slots")?;
+                        UiWidgetKind::InventoryGrid(UiInventoryGridSpec { cols, rows, slots })
+                    }
+                    "preview-3d" | "preview3d" => {
+                        let asset_path = req_string(&ctx, &w, "assetPath")?;
+                        let wp_v: Value<'js> = w.get("widthPx")?;
+                        let width_px = if wp_v.is_undefined() || wp_v.is_null() {
+                            256
+                        } else {
+                            checked_u32(&ctx, &wp_v, "widthPx")?
+                        };
+                        let hp_v: Value<'js> = w.get("heightPx")?;
+                        let height_px = if hp_v.is_undefined() || hp_v.is_null() {
+                            256
+                        } else {
+                            checked_u32(&ctx, &hp_v, "heightPx")?
+                        };
+                        let yaw_v: Value<'js> = w.get("yawDeg")?;
+                        let yaw_deg = if yaw_v.is_undefined() || yaw_v.is_null() {
+                            25.0
+                        } else {
+                            checked_f32(&ctx, &yaw_v, "yawDeg")?
+                        };
+                        let pitch_v: Value<'js> = w.get("pitchDeg")?;
+                        let pitch_deg = if pitch_v.is_undefined() || pitch_v.is_null() {
+                            12.0
+                        } else {
+                            checked_f32(&ctx, &pitch_v, "pitchDeg")?
+                        };
+                        let zoom_v: Value<'js> = w.get("zoom")?;
+                        let zoom = if zoom_v.is_undefined() || zoom_v.is_null() {
+                            1.0
+                        } else {
+                            checked_f32(&ctx, &zoom_v, "zoom")?
+                        };
+                        let spin_v: Value<'js> = w.get("autoSpinDegPerSec")?;
+                        let auto_spin_deg_per_sec = if spin_v.is_undefined() || spin_v.is_null() {
+                            35.0
+                        } else {
+                            checked_f32(&ctx, &spin_v, "autoSpinDegPerSec")?
+                        };
+                        let bg_v: Value<'js> = w.get("bgColor")?;
+                        let bg_color = if bg_v.is_undefined() || bg_v.is_null() {
+                            Rgba { r: 0.04, g: 0.06, b: 0.09, a: 1.0 }
+                        } else {
+                            parse_rgba(&ctx, &bg_v, "bgColor")?
+                        };
+                        UiWidgetKind::Preview3d(UiPreview3dSpec {
+                            asset_path,
+                            width_px,
+                            height_px,
+                            yaw_deg,
+                            pitch_deg,
+                            zoom,
+                            auto_spin_deg_per_sec,
+                            bg_color,
+                        })
+                    }
+                    other => {
+                        return Err(Exception::throw_range(
+                            &ctx,
+                            &format!("unknown ui widget kind {other:?}"),
+                        ))
+                    }
+                };
+                ui_menus::upsert_widget(
+                    h,
+                    &UiWidgetSpec {
+                        widget_id,
+                        kind,
+                        parent_tab,
+                        order,
+                        grid_span,
+                    },
+                )
+                .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    uim.set(
+        "removeWidget",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, panel: Value<'js>, widget_id: String| {
+                let h = extract_ui_menu_handle(&ctx, panel)?;
+                ui_menus::remove_widget(h, &widget_id).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    uim.set(
+        "setWidgetValue",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, panel: Value<'js>, widget_id: String, val: Object<'js>| {
+                let h = extract_ui_menu_handle(&ctx, panel)?;
+                let kind = req_string(&ctx, &val, "kind")?;
+                let wv = match kind.as_str() {
+                    "text" => UiWidgetValue::Text(req_string(&ctx, &val, "value")?),
+                    "slider" => {
+                        UiWidgetValue::Slider(checked_f32(&ctx, &val.get::<_, Value<'js>>("value")?, "value")?)
+                    }
+                    "toggle" => {
+                        UiWidgetValue::Toggle(checked_bool(&ctx, &val.get::<_, Value<'js>>("value")?, "value")?)
+                    }
+                    "active-tab" => {
+                        UiWidgetValue::ActiveTab(checked_u32(&ctx, &val.get::<_, Value<'js>>("value")?, "value")?)
+                    }
+                    "list-selection" => {
+                        UiWidgetValue::ListSelection(opt_js_string(&ctx, &val, "value")?)
+                    }
+                    "grid-slots" => UiWidgetValue::GridSlots(parse_ui_grid_slots(
+                        &ctx,
+                        &val.get::<_, Value<'js>>("slots")?,
+                        "slots",
+                    )?),
+                    "preview-angles" => UiWidgetValue::PreviewAngles(UiPreviewAngles {
+                        yaw_deg: checked_f32(&ctx, &val.get::<_, Value<'js>>("yawDeg")?, "yawDeg")?,
+                        pitch_deg: checked_f32(&ctx, &val.get::<_, Value<'js>>("pitchDeg")?, "pitchDeg")?,
+                        zoom: checked_f32(&ctx, &val.get::<_, Value<'js>>("zoom")?, "zoom")?,
+                    }),
+                    other => {
+                        return Err(Exception::throw_range(
+                            &ctx,
+                            &format!("unknown ui widget value kind {other:?}"),
+                        ))
+                    }
+                };
+                ui_menus::set_widget_value(h, &widget_id, &wv).map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    uim.set(
+        "destroyPanel",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, panel: Value<'js>| {
+            let h = extract_ui_menu_handle(&ctx, panel)?;
+            ui_menus::destroy_panel(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
     nv.set("coopNet", coop)?;
     nv.set("worldBuilder", wb)?;
     nv.set("renderFx", rfx)?;
     nv.set("modInterop", interop)?;
     nv.set("animIk", aik)?;
+    nv.set("uiMenus", uim)?;
     nv.set("eventsV03", ev)?;
     Ok(())
 }

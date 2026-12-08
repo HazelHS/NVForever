@@ -189,10 +189,11 @@ pub enum EventKindV03 {
     PeerLeft,
     PortalTraversed,
     InteropTopic,
+    UiMenu,
 }
 
 impl EventKindV03 {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::NetMessage,
         Self::ReplicatedStateChanged,
         Self::ReplicatedEntityUpdated,
@@ -200,6 +201,7 @@ impl EventKindV03 {
         Self::PeerLeft,
         Self::PortalTraversed,
         Self::InteropTopic,
+        Self::UiMenu,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -211,6 +213,7 @@ impl EventKindV03 {
             Self::PeerLeft => "peer-left",
             Self::PortalTraversed => "portal-traversed",
             Self::InteropTopic => "interop-topic",
+            Self::UiMenu => "ui-menu",
         }
     }
 
@@ -227,6 +230,7 @@ impl EventKindV03 {
             Self::PeerLeft => 1 << 4,
             Self::PortalTraversed => 1 << 5,
             Self::InteropTopic => 1 << 6,
+            Self::UiMenu => 1 << 7,
         }
     }
 }
@@ -272,6 +276,7 @@ pub enum EventV03 {
         topic: String,
         payload: Vec<u8>,
     },
+    UiMenu(crate::phase3f::UiMenuEvent),
 }
 
 impl EventV03 {
@@ -284,6 +289,7 @@ impl EventV03 {
             Self::PeerLeft { .. } => EventKindV03::PeerLeft,
             Self::PortalTraversed { .. } => EventKindV03::PortalTraversed,
             Self::InteropTopic { .. } => EventKindV03::InteropTopic,
+            Self::UiMenu(_) => EventKindV03::UiMenu,
         }
     }
 
@@ -298,6 +304,7 @@ impl EventV03 {
                 subscriber_mod_id, ..
             } => Some(subscriber_mod_id.as_str()),
             Self::PortalTraversed { target_mod_id, .. } => target_mod_id.as_deref(),
+            Self::UiMenu(ev) => Some(ev.target_mod_id.as_str()),
             Self::PeerJoined { .. } | Self::PeerLeft { .. } => None,
         }
     }

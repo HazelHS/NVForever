@@ -51,6 +51,7 @@ mod camera_overlay;
 mod nif_mirror;
 mod codemod_anim;
 mod codemod_anim_ik;
+mod codemod_ui_menus;
 mod codemod_gltf;
 mod codemod_content;
 mod codemod_hud;
@@ -3464,6 +3465,14 @@ fn install_code_mods(
         launch.set_phase3e_bridge(bridge3e.clone());
         app.insert_resource(bridge3e);
         app.add_plugins(codemod_anim_ik::CodemodAnimIkPlugin);
+        let bridge3f = app
+            .world()
+            .get_resource::<nvf_play::codemod_p3f::Phase3fBridge>()
+            .cloned()
+            .unwrap_or_default();
+        launch.set_phase3f_bridge(bridge3f.clone());
+        app.insert_resource(bridge3f);
+        app.add_plugins(codemod_ui_menus::CodemodUiMenusPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

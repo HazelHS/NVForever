@@ -736,6 +736,27 @@ impl Host {
         Ok(())
     }
 
+    /// Install the API 0.3 Pillar 6 (Phase 3F) engine bridge (`ui-menus`).
+    pub fn set_phase3f_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3f::Phase3fHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3F host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3f(adapter);
+        Ok(())
+    }
+
+    /// Drain queued Phase 3F `ui-menu` events and deliver each to its owning API 0.3 mod.
+    pub fn drain_phase3f_events(&mut self, mut game: Option<&mut Game<'_>>) {
+        let events = ownership::lock(&self.scope).drain_phase3f_events();
+        for ev in events {
+            self.dispatch_event_v03(game.as_deref_mut(), crate::phase3a::EventV03::UiMenu(ev));
+        }
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -1501,7 +1522,11 @@ impl Host {
             if data.api < ApiVersion::V03 || !data.permissions.contains("events") {
                 continue;
             }
+            let is_ui_menu = matches!(event, crate::phase3a::EventV03::UiMenu(_));
             if is_interop_topic && !data.permissions.contains("interop.call") {
+                continue;
+            }
+            if is_ui_menu && !data.permissions.contains("ui.menus") {
                 continue;
             }
             if let Some(ref owner_mod) = target_mod_id {
@@ -2366,6 +2391,8 @@ mod phase3c_tests;
 mod phase3d_tests;
 #[cfg(test)]
 mod phase3e_tests;
+#[cfg(test)]
+mod phase3f_tests;
 
 #[cfg(test)]
 mod tests;

@@ -26,6 +26,12 @@ use crate::phase3e::{
     self, ActiveRagdollSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec, Phase3eCommand,
     RagdollBoneGroup, SkinnedRigSpec, IK_LAYER_TARGET_PREFIX, RAGDOLL_LAYER_TARGET_PREFIX,
 };
+use crate::phase3f::{
+    self, Phase3fCommand, UiButtonSpec, UiGridSlot, UiInventoryGridSpec, UiLabelSpec,
+    UiLayoutMode, UiListItem, UiMenuEventKind, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles,
+    UiScrollListSpec, UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind,
+    UiWidgetSpec, UiWidgetValue,
+};
 
 #[allow(
     ambiguous_associated_items,
@@ -84,7 +90,7 @@ mod wit_v03 {
 }
 pub(super) use wit_v03::{CodeModHostV03, CodeModHostV03Pre};
 pub(super) use wit_v03::nvforever::api0_3_0::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder,
 };
 
 fn invalid_arg(message: impl Into<String>) -> types::Error {
@@ -275,6 +281,20 @@ pub(super) fn to_wit_event_v03(event: &EventV03) -> events_v03::EventV03 {
             publisher_mod_id: publisher_mod_id.clone(),
             topic: topic.clone(),
             payload: payload.clone(),
+        }),
+        EventV03::UiMenu(ev) => events_v03::EventV03::UiMenu(ui_menus::UiMenuEvent {
+            panel: ui_menus::OwnedHandle {
+                token: ev.panel_token,
+                kind: ui_menus::UiHandleKind::UiPanel,
+            },
+            panel_key: ev.panel_key.clone(),
+            widget_id: ev.widget_id.clone(),
+            kind: to_wit_ui_menu_event_kind(ev.kind),
+            int_value: ev.int_value,
+            float_value: ev.float_value,
+            text_value: ev.text_value.clone(),
+            from_slot: ev.from_slot,
+            to_slot: ev.to_slot,
         }),
     }
 }
@@ -1461,6 +1481,7 @@ fn from_wit_event_kind_v03(kind: events_v03::EventKindV03) -> EventKindV03 {
         events_v03::EventKindV03::PeerLeft => EventKindV03::PeerLeft,
         events_v03::EventKindV03::PortalTraversed => EventKindV03::PortalTraversed,
         events_v03::EventKindV03::InteropTopic => EventKindV03::InteropTopic,
+        events_v03::EventKindV03::UiMenu => EventKindV03::UiMenu,
     }
 }
 
@@ -2112,6 +2133,316 @@ impl anim_ik::Host for Data {
             &owner,
             Phase3eCommand::ClearActiveRagdoll { layer: layer_name },
         );
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pillar 6 (3F): Full Interactive UI Framework (`ui-menus` / `ui.menus`)
+// ---------------------------------------------------------------------------
+
+fn to_wit_ui_menu_event_kind(kind: UiMenuEventKind) -> ui_menus::UiMenuEventKind {
+    match kind {
+        UiMenuEventKind::Clicked => ui_menus::UiMenuEventKind::Clicked,
+        UiMenuEventKind::TabChanged => ui_menus::UiMenuEventKind::TabChanged,
+        UiMenuEventKind::SliderChanged => ui_menus::UiMenuEventKind::SliderChanged,
+        UiMenuEventKind::ToggleChanged => ui_menus::UiMenuEventKind::ToggleChanged,
+        UiMenuEventKind::TextChanged => ui_menus::UiMenuEventKind::TextChanged,
+        UiMenuEventKind::TextSubmitted => ui_menus::UiMenuEventKind::TextSubmitted,
+        UiMenuEventKind::ListSelected => ui_menus::UiMenuEventKind::ListSelected,
+        UiMenuEventKind::GridDropped => ui_menus::UiMenuEventKind::GridDropped,
+        UiMenuEventKind::PanelClosed => ui_menus::UiMenuEventKind::PanelClosed,
+    }
+}
+
+fn from_wit_ui_layout_mode(m: ui_menus::UiLayoutMode) -> UiLayoutMode {
+    match m {
+        ui_menus::UiLayoutMode::FlexColumn => UiLayoutMode::FlexColumn,
+        ui_menus::UiLayoutMode::FlexRow => UiLayoutMode::FlexRow,
+        ui_menus::UiLayoutMode::Grid => UiLayoutMode::Grid,
+    }
+}
+
+fn from_wit_text_align(a: v02::hud_overlay::TextAlign) -> crate::phase2b1::TextAlign {
+    match a {
+        v02::hud_overlay::TextAlign::Left => crate::phase2b1::TextAlign::Left,
+        v02::hud_overlay::TextAlign::Center => crate::phase2b1::TextAlign::Center,
+        v02::hud_overlay::TextAlign::Right => crate::phase2b1::TextAlign::Right,
+    }
+}
+
+fn from_wit_grid_slot(s: ui_menus::UiGridSlot) -> UiGridSlot {
+    UiGridSlot {
+        index: s.index,
+        item_id: s.item_id,
+        label: s.label,
+        count: s.count,
+        icon_path: s.icon_path,
+        tint: s.tint.map(from_wit_rgba),
+    }
+}
+
+fn ui_panel_token(handle: ui_menus::OwnedHandle) -> Result<HandleToken, types::Error> {
+    if handle.kind != ui_menus::UiHandleKind::UiPanel {
+        return Err(invalid_arg("expected a ui-panel handle"));
+    }
+    HandleToken::new(handle.token).ok_or_else(|| invalid_arg("invalid ui-panel handle token 0"))
+}
+
+impl ui_menus::Host for Data {
+    fn create_panel(
+        &mut self,
+        spec: ui_menus::UiPanelSpec,
+    ) -> Result<ui_menus::OwnedHandle, types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let domain = UiPanelSpec {
+            panel_key: spec.panel_key,
+            title: spec.title,
+            x: spec.x,
+            y: spec.y,
+            w: spec.w,
+            h: spec.h,
+            modal: spec.modal,
+            layout: from_wit_ui_layout_mode(spec.layout),
+            grid_columns: spec.grid_columns,
+            bg_color: from_wit_rgba(spec.bg_color),
+            border_color: from_wit_rgba(spec.border_color),
+            accent_color: from_wit_rgba(spec.accent_color),
+            visible: spec.visible,
+        };
+        let validated = phase3f::validate_panel_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        let owner_count = state
+            .handles()
+            .owner_kind_len(&owner, owned_handles::HandleKind::UiPanel);
+        if owner_count >= phase3f::MAX_UI_PANELS_PER_MOD {
+            return Err(failed(format!(
+                "ui-panel per-mod quota exceeded (max {})",
+                phase3f::MAX_UI_PANELS_PER_MOD
+            )));
+        }
+        let global_count = state
+            .handles()
+            .kind_len(owned_handles::HandleKind::UiPanel);
+        if global_count >= phase3f::MAX_GLOBAL_UI_PANELS {
+            return Err(failed(format!(
+                "ui-panel global quota exceeded (max {})",
+                phase3f::MAX_GLOBAL_UI_PANELS
+            )));
+        }
+        let token = state
+            .insert_handle(
+                &owner,
+                OwnedResource::new(owned_handles::HandleKind::UiPanel, 0),
+                std::collections::BTreeSet::new(),
+            )
+            .map_err(scope_error)?;
+        state.record_phase3f_command(
+            &owner,
+            Phase3fCommand::CreatePanel {
+                token,
+                spec: validated,
+            },
+        );
+        Ok(ui_menus::OwnedHandle {
+            token: token.get(),
+            kind: ui_menus::UiHandleKind::UiPanel,
+        })
+    }
+
+    fn set_panel_visible(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        visible: bool,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(&owner, Phase3fCommand::SetPanelVisible { token, visible });
+        Ok(())
+    }
+
+    fn upsert_widget(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        widget: ui_menus::UiWidgetSpec,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let kind = match widget.kind {
+            ui_menus::UiWidgetKind::Label(l) => UiWidgetKind::Label(UiLabelSpec {
+                text: l.text,
+                font_size: l.font_size,
+                color: from_wit_rgba(l.color),
+                align: from_wit_text_align(l.align),
+            }),
+            ui_menus::UiWidgetKind::Tabs(t) => UiWidgetKind::Tabs(UiTabsSpec {
+                labels: t.labels,
+                active_index: t.active_index,
+            }),
+            ui_menus::UiWidgetKind::Button(b) => UiWidgetKind::Button(UiButtonSpec {
+                label: b.label,
+                enabled: b.enabled,
+                accent: b.accent,
+            }),
+            ui_menus::UiWidgetKind::Slider(s) => UiWidgetKind::Slider(UiSliderSpec {
+                label: s.label,
+                min: s.min,
+                max: s.max,
+                step: s.step,
+                value: s.value,
+            }),
+            ui_menus::UiWidgetKind::Toggle(t) => UiWidgetKind::Toggle(UiToggleSpec {
+                label: t.label,
+                checked: t.checked,
+            }),
+            ui_menus::UiWidgetKind::TextInput(ti) => UiWidgetKind::TextInput(UiTextInputSpec {
+                label: ti.label,
+                placeholder: ti.placeholder,
+                text: ti.text,
+                max_len: ti.max_len,
+            }),
+            ui_menus::UiWidgetKind::ScrollList(sl) => UiWidgetKind::ScrollList(UiScrollListSpec {
+                items: sl
+                    .items
+                    .into_iter()
+                    .map(|i| UiListItem {
+                        id: i.id,
+                        label: i.label,
+                        sublabel: i.sublabel,
+                        badge: i.badge,
+                    })
+                    .collect(),
+                selected_id: sl.selected_id,
+                max_height_px: sl.max_height_px,
+            }),
+            ui_menus::UiWidgetKind::InventoryGrid(g) => {
+                UiWidgetKind::InventoryGrid(UiInventoryGridSpec {
+                    cols: g.cols,
+                    rows: g.rows,
+                    slots: g.slots.into_iter().map(from_wit_grid_slot).collect(),
+                })
+            }
+            ui_menus::UiWidgetKind::Preview3d(p) => UiWidgetKind::Preview3d(UiPreview3dSpec {
+                asset_path: p.asset_path,
+                width_px: p.width_px,
+                height_px: p.height_px,
+                yaw_deg: p.yaw_deg,
+                pitch_deg: p.pitch_deg,
+                zoom: p.zoom,
+                auto_spin_deg_per_sec: p.auto_spin_deg_per_sec,
+                bg_color: from_wit_rgba(p.bg_color),
+            }),
+        };
+        let domain = UiWidgetSpec {
+            widget_id: widget.widget_id,
+            kind,
+            parent_tab: widget.parent_tab,
+            order: widget.order,
+            grid_span: widget.grid_span,
+        };
+        let validated = phase3f::validate_widget_spec(&domain).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state
+            .check_ui_widget_quotas(
+                &owner,
+                token,
+                &validated.widget_id,
+                validated.kind.is_preview_3d(),
+            )
+            .map_err(failed)?;
+        state.record_phase3f_command(
+            &owner,
+            Phase3fCommand::UpsertWidget {
+                token,
+                widget: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn remove_widget(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        widget_id: String,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let widget_id = phase3f::validate_key("widget-id", &widget_id).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(&owner, Phase3fCommand::RemoveWidget { token, widget_id });
+        Ok(())
+    }
+
+    fn set_widget_value(
+        &mut self,
+        panel: ui_menus::OwnedHandle,
+        widget_id: String,
+        value: ui_menus::UiWidgetValue,
+    ) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let widget_id = phase3f::validate_key("widget-id", &widget_id).map_err(invalid_arg)?;
+        let domain_val = match value {
+            ui_menus::UiWidgetValue::Text(s) => UiWidgetValue::Text(s),
+            ui_menus::UiWidgetValue::Slider(v) => UiWidgetValue::Slider(v),
+            ui_menus::UiWidgetValue::Toggle(b) => UiWidgetValue::Toggle(b),
+            ui_menus::UiWidgetValue::ActiveTab(i) => UiWidgetValue::ActiveTab(i),
+            ui_menus::UiWidgetValue::ListSelection(s) => UiWidgetValue::ListSelection(s),
+            ui_menus::UiWidgetValue::GridSlots(slots) => {
+                UiWidgetValue::GridSlots(slots.into_iter().map(from_wit_grid_slot).collect())
+            }
+            ui_menus::UiWidgetValue::PreviewAngles(a) => {
+                UiWidgetValue::PreviewAngles(UiPreviewAngles {
+                    yaw_deg: a.yaw_deg,
+                    pitch_deg: a.pitch_deg,
+                    zoom: a.zoom,
+                })
+            }
+        };
+        let validated = phase3f::validate_widget_value(&domain_val).map_err(invalid_arg)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .handles()
+            .get(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(
+            &owner,
+            Phase3fCommand::SetWidgetValue {
+                token,
+                widget_id,
+                value: validated,
+            },
+        );
+        Ok(())
+    }
+
+    fn destroy_panel(&mut self, panel: ui_menus::OwnedHandle) -> Result<(), types::Error> {
+        self.v03_stage("ui-menus", "ui.menus", true)?;
+        let token = ui_panel_token(panel)?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state
+            .release_handle(&owner, token, owned_handles::HandleKind::UiPanel)
+            .map_err(|e| scope_error(ScopeError::Handle(e)))?;
+        state.record_phase3f_command(&owner, Phase3fCommand::DestroyPanel { token });
         Ok(())
     }
 }

@@ -3379,6 +3379,7 @@ fn open(
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    phase3f: Option<Res<crate::codemod_p3f::Phase3fBridge>>,
 ) {
     let keys = keys.snapshot();
     let by_aid = fire(&mut aid.open, time.elapsed_secs());
@@ -3404,9 +3405,14 @@ fn open(
             _ => None,
         };
     }
-    // Esc closes the weapon wheel (`crate::weapon_wheel`), not the game, and photo mode
-    // (`crate::photo_mode`).
-    if (wheel.is_some_and(|w| w.holds_input()) || photo.is_some_and(|p| p.on)) && !by_aid && by_script.is_none() {
+    // Esc closes the weapon wheel (`crate::weapon_wheel`), photo mode (`crate::photo_mode`),
+    // or an open modal `ui-menus` panel (`crate::codemod_p3f`), not the game.
+    if (wheel.is_some_and(|w| w.holds_input())
+        || photo.is_some_and(|p| p.on)
+        || phase3f.is_some_and(|b| b.has_modal_open()))
+        && !by_aid
+        && by_script.is_none()
+    {
         return;
     }
     if by_aid {

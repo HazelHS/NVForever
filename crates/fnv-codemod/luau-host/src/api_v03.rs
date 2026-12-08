@@ -7,15 +7,19 @@
 
 use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserData, Value};
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
-use nvforever_codemod::v02::{Quat, Rgba};
+use nvforever_codemod::v02::{Quat, Rgba, TextAlign};
 use nvforever_codemod::v03::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, world_builder, ActiveRagdollSpec,
-    AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo, HudRttSpec,
-    IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo, LobbyStatus,
-    MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad, NavmeshRegionSpec,
-    NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup, RenderCameraSpec,
-    RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec, ReplicatedEntityState,
-    SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec, WorldOwnedHandle,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder,
+    ActiveRagdollSpec, AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo,
+    HudRttSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo,
+    LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad,
+    NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup,
+    RenderCameraSpec, RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec,
+    ReplicatedEntityState, SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
+    UiButtonSpec, UiGridSlot, UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem,
+    UiMenuEventKind, UiMenuOwnedHandle, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles,
+    UiScrollListSpec, UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind,
+    UiWidgetSpec, UiWidgetValue, WorldOwnedHandle,
 };
 
 #[derive(Clone, Copy)]
@@ -37,6 +41,115 @@ impl UserData for RenderFxHandle {}
 struct AnimIkHandle(AnimIkOwnedHandle);
 
 impl UserData for AnimIkHandle {}
+
+#[derive(Clone, Copy)]
+struct UiMenuHandle(UiMenuOwnedHandle);
+
+impl UserData for UiMenuHandle {}
+
+fn wrap_ui_menu_handle(lua: &Lua, h: UiMenuOwnedHandle) -> Result<MultiValue> {
+    let ud: AnyUserData = lua.create_userdata(UiMenuHandle(h))?;
+    Ok(MultiValue::from_iter([Value::UserData(ud)]))
+}
+
+fn extract_ui_menu_handle(value: &Value) -> Result<UiMenuOwnedHandle> {
+    match value {
+        Value::UserData(ud) => ud
+            .borrow::<UiMenuHandle>()
+            .map(|h| h.0)
+            .map_err(|_| Error::runtime("expected a ui_menus panel handle")),
+        _ => Err(Error::runtime("expected a ui_menus panel handle")),
+    }
+}
+
+fn ui_menu_event_kind_str(kind: UiMenuEventKind) -> &'static str {
+    match kind {
+        UiMenuEventKind::Clicked => "clicked",
+        UiMenuEventKind::TabChanged => "tab-changed",
+        UiMenuEventKind::SliderChanged => "slider-changed",
+        UiMenuEventKind::ToggleChanged => "toggle-changed",
+        UiMenuEventKind::TextChanged => "text-changed",
+        UiMenuEventKind::TextSubmitted => "text-submitted",
+        UiMenuEventKind::ListSelected => "list-selected",
+        UiMenuEventKind::GridDropped => "grid-dropped",
+        UiMenuEventKind::PanelClosed => "panel-closed",
+    }
+}
+
+fn parse_ui_layout_mode(name: &str) -> Result<UiLayoutMode> {
+    match name {
+        "flex-column" => Ok(UiLayoutMode::FlexColumn),
+        "flex-row" => Ok(UiLayoutMode::FlexRow),
+        "grid" => Ok(UiLayoutMode::Grid),
+        _ => Err(Error::runtime(format!("unknown ui layout mode {name:?}"))),
+    }
+}
+
+fn parse_text_align(name: &str) -> Result<TextAlign> {
+    match name {
+        "left" => Ok(TextAlign::Left),
+        "center" => Ok(TextAlign::Center),
+        "right" => Ok(TextAlign::Right),
+        _ => Err(Error::runtime(format!("unknown text align {name:?}"))),
+    }
+}
+
+fn checked_bool(v: &Value, field: &str) -> Result<bool> {
+    match v {
+        Value::Boolean(b) => Ok(*b),
+        _ => Err(Error::runtime(format!("expected boolean for {field}"))),
+    }
+}
+
+fn opt_checked_bool(t: &Table, key: &str, default: bool) -> Result<bool> {
+    match t.get::<Value>(key)? {
+        Value::Nil => Ok(default),
+        v => checked_bool(&v, key),
+    }
+}
+
+fn req_string(t: &Table, key: &str) -> Result<String> {
+    match t.get::<Value>(key)? {
+        Value::String(s) => Ok(s.to_str()?.to_owned()),
+        _ => Err(Error::runtime(format!("expected string for {key}"))),
+    }
+}
+
+fn parse_ui_grid_slots(v: &Value, field: &str) -> Result<Vec<UiGridSlot>> {
+    match v {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(t) => {
+            let mut out = Vec::new();
+            for item in t.clone().sequence_values::<Value>() {
+                let Value::Table(st) = item? else {
+                    return Err(Error::runtime(format!("expected table element in {field}")));
+                };
+                let index = checked_u32(&st.get::<Value>("index")?, "slot.index")?;
+                let item_id = req_string(&st, "item_id")?;
+                let label = opt_string(&st, "label")?.unwrap_or_default();
+                let count = match st.get::<Value>("count")? {
+                    Value::Nil => 1,
+                    v => checked_u32(&v, "slot.count")?,
+                };
+                let icon_path = opt_string(&st, "icon_path")?;
+                let tint = match st.get::<Value>("tint")? {
+                    Value::Nil => None,
+                    v => Some(parse_rgba(&v, "slot.tint")?),
+                };
+                out.push(UiGridSlot {
+                    index,
+                    item_id,
+                    label,
+                    count,
+                    icon_path,
+                    tint,
+                });
+            }
+            Ok(out)
+        }
+        _ => Err(Error::runtime(format!("expected array table for {field}"))),
+    }
+}
 
 fn wrap_anim_ik_handle(lua: &Lua, h: AnimIkOwnedHandle) -> Result<MultiValue> {
     let ud: AnyUserData = lua.create_userdata(AnimIkHandle(h))?;
@@ -380,6 +493,7 @@ fn parse_event_kind_v03(name: &str) -> Result<EventKindV03> {
         "peer-left" => Ok(EventKindV03::PeerLeft),
         "portal-traversed" => Ok(EventKindV03::PortalTraversed),
         "interop-topic" => Ok(EventKindV03::InteropTopic),
+        "ui-menu" => Ok(EventKindV03::UiMenu),
         _ => Err(Error::runtime(format!("unknown events_v03 kind {name:?}"))),
     }
 }
@@ -434,6 +548,19 @@ pub fn event_v03_args(lua: &Lua, event: EventV03) -> Result<MultiValue> {
             t.set("publisher_mod_id", info.publisher_mod_id)?;
             t.set("topic", info.topic)?;
             t.set("payload", lua.create_string(&info.payload)?)?;
+        }
+        EventV03::UiMenu(info) => {
+            t.set("kind", "ui-menu")?;
+            let ud: AnyUserData = lua.create_userdata(UiMenuHandle(info.panel))?;
+            t.set("panel", Value::UserData(ud))?;
+            t.set("panel_key", info.panel_key)?;
+            t.set("widget_id", info.widget_id)?;
+            t.set("event_kind", ui_menu_event_kind_str(info.kind))?;
+            t.set("int_value", info.int_value)?;
+            t.set("float_value", info.float_value)?;
+            t.set("text_value", info.text_value)?;
+            t.set("from_slot", info.from_slot)?;
+            t.set("to_slot", info.to_slot)?;
         }
     }
     Ok(MultiValue::from_iter([Value::Table(t)]))
@@ -1488,12 +1615,296 @@ pub fn install(lua: &Lua) -> Result<()> {
         })?,
     )?;
 
+    let uim = lua.create_table()?;
+
+    uim.set(
+        "create_panel",
+        lua.create_function(|lua, spec: Table| {
+            let panel_key = req_string(&spec, "panel_key")?;
+            let title = opt_string(&spec, "title")?.unwrap_or_default();
+            let x = checked_f32(&spec.get::<Value>("x")?, "x")?;
+            let y = checked_f32(&spec.get::<Value>("y")?, "y")?;
+            let w = checked_f32(&spec.get::<Value>("w")?, "w")?;
+            let h = checked_f32(&spec.get::<Value>("h")?, "h")?;
+            let modal = opt_checked_bool(&spec, "modal", true)?;
+            let layout = match opt_string(&spec, "layout")? {
+                Some(s) => parse_ui_layout_mode(&s)?,
+                None => UiLayoutMode::FlexColumn,
+            };
+            let grid_columns = match spec.get::<Value>("grid_columns")? {
+                Value::Nil => 2,
+                v => checked_u32(&v, "grid_columns")?,
+            };
+            let bg_color = match spec.get::<Value>("bg_color")? {
+                Value::Nil => Rgba { r: 0.06, g: 0.07, b: 0.09, a: 0.94 },
+                v => parse_rgba(&v, "bg_color")?,
+            };
+            let border_color = match spec.get::<Value>("border_color")? {
+                Value::Nil => Rgba { r: 0.95, g: 0.68, b: 0.22, a: 0.95 },
+                v => parse_rgba(&v, "border_color")?,
+            };
+            let accent_color = match spec.get::<Value>("accent_color")? {
+                Value::Nil => Rgba { r: 0.22, g: 0.85, b: 0.95, a: 1.0 },
+                v => parse_rgba(&v, "accent_color")?,
+            };
+            let visible = opt_checked_bool(&spec, "visible", true)?;
+            match ui_menus::create_panel(&UiPanelSpec {
+                panel_key,
+                title,
+                x,
+                y,
+                w,
+                h,
+                modal,
+                layout,
+                grid_columns,
+                bg_color,
+                border_color,
+                accent_color,
+                visible,
+            }) {
+                Ok(h) => wrap_ui_menu_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    uim.set(
+        "set_panel_visible",
+        lua.create_function(|lua, (panel, visible): (Value, Value)| {
+            let h = extract_ui_menu_handle(&panel)?;
+            let visible = checked_bool(&visible, "visible")?;
+            match ui_menus::set_panel_visible(h, visible) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    uim.set(
+        "upsert_widget",
+        lua.create_function(|lua, (panel, w): (Value, Table)| {
+            let h = extract_ui_menu_handle(&panel)?;
+            let widget_id = req_string(&w, "widget_id")?;
+            let kind_str = req_string(&w, "kind")?;
+            let parent_tab = match w.get::<Value>("parent_tab")? {
+                Value::Nil => None,
+                v => Some(checked_u32(&v, "parent_tab")?),
+            };
+            let order = match w.get::<Value>("order")? {
+                Value::Nil => 0,
+                v => checked_i32(&v, "order")?,
+            };
+            let grid_span = match w.get::<Value>("grid_span")? {
+                Value::Nil => 1,
+                v => checked_u32(&v, "grid_span")?,
+            };
+            let kind = match kind_str.as_str() {
+                "label" => {
+                    let text = req_string(&w, "text")?;
+                    let font_size = match w.get::<Value>("font_size")? {
+                        Value::Nil => 15.0,
+                        v => checked_f32(&v, "font_size")?,
+                    };
+                    let color = match w.get::<Value>("color")? {
+                        Value::Nil => Rgba { r: 0.95, g: 0.95, b: 0.92, a: 1.0 },
+                        v => parse_rgba(&v, "color")?,
+                    };
+                    let align = match opt_string(&w, "align")? {
+                        Some(a) => parse_text_align(&a)?,
+                        None => TextAlign::Left,
+                    };
+                    UiWidgetKind::Label(UiLabelSpec { text, font_size, color, align })
+                }
+                "tabs" => {
+                    let labels = parse_string_list(&w.get::<Value>("labels")?, "labels")?;
+                    let active_index = match w.get::<Value>("active_index")? {
+                        Value::Nil => 0,
+                        v => checked_u32(&v, "active_index")?,
+                    };
+                    UiWidgetKind::Tabs(UiTabsSpec { labels, active_index })
+                }
+                "button" => {
+                    let label = req_string(&w, "label")?;
+                    let enabled = opt_checked_bool(&w, "enabled", true)?;
+                    let accent = opt_checked_bool(&w, "accent", false)?;
+                    UiWidgetKind::Button(UiButtonSpec { label, enabled, accent })
+                }
+                "slider" => {
+                    let label = opt_string(&w, "label")?.unwrap_or_default();
+                    let min = checked_f32(&w.get::<Value>("min")?, "min")?;
+                    let max = checked_f32(&w.get::<Value>("max")?, "max")?;
+                    let step = match w.get::<Value>("step")? {
+                        Value::Nil => 1.0,
+                        v => checked_f32(&v, "step")?,
+                    };
+                    let value = checked_f32(&w.get::<Value>("value")?, "value")?;
+                    UiWidgetKind::Slider(UiSliderSpec { label, min, max, step, value })
+                }
+                "toggle" => {
+                    let label = opt_string(&w, "label")?.unwrap_or_default();
+                    let checked = checked_bool(&w.get::<Value>("checked")?, "checked")?;
+                    UiWidgetKind::Toggle(UiToggleSpec { label, checked })
+                }
+                "text-input" => {
+                    let label = opt_string(&w, "label")?.unwrap_or_default();
+                    let placeholder = opt_string(&w, "placeholder")?.unwrap_or_default();
+                    let text = opt_string(&w, "text")?.unwrap_or_default();
+                    let max_len = match w.get::<Value>("max_len")? {
+                        Value::Nil => 64,
+                        v => checked_u32(&v, "max_len")?,
+                    };
+                    UiWidgetKind::TextInput(UiTextInputSpec { label, placeholder, text, max_len })
+                }
+                "scroll-list" => {
+                    let items_val = w.get::<Value>("items")?;
+                    let mut items = Vec::new();
+                    if let Value::Table(tbl) = items_val {
+                        for elem in tbl.sequence_values::<Value>() {
+                            let Value::Table(it) = elem? else {
+                                return Err(Error::runtime("expected table element in items"));
+                            };
+                            items.push(UiListItem {
+                                id: req_string(&it, "id")?,
+                                label: req_string(&it, "label")?,
+                                sublabel: opt_string(&it, "sublabel")?,
+                                badge: opt_string(&it, "badge")?,
+                            });
+                        }
+                    } else if !matches!(items_val, Value::Nil) {
+                        return Err(Error::runtime("expected array table for items"));
+                    }
+                    let selected_id = opt_string(&w, "selected_id")?;
+                    let max_height_px = match w.get::<Value>("max_height_px")? {
+                        Value::Nil => 180.0,
+                        v => checked_f32(&v, "max_height_px")?,
+                    };
+                    UiWidgetKind::ScrollList(UiScrollListSpec { items, selected_id, max_height_px })
+                }
+                "inventory-grid" => {
+                    let cols = checked_u32(&w.get::<Value>("cols")?, "cols")?;
+                    let rows = checked_u32(&w.get::<Value>("rows")?, "rows")?;
+                    let slots = parse_ui_grid_slots(&w.get::<Value>("slots")?, "slots")?;
+                    UiWidgetKind::InventoryGrid(UiInventoryGridSpec { cols, rows, slots })
+                }
+                "preview-3d" | "preview3d" => {
+                    let asset_path = req_string(&w, "asset_path")?;
+                    let width_px = match w.get::<Value>("width_px")? {
+                        Value::Nil => 256,
+                        v => checked_u32(&v, "width_px")?,
+                    };
+                    let height_px = match w.get::<Value>("height_px")? {
+                        Value::Nil => 256,
+                        v => checked_u32(&v, "height_px")?,
+                    };
+                    let yaw_deg = match w.get::<Value>("yaw_deg")? {
+                        Value::Nil => 25.0,
+                        v => checked_f32(&v, "yaw_deg")?,
+                    };
+                    let pitch_deg = match w.get::<Value>("pitch_deg")? {
+                        Value::Nil => 12.0,
+                        v => checked_f32(&v, "pitch_deg")?,
+                    };
+                    let zoom = match w.get::<Value>("zoom")? {
+                        Value::Nil => 1.0,
+                        v => checked_f32(&v, "zoom")?,
+                    };
+                    let auto_spin_deg_per_sec = match w.get::<Value>("auto_spin_deg_per_sec")? {
+                        Value::Nil => 35.0,
+                        v => checked_f32(&v, "auto_spin_deg_per_sec")?,
+                    };
+                    let bg_color = match w.get::<Value>("bg_color")? {
+                        Value::Nil => Rgba { r: 0.04, g: 0.06, b: 0.09, a: 1.0 },
+                        v => parse_rgba(&v, "bg_color")?,
+                    };
+                    UiWidgetKind::Preview3d(UiPreview3dSpec {
+                        asset_path,
+                        width_px,
+                        height_px,
+                        yaw_deg,
+                        pitch_deg,
+                        zoom,
+                        auto_spin_deg_per_sec,
+                        bg_color,
+                    })
+                }
+                other => return Err(Error::runtime(format!("unknown ui widget kind {other:?}"))),
+            };
+            match ui_menus::upsert_widget(
+                h,
+                &UiWidgetSpec {
+                    widget_id,
+                    kind,
+                    parent_tab,
+                    order,
+                    grid_span,
+                },
+            ) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    uim.set(
+        "remove_widget",
+        lua.create_function(|lua, (panel, widget_id): (Value, LuaString)| {
+            let h = extract_ui_menu_handle(&panel)?;
+            match ui_menus::remove_widget(h, &widget_id.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    uim.set(
+        "set_widget_value",
+        lua.create_function(|lua, (panel, widget_id, val): (Value, LuaString, Table)| {
+            let h = extract_ui_menu_handle(&panel)?;
+            let kind = req_string(&val, "kind")?;
+            let wv = match kind.as_str() {
+                "text" => UiWidgetValue::Text(req_string(&val, "value")?),
+                "slider" => UiWidgetValue::Slider(checked_f32(&val.get::<Value>("value")?, "value")?),
+                "toggle" => UiWidgetValue::Toggle(checked_bool(&val.get::<Value>("value")?, "value")?),
+                "active-tab" => {
+                    UiWidgetValue::ActiveTab(checked_u32(&val.get::<Value>("value")?, "value")?)
+                }
+                "list-selection" => UiWidgetValue::ListSelection(opt_string(&val, "value")?),
+                "grid-slots" => {
+                    UiWidgetValue::GridSlots(parse_ui_grid_slots(&val.get::<Value>("slots")?, "slots")?)
+                }
+                "preview-angles" => UiWidgetValue::PreviewAngles(UiPreviewAngles {
+                    yaw_deg: checked_f32(&val.get::<Value>("yaw_deg")?, "yaw_deg")?,
+                    pitch_deg: checked_f32(&val.get::<Value>("pitch_deg")?, "pitch_deg")?,
+                    zoom: checked_f32(&val.get::<Value>("zoom")?, "zoom")?,
+                }),
+                other => return Err(Error::runtime(format!("unknown ui widget value kind {other:?}"))),
+            };
+            match ui_menus::set_widget_value(h, &widget_id.to_str()?, &wv) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    uim.set(
+        "destroy_panel",
+        lua.create_function(|lua, panel: Value| {
+            let h = extract_ui_menu_handle(&panel)?;
+            match ui_menus::destroy_panel(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
     let globals = lua.globals();
     globals.set("coop_net", coop)?;
     globals.set("world_builder", wb)?;
     globals.set("render_fx", rfx)?;
     globals.set("mod_interop", interop)?;
     globals.set("anim_ik", aik)?;
+    globals.set("ui_menus", uim)?;
     globals.set("events_v03", ev)?;
     Ok(())
 }

@@ -71,10 +71,11 @@ pub enum HandleKind {
     RenderCamera,
     HudRtt,
     SkinnedRig,
+    UiPanel,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -112,6 +113,7 @@ impl HandleKind {
         Self::RenderCamera,
         Self::HudRtt,
         Self::SkinnedRig,
+        Self::UiPanel,
     ];
 
     /// WIT spelling.
@@ -154,6 +156,7 @@ impl HandleKind {
             Self::RenderCamera => "render-camera",
             Self::HudRtt => "hud-rtt",
             Self::SkinnedRig => "skinned-rig",
+            Self::UiPanel => "ui-panel",
         }
     }
 
@@ -182,7 +185,7 @@ impl HandleKind {
             Self::AiOrder | Self::EncounterSpawner => CleanupDomain::Ai,
             Self::DialogueTree | Self::ActivatorPrompt => CleanupDomain::Dialogue,
             Self::Vehicle | Self::VehicleJoint => CleanupDomain::Vehicle,
-            Self::HudElement | Self::Terminal => CleanupDomain::Ui,
+            Self::HudElement | Self::Terminal | Self::UiPanel => CleanupDomain::Ui,
             Self::Projectile => CleanupDomain::Combat,
             Self::ReplicatedEntity => CleanupDomain::CoopNet,
             Self::InteriorCell | Self::DoorPortal | Self::NavmeshRegion => {
@@ -762,7 +765,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 37);
+        assert_eq!(HandleKind::ALL.len(), 38);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());
