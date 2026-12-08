@@ -1371,6 +1371,28 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
+        // `[ref.]GetRespawn [baseForm]` (0x150C, FOSE/NVSE): 1 if the container (`CONT`
+        // Respawns flag, honoring `SetContainerRespawns`) or actor/creature (`NPC_`/`CREA`
+        // ACBS Respawn flag, honoring `SetActorBaseFlagsLow`, or placed/leveled-actor
+        // reference) respawns, else 0 [hypothesis: GECK Wiki `GetRespawn` is an incomplete
+        // stub; no DLL or source consulted; design: routes `CONT`, placed references, and
+        // `NPC_`/`CREA` base forms through `World::container_respawns`, `Game::respawns`,
+        // and `Game::acbs_flag`].
+        "getrespawn" => {
+            let respawns = form(args, 0).or(subject).is_some_and(|t| {
+                let b = crate::functions::base_of(g, t).unwrap_or(t);
+                match g.data.sig(b).as_ref() {
+                    Some(b"CONT") => g.world.container_respawns(b),
+                    _ if b != t => g.respawns(t),
+                    Some(b"NPC_") | Some(b"CREA") => {
+                        let src = g.data.base_template_source(b, |d| d.template_base);
+                        g.data.actors.get(&src).is_some_and(|a| g.acbs_flag(src, a, crate::actor_values::acbs::RESPAWN, |d| d.respawn))
+                    }
+                    _ => false,
+                }
+            });
+            yes(respawns)
+        }
         // On the reference, not its base [observed: gaps8, Doc 0 then 1 then 0, the base
         // 0].
         "getinteractiondisabled" => yes(subject.is_some_and(|r| g.gaps.interaction_disabled.contains(&r))),

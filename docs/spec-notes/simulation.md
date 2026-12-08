@@ -154,7 +154,15 @@ not visible in the data and stays **[hypothesis]** until the in-game captures of
   returns 0 and reads back; hypothesis: session-only lifetime, like `base_edits`]
   and are read by `World::reset_containers` (timed cell respawn and `ResetInterior`)
   as well as `World::restocks` (merchant container restocking) [hypothesis: live
-  container-respawn consumers read the updated `CONT` Respawns flag].
+  container-respawn consumers read the updated `CONT` Respawns flag]. `GetRespawn`
+  (`0x150C`, FOSE/NVSE, `nvse_gaps.rs`) queries the `CONT` Respawns flag (honoring
+  `SetContainerRespawns`), placed/leveled-actor references (`Game::respawns`), and
+  `NPC_`/`CREA` ACBS Respawn flags (honoring `SetActorBaseFlagsLow`), accepting an
+  optional `baseForm` argument or calling reference [hypothesis: GECK Wiki
+  `GetRespawn` is an incomplete stub and does not specify container/actor flag
+  coverage or optional `baseForm`; no DLL or source consulted; design: routes `CONT`,
+  placed references, and `NPC_`/`CREA` base forms through `World::container_respawns`,
+  `Game::respawns`, and `Game::acbs_flag`].
 - **Respawn**: when a cell is loaded again after staying unloaded for at least the
   respawn delay, its containers whose base has the Respawns flag return to their
   authored state (new leveled roll, anything left inside lost; lock restored

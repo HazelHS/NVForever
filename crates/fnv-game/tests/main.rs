@@ -230,6 +230,7 @@ mod followers_and_detecting_actors;
 mod form_override_queries;
 mod fos_convert;
 mod fos_power_armor_training;
+mod get_respawn;
 mod improved_console;
 mod is_in_air;
 mod is_in_kill_cam;

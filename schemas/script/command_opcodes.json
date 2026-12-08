@@ -1429,6 +1429,7 @@
   "GetReputationThreshold": 4671,
   "GetReqSkill": 5309,
   "GetReqStr": 5308,
+  "GetRespawn": 5388,
   "GetRestrained": 4340,
   "GetReticleNode": 10485,
   "GetReticlePos": 10225,
