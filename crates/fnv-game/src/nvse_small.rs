@@ -85,12 +85,14 @@ pub struct SmallState {
     pub typewriters: Vec<Typewriter>,
     /// Session-only in-memory shims for New Vegas Reloaded settings
     /// (`NVRGetSetting`, `NVRSetSetting`, `NVRSetSettingS`), keyed by lower-cased
-    /// `(section, key)`. Names and `(section, key[, value])` argument forms are
-    /// [observed: call sites in Cartographer.esp (CRTNVRSwapper) compiled plugin
-    /// script (no script text copied; New Vegas Reloaded's DLL and public source code
-    /// were NOT consulted)]. Session-only in-memory storage, default `0.0` return when
-    /// unset, and setter returning `1` (with `IsPluginInstalled "NewVegasReloaded"`
-    /// and `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback shim,
+    /// `(section, key)`. All three names and their `section key [value]` arguments are
+    /// [observed: read from `SCTX` (script source text) of `Cartographer.esp` `SCPT`
+    /// `CRTNVRSwapper` (`0x0100A533`) in Cartographer v1.2.1 (Nexus Mods `#88451`,
+    /// <https://www.nexusmods.com/newvegas/mods/88451>) via a Python ESM/ESP record
+    /// parser; no script lines copied and New Vegas Reloaded's DLL and source were not
+    /// consulted]. Session-only in-memory storage, `0.0` / `""` defaults when unset,
+    /// and setters returning `1` (with `IsPluginInstalled "NewVegasReloaded"` and
+    /// `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback shim,
     /// not claiming NVR parity; #6754).
     pub nvr_float_settings: HashMap<(String, String), f64>,
     pub nvr_string_settings: HashMap<(String, String), String>,
@@ -930,14 +932,16 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
         }
         // ---- New Vegas Reloaded settings shims ----
-        // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and
-        // `(section, key[, value])` argument forms are [observed: call sites in
-        // Cartographer.esp (CRTNVRSwapper) compiled plugin script (no script text copied;
-        // New Vegas Reloaded's DLL and public source code were NOT consulted)].
-        // Session-only in-memory storage, default `0.0` return when unset, and setter
-        // returning `1` (with `IsPluginInstalled "NewVegasReloaded"` and
-        // `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback shim,
-        // not claiming NVR parity; #6754).
+        // `NVRGetSetting`, `NVRSetSetting`, and `NVRSetSettingS` names and their
+        // `section key [value]` arguments are [observed: read from `SCTX` (script
+        // source text) of `Cartographer.esp` `SCPT` `CRTNVRSwapper` (`0x0100A533`) in
+        // Cartographer v1.2.1 (Nexus Mods `#88451`,
+        // <https://www.nexusmods.com/newvegas/mods/88451>) via a Python ESM/ESP record
+        // parser; no script lines copied and New Vegas Reloaded's DLL and source were
+        // not consulted]. Session-only in-memory storage, `0.0` / `""` defaults when
+        // unset, and setters returning `1` (with `IsPluginInstalled "NewVegasReloaded"`
+        // and `GetCommandOpcode` staying `0`) are [design] (NVForever's own fallback
+        // shim, not claiming NVR parity; #6754).
         "nvrgetsetting" => {
             let section = text(args, 0).to_ascii_lowercase();
             let key = text(args, 1).to_ascii_lowercase();
