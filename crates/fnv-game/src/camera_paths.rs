@@ -282,10 +282,10 @@ impl Game<'_> {
         if data.camera_paths.is_empty() {
             return None;
         }
-        let tree = CameraPathTree::build(&data.camera_paths);
+        let tree = data.camera_path_tree();
         let was = self.vats;
         self.vats = VatsState { mode: MODE_PLAYBACK, shot: Some(shot), outcome: Some(outcome), room: Some(room), player_damage_mult: self.vats.player_damage_mult };
-        let picked = self.walk_paths(&tree, &tree.roots.clone(), shot.target, 0);
+        let picked = self.walk_paths(tree, &tree.roots, shot.target, 0);
         self.vats = was;
         picked
     }

@@ -33,12 +33,16 @@ const SHOOT: u32 = 0x800;
 const HIT: u32 = 0x801;
 const HIT2: u32 = 0x802;
 
+const GET_DISTANCE: u16 = 1;
+const IS_IN_INTERIOR: u16 = 300;
 const GET_VATS_VALUE: u16 = 0x198;
 const GET_RANDOM_PERCENT: u16 = 77;
 const RIGHT_AREA_FREE: u16 = 518;
 const EQ: u8 = 0x00;
+const NE: u8 = 0x20;
 const GE: u8 = 0x60;
 const LT: u8 = 0x80;
+const LE: u8 = 0xA0;
 
 fn ctda(op: u8, value: f32, function: u16, p1: u32, p2: u32) -> Subrecord {
     let mut d = vec![op, 0, 0, 0];
@@ -107,8 +111,8 @@ struct Fixture {
     refs: RefTable,
 }
 
-fn fixture() -> Fixture {
-    let plugins = vec![Plugin::parse(&plugin_bytes(), "CameraPaths.esm".into()).unwrap()];
+fn fixture_from(bytes: &[u8]) -> Fixture {
+    let plugins = vec![Plugin::parse(bytes, "CameraPaths.esm".into()).unwrap()];
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
@@ -118,6 +122,10 @@ fn fixture() -> Fixture {
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, table, &j, &refs);
     Fixture { data, forms, refs }
+}
+
+fn fixture() -> Fixture {
+    fixture_from(&plugin_bytes())
 }
 
 fn game(f: &Fixture) -> Game<'_> {
@@ -217,4 +225,170 @@ fn the_masters_tree_picks_hit_and_miss_cameras() {
         let miss = g.pick_camera_path(shot(false), VatsOutcome::default(), open).expect("a path for a miss");
         assert!(under(&g, miss, 0x0001_864C), "{miss} {}", g.data.name(miss));
     }
+}
+
+const WRLD: u32 = 0x100;
+const EXT_CELL: u32 = 0x101;
+const NPC_DYNAMIC: u32 = 0x401;
+const WORLD_ROOT: u32 = 0x710;
+const DYNAMIC_CLOSE: u32 = 0x711;
+const LONG_SHOTS: u32 = 0x712;
+const SKY_CAM: u32 = 0x713;
+const CLOSE_DEFAULT: u32 = 0x714;
+
+fn world_cond_plugin_bytes() -> Vec<u8> {
+    // Tree under WORLD_ROOT (Is Fatal == 1):
+    //   1. DYNAMIC_CLOSE: TargetIs(NPC_DYNAMIC) == 1 && GetDistance(null) <= 500
+    //   2. LONG_SHOTS:    GetDistance(null) >= 2048
+    //   3. SKY_CAM:       IsInInterior != 1
+    //   4. CLOSE_DEFAULT: unconditional fallback
+    let paths = [
+        path(CLOSE_DEFAULT, "CloseDefault", WORLD_ROOT, SKY_CAM, &[HIT], vec![]),
+        path(LONG_SHOTS, "LongShots", WORLD_ROOT, DYNAMIC_CLOSE, &[HIT], vec![ctda(GE, 2048.0, GET_DISTANCE, 0, 0)]),
+        path(WORLD_ROOT, "FatalRoot", 0, 0, &[], vec![ctda(EQ, 1.0, GET_VATS_VALUE, 11, 0)]),
+        path(SKY_CAM, "SkyCamKill01", WORLD_ROOT, LONG_SHOTS, &[HIT], vec![ctda(NE, 1.0, IS_IN_INTERIOR, 0, 0)]),
+        path(
+            DYNAMIC_CLOSE,
+            "DynamicClose",
+            WORLD_ROOT,
+            0,
+            &[HIT],
+            vec![ctda(EQ, 1.0, GET_VATS_VALUE, 2, NPC_DYNAMIC), ctda(LE, 500.0, GET_DISTANCE, 0, 0)],
+        ),
+    ]
+    .concat();
+    let shots = shot(HIT, "Hit", 2);
+    let npcs = [
+        record(b"NPC_", 0, 0x7, &[sub(b"EDID", z("Player"))]),
+        record(b"NPC_", 0, NPC, &[sub(b"EDID", z("Target"))]),
+        record(b"NPC_", 0, NPC_DYNAMIC, &[sub(b"EDID", z("DynamicTarget"))]),
+    ]
+    .concat();
+    let weapons = record(b"WEAP", 0, GUN, &[sub(b"EDID", z("Gun"))]);
+    let achr = record(b"ACHR", 0, NPC_REF, &[sub(b"NAME", NPC.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("InteriorCell"))]);
+    let children = group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 9, &achr));
+    let wrld = record(b"WRLD", 0, WRLD, &[sub(b"EDID", z("TestWorld"))]);
+    let ext = record(b"CELL", 0, EXT_CELL, &[sub(b"EDID", z("ExteriorCell")), sub(b"XCLC", [0i32.to_le_bytes(), 0i32.to_le_bytes()].concat())]);
+    let world_children = group(WRLD.to_le_bytes(), 1, &group(0i32.to_le_bytes(), 4, &group(0i32.to_le_bytes(), 5, &ext)));
+    [
+        tes4(),
+        top(b"NPC_", &npcs),
+        top(b"WEAP", &weapons),
+        top(b"CAMS", &shots),
+        top(b"CPTH", &paths),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+        top(b"WRLD", &[wrld, world_children].concat()),
+    ]
+    .concat()
+}
+
+fn world_fixture() -> Fixture {
+    fixture_from(&world_cond_plugin_bytes())
+}
+
+fn place_actor(g: &mut Game<'_>, r: FormId, cell: FormId, pos: [f32; 3]) {
+    let s = g.world.get(r).unwrap();
+    s.cell = Some(cell);
+    s.pos = pos;
+}
+
+fn shot_for(target: FormId, distance: f64) -> VatsShot {
+    VatsShot { weapon: FormId(GUN), target, distance, condition: None, success: true, height: 0.0 }
+}
+
+#[test]
+fn get_distance_evaluates_against_live_world_positions() {
+    let f = world_fixture();
+    let mut g = game(&f);
+    let fatal = VatsOutcome { fatal: true, ..Default::default() };
+
+    place_actor(&mut g, FormId::PLAYER_REF, FormId(CELL), [0.0, 0.0, 0.0]);
+    place_actor(&mut g, FormId(NPC_REF), FormId(CELL), [300.0, 0.0, 0.0]);
+    // At 300 units, LongShots (>= 2048) does not match even when shot.distance is large;
+    // proves GetDistance reads live world positions rather than shot.distance.
+    assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), 9999.0), fatal, CameraRoom::default()), Some(FormId(CLOSE_DEFAULT)));
+
+    // At 2500 units, LongShots (>= 2048) matches even when shot.distance is 0.
+    place_actor(&mut g, FormId(NPC_REF), FormId(CELL), [2500.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), 0.0), fatal, CameraRoom::default()), Some(FormId(LONG_SHOTS)));
+
+    // Same distance split outdoors: close picks SkyCamKill01, far picks LongShots.
+    place_actor(&mut g, FormId::PLAYER_REF, FormId(EXT_CELL), [0.0, 0.0, 0.0]);
+    place_actor(&mut g, FormId(NPC_REF), FormId(EXT_CELL), [300.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), 9999.0), fatal, CameraRoom::default()), Some(FormId(SKY_CAM)));
+    place_actor(&mut g, FormId(NPC_REF), FormId(EXT_CELL), [2500.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), 0.0), fatal, CameraRoom::default()), Some(FormId(LONG_SHOTS)));
+}
+
+#[test]
+fn dynamic_spawned_target_evaluates_distance_and_target_is() {
+    let f = world_fixture();
+    let mut g = game(&f);
+    let fatal = VatsOutcome { fatal: true, ..Default::default() };
+
+    place_actor(&mut g, FormId::PLAYER_REF, FormId(CELL), [0.0, 0.0, 0.0]);
+    let spawned = g.world.place(FormId(NPC_DYNAMIC), Some(FormId(CELL)), [300.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    assert!(spawned.is_dynamic(), "expected dynamic 0xFF... ref, got {spawned}");
+
+    // Within 500 units: both GetVATSValue(2, NPC_DYNAMIC) and GetDistance(<= 500) match.
+    assert_eq!(g.pick_camera_path(shot_for(spawned, 300.0), fatal, CameraRoom::default()), Some(FormId(DYNAMIC_CLOSE)));
+
+    // At 1000 units: GetDistance fails <= 500 and < 2048, falling through to CloseDefault.
+    place_actor(&mut g, spawned, FormId(CELL), [1000.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(spawned, 1000.0), fatal, CameraRoom::default()), Some(FormId(CLOSE_DEFAULT)));
+
+    // At 2500 units: LongShots (>= 2048) matches the dynamic ref.
+    place_actor(&mut g, spawned, FormId(CELL), [2500.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(spawned, 2500.0), fatal, CameraRoom::default()), Some(FormId(LONG_SHOTS)));
+
+    // A dynamically spawned actor of another base does not match TargetIs(NPC_DYNAMIC).
+    let other = g.world.place(FormId(NPC), Some(FormId(CELL)), [300.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    assert!(other.is_dynamic(), "expected dynamic 0xFF... ref, got {other}");
+    assert_eq!(g.pick_camera_path(shot_for(other, 300.0), fatal, CameraRoom::default()), Some(FormId(CLOSE_DEFAULT)));
+}
+
+#[test]
+fn is_in_interior_gates_exterior_only_camera_paths() {
+    let f = world_fixture();
+    assert!(f.refs.world_of(FormId(CELL)).is_none());
+    assert_eq!(f.refs.world_of(FormId(EXT_CELL)), Some(FormId(WRLD)));
+    let mut g = game(&f);
+    let fatal = VatsOutcome { fatal: true, ..Default::default() };
+
+    // Interior cell blocks IsInInterior != 1 (SkyCamKill01).
+    place_actor(&mut g, FormId::PLAYER_REF, FormId(CELL), [0.0, 0.0, 0.0]);
+    place_actor(&mut g, FormId(NPC_REF), FormId(CELL), [300.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), 300.0), fatal, CameraRoom::default()), Some(FormId(CLOSE_DEFAULT)));
+
+    // Exterior cell allows IsInInterior != 1 (SkyCamKill01).
+    place_actor(&mut g, FormId::PLAYER_REF, FormId(EXT_CELL), [0.0, 0.0, 0.0]);
+    place_actor(&mut g, FormId(NPC_REF), FormId(EXT_CELL), [300.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), 300.0), fatal, CameraRoom::default()), Some(FormId(SKY_CAM)));
+}
+
+#[test]
+fn repeated_pick_camera_path_reuses_cached_tree() {
+    let f = world_fixture();
+    let mut g = game(&f);
+    let fatal = VatsOutcome { fatal: true, ..Default::default() };
+
+    place_actor(&mut g, FormId::PLAYER_REF, FormId(CELL), [0.0, 0.0, 0.0]);
+    place_actor(&mut g, FormId(NPC_REF), FormId(CELL), [300.0, 0.0, 0.0]);
+    assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), 300.0), fatal, CameraRoom::default()), Some(FormId(CLOSE_DEFAULT)));
+    let cached: *const fnv_game::camera_paths::CameraPathTree = f.data.camera_path_tree();
+
+    for (cell, dist, expected) in [
+        (CELL, 2500.0, LONG_SHOTS),
+        (EXT_CELL, 300.0, SKY_CAM),
+        (CELL, 300.0, CLOSE_DEFAULT),
+        (EXT_CELL, 2500.0, LONG_SHOTS),
+    ] {
+        place_actor(&mut g, FormId::PLAYER_REF, FormId(cell), [0.0, 0.0, 0.0]);
+        place_actor(&mut g, FormId(NPC_REF), FormId(cell), [dist as f32, 0.0, 0.0]);
+        assert_eq!(g.pick_camera_path(shot_for(FormId(NPC_REF), dist), fatal, CameraRoom::default()), Some(FormId(expected)));
+        assert!(std::ptr::eq(cached, f.data.camera_path_tree()));
+    }
+    assert_eq!(g.vats.shot, None);
+    assert_eq!(g.vats.outcome, None);
 }

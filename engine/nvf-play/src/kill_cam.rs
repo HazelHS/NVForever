@@ -720,7 +720,7 @@ fn update(
         Some(VatsShot { weapon, target, distance: f64::from(eye.distance(at)), condition, success: true, height: f64::from(at.z - player.feet[2]) })
     });
     if outside_shot.is_some() {
-        cam.outside_wait = rt.game.world.setting_f32("fKillCameraCooldown").unwrap_or(20.0);
+        cam.outside_wait = sim.as_deref().map_or(&rt.game.world, |s| &s.world).setting_f32("fKillCameraCooldown").unwrap_or(20.0);
         info!("kill camera: a kill outside VATS mode (tweak)");
     }
     // A kill: whether the setting and the fight leave room for a camera.
@@ -761,7 +761,7 @@ fn update(
             None => CameraRoom::default(),
         };
         let outcome = rt.game.kill_outcome(shot.target);
-        let path = rt.game.pick_camera_path(VatsShot { success: true, ..shot }, outcome, room);
+        let path = pick_camera_path(rt, sim.as_deref_mut(), VatsShot { success: true, ..shot }, outcome, room);
         let shots = path.and_then(|p| rt.game.data.camera_paths.get(&p)).map(|p| camera_paths::hit_shots(p, &rt.game.data.camera_shots)).unwrap_or_default();
         match path.filter(|_| !shots.is_empty()) {
             Some(p) => {
@@ -807,7 +807,7 @@ fn update(
                 CamStage::Shoot => ShotAction::Shoot,
                 CamStage::Hit => ShotAction::Hit,
             };
-            let path = rt.game.pick_camera_path(ask.shot, fnv_game::vats::VatsOutcome::default(), room);
+            let path = pick_camera_path(rt, sim.as_deref_mut(), ask.shot, fnv_game::vats::VatsOutcome::default(), room);
             let shots = path.and_then(|p| rt.game.data.camera_paths.get(&p)).map(|p| camera_paths::action_shots(p, &rt.game.data.camera_shots, action)).unwrap_or_default();
             // An attack is always shown as it leaves; what follows it only where the path
             // has a shot for that.
@@ -1010,6 +1010,22 @@ fn update(
     };
     if let Some(sim) = sim.as_deref_mut() {
         tell_itr_killcam(rt, sim, itr_before, itr_playing_target(cam));
+    }
+}
+
+/// Choose a camera path against the simulation's live world when available (`with_world`),
+/// so world-reading CPTH conditions (`GetDistance`, `IsInInterior`, `GetVATSValue`
+/// `TargetIs`/`TargetInList` on dynamic refs) see real positions, cells and bases.
+fn pick_camera_path(
+    rt: &mut crate::script::Runtime,
+    sim: Option<&mut crate::sim::SimState>,
+    shot: VatsShot,
+    outcome: fnv_game::vats::VatsOutcome,
+    room: CameraRoom,
+) -> Option<FormId> {
+    match sim {
+        Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.pick_camera_path(shot, outcome, room)),
+        None => rt.game.pick_camera_path(shot, outcome, room),
     }
 }
 
@@ -1298,5 +1314,48 @@ mod tests {
         assert_eq!(shot_length(&d), SHOT_LEAST);
         d.max_time = 60.0;
         assert_eq!(shot_length(&d), SHOT_MOST);
+    }
+
+    #[test]
+    fn pick_camera_path_reads_live_sim_world() {
+        use fnv_game::camera_paths::CameraPathDef;
+        use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+        use fnv_game::vats::VatsOutcome;
+
+        const SHOT: FormId = FormId(0x800);
+        const SKY: FormId = FormId(0x700);
+        const INDOOR: FormId = FormId(0x701);
+        const INT_CELL: FormId = FormId(0x200);
+        const IS_IN_INTERIOR: u16 = 300;
+
+        let mut script = ScriptState::over_plugins_with(&[], |data| {
+            data.camera_shots.insert(SHOT, def(ShotActor::Target, ShotActor::Target, 0.0));
+            data.camera_paths.insert(
+                SKY,
+                CameraPathDef {
+                    parent: None,
+                    previous: None,
+                    zoom: 0,
+                    shots: vec![SHOT],
+                    conditions: vec![Condition { cmp: Cmp::Ne, or: false, run_on: RunOn::Subject, function: IS_IN_INTERIOR, params: Vec::new(), rhs: Operand::Value(1.0) }],
+                },
+            );
+            data.camera_paths.insert(INDOOR, CameraPathDef { parent: None, previous: Some(SKY), zoom: 0, shots: vec![SHOT], conditions: Vec::new() });
+        });
+        let rt = script.rt.as_mut().unwrap();
+        let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
+        let mut sim = crate::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+        // Put the player in an interior cell in the live simulation world while rt.game.world
+        // stays the empty stand-in (player cell None).
+        sim.world.get(FormId::PLAYER_REF).unwrap().cell = Some(INT_CELL);
+        let shot = VatsShot { weapon: FormId(0x600), target: FormId::PLAYER_REF, distance: 300.0, condition: None, success: true, height: 0.0 };
+        let fatal = VatsOutcome { fatal: true, ..Default::default() };
+        // Without sim (against the stand-in world), IsInInterior reads 0 so SKY matches.
+        assert_eq!(pick_camera_path(rt, None, shot, fatal, CameraRoom::default()), Some(SKY));
+        // With sim swapped in via with_world, IsInInterior reads 1 so SKY is skipped for INDOOR.
+        assert_eq!(pick_camera_path(rt, Some(&mut sim), shot, fatal, CameraRoom::default()), Some(INDOOR));
+        // The live world was swapped back into sim.
+        assert_eq!(sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell), Some(INT_CELL));
+        assert_eq!(rt.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell), None);
     }
 }
