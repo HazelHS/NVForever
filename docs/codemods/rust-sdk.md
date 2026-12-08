@@ -1,7 +1,7 @@
 # Rust SDK authoring
 
 Use the `fnvtool` that ships with an NVForever build supporting the Rust SDK
-and API `0.1`.
+and API `0.1`, `0.2`, or `0.3`.
 
 ## Create and build a project
 
@@ -85,6 +85,16 @@ the host's result bounds.
 Use `on_config_changed` for settings updates and `on_visual_tick` for
 visual-tier work. The [API design](../design/code-mods.md#8-the-api-version-01-nvforeverapi010)
 lists the applicable permissions and stage rules.
+
+## API 0.2 and 0.3 in Rust
+
+For `api = "0.2"`, implement `nvforever_codemod::v02::CodeModV02` and export
+with `export_codemod_v02!(MyMod)`. For `api = "0.3"`, implement
+`nvforever_codemod::v03::CodeModV03` (adding `on_event_v03` and
+`on_interop_call`) and export with `export_codemod_v03!(MyMod)`. See the
+[API 0.3 authoring guide](api-0.3.md) and
+[`schemas/codemod/wit-v03/world.wit`](../../schemas/codemod/wit-v03/world.wit)
+for all `0.3` interfaces and capability tokens.
 
 ## Build on GitHub
 

@@ -1,15 +1,20 @@
 # Author an NVForever code mod
 
-Choose the [Script Host](script-host.md) to write Lua with a text editor and the
-shipped tools. Use the [Rust SDK](rust-sdk.md) to build a WebAssembly component
-with typed access to API 0.1, including the visual tier.
+Choose the [Script Host](script-host.md) to write Luau/Lua or JavaScript with
+a text editor and the shipped tools. Use the [Rust SDK](rust-sdk.md) to build a
+WebAssembly component with typed access to API `0.1`, `0.2`, or `0.3`,
+including the visual tier. See the [API 0.3 authoring guide](api-0.3.md) for
+the eight `0.3` pillars (co-op sync, world builder, render FX, mod interop,
+skinned rigs/IK, interactive UI menus, `F9` DevTools, and off-screen world
+simulation).
 
-Each code mod has a `codemod.toml` with a unique ID, API version, permissions,
-and function prefix. A package contains either a `.wasm` component or the Lua
-sources listed in the manifest. Install it in the NVForever home's
-`codemods/<id>/` folder, or package it for Mod Organizer 2 under
-`NVForever/CodeMods/<id>/` in the mod's Data tree. New mods start disabled.
-Enable the mod in NVForever and review its permission prompt.
+Each code mod has a `codemod.toml` with a unique ID, API version (`"0.1"`,
+`"0.2"`, or `"0.3"`), permissions, and function prefix. A package contains
+either a `.wasm` component or the scripts listed in the manifest. Install it in
+the NVForever home's `codemods/<id>/` folder, or package it for Mod Organizer 2
+under `NVForever/CodeMods/<id>/` in the mod's Data tree. New mods start
+disabled. Enable the mod in NVForever and review its permission prompt (toggles
+while in-game apply live without a save reload).
 
 ## API 0.1
 

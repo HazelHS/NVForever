@@ -65,6 +65,15 @@ with `globalThis.nvforever` (camelCase mirrors of the same modules, plus `nvfore
 under `api = "0.2"`), deterministic `Math.random()`, and lifecycle callbacks `onInit`,
 `onEvent`, `onCall`, `onHook`, and `onConfigChanged`.
 
+Under `api = "0.3"`, Luau exposes `coop_net`, `world_builder`, `render_fx`,
+`mod_interop`, `anim_ik`, `ui_menus`, `world_sim`, and `events_v03` plus
+callbacks `on_event_v03(kind, data)` and `on_interop_call(caller, fn_name, payload)`.
+QuickJS exposes `nvforever.coopNet`, `worldBuilder`, `renderFx`, `modInterop`,
+`animIk`, `uiMenus`, `worldSim`, and `eventsV03` plus callbacks
+`onEventV03(kind, data)` and `onInteropCall(caller, fnName, payload)`. Launch
+with `--codemod-dev` and press `F9` for live hot-reload and the sandboxed
+Luau/QuickJS REPL; see the [API 0.3 authoring guide](api-0.3.md).
+
 ## Host bindings and permissions
 
 - Log with `log.info(text)` and `log.warn(text)`.
