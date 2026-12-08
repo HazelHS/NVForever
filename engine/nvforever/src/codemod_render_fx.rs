@@ -19,17 +19,21 @@ use bevy::asset::{AssetId, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Hdr, ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::fullscreen_material::fullscreen_material_system;
+use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
+use bevy::render::render_resource::binding_types::{
+    sampler, texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized,
+};
 use bevy::render::render_resource::{
     AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
     BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     Extent3d, FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
     RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderStages, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    ShaderStages, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget};
@@ -66,6 +70,10 @@ pub const MAX_NAGA_VAR_BYTES: u32 = 4096;
 /// `time: f32` (4) + `dt: f32` (4) + `resolution: vec2<f32>` (8) + `params: array<vec4<f32>, 8>` (128) = 144.
 const MOD_POST_UNIFORM_BYTES: u64 = 144;
 
+/// Uniform buffer size in bytes for `ModPostCamera` [design, #6713]:
+/// `forward` (16) + `right` (16) + `up` (16) + `position` (16) = 64.
+const MOD_POST_CAMERA_BYTES: u64 = 64;
+
 /// Marker component on secondary RTT cameras spawned by `render-fx`.
 #[derive(Component)]
 pub struct CodemodRttCamera;
@@ -78,7 +86,9 @@ pub struct CodemodHudRttRoot;
 // 1. Naga WGSL Static Sandbox Validator
 // ---------------------------------------------------------------------------
 
-const WGSL_PRELUDE: &str = r#"
+/// Single-sample WGSL prelude exposing `ModPostUniforms`, `ModPostCamera`, `mod_depth(uv)`,
+/// and `mod_view_ray(uv)` [design, #6713].
+const WGSL_PRELUDE_SINGLE: &str = r#"
 struct FullscreenVertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -91,9 +101,87 @@ struct ModPostUniforms {
     params: array<vec4<f32>, 8>,
 };
 
+struct ModPostCamera {
+    forward: vec4<f32>,
+    right: vec4<f32>,
+    up: vec4<f32>,
+    position: vec4<f32>,
+};
+
 @group(0) @binding(0) var scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
 @group(0) @binding(2) var<uniform> mod_uniforms: ModPostUniforms;
+@group(0) @binding(3) var depth_tex: texture_depth_2d;
+@group(0) @binding(4) var<uniform> mod_camera: ModPostCamera;
+
+fn mod_depth(uv: vec2<f32>) -> f32 {
+    let dims = vec2<i32>(textureDimensions(depth_tex));
+    let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+    let raw = textureLoad(depth_tex, coord, 0);
+    // Opaque sky dome sits at >= 175k units (`0.75 * SKY_DEPTH_FROM == 118125.0`); normalize sky to 0.0.
+    let sky_cut = mod_camera.position.w / 118125.0;
+    return select(raw, 0.0, raw <= sky_cut);
+}
+
+fn mod_view_ray(uv: vec2<f32>) -> vec3<f32> {
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let tf = max(mod_camera.forward.w, 0.05);
+    let asp = max(mod_camera.right.w, 0.1);
+    return normalize(
+        mod_camera.forward.xyz
+            + mod_camera.right.xyz * (ndc.x * tf * asp)
+            + mod_camera.up.xyz * (ndc.y * tf)
+    );
+}
+"#;
+
+/// MSAA WGSL prelude exposing `ModPostUniforms`, `ModPostCamera`, `mod_depth(uv)`,
+/// and `mod_view_ray(uv)` over `texture_depth_multisampled_2d` [design, #6713].
+const WGSL_PRELUDE_MSAA: &str = r#"
+struct FullscreenVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+struct ModPostUniforms {
+    time: f32,
+    dt: f32,
+    resolution: vec2<f32>,
+    params: array<vec4<f32>, 8>,
+};
+
+struct ModPostCamera {
+    forward: vec4<f32>,
+    right: vec4<f32>,
+    up: vec4<f32>,
+    position: vec4<f32>,
+};
+
+@group(0) @binding(0) var scene_tex: texture_2d<f32>;
+@group(0) @binding(1) var scene_sampler: sampler;
+@group(0) @binding(2) var<uniform> mod_uniforms: ModPostUniforms;
+@group(0) @binding(3) var depth_tex: texture_depth_multisampled_2d;
+@group(0) @binding(4) var<uniform> mod_camera: ModPostCamera;
+
+fn mod_depth(uv: vec2<f32>) -> f32 {
+    let dims = vec2<i32>(textureDimensions(depth_tex));
+    let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+    let last = max(i32(textureNumSamples(depth_tex)) - 1, 0);
+    let raw = max(textureLoad(depth_tex, coord, 0), textureLoad(depth_tex, coord, last));
+    let sky_cut = mod_camera.position.w / 118125.0;
+    return select(raw, 0.0, raw <= sky_cut);
+}
+
+fn mod_view_ray(uv: vec2<f32>) -> vec3<f32> {
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let tf = max(mod_camera.forward.w, 0.05);
+    let asp = max(mod_camera.right.w, 0.1);
+    return normalize(
+        mod_camera.forward.xyz
+            + mod_camera.right.xyz * (ndc.x * tf * asp)
+            + mod_camera.up.xyz * (ndc.y * tf)
+    );
+}
 "#;
 
 const WGSL_EPILOGUE: &str = r#"
@@ -146,7 +234,7 @@ pub fn validate_and_wrap_mod_post_wgsl(snippet: &str) -> Result<String, String> 
         }
     }
 
-    let wrapped = format!("{WGSL_PRELUDE}\n{snippet}\n{WGSL_EPILOGUE}");
+    let wrapped = format!("{WGSL_PRELUDE_SINGLE}\n{snippet}\n{WGSL_EPILOGUE}");
     let module = naga::front::wgsl::parse_str(&wrapped)
         .map_err(|err| format!("WGSL parse error: {}", err.emit_to_string(&wrapped)))?;
 
@@ -171,9 +259,9 @@ pub fn validate_and_wrap_mod_post_wgsl(snippet: &str) -> Result<String, String> 
         return Err("pipeline overrides (`override`) are forbidden in mod post-shaders".into());
     }
 
-    // 2. Global variables: only the 3 engine-owned bindings (`scene_tex`, `scene_sampler`, `mod_uniforms`).
-    //    Disallow `AddressSpace::Private` as well as `Storage`/`WorkGroup`/etc. to prevent
-    //    private-array memory bombs.
+    // 2. Global variables: only the 5 engine-owned bindings (`scene_tex`, `scene_sampler`,
+    //    `mod_uniforms`, `depth_tex`, `mod_camera`). Disallow `AddressSpace::Private` as well
+    //    as `Storage`/`WorkGroup`/etc. to prevent private-array memory bombs.
     let mut allowed_globals = 0usize;
     for (_, gv) in module.global_variables.iter() {
         if !matches!(
@@ -187,7 +275,7 @@ pub fn validate_and_wrap_mod_post_wgsl(snippet: &str) -> Result<String, String> 
         }
         let is_engine_global = matches!(
             gv.name.as_deref(),
-            Some("scene_tex" | "scene_sampler" | "mod_uniforms")
+            Some("scene_tex" | "scene_sampler" | "mod_uniforms" | "depth_tex" | "mod_camera")
         );
         if is_engine_global {
             allowed_globals += 1;
@@ -195,7 +283,7 @@ pub fn validate_and_wrap_mod_post_wgsl(snippet: &str) -> Result<String, String> 
             return Err("mod post-shader cannot declare custom global variables".into());
         }
     }
-    if allowed_globals != 3 {
+    if allowed_globals != 5 {
         return Err("mod post-shader tampered with engine-owned bindings".into());
     }
 
@@ -206,11 +294,18 @@ pub fn validate_and_wrap_mod_post_wgsl(snippet: &str) -> Result<String, String> 
         }
     }
 
-    // 3. Function count cap (`module.functions` excludes entry points).
-    if module.functions.len() > MAX_NAGA_FUNCTIONS {
+    // 3. Function count cap (`module.functions` excludes entry points and engine prelude helpers).
+    let is_engine_helper = |f: &naga::Function| {
+        matches!(f.name.as_deref(), Some("mod_depth" | "mod_view_ray"))
+    };
+    let mod_fn_count = module
+        .functions
+        .iter()
+        .filter(|(_, f)| !is_engine_helper(f))
+        .count();
+    if mod_fn_count > MAX_NAGA_FUNCTIONS {
         return Err(format!(
-            "mod post-shader declares {} functions (max {MAX_NAGA_FUNCTIONS})",
-            module.functions.len()
+            "mod post-shader declares {mod_fn_count} functions (max {MAX_NAGA_FUNCTIONS})"
         ));
     }
 
@@ -223,7 +318,7 @@ pub fn validate_and_wrap_mod_post_wgsl(snippet: &str) -> Result<String, String> 
         .ok_or_else(|| "mod post-shader must define `fn mod_post(uv: vec2<f32>, scene: vec4<f32>, uniforms: ModPostUniforms) -> vec4<f32>`".to_owned())?;
     verify_mod_post_signature(&module, mod_post_fn)?;
 
-    // 5. Walk every function body (and `fs_main`) to reject loops/discard/barrier/image-store,
+    // 5. Walk every mod function body (and `fs_main`) to reject loops/discard/barrier/image-store,
     //    bound local variable arrays/bytes, measure IR complexity (including global & entry-point
     //    expressions), and collect call edges for recursion + DAG cost checks.
     let mut total_statements = 0usize;
@@ -234,6 +329,12 @@ pub fn validate_and_wrap_mod_post_wgsl(snippet: &str) -> Result<String, String> 
         HashMap::new();
 
     for (fn_handle, func) in module.functions.iter() {
+        if is_engine_helper(func) {
+            // Engine-owned prelude helpers (`mod_depth`, `mod_view_ray`) are fixed O(1) calls.
+            local_stmts.insert(fn_handle, 1);
+            call_graph.insert(fn_handle, Vec::new());
+            continue;
+        }
         validate_local_variables(&module, func)?;
         total_expressions += func.expressions.len();
         let before = total_statements;
@@ -476,9 +577,15 @@ fn has_call_cycle(
 // 2. Extracted Component & Render World Post-Process Pass
 // ---------------------------------------------------------------------------
 
+/// Wrap an already-validated mod snippet with the MSAA depth prelude variant [design, #6713].
+pub fn wrap_validated_mod_post_wgsl_msaa(snippet: &str) -> String {
+    format!("{WGSL_PRELUDE_MSAA}\n{snippet}\n{WGSL_EPILOGUE}")
+}
+
 #[derive(Clone)]
 struct ActivePostPass {
     shader: Handle<Shader>,
+    shader_msaa: Handle<Shader>,
     params: [f32; 32],
     time: f32,
     dt: f32,
@@ -495,11 +602,14 @@ struct CodemodPostShaders {
 
 #[derive(Resource)]
 struct CodemodPostPipelines {
-    layout: BindGroupLayoutDescriptor,
+    layout_single: BindGroupLayoutDescriptor,
+    layout_msaa: BindGroupLayoutDescriptor,
     sampler: Sampler,
+    fallback_depth_view: TextureView,
     vertex: bevy::render::render_resource::VertexState,
-    by_shader_format: HashMap<(AssetId<Shader>, TextureFormat), CachedRenderPipelineId>,
+    by_shader_format: HashMap<(AssetId<Shader>, TextureFormat, bool), CachedRenderPipelineId>,
     uniform_bufs: Vec<Buffer>,
+    camera_buf: Buffer,
 }
 
 fn init_codemod_post_pipeline(
@@ -507,7 +617,7 @@ fn init_codemod_post_pipeline(
     device: Res<RenderDevice>,
     fullscreen: Res<FullscreenShader>,
 ) {
-    let layout = BindGroupLayoutDescriptor::new(
+    let layout_single = BindGroupLayoutDescriptor::new(
         "codemod_post_fx_layout",
         &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
@@ -515,6 +625,21 @@ fn init_codemod_post_pipeline(
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer_sized(false, std::num::NonZeroU64::new(MOD_POST_UNIFORM_BYTES)),
+                texture_depth_2d(),
+                uniform_buffer_sized(false, std::num::NonZeroU64::new(MOD_POST_CAMERA_BYTES)),
+            ),
+        ),
+    );
+    let layout_msaa = BindGroupLayoutDescriptor::new(
+        "codemod_post_fx_layout_msaa",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                uniform_buffer_sized(false, std::num::NonZeroU64::new(MOD_POST_UNIFORM_BYTES)),
+                texture_depth_2d_multisampled(),
+                uniform_buffer_sized(false, std::num::NonZeroU64::new(MOD_POST_CAMERA_BYTES)),
             ),
         ),
     );
@@ -523,6 +648,25 @@ fn init_codemod_post_pipeline(
         min_filter: FilterMode::Linear,
         address_mode_u: AddressMode::ClampToEdge,
         address_mode_v: AddressMode::ClampToEdge,
+        ..default()
+    });
+    // 1x1 Depth32Float fallback (zero-initialized -> reversed-Z sky = 0.0) for views without a prepass.
+    let fallback_depth_tex = device.create_texture(&TextureDescriptor {
+        label: Some("codemod_post_fx_fallback_depth"),
+        size: Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Depth32Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let fallback_depth_view = fallback_depth_tex.create_view(&TextureViewDescriptor {
+        aspect: TextureAspect::DepthOnly,
         ..default()
     });
     let mut uniform_bufs = Vec::with_capacity(MAX_GLOBAL_POST_SHADERS);
@@ -535,34 +679,56 @@ fn init_codemod_post_pipeline(
         }));
         let _ = idx;
     }
+    let camera_buf = device.create_buffer(&BufferDescriptor {
+        label: Some("codemod_post_fx_camera"),
+        size: MOD_POST_CAMERA_BYTES,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(CodemodPostPipelines {
-        layout,
+        layout_single,
+        layout_msaa,
         sampler,
+        fallback_depth_view,
         vertex: fullscreen.to_vertex_state(),
         by_shader_format: HashMap::new(),
         uniform_bufs,
+        camera_buf,
     });
 }
 
 fn prepare_codemod_post_pipelines(
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<CodemodPostPipelines>,
-    views: Query<(&ExtractedView, &CodemodPostShaders)>,
+    views: Query<(&ExtractedView, &CodemodPostShaders, Option<&ViewPrepassTextures>)>,
 ) {
     let mut live_ids: BTreeSet<AssetId<Shader>> = BTreeSet::new();
-    for (view, post) in &views {
+    for (view, post, prepass) in &views {
         let format = view.target_format;
+        let multisampled = prepass
+            .and_then(crate::ssao::depth_multisampled)
+            .unwrap_or(false);
         for pass in post.passes.iter().take(MAX_GLOBAL_POST_SHADERS) {
-            let shader_id = pass.shader.id();
+            let shader = if multisampled {
+                &pass.shader_msaa
+            } else {
+                &pass.shader
+            };
+            let shader_id = shader.id();
             live_ids.insert(shader_id);
-            let key = (shader_id, format);
+            let key = (shader_id, format, multisampled);
             if !pipelines.by_shader_format.contains_key(&key) {
+                let layout = if multisampled {
+                    pipelines.layout_msaa.clone()
+                } else {
+                    pipelines.layout_single.clone()
+                };
                 let desc = RenderPipelineDescriptor {
                     label: Some("codemod_post_fx_pipeline".into()),
-                    layout: vec![pipelines.layout.clone()],
+                    layout: vec![layout],
                     vertex: pipelines.vertex.clone(),
                     fragment: Some(FragmentState {
-                        shader: pass.shader.clone(),
+                        shader: shader.clone(),
                         entry_point: Some("fs_main".into()),
                         targets: vec![Some(ColorTargetState {
                             format,
@@ -581,18 +747,74 @@ fn prepare_codemod_post_pipelines(
     // Hot-remove stale cached pipeline entries when shaders are unloaded/reloaded.
     pipelines
         .by_shader_format
-        .retain(|(id, _), _| live_ids.contains(id));
+        .retain(|(id, _, _), _| live_ids.contains(id));
+}
+
+fn build_mod_post_camera_bytes(
+    extracted: &ExtractedView,
+    has_depth: bool,
+) -> [u8; MOD_POST_CAMERA_BYTES as usize] {
+    let xf = extracted.world_from_view;
+    let fwd = crate::world::bevy_to_game(xf.forward().as_vec3()).normalize_or_zero();
+    let right = crate::world::bevy_to_game(xf.right().as_vec3()).normalize_or_zero();
+    let up = crate::world::bevy_to_game(xf.up().as_vec3()).normalize_or_zero();
+    let pos = crate::world::bevy_to_game(xf.translation());
+    let m = extracted.clip_from_view;
+    let py = m.y_axis.y.abs();
+    let px = m.x_axis.x.abs();
+    let tan_half_fov = if py > 1e-5 {
+        (1.0 / py).clamp(0.05, 4.0)
+    } else {
+        0.57735027
+    };
+    let aspect = if px > 1e-5 && py > 1e-5 {
+        (py / px).clamp(0.25, 8.0)
+    } else {
+        let w = extracted.viewport.z.max(1) as f32;
+        let h = extracted.viewport.w.max(1) as f32;
+        (w / h).clamp(0.25, 8.0)
+    };
+    let near = m.w_axis.z.abs();
+    let vals = [
+        fwd.x,
+        fwd.y,
+        fwd.z,
+        tan_half_fov,
+        right.x,
+        right.y,
+        right.z,
+        aspect,
+        up.x,
+        up.y,
+        up.z,
+        if has_depth { 1.0 } else { 0.0 },
+        pos.x,
+        pos.y,
+        pos.z,
+        near,
+    ];
+    let mut bytes = [0u8; MOD_POST_CAMERA_BYTES as usize];
+    for (i, v) in vals.iter().enumerate() {
+        let off = i * 4;
+        bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    bytes
 }
 
 fn codemod_post_pass(
-    view: ViewQuery<(&ViewTarget, &ExtractedView, &CodemodPostShaders)>,
+    view: ViewQuery<(
+        &ViewTarget,
+        &ExtractedView,
+        &CodemodPostShaders,
+        Option<&ViewPrepassTextures>,
+    )>,
     pipelines: Res<CodemodPostPipelines>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
-    let (target, extracted, post) = view.into_inner();
+    let (target, extracted, post, prepass) = view.into_inner();
     if post.passes.is_empty() {
         return;
     }
@@ -600,12 +822,29 @@ fn codemod_post_pass(
     if !crate::ssao::format_matches(target, format) {
         return;
     }
-    let layout = cache.get_bind_group_layout(&pipelines.layout);
+    let (depth_view, multisampled, has_depth) = match prepass
+        .and_then(|p| p.depth_only_view().zip(crate::ssao::depth_multisampled(p)))
+    {
+        Some((view, msaa)) => (view, msaa, true),
+        None => (&pipelines.fallback_depth_view, false, false),
+    };
+    let layout = cache.get_bind_group_layout(if multisampled {
+        &pipelines.layout_msaa
+    } else {
+        &pipelines.layout_single
+    });
+    let cam_bytes = build_mod_post_camera_bytes(extracted, has_depth);
+    queue.write_buffer(&pipelines.camera_buf, 0, &cam_bytes);
 
     for (slot, pass_spec) in post.passes.iter().take(MAX_GLOBAL_POST_SHADERS).enumerate() {
+        let shader = if multisampled {
+            &pass_spec.shader_msaa
+        } else {
+            &pass_spec.shader
+        };
         let Some(&pid) = pipelines
             .by_shader_format
-            .get(&(pass_spec.shader.id(), format))
+            .get(&(shader.id(), format, multisampled))
         else {
             continue;
         };
@@ -635,6 +874,8 @@ fn codemod_post_pass(
                 post_write.source,
                 &pipelines.sampler,
                 buf.as_entire_binding(),
+                depth_view,
+                pipelines.camera_buf.as_entire_binding(),
             )),
         );
         let mut rpass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
@@ -664,6 +905,7 @@ struct LivePostShader {
     shader_key: String,
     priority: i32,
     shader_handle: Handle<Shader>,
+    shader_handle_msaa: Handle<Shader>,
     params: [f32; 32],
     enabled: bool,
 }
@@ -977,7 +1219,12 @@ fn sync_render_fx(
                 match validate_and_wrap_mod_post_wgsl(&spec.wgsl_source) {
                     Ok(wrapped_wgsl) => {
                         let path = format!("codemod://{}/{}", owner.mod_id, spec.shader_key);
+                        let path_msaa =
+                            format!("codemod://{}/{}_msaa", owner.mod_id, spec.shader_key);
+                        let wrapped_msaa = wrap_validated_mod_post_wgsl_msaa(&spec.wgsl_source);
                         let shader_handle = shaders.add(Shader::from_wgsl(wrapped_wgsl, path));
+                        let shader_handle_msaa =
+                            shaders.add(Shader::from_wgsl(wrapped_msaa, path_msaa));
                         info!(
                             "render-fx[{}]: registered Naga-validated post-shader {:?} (priority {})",
                             owner.mod_id, spec.shader_key, spec.priority
@@ -988,6 +1235,7 @@ fn sync_render_fx(
                                 shader_key: spec.shader_key,
                                 priority: spec.priority,
                                 shader_handle,
+                                shader_handle_msaa,
                                 params: fill_params(&spec.params),
                                 enabled: true,
                             },
@@ -1016,6 +1264,7 @@ fn sync_render_fx(
             Phase3cEngineOp::RemovePostShader { owner, token } => {
                 if let Some(live) = state.post_shaders.remove(&(owner, token)) {
                     shaders.remove(live.shader_handle.id());
+                    shaders.remove(live.shader_handle_msaa.id());
                 }
             }
             Phase3cEngineOp::CreateRenderCamera { owner, token, spec } => {
@@ -1258,6 +1507,7 @@ fn sync_render_fx(
                 for k in shader_keys {
                     if let Some(s) = state.post_shaders.remove(&k) {
                         shaders.remove(s.shader_handle.id());
+                        shaders.remove(s.shader_handle_msaa.id());
                     }
                 }
                 let hud_keys: Vec<_> = state
@@ -1394,6 +1644,7 @@ fn sync_render_fx(
         .take(MAX_GLOBAL_POST_SHADERS)
         .map(|(_, s)| ActivePostPass {
             shader: s.shader_handle.clone(),
+            shader_msaa: s.shader_handle_msaa.clone(),
             params: s.params,
             time: state.elapsed_secs,
             dt,
@@ -1612,6 +1863,74 @@ fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {
             .expect("valid CRT shader should pass Naga sandbox validation");
         assert!(wrapped.contains("fn fs_main"));
         assert!(wrapped.contains("fn mod_post"));
+        assert!(wrapped.contains("fn mod_depth"));
+        assert!(wrapped.contains("fn mod_view_ray"));
+    }
+
+    #[test]
+    fn naga_validator_accepts_depth_and_view_ray_helpers_single_and_msaa() {
+        let depth_shader = r#"
+fn mod_post(uv: vec2<f32>, scene: vec4<f32>, u: ModPostUniforms) -> vec4<f32> {
+    let ray = mod_view_ray(uv);
+    let d = mod_depth(uv);
+    let is_sky = select(0.0, step(d, 1e-5), mod_camera.up.w > 0.5);
+    let tint = mix(scene.rgb, vec3<f32>(0.2, 0.4, 0.8) * max(ray.z, 0.0), is_sky * 0.5);
+    return vec4<f32>(tint, scene.a);
+}
+"#;
+        let single = validate_and_wrap_mod_post_wgsl(depth_shader)
+            .expect("depth + view_ray shader must validate in single-sample mode");
+        assert!(single.contains("texture_depth_2d"));
+
+        let msaa = wrap_validated_mod_post_wgsl_msaa(depth_shader);
+        assert!(msaa.contains("texture_depth_multisampled_2d"));
+        let module = naga::front::wgsl::parse_str(&msaa)
+            .expect("MSAA wrapped depth shader must parse cleanly");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        );
+        validator
+            .validate(&module)
+            .expect("MSAA wrapped depth shader must pass Naga validation");
+    }
+
+    #[test]
+    fn build_mod_post_camera_bytes_matches_game_z_up_basis_and_fov() {
+        use bevy::camera::CameraProjection;
+        let proj = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            aspect_ratio: 2.5,
+            near: 5.0,
+            ..default()
+        }
+        .get_clip_from_view();
+        let view = ExtractedView {
+            retained_view_entity: bevy::render::view::RetainedViewEntity::new(
+                Entity::PLACEHOLDER.into(),
+                None,
+                0,
+            ),
+            clip_from_view: proj,
+            world_from_view: GlobalTransform::from_translation(Vec3::new(10.0, 20.0, -30.0)),
+            clip_from_world: None,
+            viewport: UVec4::new(0, 0, 3440, 1376),
+            color_grading: default(),
+            invert_culling: false,
+            target_format: TextureFormat::Rgba8UnormSrgb,
+        };
+        let bytes = build_mod_post_camera_bytes(&view, true);
+        let f = |i: usize| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+        // Bevy identity camera looks down -Z -> Game +Y (north), right = +X (east), up = +Z (up).
+        assert!((f(0) - 0.0).abs() < 1e-4 && (f(1) - 1.0).abs() < 1e-4 && (f(2) - 0.0).abs() < 1e-4);
+        assert!((f(3) - 1.0).abs() < 1e-3, "tan(45 deg) should be 1.0, got {}", f(3));
+        assert!((f(4) - 1.0).abs() < 1e-4 && (f(5) - 0.0).abs() < 1e-4 && (f(6) - 0.0).abs() < 1e-4);
+        assert!((f(7) - 2.5).abs() < 1e-3, "aspect should be 2.5, got {}", f(7));
+        assert!((f(8) - 0.0).abs() < 1e-4 && (f(9) - 0.0).abs() < 1e-4 && (f(10) - 1.0).abs() < 1e-4);
+        assert!((f(11) - 1.0).abs() < 1e-4, "has_depth flag should be 1.0");
+        // Position: bevy_to_game(10, 20, -30) = (10, 30, 20), near = 5.0
+        assert!((f(12) - 10.0).abs() < 1e-4 && (f(13) - 30.0).abs() < 1e-4 && (f(14) - 20.0).abs() < 1e-4);
+        assert!((f(15) - 5.0).abs() < 1e-4);
     }
 
     #[test]
