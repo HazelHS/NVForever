@@ -1557,6 +1557,14 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
 
+Weak `GpuImage` sampler deduplication ([design, #5819 / #5926]):
+`src/render_resource/texture.rs` adds `WeakSampler` (`Sampler::downgrade`,
+`WeakSampler::upgrade`, `is_live`), and `src/texture/gpu_image.rs` adds
+`GpuImageSamplerCache` keyed by `SamplerCacheKey` (all wgpu sampler descriptor
+fields except `label`) so textures with identical sampler settings share one GPU
+sampler per device without retaining handles after the last owning `GpuImage`
+unloads, pruning dead entries on cache misses (covered by noop-renderer unit tests).
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
