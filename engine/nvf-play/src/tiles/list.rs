@@ -1005,7 +1005,7 @@ pub(super) fn template_has(ui: &Ui, menu: &str, template: &str, row: &str, child
     Tiled::Yes
 }
 
-/// ContainerMenu checks the first direct live tile child of each name, matching its writer.
+/// Match the writer's first direct live tile child of each name.
 pub(super) fn template_has_first_kinds(ui: &Ui, menu: &str, template: &str, row: &str, children: &[(&[&str], &str)]) -> Tiled {
     let row_element = match template_row(ui, menu, template, row) {
         Ok(element) => element,

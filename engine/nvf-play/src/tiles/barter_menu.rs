@@ -67,7 +67,7 @@ pub fn built(ui: &Ui) -> Tiled {
         paths.extend(super::item_card::CARD_TEXTS.map(|t| format!("{CARD}/{card}/{t}")));
     }
     item_menu::built(ui, paths, || {
-        super::list::template_has(ui, BARTER_MENU, PATHS.template, PATHS.row, &[("text", PATHS.row_text), ("text", PRICE), ("image", MARK)])
+        super::list::template_has_first_kinds(ui, BARTER_MENU, PATHS.template, PATHS.row, &[(&["text"], PATHS.row_text), (&["text"], PRICE), (&["image", "rect"], MARK)])
     })
 }
 
@@ -273,8 +273,10 @@ fn write_row_amounts(ui: &mut Ui, s: &Snapshot, view: &item_menu::MenuTiles) {
             }
             if let Some(t) = super::list::child(ui, row.tile, MARK) {
                 ui.set_trait(t, "visible", on(*bartered || shown.equipped));
-                // [documented: barter-menu.md sections 1 and 3] Open for an offered item.
-                ui.set_trait(t, "filename", Value::Str(if *bartered { "interface\\shared\\marker\\square.dds" } else { "interface\\shared\\marker\\square_filled.dds" }.into()));
+                if ui.tile(t).kind != "rect" {
+                    // [documented: barter-menu.md sections 1 and 3] Open for an offered item.
+                    ui.set_trait(t, "filename", Value::Str(if *bartered { "interface\\shared\\marker\\square.dds" } else { "interface\\shared\\marker\\square_filled.dds" }.into()));
+                }
             }
         }
     }
@@ -538,6 +540,8 @@ pub(crate) mod tests {
         assert!(!built(&Ui::new()).yes());
     }
 
+    const IMAGE_MARKER: &str = r#"<image name="BM_list_template_ItemMarker"/>"#;
+
     #[test]
     fn unloaded_filter_arrows_keep_title_clicks_keyboard_bindings_and_list_controls() {
         use fnv_ui::input::{no_measure, Input, Pointer};
@@ -604,18 +608,72 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_rect_marker_cannot_replace_the_barter_image() {
-        let ui = fixture(|xml| xml.replace(r#"<image name="BM_list_template_ItemMarker"/>"#, r#"<rect name="BM_list_template_ItemMarker"/>"#));
-        assert_eq!(built(&ui), Tiled::No(format!("{}/{}/{} missing", PATHS.template, PATHS.row, MARK)));
+    fn admission_uses_the_first_same_named_live_marker() {
+        let rect = r#"<rect name="BM_list_template_ItemMarker"/>"#;
+        let text = r#"<text name="BM_list_template_ItemMarker"/>"#;
+        let template = r#"<template name="BM_list_template_ItemMarker"><text name="Unused"/></template>"#;
+        for accepted in [rect.into(), format!("{rect}{text}"), format!("{template}{rect}")] {
+            let mut ui = fixture(|xml| xml.replace(IMAGE_MARKER, &accepted));
+            assert_eq!(built(&ui), Tiled::Yes);
+            let mut st = BarterTiles::default();
+            frame(&mut ui, &snapshot(), &mut st);
+            let marker = super::super::list::child(&ui, st.view.rows[1][0].tile, MARK).unwrap();
+            assert_eq!(ui.tile(marker).kind, "rect");
+            assert_eq!(ui.tile(marker).get("visible"), Some(&on(true)));
+        }
+        for rejected in [format!("{text}{rect}"), format!("{text}{IMAGE_MARKER}")] {
+            let ui = fixture(|xml| xml.replace(IMAGE_MARKER, &rejected));
+            assert_eq!(built(&ui), Tiled::No(format!("{}/{}/{} missing", PATHS.template, PATHS.row, MARK)));
+        }
     }
 
     #[test]
-    fn admission_accepts_an_image_marker_after_a_same_named_rect() {
-        let ui = fixture(|xml| xml.replace(
-            r#"<image name="BM_list_template_ItemMarker"/>"#,
-            r#"<rect name="BM_list_template_ItemMarker"/><image name="BM_list_template_ItemMarker"/>"#,
-        ));
-        assert_eq!(built(&ui), Tiled::Yes);
+    fn both_marker_shapes_render_all_four_trade_states_and_clear_on_reuse() {
+        use super::super::{layout::{Kind, layout_visible}, list};
+
+        let image = r#"<image name="BM_list_template_ItemMarker"><width>7</width><height>7</height></image>"#;
+        let rect = r#"<rect name="BM_list_template_ItemMarker">
+            <_SquarePadding>11</_SquarePadding>
+            <image name="square"><width>7</width><height>7</height>
+                <filename>square.dds</filename>
+            </image></rect>"#;
+        for (wrapper, marker_xml) in [(false, image), (true, rect)] {
+            let mut ui = fixture(|xml| {
+                xml.replace(IMAGE_MARKER, marker_xml).replace(
+                    r#"<text name="ListItemText"/>"#,
+                    r#"<text name="ListItemText"><x><copy>3</copy><add src="sibling(BM_list_template_ItemMarker)" trait="_SquarePadding"/></x></text>"#,
+                )
+            });
+            assert_eq!(built(&ui), Tiled::Yes);
+            let mut st = BarterTiles::default();
+            let mut s = snapshot();
+            let mut original_row = None;
+            for (equipped, offered) in [(false, false), (true, false), (false, true), (true, true), (false, false)] {
+                s.common.lists[1].rows[0].equipped = equipped;
+                s.rows[1][0].1 = offered;
+                frame(&mut ui, &s, &mut st);
+                let row = st.view.rows[1][0].tile;
+                assert_eq!(row, *original_row.get_or_insert(row));
+                let marker = list::child(&ui, row, MARK).unwrap();
+                let visible = equipped || offered;
+                assert_eq!(ui.tile(marker).get("visible"), Some(&on(visible)));
+                let (picture, filename) = if wrapper {
+                    let text = list::child(&ui, row, PATHS.row_text).unwrap();
+                    assert_eq!(ui.tile(text).get("x").map(Value::num), Some(14.0));
+                    assert!(ui.tile(marker).get("filename").is_none());
+                    (list::child(&ui, marker, "square").unwrap(), "square.dds")
+                } else {
+                    (marker, if offered { "interface\\shared\\marker\\square.dds" } else { "interface\\shared\\marker\\square_filled.dds" })
+                };
+                assert_eq!(ui.tile(picture).get("filename").unwrap().text(), filename);
+                let pieces = layout_visible(&ui, st.menu().unwrap(), &list::lines_size, true);
+                let drawn = pieces.iter().find(|piece| piece.tile == picture);
+                assert_eq!(drawn.is_some(), visible);
+                if let Some(piece) = drawn {
+                    assert!(matches!(&piece.kind, Kind::Image(_)));
+                }
+            }
+        }
     }
 
     #[test]
