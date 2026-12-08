@@ -387,3 +387,65 @@ fn classification_bridge_uses_the_same_report_before_clock_cadence() {
     a.update();
     assert_eq!(classes(&mut a.world_mut().non_send_mut::<Session>().0), [0.0, 0.75, 0.0]);
 }
+
+#[test]
+fn weather_region_skips_place_outdoors_for_interior_without_xcll_lighting() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    const LISTED: u32 = 0x910;
+    const REGION_W: u32 = 0x911;
+    let f = fixture();
+    let mut s = sky();
+    s.days_passed = 25.0;
+    s.clock_seen = true;
+    s.weather = Weather { form_id: LISTED, edid: Some("Clear".into()), ..Default::default() };
+    s.pick = LISTED;
+    s.choices = vec![Choice { weather: s.weather.clone(), chance: 100, global: None }];
+    let region = RegionWeather {
+        form_id: 0x33,
+        edid: Some("TestRegion".into()),
+        world: Some(11),
+        areas: vec![vec![[100.0, 100.0], [200.0, 100.0], [200.0, 200.0], [100.0, 200.0]]],
+        flags: fnv_world::sky::REGION_WEATHER_OVERRIDE,
+        ..Default::default()
+    };
+    s.regions = vec![RegionList {
+        region: region.clone(),
+        choices: vec![Choice {
+            weather: Weather { form_id: REGION_W, edid: Some("Dust".into()), ..Default::default() },
+            chance: 100,
+            global: None,
+        }],
+    }];
+    let regions: &'static [RegionWeather] = Box::leak(vec![region].into_boxed_slice());
+    s.place_outdoors(regions, 11, 4200.0, 150.0);
+    assert_eq!(s.weather.form_id, LISTED);
+    // Simulate entering an interior cell that has NO XCLL/template lighting:
+    // Streamer::interior is Some(cell), while SkyState::interior is None.
+    s.set_interior(None);
+    assert!(s.interior.is_none());
+    assert!(s.region_cell.is_none());
+
+    let world = crate::world::WorldData {
+        lo: f.lo,
+        schema: f.schema,
+        index: Box::leak(Box::new(fnv_world::WorldIndex::build(f.lo, f.schema))),
+        world: 11,
+        persistent_by_grid: HashMap::new(),
+        imposters: Box::leak(Box::new(fnv_world::imposter::ImposterRegions::build(f.lo, f.schema))),
+        weather_regions: regions,
+        dropped_plugins: Vec::new(),
+    };
+    let mut a = App::new();
+    a.insert_resource(world)
+        .insert_resource(s)
+        .insert_resource(cartographer_live_tests::test_streamer(Some(0x0009_0001)));
+    // Put camera at (150, 150) — inside TestRegion's exterior polygon!
+    let pos = crate::world::game_to_bevy().transform_point(Vec3::new(150.0, 150.0, 0.0));
+    a.world_mut().spawn((Transform::from_translation(pos), FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+    a.world_mut().run_system_once(weather_region).unwrap();
+
+    let after = a.world().resource::<SkyState>();
+    assert!(after.region_cell.is_none(), "interior without XCLL must not sample exterior regions");
+    assert_eq!(after.weather.form_id, LISTED, "weather must stay untouched indoors");
+}

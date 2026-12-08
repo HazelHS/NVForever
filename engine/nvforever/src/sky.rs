@@ -1942,11 +1942,14 @@ impl SkyState {
 }
 
 /// Sample weather regions at cell entry or placement, using the camera point
-/// [design: `SkyState::place_outdoors`, #2531]. Indoors keep the list [hypothesis].
+/// [design: `SkyState::place_outdoors`, #2531]. Indoors (checked via [`indoors`] so
+/// interior cells without XCLL/template lighting do not sample exterior regions with
+/// interior coordinates [design, #5483]) keep the list [hypothesis].
 pub fn weather_region(
     world: Res<WorldData>,
     cam: Query<&Transform, With<FlyCam>>,
     mut sky: ResMut<SkyState>,
+    streamer: Option<Res<crate::world::Streamer>>,
     start_sky: Option<Res<crate::pilot::batch::StartSky>>,
 ) {
     // A reused worker has restored the destination sky while the old world is
@@ -1955,7 +1958,7 @@ pub fn weather_region(
         return;
     }
     let Ok(t) = cam.single() else { return };
-    if sky.interior.is_some() {
+    if indoors(streamer.as_deref(), Some(&sky)) {
         if !sky.placed {
             sky.place(None, true);
         }
