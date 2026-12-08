@@ -412,9 +412,67 @@ End
             assert_eq!(game.ui_tree.get_float(&format!("HUDMainMenu/{name}")), Some(expected), "{menu}");
         }
         assert_eq!(game.ui_tree.get_float(&omitted), None);
-        assert_eq!(call(&mut game, "GetUIFloat", &[path(&omitted)]), -999.0);
+        assert_eq!(call(&mut game, "GetUIFloat", &[path(&omitted)]), 1.0, "{menu} closed child visible reads 1.0 outside OnMenuClose");
+        assert_eq!(call(&mut game, "GetUIFloat", &[path(&format!("{menu}/visible"))]), -999.0, "{menu} closed root stays gated");
         assert_eq!(call(&mut game, "GetUIFloatAlt", &[path(&authored)]), 9.0);
     }
+}
+
+#[test]
+fn startup_numeric_setter_materializes_child_visible_on_closed_resident_menu() {
+    let fixture = fixture();
+    let mut game = game(&fixture);
+    let source = MemSource::default().with("stats.xml", r#"
+        <menu name="StatsMenu">
+            <class>&StatsMenu;</class>
+            <rect name="Card">
+                <text name="ValueText"><string>130/655</string></text>
+                <text name="MirrorText">
+                    <visible><copy src="sibling(ValueText)" trait="visible"/></visible>
+                    <string><copy src="sibling(ValueText)" trait="string"/></string>
+                </text>
+                <text name="HiddenText"><string>sample</string></text>
+            </rect>
+        </menu>
+    "#);
+    game.ui_tree.load_menu(&source, "stats.xml").unwrap();
+    game.ui_tree.update();
+    // Before startup script runs, omitted `visible` traits are absent in the raw tree,
+    // yet `GetUIFloat` / `GetUIFloatAlt` read `1.0` on closed resident menu children.
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/ValueText/visible"), None);
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/HiddenText/visible"), None);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path("StatsMenu/Card/ValueText/visible")]), 1.0);
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path("StatsMenu/Card/HiddenText/visible")]), 1.0);
+    // Closed non-resident menu root and children remain unreadable/unwritable (`-999.0`).
+    let msg_source = MemSource::default().with("msg.xml", r#"
+        <menu name="MessageMenu">
+            <class>&MessageMenu;</class>
+            <rect name="MM_MainRect"><text name="MM_Title"><string>hi</string></text></rect>
+        </menu>
+    "#);
+    game.ui_tree.load_menu(&msg_source, "msg.xml").unwrap();
+    assert_eq!(call(&mut game, "GetUIFloat", &[path("MessageMenu/visible")]), -999.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path("MessageMenu/MM_MainRect/visible")]), -999.0);
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("MessageMenu/MM_MainRect/visible"), XVal::Num(0.0)]), 0.0);
+    // Menu root omitted visibility remains unreadable/unwritable while closed.
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path("StatsMenu/visible")]), -999.0);
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("StatsMenu/visible"), XVal::Num(0.0)]), 0.0);
+    assert_eq!(game.ui_tree.get_float("StatsMenu/visible"), None);
+    // Non-numeric setters on omitted child `visible` remain rejected while the resident menu is closed.
+    assert_eq!(call(&mut game, "SetUIStringAlt", &[path("StatsMenu/Card/HiddenText/visible"), path("&false")]), 0.0);
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/HiddenText/visible"), None);
+    // Non-root child omitted visibility can be materialized by startup numeric `SetUIFloat` / `SetUIFloatAlt`.
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("StatsMenu/Card/HiddenText/visible"), XVal::Num(0.0)]), 1.0);
+    assert_eq!(call(&mut game, "SetUIFloat", &[path("StatsMenu/Card/ValueText/visible"), XVal::Num(1.0)]), 1.0);
+    game.ui_tree.update();
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/HiddenText/visible"), Some(0.0));
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/ValueText/visible"), Some(1.0));
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/MirrorText/visible"), Some(1.0));
+    // Subsequent updates to the materialized child trait propagate to sibling expressions.
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("StatsMenu/Card/ValueText/visible"), XVal::Num(0.0)]), 1.0);
+    game.ui_tree.update();
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/ValueText/visible"), Some(0.0));
+    assert_eq!(game.ui_tree.get_float("StatsMenu/Card/MirrorText/visible"), Some(0.0));
 }
 
 #[test]

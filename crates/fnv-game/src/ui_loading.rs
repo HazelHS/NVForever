@@ -97,7 +97,11 @@ pub(crate) fn accepts_new_user_traits(game: &Game<'_>, root: fnv_ui::TileId) -> 
     accepts_missing_trait(game, root, always_loaded)
 }
 
-/// A resident menu such as a Pip-Boy tab still has to be open for default visibility.
+/// Menu roots and synchronous `OnMenuClose` callbacks still require a closable
+/// resident menu (such as a Pip-Boy tab) to be logically open for default
+/// visibility; non-root child tiles of closed always-loaded resident menus are
+/// handled outside `OnMenuClose` via `accepts_new_user_traits`
+/// (`docs/spec-notes/menu-xml.md`).
 pub(crate) fn accepts_default_visibility(game: &Game<'_>, root: fnv_ui::TileId) -> bool {
     accepts_missing_trait(game, root, |name| name.eq_ignore_ascii_case("HUDMainMenu"))
 }
