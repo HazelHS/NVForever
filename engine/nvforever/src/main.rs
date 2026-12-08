@@ -3913,6 +3913,14 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
 fn report_script_weather(g: &mut fnv_game::Game<'_>, sky: &sky::SkyState) {
     let (shown, raining) = (fnv_sim::FormId(sky.weather.form_id), sky.raining());
     g.set_shown_weather(shown, raining);
+    // During an active fade, sync `Game::weather.outgoing` to `SkyState::prev` so 3-way
+    // mid-fade switches (`A -> B -> C` while `fade < 0.5`, where `SkyState::fade_to` keeps
+    // `A` as the outgoing sky) report the actual outgoing form; once settled
+    // (`sky.prev.is_none()`), the last outgoing form is retained [hypothesis:
+    // `docs/handoff/observer-checks/5483-climate-control-weather.md`; design: #5483].
+    if let Some(prev) = sky.prev.as_ref() {
+        g.weather.outgoing = Some(fnv_sim::FormId(prev.form_id));
+    }
     // Progress changes even while the shown form and stable-rain flag do not.
     g.set_shown_weather_sample(sky.fade, sky.weather.classification, sky.prev.is_none());
 }
