@@ -108,10 +108,14 @@ impl<'a> ToolWindow<'a> {
             ctx.request_discard("a tool window opened: its tabs and footer are measured first");
         }
         let width = self.width.max(nav.wanted_w);
+        // Placed by the width it is drawn at: content that would not fit (a translated
+        // button label too long to wrap) ran wider last pass, and the right edge stays at
+        // the margin all the same.
+        let placed_w = width.max(nav.overflow_w);
         let rgb = interface::hud_rgb();
         let view = ctx.content_rect();
         let shown = egui::Area::new(id)
-            .fixed_pos(egui::pos2(view.right() - PANEL_RIGHT - width, view.top() + self.top))
+            .fixed_pos(egui::pos2(view.right() - PANEL_RIGHT - placed_w, view.top() + self.top))
             .movable(false)
             .constrain(true)
             .order(Order::Middle)
@@ -144,6 +148,12 @@ impl<'a> ToolWindow<'a> {
                     })
                     .inner
             });
+        let drawn = shown.response.rect.width();
+        nav.overflow_w = if drawn > width + 0.5 { drawn } else { 0.0 };
+        if drawn > placed_w + 0.5 {
+            // It ran wider than it was placed for: lay out again, placed for that width.
+            ctx.request_discard("a tool window's content ran wider than the window");
+        }
         let rows = nav.rows().to_vec();
         put_nav(ctx, id, nav);
         Shown { inner: shown.inner, rows, rect: shown.response.rect }
@@ -211,14 +221,17 @@ pub struct Shell<'a> {
 impl Shell<'_> {
     /// A strip of tabs, spread by their widths with even gaps of at least [`TAB_GAP`]; the
     /// chosen one bright and underlined, a rule under the strip. The tab clicked, if it is
-    /// not the chosen one. The window widens to fit them from the next frame on.
+    /// not the chosen one. The window widens to fit them in the same frame: a pass that
+    /// finds them wider than the window is laid out again at their width.
     pub fn tabs(&mut self, labels: &[&str], chosen: usize) -> Option<usize> {
         let font = FontId::proportional(ENTRY_EM);
         let widths: Vec<f32> = labels.iter().map(|l| self.ui.painter().layout_no_wrap((*l).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).collect();
         let total: f32 = widths.iter().sum();
         let gaps = labels.len().saturating_sub(1) as f32;
-        self.nav.wanted_w = total + gaps * TAB_GAP + 2.0 * PAD;
-        if self.nav.wanted_w > self.width + 2.0 * PAD + 0.5 {
+        let wanted = total + gaps * TAB_GAP + 2.0 * PAD;
+        // The widest strip of this pass, should a tool draw more than one.
+        self.nav.wanted_now = self.nav.wanted_now.max(wanted);
+        if wanted > self.width + 2.0 * PAD + 0.5 {
             // The tabs want a wider window than this pass has (new or longer labels): lay
             // out again at that width rather than show tabs running past the edge.
             self.ui.ctx().request_discard("a tool window's tabs widened it");
@@ -405,12 +418,30 @@ mod tests {
         let long = ["A rather long first tab", "And a second tab, longer", "Third"];
         let first = h.pass(Vec::new(), |ctx| draw(ctx, &long));
         let right = crate::tool_kit::headless::VIEW.x - PANEL_RIGHT;
-        assert!((narrow.rect.right() - right).abs() < 0.5);
-        assert!((first.rect.right() - right).abs() < 0.5, "the first wide frame keeps the right edge: {:?}", first.rect);
+        // egui rounds an area's left edge to whole pixels, so the right edge may be off by
+        // half a unit at one pixel per unit.
+        assert!((narrow.rect.right() - right).abs() <= 0.5 + 1e-3);
+        assert!((first.rect.right() - right).abs() <= 0.5 + 1e-3, "the first wide frame keeps the right edge: {:?}", first.rect);
         assert!(first.rect.width() > PANEL_W + 50.0, "and is already wide: {:?}", first.rect);
         let tabs = &first.rows[0];
         assert!(tabs.parts.iter().all(|p| p.right() <= first.rect.right() - PAD + 0.5), "no tab past the edge: {:?}", tabs.parts);
         assert_eq!(h.settle(|ctx| draw(ctx, &long)).rect, first.rect, "and nothing moves after");
+    }
+
+    #[test]
+    fn content_wider_than_the_window_keeps_the_right_margin() {
+        let h = Headless::new();
+        let right = crate::tool_kit::headless::VIEW.x - PANEL_RIGHT;
+        // A label that will not wrap, wider than the window's inner width.
+        let draw = |ctx: &egui::Context| {
+            ToolWindow::new("overflow", "Tool").show(ctx, |s| {
+                s.ui.add(Label::new("An unwrappable line of text that runs well past the window's width").extend());
+            })
+        };
+        let first = h.pass(Vec::new(), draw);
+        assert!(first.rect.width() > PANEL_W + 10.0, "the content runs wider: {:?}", first.rect);
+        assert!((first.rect.right() - right).abs() <= 0.5 + 1e-3, "the right edge stays at the margin: {:?}", first.rect);
+        assert_eq!(h.settle(draw).rect, first.rect, "and nothing moves after");
     }
 
     #[test]

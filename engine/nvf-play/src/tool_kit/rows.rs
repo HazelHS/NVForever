@@ -87,9 +87,13 @@ pub struct Nav {
     label_w: f32,
     /// The egui pass the window was last drawn in: a gap means it was closed in between.
     seen: u64,
-    /// The window's sizes kept while it is open (`super::window`): the width its tabs
-    /// want, each body's tallest height and what came after each body last frame.
+    /// The window's sizes kept while it is open (`super::window`): the width its widest
+    /// tab strip wanted last pass and the widest so far this pass, the width its content
+    /// ran to last pass when wider than the window, each body's tallest height and what
+    /// came after each body last frame.
     pub(super) wanted_w: f32,
+    pub(super) wanted_now: f32,
+    pub(super) overflow_w: f32,
     pub(super) tallest: Vec<f32>,
     pub(super) after: Vec<f32>,
 }
@@ -107,10 +111,13 @@ impl Nav {
     pub(super) fn start(&mut self, pass: u64) -> bool {
         self.rows.clear();
         let opened = pass != self.seen.wrapping_add(1);
+        // Last pass's widest tab strip is this pass's; this pass measures afresh.
+        self.wanted_w = std::mem::take(&mut self.wanted_now);
         if opened {
             self.label_ws.clear();
             self.label_w = 0.0;
             self.wanted_w = 0.0;
+            self.overflow_w = 0.0;
             self.tallest.clear();
             self.after.clear();
         }
