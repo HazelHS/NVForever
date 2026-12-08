@@ -560,3 +560,83 @@ fn crosshair_callbacks_read_first_frame_name_verb_key_and_roll_back_on_suppressi
     assert_eq!(read_string(&mut app, "HUDMainMenu/Info/justify_center_text:2/string"), XVal::Str("Chest".into()));
     assert_eq!(read_string(&mut app, "HUDMainMenu/Info/justify_center_hotrect/string"), XVal::Str("Open".into()));
 }
+
+#[test]
+fn activation_prompt_shown_tracks_promoted_door_and_interaction_disabled_targets() {
+    const STATIC_WALL: u32 = 0x999;
+    let mut app = scene(&[]);
+    let sim = app.world().resource::<SimState>();
+    let mut forms = FormStore {
+        bases: sim.forms.bases.clone(),
+        sigs: sim.forms.sigs.clone(),
+        ..Default::default()
+    };
+    let mut refs = RefTable::default();
+    for (&id, placed) in sim.refs.refs.iter() {
+        refs.refs.insert(id, placed.clone());
+    }
+    forms.sigs.insert(FormId(STATIC_WALL), *b"STAT");
+    refs.refs.insert(FormId(STATIC_WALL), placed(STATIC_WALL, STATIC_WALL, CELL_EXT));
+    let forms = Box::leak(Box::new(forms));
+    let refs = Box::leak(Box::new(refs));
+    app.insert_resource(SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) });
+    app.insert_resource(ScriptState::over_no_plugins());
+    app.insert_resource(State::new(PlayState::Playing));
+
+    // Interactive container target reports 1 on first frame and stays 1 on steady frames.
+    set_ray_target(&mut app, None, Some(CHEST_REF));
+    app.update();
+    assert_eq!(query(&mut app, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(1.0));
+    app.update();
+    assert_eq!(query(&mut app, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(1.0));
+
+    // Interaction-disabled target hides the HUD prompt and reports 0 even while under crosshair.
+    app.world_mut()
+        .resource_mut::<ScriptState>()
+        .rt
+        .as_mut()
+        .unwrap()
+        .game
+        .gaps
+        .interaction_disabled
+        .insert(FormId(CHEST_REF));
+    app.update();
+    assert_eq!(query(&mut app, "SetFunctionValue (GetCrosshairRef == 0x302)"), XVal::Num(1.0));
+    assert_eq!(query(&mut app, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(0.0));
+    app.world_mut()
+        .resource_mut::<ScriptState>()
+        .rt
+        .as_mut()
+        .unwrap()
+        .game
+        .gaps
+        .interaction_disabled
+        .remove(&FormId(CHEST_REF));
+
+    // Looking away clears GetIsActivationPromptShown.
+    set_ray_target(&mut app, Some(CHEST_REF), None);
+    app.update();
+    assert_eq!(query(&mut app, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(0.0));
+
+    // Non-interactive STAT reference alone populates GetCrosshairRef but reports 0.
+    set_ray_target(&mut app, None, Some(STATIC_WALL));
+    app.update();
+    assert_eq!(query(&mut app, "SetFunctionValue (GetCrosshairRef == 0x999)"), XVal::Num(1.0));
+    assert_eq!(query(&mut app, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(0.0));
+
+    // Promoted door behind the STAT wall (pick::door_behind): raw crosshair ref stays
+    // STATIC_WALL, while the HUD shows the promoted door prompt so GetIsActivationPromptShown is 1.
+    app.world_mut().resource_mut::<PhysState>().world.add_ref(
+        &RefPose {
+            form_id: DOOR_REF,
+            position: [70.0, 0.0, 100.0],
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+        },
+        &[boxed(10.0)],
+    );
+    app.update();
+    assert_eq!(target(&app), Some((DOOR_REF, Source::Collision)));
+    assert_eq!(query(&mut app, "SetFunctionValue (GetCrosshairRef == 0x999)"), XVal::Num(1.0));
+    assert_eq!(query(&mut app, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(1.0));
+}

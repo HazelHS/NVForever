@@ -701,6 +701,14 @@ impl TargetPicker<'_,'_,'_>{
         let empty = holds_nothing(game, sim, form_id, &action);
         Targeted { form_id, name, action, distance, source, crime, empty, through }
     });
+    if publish_crosshair {
+        if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
+            // [design, #6869] Track whether the HUD actually shows a prompt for the
+            // resolved target (covering promoted targets like door_behind/boxes/beds
+            // and excluding refused, culled, interaction-disabled, or hostile targets).
+            rt.game.senses.activation_prompt_shown = Some(chosen.as_ref().is_some_and(Targeted::prompted));
+        }
+    }
     (chosen, note)
     }
 }
