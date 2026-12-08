@@ -1824,8 +1824,8 @@ pub struct Game<'a> {
     pub showoff: crate::nvse_showoff::ShowOffState,
     /// Mods' INI and other files (`crate::mod_files`).
     pub mod_files: crate::mod_files::ModFiles,
-    /// Reactive Ragdolls INI overrides (`Data\Config\Ragdolls\RagdollSettings.ini` and
-    /// `RagdollReactionSettings.ini`); inactive on unmodded vanilla.
+    /// Reactive Ragdolls INI overrides (`Data\Config\Ragdolls\RagdollSettings.ini`);
+    /// inactive on unmodded vanilla.
     pub reactive_ragdolls: crate::reactive_ragdolls::ReactiveRagdollsConfig,
     /// Runtime settings loaded from `Data\NVSE\Plugins\kNVSE.ini` (`crate::knvse_ini`,
     /// not saved in snapshots).
@@ -3455,7 +3455,7 @@ impl<'a> Game<'a> {
         let (_, modular_tweaks) = crate::stewie_inis::load_modular_inis_from_data();
         crate::stewie_inis::apply_modular_tweaks_to_game(&modular_tweaks, &mut tweaks);
         crate::stewie_inis::apply_modular_game_settings_to_world(&mut world);
-        // Reactive Ragdolls INI overrides (`Data\Config\Ragdolls\Ragdoll*Settings.ini`):
+        // Reactive Ragdolls INI overrides (`Data\Config\Ragdolls\RagdollSettings.ini`):
         // inactive no-op when absent [design, #6767].
         let reactive_ragdolls = crate::reactive_ragdolls::load_from_data();
         let mut game = Game {

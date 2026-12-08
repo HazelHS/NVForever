@@ -414,10 +414,10 @@ pub fn cone_joints(j: &RagdollJoint, s: f32) -> Vec<GenericJoint> {
     out
 }
 
-/// [design] Map Havok-scale ragdoll `fLandFriction` (vanilla ~1.0, Reactive Ragdolls
-/// shipped 4.9) into Rapier's stable friction range `[0.0, MAX_FRICTION * 0.95]` via
-/// `x / (x + 1.0)` so `1.0 -> 0.50` (matching the NIF fallback) and `4.9 -> ~0.83`
-/// (meaningfully higher ground friction without gluing corpses to slopes).
+/// [design, docs/spec-notes/ext-reactive-ragdolls.md] Map Havok-scale ragdoll
+/// `fLandFriction` into Rapier's stable friction range `[0.0, MAX_FRICTION * 0.95]` via
+/// `x / (x + 1.0)` so `1.0 -> 0.50` (matching the NIF fallback) and larger values (e.g.
+/// `3.0 -> 0.75`) raise ground friction smoothly without gluing corpses to slopes.
 pub fn map_havok_land_friction(havok_friction: f32) -> f32 {
     if !havok_friction.is_finite() || havok_friction <= 0.0 {
         return 0.0;
@@ -1131,8 +1131,8 @@ mod query_refresh_lifecycle_tests {
     fn actor_ragdoll_friction_override_maps_havok_scale_and_isolates_object_ragdolls() {
         assert_eq!(map_havok_land_friction(0.0), 0.0);
         assert!((map_havok_land_friction(1.0) - 0.5).abs() < 1e-6);
-        let mapped = map_havok_land_friction(4.9);
-        assert!(mapped > 0.8 && mapped <= MAX_FRICTION * 0.95, "mapped={mapped}");
+        let mapped = map_havok_land_friction(3.0);
+        assert!((mapped - 0.75).abs() < 1e-6 && mapped <= MAX_FRICTION * 0.95, "mapped={mapped}");
 
         let body_def = fnv_collide::ragdoll::RagdollBody {
             object: CollisionObject {
@@ -1159,7 +1159,7 @@ mod query_refresh_lifecycle_tests {
         let data = Arc::new(Ragdoll { bodies: vec![body_def], joints: Vec::new(), problems: Vec::new() });
         let nodes = [Iso::IDENTITY];
         let mut world = PhysWorld::new(crate::PhysParams::default());
-        world.set_actor_ragdoll_friction_override(Some(4.9));
+        world.set_actor_ragdoll_friction_override(Some(3.0));
 
         // Actor ragdoll (!object) receives the mapped friction override.
         let actor_start = RagdollStart {

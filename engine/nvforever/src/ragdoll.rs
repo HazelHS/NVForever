@@ -612,11 +612,12 @@ type Waiting = (
     &'static mut Transform,
 );
 
-/// Scale an `ActorPush` velocity delta by active Reactive Ragdolls settings:
+/// Scale an `ActorPush` velocity delta by active Reactive Ragdolls settings
+/// `[hypothesis, docs/spec-notes/ext-reactive-ragdolls.md]`:
 /// - `None` or inactive config -> 100% vanilla no-op (`push.dv`).
 /// - `projectile_force_mult()` applies ONLY to projectile pushes (`push.projectile`).
-/// - `extra_death_force_mult()` applies ONLY to live/killing shoves (`!at_rest`), never
-///   to already-settled corpses (`at_rest == true`).
+/// - `extra_death_force_mult()` (`1 + fExtraDeathForceAmount`) applies ONLY to
+///   live/killing shoves (`!at_rest`), never to already-settled corpses (`at_rest == true`).
 fn scale_actor_push(
     push: &ActorPush,
     at_rest: bool,
@@ -1590,9 +1591,8 @@ mod tests {
                 projectile_force: 2.0,
                 extra_death_force: true,
                 extra_death_force_amount: 0.5,
-                ..Default::default()
+                land_friction: None,
             },
-            ..Default::default()
         };
 
         // Live killing projectile shove gets both projectile_force (2.0) and extra_death_force (1.5) = 3.0x.
