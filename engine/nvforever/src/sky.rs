@@ -572,7 +572,7 @@ pub struct WeatherVisualOverrides {
     pub transition_seconds: Option<f32>,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 #[cfg_attr(test, derive(Default))]
 pub struct SkyState {
     pub climate: Climate,
@@ -699,6 +699,7 @@ pub struct SkyState {
 }
 
 /// An overriding weather region of the worldspace and its weathers.
+#[derive(Clone)]
 struct RegionList {
     region: RegionWeather,
     choices: Vec<Choice>,
@@ -735,6 +736,7 @@ struct ScriptWeather {
 }
 
 /// A weather list entry (climate or region) with its weather and gating global.
+#[derive(Clone)]
 struct Choice {
     weather: Weather,
     chance: i32,
@@ -742,6 +744,7 @@ struct Choice {
 }
 
 /// A gating global: FormID, Editor ID and stored value.
+#[derive(Clone)]
 struct Gate {
     id: u32,
     edid: Option<String>,
@@ -988,6 +991,21 @@ impl SkyState {
         if held && showing {
             self.script = Some(ScriptWeather { hold: true, roll: self.rolls });
         }
+    }
+
+    /// Use the same unplaced sky and saved weather as a cold load. The display
+    /// settings have already been applied to this worker's live sky.
+    pub(crate) fn restore_pilot_start(&mut self, start: &Self, saved: Option<&serde_json::Value>) {
+        let mut fresh = start.clone();
+        fresh.shadows = self.shadows;
+        fresh.shadow_distance = self.shadow_distance;
+        fresh.shadow_reach = self.shadow_reach;
+        fresh.shadow_layout = self.shadow_layout;
+        fresh.grade = self.grade;
+        if let Some(saved) = saved {
+            fresh.restore_saved(saved);
+        }
+        *self = fresh;
     }
 
     /// Follow the sampled region (FormID; `Some(None)`: climate), or keep the list
@@ -1878,7 +1896,17 @@ impl SkyState {
 
 /// Sample weather regions at cell entry or placement, using the camera point
 /// [design: `SkyState::place_outdoors`, #2531]. Indoors keep the list [hypothesis].
-pub fn weather_region(world: Res<WorldData>, cam: Query<&Transform, With<FlyCam>>, mut sky: ResMut<SkyState>) {
+pub fn weather_region(
+    world: Res<WorldData>,
+    cam: Query<&Transform, With<FlyCam>>,
+    mut sky: ResMut<SkyState>,
+    start_sky: Option<Res<crate::pilot::batch::StartSky>>,
+) {
+    // A reused worker has restored the destination sky while the old world is
+    // still drawn under the cover. Sample its region when that world switches.
+    if start_sky.is_some_and(|start| start.awaiting_destination()) {
+        return;
+    }
     let Ok(t) = cam.single() else { return };
     if sky.interior.is_some() {
         if !sky.placed {
@@ -2320,6 +2348,8 @@ pub fn setup_sky(
         // A light's shadow casters are the entities on its layers; it lights the views
         // whose layers meet its own, so the main and the reflection camera as before.
         RenderLayers::from_layers(&[0, SHADOW_LAYER, BODY_LAYER]),
+        // On the current seamless doors place's slot (place_layers.rs).
+        crate::place_layers::SlotAware,
     ));
     if sky.shadows {
         sun.insert(shadow_cascades(sky.shadow_distance, sky.shadow_reach, sky.shadow_layout, map_side(map.as_deref())));
@@ -4250,6 +4280,40 @@ mod tests {
         loaded.release_script_weather();
         loaded.set_live_global(GATE, 0.0);
         assert_eq!(loaded.weather.form_id, LISTED);
+    }
+
+    #[test]
+    fn pilot_batch_restores_saved_weather_after_a_chains_weather_change() {
+        let start = sky_started_on_held();
+        let saved = saved_held();
+        let mut cold = start.clone();
+        cold.restore_saved(&saved);
+        cold.place(Some(None), false);
+
+        let mut reused = cold.clone();
+        let other = reused.choices[0].weather.clone();
+        reused.script_weather(other, [None; 6], true, false);
+        reused.rng = 456;
+        reused.grade = false;
+        assert_ne!(reused.weather.form_id, cold.weather.form_id);
+
+        reused.restore_pilot_start(&start, Some(&saved));
+        reused.place(Some(None), false);
+        assert_eq!(reused.weather.form_id, cold.weather.form_id);
+        assert_eq!(reused.rng, cold.rng);
+        assert_eq!(reused.rolls, cold.rolls);
+        assert!(reused.script.unwrap().hold);
+        assert!(reused.prev.is_none());
+        assert!(!reused.grade);
+
+        // An unheld save must also clear a scripted hold from the previous chain.
+        let other = reused.choices[0].weather.clone();
+        reused.script_weather(other, [None; 6], true, true);
+        let mut unheld = saved;
+        unheld["held"] = serde_json::Value::Bool(false);
+        reused.restore_pilot_start(&start, Some(&unheld));
+        assert_eq!(reused.weather.form_id, cold.weather.form_id);
+        assert!(reused.script.is_none());
     }
 
     #[test]

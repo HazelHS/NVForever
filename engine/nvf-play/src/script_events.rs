@@ -26,9 +26,9 @@ pub enum ScriptEffect {
     Fade { form_id: u32, fade_in: bool },
     /// The player was moved by a script (`MoveTo`).
     Travel(Travel),
-    /// The player went through a load door a script activated (the player's own trip,
-    /// `crate::loading::Loading::arriving`).
-    DoorTravel(Travel),
+    /// The player went through load door `.1`, a script's activation of it (the player's
+    /// own trip, `crate::loading::Loading::arriving`).
+    DoorTravel(Travel, u32),
     /// A scripted activation opened a container for the player.
     OpenContainer(u32),
     /// A short line on screen (a message without the message-box flag, items a script
@@ -101,12 +101,21 @@ pub enum QuestNotice {
     Objectives(Vec<Objective>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Objective {
     /// The quest's FormID: a waiting list takes only its own quest's objectives.
     pub quest: u32,
+    /// The objective's index in its quest, for the log only (`quest_messages::describe`):
+    /// two objectives are the same line by quest, text and state, as before it was kept.
+    pub index: i32,
     pub text: String,
     pub completed: bool,
+}
+
+impl PartialEq for Objective {
+    fn eq(&self, other: &Self) -> bool {
+        (self.quest, &self.text, self.completed) == (other.quest, &other.text, other.completed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -387,7 +396,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                         // Only the player travels and opens menus; another actor's door or
                         // container use moves only that actor (its state is the world's).
                         Effect::Travel { world, interior, feet, heading_deg } if *by == player => {
-                            out.push(ScriptEffect::DoorTravel(Travel { world, interior, feet, heading_deg, pitch_deg: None }))
+                            out.push(ScriptEffect::DoorTravel(Travel { world, interior, feet, heading_deg, pitch_deg: None }, reference.0))
                         }
                         Effect::OpenContainer(c) if *by == player => out.push(ScriptEffect::OpenContainer(c)),
                         // A pickup's "added" line comes from its ItemAdded event
@@ -425,14 +434,14 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
                 if announced.insert(*quest) && !ctx.quest_listed(*quest, &shown(*quest)) {
                     out.push(ScriptEffect::Quest(QuestNotice::Added(name)));
                 }
-                out.push(ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: quest.0, text, completed: false }])));
+                out.push(ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: quest.0, index: *index, text, completed: false }])));
             }
             EventKind::ObjectiveCompleted { quest, index, on: true, silent: false } => {
                 if ctx.quest_title(*quest).is_none_or(|n| n.trim().is_empty()) {
                     continue;
                 }
                 if let Some(text) = ctx.objective_text(*quest, *index).filter(|t| !t.trim().is_empty()) {
-                    out.push(ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: quest.0, text, completed: true }])));
+                    out.push(ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: quest.0, index: *index, text, completed: true }])));
                 }
             }
             EventKind::QuestCompleted { quest } => out.extend(ctx.quest_title(*quest).map(|n| ScriptEffect::Quest(QuestNotice::Completed(n)))),
@@ -975,14 +984,14 @@ mod tests {
         }
         fn objective_text(&self, quest: FormId, index: i32) -> Option<String> {
             match (quest, index) {
-                (QUEST, 10) => Some("Talk to Sunny Smiles.".into()),
-                (QUEST, 30) => Some("Use the Vit-o-matic Vigor Tester".into()),
-                (QUEST, 35) => Some("Follow Sunny.".into()),
+                (QUEST, 10) => Some("Talk to Wanda Briggs.".into()),
+                (QUEST, 30) => Some("Use the grip-strength machine".into()),
+                (QUEST, 35) => Some("Follow Wanda.".into()),
                 _ => None,
             }
         }
         fn quest_title(&self, quest: FormId) -> Option<String> {
-            (quest == QUEST).then(|| "Back in the Saddle".into())
+            (quest == QUEST).then(|| "Dust on the Boots".into())
         }
         fn quest_listed(&self, quest: FormId, besides: &[i32]) -> bool {
             // Objective 10 was shown before this batch.
@@ -1095,11 +1104,11 @@ mod tests {
             let v = serde_json::to_value(&a).unwrap();
             assert_eq!(activation_from_json(&v), Some(a), "{v}");
         }
-        // A scripted Activate of the Strip gate by the player: the player travels.
+        // A scripted Activate of the Strip gate by the player: the player travels through it.
         let a = Activation { outcome: tp, unlocked_with: None, script: None };
         let o = Some(serde_json::to_value(&a).unwrap());
         let e = run(vec![EventKind::Activated { reference: DOOR, by: FormId::PLAYER_REF, outcome: o.clone() }]);
-        assert_eq!(e, vec![ScriptEffect::DoorTravel(Travel { world: Some(WORLD), interior: None, feet: [1004.3, 8722.3, 1024.0], heading_deg: 0.0, pitch_deg: None })]);
+        assert_eq!(e, vec![ScriptEffect::DoorTravel(Travel { world: Some(WORLD), interior: None, feet: [1004.3, 8722.3, 1024.0], heading_deg: 0.0, pitch_deg: None }, DOOR.0)]);
         // Another actor going through the same door does not move the player.
         assert!(run(vec![EventKind::Activated { reference: DOOR, by: FormId(0x99), outcome: o }]).is_empty());
         // A locked door goes to the lockpicking menu, which picks it or says why not
@@ -1129,8 +1138,8 @@ mod tests {
     #[test]
     fn messages_objectives_and_items() {
         let e = run(vec![
-            EventKind::MessageShown { message: FormId(0xAA), text: Some("To jump, press Space.".into()), buttons: vec![], hidden: vec![] },
-            EventKind::MessageShown { message: FormId(0xBB), text: Some("Old World Blues has been loaded.".into()), buttons: vec![], hidden: vec![] },
+            EventKind::MessageShown { message: FormId(0xAA), text: Some("Press Space to hop.".into()), buttons: vec![], hidden: vec![] },
+            EventKind::MessageShown { message: FormId(0xBB), text: Some("The Dusty Expansion is ready.".into()), buttons: vec![], hidden: vec![] },
             EventKind::MessageShown { message: FormId(0xCC), text: Some("Hardcore?".into()), buttons: vec!["No".into(), "Yes".into()], hidden: vec![] },
             EventKind::ObjectiveDisplayed { quest: QUEST, index: 30, on: true },
             EventKind::ObjectiveCompleted { quest: QUEST, index: 10, on: true, silent: false },
@@ -1144,13 +1153,13 @@ mod tests {
             e,
             vec![
                 // A message's line has its record's icon and time; the others have neither.
-                ScriptEffect::Notify(Note { text: "To jump, press Space.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0), already_queued: true }),
-                ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "Old World Blues has been loaded.".into(), buttons: vec![], hidden: vec![] }),
+                ScriptEffect::Notify(Note { text: "Press Space to hop.".into(), icon: Some("icons\\pain.dds".into()), seconds: Some(10.0), already_queued: true }),
+                ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "The Dusty Expansion is ready.".into(), buttons: vec![], hidden: vec![] }),
                 ScriptEffect::MessageBox(BoxMessage { message: 0xCC, text: "Hardcore?".into(), buttons: vec!["No".into(), "Yes".into()], hidden: vec![] }),
                 // The quest was listed already: no "Quest added".
-                ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, text: "Use the Vit-o-matic Vigor Tester".into(), completed: false }])),
-                ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, text: "Talk to Sunny Smiles.".into(), completed: true }])),
-                ScriptEffect::Quest(QuestNotice::Completed("Back in the Saddle".into())),
+                ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, index: 30, text: "Use the grip-strength machine".into(), completed: false }])),
+                ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, index: 10, text: "Talk to Wanda Briggs.".into(), completed: true }])),
+                ScriptEffect::Quest(QuestNotice::Completed("Dust on the Boots".into())),
                 ScriptEffect::Notify("form 15169 removed".into()),
                 ScriptEffect::Notify("form 15169 (5) added".into()),
             ]
@@ -1168,7 +1177,7 @@ mod tests {
 
     #[test]
     fn the_first_objective_shown_adds_the_quest() {
-        let objective = |text: &str, completed| ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, text: text.into(), completed }]));
+        let objective = |index, text: &str, completed| ScriptEffect::Quest(QuestNotice::Objectives(vec![Objective { quest: QUEST.0, index, text: text.into(), completed }]));
         // Objective 10 is the quest's first: "Quest added" comes before it, once, though
         // two are shown in the same frame. Objectives without text and quests without a
         // name show nothing.
@@ -1179,10 +1188,10 @@ mod tests {
             EventKind::ObjectiveDisplayed { quest: FormId(0x77), index: 10, on: true },
             EventKind::QuestFailed { quest: FormId(0x77) },
         ]);
-        assert_eq!(e, vec![ScriptEffect::Quest(QuestNotice::Added("Back in the Saddle".into())), objective("Talk to Sunny Smiles.", false), objective("Follow Sunny.", false)]);
+        assert_eq!(e, vec![ScriptEffect::Quest(QuestNotice::Added("Dust on the Boots".into())), objective(10, "Talk to Wanda Briggs.", false), objective(35, "Follow Wanda.", false)]);
         // Shown again later, with 10 listed before: no "Quest added".
         let e = run(vec![EventKind::ObjectiveDisplayed { quest: QUEST, index: 35, on: true }, EventKind::QuestFailed { quest: QUEST }]);
-        assert_eq!(e, vec![objective("Follow Sunny.", false), ScriptEffect::Quest(QuestNotice::Failed("Back in the Saddle".into()))]);
+        assert_eq!(e, vec![objective(35, "Follow Wanda.", false), ScriptEffect::Quest(QuestNotice::Failed("Dust on the Boots".into()))]);
     }
 
     #[test]
@@ -1213,7 +1222,7 @@ mod tests {
             got,
             vec![
                 ScriptEffect::MessageBox(BoxMessage { message: 0xBB, text: "Box survives".into(), buttons: vec![], hidden: vec![] }),
-                ScriptEffect::Quest(QuestNotice::Completed("Back in the Saddle".into())),
+                ScriptEffect::Quest(QuestNotice::Completed("Dust on the Boots".into())),
                 ScriptEffect::Notify(Note { text: "after clear".into(), already_queued: true, ..Note::default() }),
                 ScriptEffect::ItemAddedSound(CAPS),
                 ScriptEffect::Notify("form 15169 added".into()),

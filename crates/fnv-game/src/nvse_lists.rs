@@ -74,8 +74,16 @@ impl Game<'_> {
             return Some(v.clone());
         }
         Some(match code {
-            0 => ids(self.data.record_field(target, "HNAM", "")),
-            1 => ids(self.data.record_field(target, "ENAM", "")),
+            0 => self
+                .data
+                .race_hair_eye
+                .hairs_for(target, self.tweaks.race_hair_eye_merge())
+                .unwrap_or_else(|| ids(self.data.record_field(target, "HNAM", ""))),
+            1 => self
+                .data
+                .race_hair_eye
+                .eyes_for(target, self.tweaks.race_hair_eye_merge())
+                .unwrap_or_else(|| ids(self.data.record_field(target, "ENAM", ""))),
             // From the template's list where GetBasePackages and GetBaseSpellListSpells
             // read it (actors.md §2.2).
             5 => match self.other.package_lists.get(&target) {

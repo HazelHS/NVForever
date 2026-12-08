@@ -559,10 +559,9 @@ pub struct ExplosionFx {
     pub normal: Option<V3>,
     /// How it is drawn.
     pub look: ExplosionLook,
-    /// Co-op sends it to the other players' games: a projectile's, a throw's or a charge's
-    /// blast (it has a cause and no destructible emitted it). Each game keeps its own
-    /// mines nobody placed, scripts', destructibles' and gas clouds' blasts, as outside
-    /// co-op; nor do mines. The water's splash follows its blast.
+    /// Co-op sends it to the other players' games: any blast this game's simulation makes,
+    /// a script's (no cause) included. Each game keeps its own destructibles' stage blasts
+    /// and mines' (see `blast_is_shared`). The water's splash follows its blast.
     pub shared: bool,
     /// Its cause is this game's player (a splash takes its blast's).
     pub own: bool,
@@ -1412,6 +1411,10 @@ pub struct Combat {
     /// The spread cone's half-angle in degrees a shot would leave in now, while a weapon
     /// with a firing cycle is drawn and ready; for the crosshair (`crate::reticle`).
     pub crosshair_cone: Option<f32>,
+    /// For a shot of several projectiles (a shotgun): the cone the shot's middle leaves in,
+    /// the weapon's own spread left out (`fnv_combat::spread::aim_cone_deg`), for the
+    /// crosshair's Shotguns row (`crate::reticle::look`, #6663). `None` for one projectile.
+    pub crosshair_aim_cone: Option<f32>,
     /// The player's spread (PSp, spread units, after "Calculate Gun Spread" perks) at the
     /// same time: a scope's sway (docs/spec-notes/weapon-scopes.md §5).
     pub player_spread: Option<f32>,
@@ -1538,6 +1541,7 @@ impl Combat {
             load_ammo: None,
             chosen_ammo: std::collections::BTreeMap::new(),
             crosshair_cone: None,
+            crosshair_aim_cone: None,
             player_spread: None,
             grenade_hold: 0.0,
             grenade_held: false,
@@ -1915,23 +1919,45 @@ impl Combat {
     }
 
     pub fn sight_fov(&self) -> Option<(FormId, f32)> {
+        self.sight_fov_with(None)
+    }
+
+    /// The weapon in use and its effective Sight FOV (degrees), honoring live
+    /// `SetSightFOV` / `SetWeaponSightFOV` (`DNAM/sight_fov`) overrides when `game` is given
+    /// [documented: GECK Wiki GetWeaponSightFOV / SetWeaponSightFOV (aliases GetSightFOV /
+    /// SetSightFOV); schemas/script/functions.json; design: #6867].
+    /// Unmodded weapons without a runtime override use their ESM `sight_fov` unchanged.
+    pub fn sight_fov_with(&self, game: Option<&fnv_game::Game<'_>>) -> Option<(FormId, f32)> {
         let w = self.weapon.filter(|_| !self.melee)?;
-        let fov = self.player_stats(w)?.sight_fov;
+        let base = self.player_stats(w)?.sight_fov;
+        let fov = game.and_then(|g| g.weapon_sight_fov_override(w)).unwrap_or(base);
         (fov > 0.0).then_some((w, fov))
     }
 
-    /// The scope model and night vision for a weapon with an eligible Sight FOV.
+    /// The scope model and night vision for a weapon with an eligible Sight FOV,
+    /// honoring live `DNAM/flags1`, `DNAM/flags2`, and `MOD3` session overrides [design, #5680].
     pub(crate) fn player_scope(&self, weapon: FormId, game: Option<&fnv_game::Game<'_>>) -> Option<(String, bool)> {
         let stats = self.player_stats(weapon)?;
         let has_scope = game.and_then(|g| g.weapon_flags1_override(weapon))
             .map_or_else(|| stats.has_flag("Has Scope"), |flags| flags & (1 << 2) != 0);
-        let model = stats.scope_model_with_has_scope(has_scope)?;
-        Some((model.to_owned(), stats.has_flag("Scope has NightVision")))
+        let flags2 = game.and_then(|g| g.weapon_flags2_override(weapon));
+        let scope_from_mod = flags2.map_or_else(|| stats.has_flag("Scope from Mod"), |f| f & (1 << 13) != 0);
+        let night_vision = flags2.map_or_else(|| stats.has_flag("Scope has NightVision"), |f| f & (1 << 12) != 0);
+        let there = has_scope && (!scope_from_mod || stats.zoom_mod_on);
+        if !there {
+            return None;
+        }
+        let model = match game.and_then(|g| g.weapon_scope_model_override(weapon)) {
+            Some(m) => (!m.is_empty()).then_some(m),
+            None => stats.scope_nif.as_deref().filter(|m| !m.is_empty()),
+        }?;
+        Some((model.to_owned(), night_vision))
     }
 
-    /// The gun in use has a scope (weapon-scopes.md §2), including live Has Scope edits.
+    /// The gun in use has a scope (weapon-scopes.md §2), including live Has Scope and
+    /// Sight FOV edits [design, #6867].
     pub fn player_weapon_scoped(&self, game: Option<&fnv_game::Game<'_>>) -> bool {
-        self.sight_fov().is_some_and(|(w, _)| self.player_scope(w, game).is_some())
+        self.sight_fov_with(game).is_some_and(|(w, _)| self.player_scope(w, game).is_some())
     }
 
     /// The PROJ the weapon in use fires with the ammunition loaded, if it fires one.
@@ -2224,13 +2250,15 @@ impl Plugin for CombatPlugin {
             .add_systems(Update, sync_localized_dt_dr.before(PlaySet::Activation).run_if(resource_exists::<Combat>))
             .add_systems(
                 Update,
-                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
+                (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync_with_scripts, run_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
             )
             // The fights, shots in flight and their results are the world's: they go on behind
-            // this player's menu while another co-op player is in play (`crate::coop_hold`).
+            // this player's menu while another co-op player is in play (`crate::coop_hold`), and
+            // stand still while a seamless door's black holds the game, as behind a loading
+            // screen (`crate::seamless::world_runs`, #5771).
             .add_systems(
                 Update,
-                ((actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().after(melee).in_set(PlaySet::Activation).run_if(crate::coop_hold::world_steps).run_if(resource_exists::<Combat>),
+                ((actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().after(melee).in_set(PlaySet::Activation).run_if(crate::coop_hold::world_steps).run_if(crate::seamless::world_runs).run_if(resource_exists::<Combat>),
             )
             // Another player's hits land while this player talks, too: the world stands
             // still behind a conversation, and a guest's hit that came then would be
@@ -2238,7 +2266,12 @@ impl Plugin for CombatPlugin {
             // the conversation (`fnv_game::Game::update_dialogue`). Without co-op no
             // [`RemoteHit`] is ever written, so this does nothing [design].
             .add_systems(Update, remote_hits.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
-            .add_systems(Update, (draw_marks, watch_hit_effects, leave_space_shots).run_if(resource_exists::<Combat>))
+            .add_systems(Update, (draw_marks, watch_hit_effects).run_if(resource_exists::<Combat>))
+            // The frame a crossing's swap trades the physics worlds (end of PlaySet::Physics),
+            // before the shots step in PlaySet::Activation (#5771). Its message registered here
+            // too: apps built without the seamless plugin (tests) still run the system.
+            .add_message::<crate::seamless::PlaceSwap>()
+            .add_systems(Update, leave_space_shots.after(crate::seamless::swap::apply_swap).before(fly).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
     }
 }
@@ -2683,7 +2716,7 @@ fn disarm(
     mut sim: ResMut<SimState>,
     mut stats: ResMut<CombatStats>,
     parts: Res<ActorParts>,
-    (c, script): (Res<Combat>, Option<Res<ScriptState>>),
+    (c, mut script): (Res<Combat>, Option<ResMut<ScriptState>>),
     mut hud: Option<ResMut<HudMessage>>,
     mut broken: MessageWriter<WeaponBroken>,
 ) {
@@ -2706,6 +2739,9 @@ fn disarm(
         if sim.world.inventory_mut(actor).is_ok_and(|i| i.count(item) == 0) {
             let _ = sim.world.add_item(actor, item, 1);
         }
+        crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+            game.itr_before_weapon_drop(actor, item);
+        });
         let dropped = match sim.world.drop_equipped(actor, item) {
             Ok(refs) if !refs.is_empty() => Ok(refs),
             _ => sim.world.drop_item(actor, item, 1),
@@ -2791,7 +2827,7 @@ fn death_drops(
     mut sim: ResMut<SimState>,
     mut stats: ResMut<CombatStats>,
     parts: Res<ActorParts>,
-    script: Option<Res<ScriptState>>,
+    mut script: Option<ResMut<ScriptState>>,
     (mut c, mut fire): (ResMut<Combat>, MessageWriter<ActorFire>),
     mut broken: MessageWriter<WeaponBroken>,
 ) {
@@ -2839,8 +2875,16 @@ fn death_drops(
             info!("combat: {actor} died holding its {} ({item}): it can't be dropped and stays with the body", item_name(&sim, item));
             continue;
         }
-        if sim.world.inventory_mut(actor).is_ok_and(|i| i.count(item) == 0) {
+        let Ok(inventory) = sim.world.inventory_mut(actor) else { continue };
+        if inventory.count(item) == 0 {
             continue;
+        }
+        // Disarm may already have removed the held copy this frame. The cached
+        // form can still identify a spare that the death-drop fallback will take.
+        if inventory.is_equipped(item) {
+            crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+                game.itr_before_weapon_drop(actor, item);
+            });
         }
         let dropped = match sim.world.drop_equipped(actor, item) {
             Ok(refs) if !refs.is_empty() => Ok(refs),
@@ -3137,20 +3181,32 @@ pub fn install_player_attack_fixture(app: &mut App, lo: &fnv_esm::LoadOrder, sch
 }
 
 /// Follow the equipped weapon: a new weapon gets a new cycle, loaded from what is carried.
-/// Production ECS entry point exposed for authored headless integration fixtures.
+/// Four-parameter ECS entry point for callers without the script system.
 #[doc(hidden)]
 pub fn equip_sync(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut anim: ResMut<WeaponAnim>, tweaks: Option<Res<crate::tweaks::TweakSettings>>) {
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     equip_sync_step(&mut c, &mut sim, &mut anim, keep_chosen);
 }
 
+fn equip_sync_with_scripts(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut anim: ResMut<WeaponAnim>, tweaks: Option<Res<crate::tweaks::TweakSettings>>, mut script: Option<ResMut<ScriptState>>) {
+    let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
+    sync_equipment(&mut c, &mut sim, &mut anim, keep_chosen, script.as_deref_mut());
+}
+
 fn equip_sync_step(c: &mut Combat, sim: &mut SimState, anim: &mut WeaponAnim, keep_chosen: bool) {
+    sync_equipment(c, sim, anim, keep_chosen, None);
+}
+
+fn sync_equipment(c: &mut Combat, sim: &mut SimState, anim: &mut WeaponAnim, keep_chosen: bool, script: Option<&mut ScriptState>) {
     let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
     let mut equipped = equipped.into_iter().find(|id| c.forms.weapons.contains_key(id));
     // A weapon at zero condition does not stay in the hand, however it got there (a
     // script's SetWeaponHealthPerc) (§17); under the player's Equip Broken Items or Keep
     // Broken Items Equipped tweak it does, and does not fire (`broken_in_hand`).
     if let Some(id) = equipped.filter(|&id| !broken_kept() && item_condition(sim, FormId::PLAYER_REF, id) <= 0.0) {
+        crate::script::with_itr_weapon_events(script, sim, |game| {
+            game.itr_before_weapon_unequip(FormId::PLAYER_REF, id);
+        });
         let _ = sim.world.unequip(FormId::PLAYER_REF, id);
         info!("combat: the player's {} ({id}) is broken: unequipped", item_name(sim, id));
         equipped = None;
@@ -3399,6 +3455,13 @@ impl PhysView<'_> {
     }
 }
 
+/// [design] Whether a combat ray excludes the player's character collider: empty `ignore`
+/// (blasts/picks) and any ignore list containing `PLAYER` (player shots, or a passing
+/// `Motion::Flame` projectile that has already struck the player).
+fn excludes_player(ignore: &[ActorId]) -> bool {
+    ignore.is_empty() || ignore.contains(&PLAYER)
+}
+
 impl CombatWorld for PhysView<'_> {
     fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
         let d = vec::sub(to, from);
@@ -3411,10 +3474,11 @@ impl CombatWorld for PhysView<'_> {
         // splash going into water (`water_surface`, `ProjEvent::Splash`) and fly on. A
         // melee view's rays stop on Transparent (`PhysView::for_melee`).
         let mut f = Filter { exclude_layers: self.passes, ..Default::default() };
-        // Another actor's shot can hit the player's character; the player's own and
-        // the rest (blasts, picks) pass it, as before.
-        let other_shoots = ignore.iter().any(|&a| a != PLAYER);
-        if !other_shoots {
+        // Another actor's shot can hit the player's character until the player is
+        // ignored (for instance, already struck by a passing Flame projectile); the
+        // player's own shots and the rest (blasts, picks) pass it, as before.
+        let can_hit_player = !excludes_player(ignore);
+        if !can_hit_player {
             f.exclude.extend(self.player);
         }
         // The shooter's own hit volume and character.
@@ -3440,7 +3504,7 @@ impl CombatWorld for PhysView<'_> {
             }
         }
         let h = self.q.ray(from, d, len, &f)?;
-        let player_hit = other_shoots && self.player == Some(h.owner.key());
+        let player_hit = can_hit_player && self.player == Some(h.owner.key());
         Some(WorldHit {
             point: h.point,
             normal: h.normal,
@@ -4041,6 +4105,7 @@ pub(crate) fn fire(
     // And reloading with none of the ammo in use left swaps to another carried type [design: docs/design/tweaks.md].
     let empty_swap = reload && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.empty_reload_swaps_ammo);
     c.crosshair_cone = None;
+    c.crosshair_aim_cone = None;
     c.player_spread = None;
     // Scripts' EjectCasing requests (`fnv_game::nvse_jg10`) are taken every frame, so
     // those made with no gun out (or for other actors) do not pile up or fire later.
@@ -4258,6 +4323,7 @@ pub(crate) fn fire(
         let (actor_spread, _) = player_weapon_perk(script.as_deref_mut(), &mut sim, fnv_game::perks::CALCULATE_GUN_SPREAD, id, actor_spread);
         let cone = spread::cone_deg(actor_spread.max(0.0), c.kick.bloom, &w, &effects);
         c.crosshair_cone = Some(if c.no_spread { 0.0 } else { cone });
+        c.crosshair_aim_cone = (chain.projectiles_per_shot > 1).then(|| if c.no_spread { 0.0 } else { spread::aim_cone_deg(actor_spread.max(0.0), c.kick.bloom, &effects) });
         if std::mem::take(&mut c.kick_just_settled) {
             info!(
                 "combat: kick settled {:.2} s after the last shot, crosshair cone {cone:.2} deg; the burst climbed the view {:.2} deg up, {:.2} deg sideways",
@@ -4854,11 +4920,14 @@ pub fn wear_weapon(
     }
     stats.weapons_broken += 1;
     // Its owner says WeaponBroke (docs/spec-notes/combat-dialogue.md).
-    if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
+    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, sim, |rt| rt.game.combat_line(actor, None, "WeaponBroke"));
     }
     let name = item_name(sim, item);
     if actor != FormId::PLAYER_REF && sim.forms.item(item).is_some_and(|it| it.cant_drop) {
+        crate::script::with_itr_weapon_events(script.as_deref_mut(), sim, |game| {
+            game.itr_before_weapon_unequip(actor, item);
+        });
         let _ = sim.world.unequip(actor, item);
         info!("combat: {actor}'s {name} ({item}) broke: it can't be dropped, so it is unequipped and kept");
         if let Some(b) = broken {
@@ -4871,6 +4940,9 @@ pub fn wear_weapon(
         return Some(w);
     }
     if actor == FormId::PLAYER_REF {
+        crate::script::with_itr_weapon_events(script.as_deref_mut(), sim, |game| {
+            game.itr_before_weapon_unequip(actor, item);
+        });
         let _ = sim.world.unequip(actor, item);
         if let Some(h) = hud {
             h.show(format!("{name} is broken"));
@@ -4878,6 +4950,7 @@ pub fn wear_weapon(
         info!("combat: the player's {name} ({item}) broke: unequipped, it stays in the inventory until repaired");
         return Some(w);
     }
+    crate::script::with_itr_weapon_events(script, sim, |game| game.itr_before_weapon_drop(actor, item));
     let dropped = match sim.world.drop_equipped(actor, item) {
         Ok(refs) => refs.first().copied(),
         Err(e) => {
@@ -5760,10 +5833,15 @@ fn take_mine_mark(marks: &mut Vec<(FormId, V3)>, id: FormId, at: V3) -> bool {
     marks.iter().position(|(m, p)| *m == id && *p == at).map(|i| marks.swap_remove(i)).is_some()
 }
 
-/// Whether a blast goes to the other games: one with a cause, not a projectile's emitter
-/// blast, not a placed mine's (those stay in their game).
-fn blast_is_shared(has_cause: bool, has_emitter: bool, mine: bool) -> bool {
-    has_cause && !has_emitter && !mine
+/// Whether a blast goes to the other games: every blast this game's simulation makes,
+/// caused or not (a script's `PlaceAtMe` of an explosion has no cause), except a
+/// destructible's stage blast and a placed mine's. A guest runs no world scripts, so the
+/// host's scripted blasts (an artillery barrage) exist only there and reach the guests this
+/// way. Each game still runs the destructible stages it damages by itself, so a stage blast
+/// stays in its game, or a guest would see it twice [design]. Mines stay too: the guest
+/// sees the thrown mine's reference and sets it off itself.
+fn blast_is_shared(has_emitter: bool, mine: bool) -> bool {
+    !has_emitter && !mine
 }
 /// How far above and below an explosion the ground is looked for to show the impact of
 /// its data set there, game units [design].
@@ -6265,15 +6343,33 @@ fn script_shot(sim: &SimState, from: FormId, weapon: FormId, muzzle: Option<[f32
 /// would go on in the new one at the same numbers (#1986). They are dropped, their script
 /// references with them [design]. A charge or mine at rest is a reference of its cell and
 /// stays there. Not gated on play, as the loading screen is up when the travel goes out.
-fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut script: Option<ResMut<ScriptState>>, mut visuals: ResMut<ShotVisuals>, mut snap: Option<ResMut<crate::bullet_snap::BulletSnap>>) {
-    if travel.read().count() == 0 {
+/// A seamless door's crossing (`crate::seamless::PlaceSwap`, #5771) leaves them behind the
+/// same way, in the frame its swap trades the physics worlds and before the shots step
+/// again: the place left stays staged at its own coordinates, which the place entered can
+/// share (the Bison Steve hotel's two floors), and a blast left going off there would pick
+/// its victims in the place entered [design, #5771].
+fn leave_space_shots(
+    (mut travel, mut swaps): (MessageReader<crate::Travel>, MessageReader<crate::seamless::PlaceSwap>),
+    mut c: ResMut<Combat>,
+    mut sim: ResMut<SimState>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut visuals: ResMut<ShotVisuals>,
+    mut snap: Option<ResMut<crate::bullet_snap::BulletSnap>>,
+) {
+    let (travelled, crossed) = (travel.read().count() > 0, swaps.read().count() > 0);
+    if !travelled && !crossed {
         return;
     }
     if let Some(s) = snap.as_deref_mut() {
         s.clear_tracking();
     }
+    // What only shows (splashes, a mine's blast still to show, a finished shot's fade) goes
+    // whatever else flies: it would show at the place left's numbers in the place entered.
     c.splashes.clear();
+    c.mine_blasts.clear();
+    c.ghosts.clear();
     visuals.water_entries.clear();
+    visuals.flying.clear();
     let n = c.flying.len() + c.pending.len() + c.boom.len();
     if n == 0 {
         return;
@@ -6282,9 +6378,6 @@ fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Com
     c.flying.clear();
     c.pending.clear();
     c.boom.clear();
-    c.mine_blasts.clear();
-    c.ghosts.clear();
-    visuals.flying.clear();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, &mut sim, |rt| {
             for r in gone {
@@ -6292,7 +6385,7 @@ fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Com
             }
         });
     }
-    info!("combat: a door travel drops {n} shot(s) and blast(s) of the space left");
+    info!("combat: {} drops {n} shot(s) and blast(s) of the space left", if travelled { "a door travel" } else { "a seamless crossing" });
 }
 
 /// The charges `actor` put down that wait for their detonator (#1986): the references
@@ -6937,8 +7030,9 @@ fn fly(
         });
         let look = if water.is_some() { ExplosionLook::Hidden } else { ExplosionLook::Own };
         // Mines (whoever placed them) stay in their game: a thrown mine's reference reaches
-        // the other games, which set it off too [design].
-        let shared = blast_is_shared(cause.is_some(), emitter.is_some(), mine);
+        // the other games, which set it off too [design]. A blast without a cause (a
+        // script's) goes as any other [design].
+        let shared = blast_is_shared(emitter.is_some(), mine);
         let own = cause.is_some_and(|c| c.actor == FormId::PLAYER_REF);
         effects.2.write(ExplosionFx { explosion: id, point: at, cause: cause.map(|c| c.actor), normal: ground.as_ref().map(|g| g.normal), look, gore: false, shared, own, remote: false });
         if let Some((surface, receiver)) = water {
@@ -7724,13 +7818,21 @@ mod tests {
         c.mine_goes_off(e, at, Some((FormId::PLAYER_REF, FormId(7))));
         assert_eq!(c.mine_blasts.len(), 1);
         let mine = take_mine_mark(&mut c.mine_blasts, e, at);
-        assert!(mine && !blast_is_shared(true, false, mine));
+        assert!(mine && !blast_is_shared(false, mine));
         // A Meltdown's or a reverse pickpocket's blast carries no mark: shared.
         c.mine_explodes(e, at, Some((FormId::PLAYER_REF, FormId(7))));
         assert!(c.mine_blasts.is_empty());
-        assert!(blast_is_shared(true, false, take_mine_mark(&mut c.mine_blasts, e, at)));
-        assert!(!blast_is_shared(true, true, false));
-        assert!(!blast_is_shared(false, false, false));
+        assert!(blast_is_shared(false, take_mine_mark(&mut c.mine_blasts, e, at)));
+        assert!(!blast_is_shared(true, false), "a destructible's stage blast stays in its game");
+    }
+
+    #[test]
+    fn a_scripts_blast_without_a_cause_is_shared() {
+        use super::*;
+        // A script's PlaceAtMe of an explosion (the Boomers' artillery) has no cause and no emitter.
+        let (e, at) = (FormId(0x100), [1.0, 2.0, 3.0]);
+        let mut c = Combat::from_forms(CombatForms::default());
+        assert!(blast_is_shared(false, take_mine_mark(&mut c.mine_blasts, e, at)));
     }
 
     #[test]
@@ -8226,6 +8328,14 @@ mod tests {
         assert_eq!(beam_strength(true, -0.01, 0.14), 0.0);
         assert_eq!(beam_strength(false, 0.0, 0.14), 1.0);
         assert_eq!(beam_strength(true, 0.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn phys_view_excludes_player_once_ignored_by_passing_flame() {
+        assert!(excludes_player(&[]), "empty ignore (blasts/picks) passes player");
+        assert!(excludes_player(&[PLAYER]), "player's own shot passes player");
+        assert!(!excludes_player(&[0xB000_0806]), "non-player shot can hit player initially");
+        assert!(excludes_player(&[0xB000_0806, PLAYER]), "non-player flame passes player after hitting player once");
     }
 
     /// A blast is its cause's hit: an NPC's Incinerator burst on a trooper is that NPC's
@@ -8827,6 +8937,7 @@ mod tests {
                 load_magazine: None,
                 load_ammo: None,
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9057,6 +9168,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9427,6 +9539,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9770,6 +9883,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,

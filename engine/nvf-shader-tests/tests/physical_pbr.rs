@@ -298,12 +298,12 @@ fn the_physical_light_loop_scales_the_flashlight_on_first_person_shapes() {
         ("point", "lighting::point_light(light_id, &lighting_input, false, true)"),
         ("spot", "lighting::spot_light(light_id, &lighting_input, false)"),
     ] {
-        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * shadow; // nvf_physical_{kind}\n");
-        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the plain line");
+        let plain = format!("        @if(!FIRST_PERSON_DEPTH)\n        direct_light += light_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&plain).count(), 1, "{kind}: other shapes keep the clamped line");
         let scaled = format!("nvf_fp_contrib = nvf_first_person_physical(light_id, light_contrib, {call});");
         assert_eq!(patched.matches(&scaled).count(), 1, "{kind}: the flashlight's share on first-person shapes");
-        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * shadow; // nvf_physical_{kind}\n");
-        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is what is added");
+        let added = format!("        @if(FIRST_PERSON_DEPTH)\n        direct_light += nvf_fp_contrib * max(shadow, 0.0); // nvf_physical_{kind}\n");
+        assert_eq!(patched.matches(&added).count(), 1, "{kind}: the scaled light is clamped before adding");
     }
 
     let sss = support::production_sss_hook::hook_patched(&patched, true).expect("the subsurface hook applies");

@@ -73,6 +73,11 @@ pub fn look_input_on(cursor: &Query<&CursorOptions, With<PrimaryWindow>>, withou
     without_focus || cursor.single().is_ok_and(|c| c.grab_mode != CursorGrabMode::None)
 }
 
+/// UIKit owns pointer locking on iPad; winit's cursor-grab API is unsupported there.
+#[cfg(target_os = "ios")]
+#[derive(Resource, Default)]
+pub struct IosMouseCapture(pub bool);
+
 /// The console's ToggleCollision (`tcl`, `crate::console`): the character passes through
 /// everything, falls no more and flies where the player looks, by the swimming rule
 /// (forward and back along the view, sideways level) at the walking and running speeds [hypothesis: as the
@@ -422,6 +427,8 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(target_os = "ios")]
+        app.init_resource::<IosMouseCapture>();
         app.init_resource::<MoveIntent>()
             .init_resource::<SneakBoundingBox>()
             .add_message::<crate::rumble::Landed>()
@@ -456,6 +463,8 @@ impl Plugin for PlayerPlugin {
             .add_systems(Update, crate::control::tell_scripts.after(PlaySet::Input).before(PlaySet::Scripts))
             .add_systems(Last, crate::control::report_locks)
             .configure_sets(Update, BodySet.in_set(PlaySet::Physics).after(log_status).before(crate::control::place_camera))
+            // `interior_net` reads a seamless crossing (#5771), also in apps without its plugin.
+            .add_message::<crate::seamless::PlaceSwap>()
             .add_systems(
                 Update,
                 (place_initial, interior_net, crate::phys::piles_pass_their_corpses, sync_sneak_bounding_box, step, crate::phys::settle_created, sync_sim, log_status)
@@ -655,11 +664,11 @@ fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mu
 fn grab_cursor(
     state: Res<State<PlayState>>,
     d: Res<PlayWorld>,
-    unattended: Option<Res<crate::test_aid::Unattended>>,
+    (unattended, hands_on): (Option<Res<crate::test_aid::Unattended>>, Option<Res<crate::test_aid::HandsOn>>),
     hud: Option<Res<crate::script_hud::ScriptHud>>,
     look: Option<Res<crate::dialogue::FreeLook>>,
     over_lock: Option<Res<crate::lockpick::PointerOverLock>>,
-    free_cam: Option<Res<crate::free_cam::FreeCam>>,
+    (free_cam, live_tool): (Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::live_tool::LiveTool>>),
     (intro, view, creator, panel, talk, tweaks, vats, photo): (
         Option<Res<crate::intro::Intro>>,
         Option<Res<ViewDriven>>,
@@ -675,6 +684,7 @@ fn grab_cursor(
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     pad_pointer: Option<Res<crate::pad::pointer::PadPointer>>,
     glance: Option<Res<crate::pipboy::glance::Glance>>,
+    #[cfg(target_os = "ios")] mut ios_capture: ResMut<IosMouseCapture>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else { return };
     // The Pip-Boy glance has the pointer free while it is up (its screen is picked with it);
@@ -683,14 +693,18 @@ fn grab_cursor(
     // A script's HUD cursor (ToggleHUDCursor, `crate::script_switches`): the pointer shows
     // over the world, free.
     let hud_cursor = switches.is_some_and(|s| s.hud_cursor) && *state.get() == PlayState::Playing;
-    let driven = d.auto_walk > 0.0 || unattended.is_some_and(|u| u.0);
+    // An unattended run leaves the mouse to the desktop, unless whoever watches it takes it
+    // (`NVF_PLAY_HANDS_ON`, `crate::test_aid::HandsOn`).
+    let driven = d.auto_walk > 0.0 || (unattended.is_some_and(|u| u.0) && !hands_on.is_some_and(|h| h.0));
     let boxed = hud.is_some_and(|h| h.front().is_some());
     // Also while an actor speaks in a conversation (free look, `crate::dialogue`), and
     // kept through a loading screen: the player is back in the world after it.
     // And while the console's free camera flies, also when it holds the world.
     let creating = creator.is_some_and(|c| c.is_open());
-    // Photo mode turns its camera with the mouse, also while it holds the world.
-    let playing = !creating && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
+    // Photo mode turns its camera with the mouse, also while it holds the world. A live
+    // tool (`crate::live_tool`) has the pointer free over the running game.
+    let tool = live_tool.is_some_and(|t| t.holds());
+    let playing = !creating && !tool && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
     let film = intro.as_ref().is_some_and(|i| i.is_playing());
     let scene = view.is_some_and(|v| v.0) && *state.get() != PlayState::Menu && !boxed && !creating;
     // The classic VATS style's target screen has the pointer: its parts and arrows are
@@ -720,11 +734,14 @@ fn grab_cursor(
     // Windows cannot lock the cursor in place; confining it still gives raw motion.
     // NativeActivity has no desktop pointer-lock API. Touch supplies look deltas
     // directly; repeatedly requesting a lock makes winit retry/log every frame.
-    let mode = match (grab && !cfg!(target_os = "android"), cfg!(target_os = "windows")) {
+    // UIKit locks the pointer on iPad (IosMouseCapture); winit's grab is unsupported there.
+    let mode = match (grab && !cfg!(any(target_os = "android", target_os = "ios")), cfg!(target_os = "windows")) {
         (false, _) => CursorGrabMode::None,
         (true, true) => CursorGrabMode::Confined,
         (true, false) => CursorGrabMode::Locked,
     };
+    #[cfg(target_os = "ios")]
+    { ios_capture.0 = grab; }
     // Out of focus or under a test aid the mouse is the desktop's: its pointer stays. The
     // lockpicking menu hides the pointer over the lock (`crate::lockpick`).
     // The player's tweak hides it over a message box, worked with the keys then [design: docs/design/tweaks.md].
@@ -1014,6 +1031,8 @@ impl Default for ReloadPace {
 
 /// The step's settings: the tweaks, the console's control of the player, and what the other
 /// co-op players are doing ([`crate::coop_hold`]).
+/// What takes the mouse look away from the player: the free camera, Photo Mode and a live tool.
+type LookHolds<'w> = (Option<Res<'w, crate::free_cam::FreeCam>>, Option<Res<'w, crate::photo_mode::PhotoMode>>, Option<Res<'w, crate::live_tool::LiveTool>>);
 type StepSettings<'w> = (Option<Res<'w, crate::tweaks::TweakSettings>>, Option<ResMut<'w, PlayerControl>>, Option<Res<'w, crate::coop_hold::CoopHold>>);
 
 /// What slows or speeds the player's steps: crippled legs, a two-handed weapon's run, the
@@ -1146,14 +1165,17 @@ pub(crate) fn mouse_look(
     (pads, time, vats): (crate::pad::ActionPads, Res<Time>, Option<Res<crate::vats_mode::VatsMode>>),
     state: Res<State<PlayState>>,
     bindings: Res<Bindings>,
+    #[cfg(not(target_os = "ios"))]
     cursor: Query<&CursorOptions, With<PrimaryWindow>>,
+    #[cfg(target_os = "ios")]
+    ios_capture: Res<IosMouseCapture>,
     look: Option<Res<crate::dialogue::FreeLook>>,
     locks: Res<crate::control::ControlLocks>,
     mut control: ResMut<PlayerControl>,
     mut player: ResMut<Player>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
     driven: Option<Res<ViewDriven>>,
-    (free_cam, photo): (Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>),
+    (free_cam, photo, live_tool): LookHolds<'_>,
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
     assist: Option<Res<crate::aim_assist::AimAssistState>>,
     (talk, switches, mut mouse_guard, gyro, platform, touch_switch, controller_aim, ads): LookContext<'_, '_>,
@@ -1162,9 +1184,19 @@ pub(crate) fn mouse_look(
     if platform.as_deref().is_some_and(|gate| !gate.allows_actions()) { *smooth = Vec2::ZERO; return; }
     let dialogue = *state.get() == PlayState::Dialogue;
     // Android touch-look is available without an unsupported OS cursor lock.
+    #[cfg(not(target_os = "ios"))]
     let grabbed = cfg!(target_os = "android") || look_input_on(&cursor, without_focus.is_some());
+    // iPad: UIKit's pointer lock stands in for the cursor grab (IosMouseCapture).
+    #[cfg(target_os = "ios")]
+    let grabbed = ios_capture.0 || without_focus.is_some();
     let playing = *state.get() == PlayState::Playing || look.is_some_and(|l| l.0);
     let mouse_delta = mouse_guard.filter(motion.delta, grabbed && playing, dialogue);
+    // Discard both incoming motion and the Smooth Camera remainder when a script
+    // locks looking. Neither should turn the player after the lock is released.
+    if locks.looking {
+        *smooth = Vec2::ZERO;
+        return;
+    }
     // A zoomed conversation locks the view: the mouse moves only the cursor, even if the
     // capture has not caught up yet (`dialogue::sync_state` frees the pointer), and the
     // right stick does not turn it either [owner decision 2026-11-13, #2254;
@@ -1179,8 +1211,9 @@ pub(crate) fn mouse_look(
     // The console's free camera takes the mouse (`crate::free_cam`), and so do photo mode
     // (`crate::photo_mode`) and the weapon wheel while it is open (`crate::weapon_wheel`);
     // a playing kill camera holds it (`crate::kill_cam`). A script's HUD cursor has the
-    // mouse too (ToggleHUDCursor, `crate::script_switches`).
-    if driven.is_some_and(|d| d.0) || free_cam.is_some_and(|f| f.on) || photo.is_some_and(|p| p.on) || control.wheel || kill_cam.is_some_and(|k| k.active()) || switches.as_deref().is_some_and(|s| s.hud_cursor) {
+    // mouse too (ToggleHUDCursor, `crate::script_switches`), and a live tool its panel
+    // (`crate::live_tool`; the right stick does not turn the view either).
+    if driven.is_some_and(|d| d.0) || free_cam.is_some_and(|f| f.on) || photo.is_some_and(|p| p.on) || live_tool.is_some_and(|t| t.holds()) || control.wheel || kill_cam.is_some_and(|k| k.active()) || switches.as_deref().is_some_and(|s| s.hud_cursor) {
         return;
     }
     // The right stick's turn this frame, as mouse counts of a thousandth of a radian
@@ -1253,7 +1286,7 @@ pub(crate) fn mouse_look(
     } else {
         (delta, s, bindings.invert_y)
     };
-    if !grabbed || !playing || locks.looking || delta == Vec2::ZERO {
+    if !grabbed || !playing || delta == Vec2::ZERO {
         return;
     }
     // A conversation's zoom as it eases out: the picture moves as far as it does unzoomed.
@@ -1442,9 +1475,10 @@ impl NearAid {
 #[derive(Resource, Default)]
 struct Net {
     /// Where the character last stood on something, in the current space (cleared by
-    /// `Travel`).
+    /// `Travel` and a seamless door's `PlaceSwap`).
     last_grounded: Option<[f32; 3]>,
-    /// A `Travel` arrived: check its destination once the character is there.
+    /// A `Travel` or a seamless crossing arrived: check its destination once the character
+    /// is there.
     check_arrival: bool,
     /// Lowest z of the interior's static collision, for (cell, cells loaded so far).
     floor: Option<(u32, usize, Option<f32>)>,
@@ -1492,9 +1526,12 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
 /// Interiors have no terrain to fall back onto: a character more than
 /// [`safe::INTERIOR_FELL_THROUGH`] below the cell's lowest static collision goes back to
 /// where it last stood, else to a door arrival; a door destination with nothing under it
-/// moves to a door arrival at once.
+/// moves to a door arrival at once. A seamless door's crossing (`crate::seamless::PlaceSwap`,
+/// #5771) is an arrival as a travel is: where the player stood was the place left's, at its
+/// coordinates, and is forgotten. The crossing's swap comes at the end of the frame's
+/// physics, so it is read here in the next frame, before that frame's step [design, #5771].
 fn interior_net(
-    mut travel: MessageReader<Travel>,
+    (mut travel, mut swaps): (MessageReader<Travel>, MessageReader<crate::seamless::PlaceSwap>),
     state: Res<State<PlayState>>,
     sim: Res<SimState>,
     mut net: ResMut<Net>,
@@ -1502,7 +1539,7 @@ fn interior_net(
     mut player: ResMut<Player>,
     noclip: Res<NoClip>,
 ) {
-    if travel.read().count() > 0 {
+    if travel.read().count() + swaps.read().count() > 0 {
         net.last_grounded = None;
         net.check_arrival = true;
     }
@@ -2175,6 +2212,106 @@ mod tests {
     include!("player/main_input_union_tests.rs");
     use std::f32::consts::{FRAC_PI_2, PI};
 
+    #[test]
+    fn npc_plan_results_match_an_ordered_serial_snapshot() {
+        use bevy::ecs::message::Messages;
+
+        fn fixture(n: usize) -> crate::phys::PhysState {
+            let mut phys = crate::phys::PhysState::default();
+            phys.world = fnv_phys::PhysWorld::new(fnv_phys::PhysParams { dt: 1.0 / 60.0, ..Default::default() });
+            let side = fnv_world::land::SIDE;
+            phys.world.add_terrain((0, 0), &vec![0.0; side * side]);
+            for i in (0..n as u32).rev() {
+                let id = 0x8000 + i;
+                let mut ch = phys.world.add_character(
+                    id, fnv_phys::CharacterParams::default(),
+                    [256.0 + i as f32 * 96.0, 256.0, 220.0 + i as f32 * 5.0],
+                );
+                ch.hold_when_idle_static = i % 2 == 0;
+                phys.npcs.insert(id, crate::phys::NpcBody {
+                    prev_feet: ch.feet, standing_height: ch.params.height, ch,
+                    velocity: [0.0; 2], jump: false, sink: 0.0, lift: Default::default(), sneak_crouch: false,
+                });
+            }
+            phys.world.step();
+            phys
+        }
+
+        fn velocity(i: usize, frame: usize) -> [f32; 2] {
+            if (48..75).contains(&frame) || i.is_multiple_of(2) {
+                [0.0; 2]
+            } else {
+                [i as f32 * 15.0, -20.0 - i as f32 * 10.0]
+            }
+        }
+
+        ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        for n in [0, 1, 2, 6] {
+            let mut oracle = fixture(n);
+            let dt = oracle.world.params.dt;
+            let mut oracle_falls = crate::falls::Falls::default();
+            let mut app = App::new();
+            app.insert_resource(fixture(n)).init_resource::<crate::falls::Falls>().add_message::<crate::falls::Fell>()
+                .add_message::<jump_event::JumpStarted>();
+            let movement = app.world_mut().register_system(move |
+                mut phys: ResMut<crate::phys::PhysState>, mut falls: ResMut<crate::falls::Falls>,
+                mut fell: MessageWriter<crate::falls::Fell>, mut frame: Local<usize>,
+                mut jump_events: jump_event::JumpEvents,
+            | {
+                let crate::phys::PhysState { world, npcs, .. } = &mut *phys;
+                for (i, body) in npcs.values_mut().enumerate() {
+                    body.jump = *frame == 75 && i.is_multiple_of(2);
+                }
+                move_npcs(world, npcs, (0..n).map(|i| velocity(i, *frame)).collect(), Some(&mut falls), &mut fell, dt, &mut jump_events);
+                world.step();
+                *frame += 1;
+            });
+
+            let mut fall_count = 0;
+            for frame in 0..120 {
+                oracle.world.update_queries_for(fnv_phys::QueryConsumer::Npc);
+                let expected: Vec<_> = oracle.npcs.values_mut().enumerate().map(|(i, body)| {
+                    body.prev_feet = body.ch.feet;
+                    let footing = crate::phys::step_lift::footing(&body.ch);
+                    let (step, push) = oracle.world.plan_move(&mut body.ch, CharacterInput {
+                        velocity: velocity(i, frame), jump: frame == 75 && i.is_multiple_of(2), ..Default::default()
+                    });
+                    (footing, step, push)
+                }).collect();
+                let mut expected_falls = Vec::new();
+                for ((&id, body), (footing, step, push)) in oracle.npcs.iter_mut().zip(expected) {
+                    oracle.world.apply_move(&body.ch, push);
+                    let (to, from) = (body.ch.feet, body.prev_feet);
+                    body.lift.step(to[2] - from[2], (to[0] - from[0]).hypot(to[1] - from[1]),
+                        footing && crate::phys::step_lift::footing(&body.ch), dt);
+                    if let Some(height) = oracle_falls.step(id, from[2], &step, dt) {
+                        expected_falls.push((FormId(id), height, step.feet));
+                    }
+                }
+                oracle.world.step();
+
+                app.world_mut().run_system(movement).unwrap();
+                let actual_falls: Vec<_> = app.world_mut().resource_mut::<Messages<crate::falls::Fell>>()
+                    .drain().map(|e| (e.actor, (e.height, e.air_time), e.feet)).collect();
+                assert_eq!(actual_falls, expected_falls);
+                fall_count += actual_falls.len();
+                let actual = app.world().resource::<crate::phys::PhysState>();
+                for (&id, body) in &oracle.npcs {
+                    let result = &actual.npcs[&id];
+                    assert_eq!(result.ch.feet, body.ch.feet, "{id:#x}, frame {frame}");
+                    assert_eq!(result.ch.grounded, body.ch.grounded);
+                    assert_eq!(result.ch.velocity, body.ch.velocity);
+                    assert_eq!(result.ch.vertical_speed, body.ch.vertical_speed);
+                    assert_eq!(result.ch.held_steps, body.ch.held_steps);
+                    assert_eq!(result.prev_feet, body.prev_feet);
+                    assert_eq!(result.jump, body.jump);
+                    assert_eq!(result.lift, body.lift);
+                }
+            }
+            assert!(n == 0 || fall_count >= n);
+        }
+    }
+
     fn gyro_look_app() -> App {
         let mut app = App::new();
         app.insert_resource(State::new(PlayState::Playing))
@@ -2192,6 +2329,96 @@ mod tests {
             grab_mode: CursorGrabMode::Confined, ..default()
         }));
         app
+    }
+
+    fn consumable_look_app(looking_disabled: bool) -> App {
+        let mut app = gyro_look_app();
+        app.world_mut().remove_resource::<GyroLook>();
+        // The arms rig supplies an animated camera pose without taking ownership
+        // of the view; an optional consumable control mask only holds the Pip-Boy.
+        app.insert_resource(ViewDriven(false))
+            .insert_resource(crate::control::ControlLocks::from_flags([
+                false, true, false, false, looking_disabled, false, false,
+            ]));
+        let world = app.world_mut();
+        world.resource_mut::<Player>().body_view = Some(Quat::from_rotation_x(0.3));
+        world.resource_mut::<Bindings>().mouse_sensitivity = 0.01;
+        world.resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(10.0, 5.0);
+        app
+    }
+
+    #[test]
+    fn consumable_camera_overlay_leaves_both_mouse_axes_live() {
+        let mut app = consumable_look_app(false);
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert!((player.heading - 1.1).abs() < 1e-6);
+        assert!((player.pitch + 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn consumable_camera_overlay_leaves_seated_look_in_the_furniture_frame() {
+        let mut app = consumable_look_app(false);
+        let feet = [10.0, 20.0, 30.0];
+        app.insert_resource(crate::furniture::PlayerSeat {
+            hold: Some(feet),
+            bed: true,
+            ..default()
+        });
+        app.update();
+        let seat = app.world().resource::<crate::furniture::PlayerSeat>();
+        assert_eq!(seat.hold, Some(feet));
+        assert!((seat.look[0] - 0.1).abs() < 1e-6);
+        assert!((seat.look[1] + 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn explicit_look_lock_discards_smoothed_mouse_input_during_a_consumable_idle() {
+        let mut app = consumable_look_app(true);
+        app.insert_resource(crate::tweaks::TweakSettings {
+            smooth_look: true,
+            ..default()
+        });
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(16));
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert_eq!((player.heading, player.pitch), (1.0, 0.0));
+
+        app.world_mut().resource_mut::<crate::control::ControlLocks>().looking = false;
+        app.world_mut().resource_mut::<AccumulatedMouseMotion>().delta = Vec2::ZERO;
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert_eq!((player.heading, player.pitch), (1.0, 0.0));
+
+        app.world_mut().resource_mut::<AccumulatedMouseMotion>().delta = Vec2::new(10.0, 5.0);
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert!(player.heading > 1.0 && player.pitch < 0.0);
+    }
+
+    #[test]
+    fn consumable_camera_overlay_respects_dialogue_and_classic_vats_camera_ownership() {
+        use crate::vats_mode::{Phase, VatsMode};
+
+        let mut dialogue = consumable_look_app(false);
+        dialogue.insert_resource(State::new(PlayState::Dialogue))
+            .insert_resource(crate::dialogue::FreeLook(true))
+            .insert_resource(crate::dialogue_zoom::DialogueZoom::for_test_conversation());
+        for _ in 0..3 {
+            dialogue.update();
+            let player = dialogue.world().resource::<Player>();
+            assert_eq!((player.heading, player.pitch), (1.0, 0.0));
+        }
+
+        let mut vats = consumable_look_app(false);
+        let mut mode = VatsMode::default();
+        assert!(!mode.holds_view());
+        mode.phase = Phase::Marking;
+        assert!(mode.holds_view());
+        vats.insert_resource(mode);
+        vats.update();
+        let player = vats.world().resource::<Player>();
+        assert_eq!((player.heading, player.pitch), (1.0, 0.0));
     }
     #[test]
     fn gyro_signs_are_independent_of_device_inversion_in_the_actual_look_route() {
@@ -2752,5 +2979,40 @@ mod tests {
         assert!(pitch.abs() < 0.05, "a second of lead leaves the view near level: {pitch}");
         assert_eq!(lead_pitch(-0.3, 0.0), -0.3);
         assert!(lead_pitch(-0.3, 0.1) > -0.3 && lead_pitch(-0.3, 0.1) < 0.0);
+    }
+
+    /// #5771: a seamless door's crossing is an arrival for the interior safety net, as a
+    /// travel is: where the player last stood was the place left's, at its coordinates (the
+    /// place entered can share them), and is forgotten, and the arrival is checked for
+    /// footing. Kept, a fall in the place entered put the player back on a spot of the place
+    /// left, or into whatever stands there in the place entered.
+    #[test]
+    fn a_seamless_crossing_makes_the_interior_net_forget_the_place_left() {
+        use crate::seamless::{PlaceSwap, SwapMode};
+        use std::sync::LazyLock;
+        static FORMS: LazyLock<fnv_sim::FormStore> = LazyLock::new(Default::default);
+        static REFS: LazyLock<fnv_sim::RefTable> = LazyLock::new(Default::default);
+        let (forms, refs) = (&*FORMS, &*REFS);
+        let stood = [10.0, 20.0, 30.0];
+        let mut phys = PhysState::default();
+        phys.space = Space::Interior(7);
+        let mut app = App::new();
+        app.insert_resource(State::new(PlayState::Playing))
+            .insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) })
+            .insert_resource(Net { last_grounded: Some(stood), ..default() })
+            .insert_resource(phys)
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .insert_resource(NoClip(false))
+            .add_message::<Travel>()
+            .add_message::<PlaceSwap>()
+            .add_systems(Update, interior_net);
+        app.update();
+        assert_eq!(app.world().resource::<Net>().last_grounded, Some(stood), "nothing crossed: kept");
+        let to = crate::Location { world: 1, interior: Some(7) };
+        let swap = PlaceSwap { from: crate::Location { interior: Some(6), ..to }, to, door: 0x100, partner: 0x101, cell: 7, feet: [0.0; 3], heading_deg: 0.0, mode: SwapMode::Cut };
+        app.world_mut().resource_mut::<bevy::ecs::message::Messages<PlaceSwap>>().write(swap);
+        app.update();
+        let net = app.world().resource::<Net>();
+        assert_eq!((net.last_grounded, net.check_arrival), (None, true));
     }
 }

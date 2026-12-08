@@ -17,6 +17,7 @@ path = "src/bin/nvforever.rs"
 
 [dependencies]
 bevy.workspace = true
+bevy_egui.workspace = true
 nvf-assets.workspace = true
 fnv-nif.workspace = true
 fnv-esm.workspace = true
@@ -57,6 +58,7 @@ fnv-voice.workspace = true
 clap.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+same-file = "1"
 # Tonemapping presets' files (tone_presets.rs): the version the engine already builds through Bevy.
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 # Player reports (reports/, docs/design/player-reports.md): random install and session ids
@@ -70,7 +72,6 @@ png = "0.18"
 # No runtime XML parser or PNG encoder. See docs/design/android-svg-icons.md.
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
 rayon = "1"
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # Only for the window icon type (window_icon.rs); the version Bevy already uses.
 winit = { version = "0.30", default-features = false }
 # 16-bit floats for the FaceGen offset textures (facegen.rs); the version Bevy already uses.
@@ -101,6 +102,12 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 # MIT/Apache-2.0, schannel MIT, openssl Apache-2.0, openssl-sys MIT. Android suppresses
 # player reports (NVF_REPORTS=0) and does not link system OpenSSL.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+# Player reports' CPU and memory lines (reports/mod.rs). [observed] sysinfo 0.39's Apple CPU
+# reader uses macOS-only libc symbols, so iOS builds leave it out and the iOS summary omits
+# those fields (docs/design/player-reports.md).
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
 # The first-start dialogs that ask for the game's folder (setup.rs); MIT.
 [target.'cfg(windows)'.dependencies]
@@ -138,6 +145,11 @@ libc = "0.2"
 # (MIT/Apache-2.0).
 libc = "0.2"
 core-foundation-sys = "0.8"
+# MetalFX upscaling (metalfx.rs, NVF_METALFX), on the
+# objc2 versions wgpu-hal 30's Metal backend already uses.
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice", "MTLTexture", "MTLPixelFormat", "MTLResource", "MTLCommandBuffer"] }
+objc2-metal-fx = { version = "0.3", default-features = false, features = ["std", "MTLFXSpatialScaler", "MTLFXTemporalScaler"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { workspace = true, features = ["android-native-activity"] }

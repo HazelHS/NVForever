@@ -1786,7 +1786,7 @@ fn ammo_the_weapon_cannot_fire_is_dim() {
     let row = |item: u32, kind: ItemKind| Row {
         item: FormId(item), at: None, name: format!("Item {item}"), count: 1, weight: None, value: None,
         kind: Some(kind), equipped: false, quest: false, condition: None, icon: None, price: None,
-        bartered: false, loaded: false, dim: true, mods: 0, mods_value: 0, folder: None, reference: None, live: false, ysi: None,
+        bartered: false, loaded: false, dim: true, mods: 0, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None,
     };
     let mut rows = vec![row(1, ItemKind::Ammo), row(2, ItemKind::Ammo), row(3, ItemKind::Ammo), row(4, ItemKind::Weapon)];
     let dims = |rows: &[Row]| rows.iter().map(|r| r.dim).collect::<Vec<_>>();

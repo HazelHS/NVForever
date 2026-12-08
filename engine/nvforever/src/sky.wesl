@@ -347,6 +347,32 @@ fn night_moon(base: vec3<f32>, dir: vec3<f32>, to_moon: vec3<f32>) -> vec3<f32> 
     return max(add, vec3(0.0));
 }
 
+// The Night sky detail's moonlight on a sky part along the view ray `dir`: on the atmosphere
+// dome (params.w 2) the glow, on a cloud layer (params.w 1) moonlight in the cloud's own colour
+// `own` (without the lightning flash in `glow`: the flash lights the sky once, not again
+// through the moon). Aimed from this eye at the disc (drawn at the sky's centre + moon.xyz),
+// so a mirrored eye sees the glow round the disc. Zero with the row off. Both of the
+// fragment's paths add it: the Physical branch and the display-value one (#6478).
+fn night_moon_part(instance_index: u32, own: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    if sky.night.w <= 0.0 {
+        return vec3(0.0);
+    }
+    let to_moon = night_centre(instance_index) + sky.moon.xyz - view.world_position.xyz;
+    return night_moon(select(own, vec3(1.0), sky.params.w > 1.5), dir, to_moon);
+}
+
+// The Night sky detail's twinkle on what a star adds (`added`): on the additive parts the
+// daylight does not apply to (params.z 0) with the twinkle on, the factor along the star
+// dome's own direction (night_twinkle); 1 elsewhere and on the dark sky between the stars.
+// Both of the fragment's paths take it (#6478).
+fn night_star_factor(instance_index: u32, world_position: vec3<f32>, added: vec3<f32>) -> f32 {
+    if sky.params.z < 0.5 && sky.night.x > 0.0 && max(added.r, max(added.g, added.b)) > NIGHT_TWINKLE_SKIP {
+        let dir = normalize(world_position - night_centre(instance_index));
+        return night_twinkle(dir);
+    }
+    return 1.0;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -375,7 +401,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         var out: FragmentOutput;
         let alpha_mode = pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
         if alpha_mode == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
-            let a = c.rgb * select(1.0, c.a, sky.params.y > 0.5);
+            var a = c.rgb * select(1.0, c.a, sky.params.y > 0.5);
+            // Night sky detail: the stars twinkle (#6478; the display-value path below too).
+            a *= night_star_factor(in.instance_index, in.world_position.xyz, a);
             out.color = vec4(a * 1.35, 1.0);
         } else if sky.params.y > 0.5 {
             let a = clamp(c.a, 0.0, 1.0);
@@ -419,6 +447,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let glare_tex = sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
             let disc_core = smoothstep(0.99978, 0.99993, dot(dir, sd)) * 18.0;
             sky_rad += sky.sun.rgb * (sun_tex * 2.4 + vec3<f32>(disc_core)) + sky.glare.rgb * glare_tex * 1.1;
+            // Night sky detail: the moon's glow, drawn with the sun's disc and glare as in the
+            // display-value path. Linear light added to linear light: there the same term goes
+            // through tony_inverse, which is close to the identity at its size (0.1 or less).
+            sky_rad += night_moon_part(in.instance_index, vec3(1.0), dir);
             out.color = vec4(sky_rad, 1.0);
         } else if sky.params.w > 0.5 {
             let clear_day = day_vis * phys_weight;
@@ -428,7 +460,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let cloud_gain = mix(1.0, density_gain, clear_day) * mix(1.0, 1.55, day_vis * (1.0 - phys_weight));
             let silver = 1.0 + 0.50 * pow(max(dot(dir, sd), 0.0), 8.0) * day_vis;
             let glare_tex = sun_texel(glare_texture, glare_sampler, dir, sky.glare.w, vec3(0.0));
-            let cloud_rad = c.rgb * (cloud_gain * silver) + sky.glare.rgb * glare_tex * 1.1;
+            var cloud_rad = c.rgb * (cloud_gain * silver) + sky.glare.rgb * glare_tex * 1.1;
+            // Night sky detail: moonlight on the clouds, in their own colour (the blend weighs it
+            // by the cloud's alpha), as in the display-value path.
+            cloud_rad += night_moon_part(in.instance_index, pbr_input.material.base_color.rgb * sky.params.x, dir);
             out.color = vec4(cloud_rad, cloud_alpha);
         } else {
             out.color = c;
@@ -444,14 +479,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         }
         // Night sky detail: the moon's glow on the dome (behind the clouds), moonlight on the
         // clouds (their colour; the blend weighs it by the texture's alpha).
-        // Aimed from this eye at the disc (drawn at the sky's centre + moon.xyz), so a mirrored
-        // eye sees the glow round the disc. The clouds' own colour without the lightning flash
-        // in `glow` (the flash lights the sky once, not again through the moon).
-        if sky.night.w > 0.0 {
-            let to_moon = night_centre(in.instance_index) + sky.moon.xyz - view.world_position.xyz;
-            let own = pbr_input.material.base_color.rgb * sky.params.x;
-            add += night_moon(select(own, vec3(1.0), sky.params.w > 1.5), dir, to_moon);
-        }
+        add += night_moon_part(in.instance_index, pbr_input.material.base_color.rgb * sky.params.x, dir);
         c = vec4(c.rgb + add, c.a);
     }
     var out: FragmentOutput;
@@ -460,10 +488,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // Additive parts: map what is added (colour, × alpha when params.y is 1), not the colour.
         var a = c.rgb * select(1.0, c.a, sky.params.y > 0.5);
         // Night sky detail: the stars (the additive parts the light does not apply to) twinkle.
-        if sky.params.z < 0.5 && sky.night.x > 0.0 && max(a.r, max(a.g, a.b)) > NIGHT_TWINKLE_SKIP {
-            let dir = normalize(in.world_position.xyz - night_centre(in.instance_index));
-            a *= night_twinkle(dir);
-        }
+        a *= night_star_factor(in.instance_index, in.world_position.xyz, a);
         out.color = vec4(to_tonemap_input(a, sky.glow.w), 1.0);
     } else if sky.params.y > 0.5 {
         // Moon disc (masser_*.dds): authored with a bright background behind a faint DXT5

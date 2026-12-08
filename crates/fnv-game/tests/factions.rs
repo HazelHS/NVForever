@@ -2193,7 +2193,6 @@ fn a_very_aggressive_actor_leaves_a_neutral_outside_its_aggro_radius_alone() {
 // ------------------------------------------------------------------ faction disguises (#2611)
 
 const SET_ALLY: u16 = 0x1079;
-const REMOVE_FROM_FACTION: u16 = 0x1180;
 const SET_PC_ENEMY_OF_FACTION: u16 = 0x10C6;
 
 fn num(x: f64) -> ArgValue {
@@ -2201,45 +2200,54 @@ fn num(x: f64) -> ArgValue {
 }
 
 #[test]
-fn a_disguise_friendship_outranks_a_faction_enemy_flag() {
-    // docs/spec-notes/disguises.md §3: the loafer (Idlers, Aggressive) stands for an NCR
-    // soldier, Idlers for NCRFactionNV, Rats for ArmorNCRFactionNV. Flagged an enemy of
-    // the Idlers, the player is attacked; in a faction that is the player's friend (the
-    // armour's SetAlly PlayerFaction ArmorNCRFactionNV 1 1) it is left alone; out of it
-    // again (the pulse on a sniffer) it attacks.
+fn a_faction_enemy_flag_against_a_disguise_friendship_goes_by_the_factions_order() {
+    // docs/spec-notes/disguises.md §3 (#6699): the first of the actor's
+    // factions, in its record's order with the run-time additions after, that is flagged
+    // or the player's friend decides. The loafer (Idlers, Aggressive) stands for an NCR
+    // trooper (NCRFactionNV before ArmorNCRFactionNV): flagged an enemy of the Idlers,
+    // the player is attacked, the disguise faction (Rats, made the player's friend as
+    // the armour's OnEquip script makes ArmorNCRFactionNV) coming after.
     let f = fixture();
     let mut g = game(&f);
     let (loafer, player) = (FormId(LOAFER_REF), FormId::PLAYER_REF);
     assert!(!g.would_attack(loafer, player), "neutral by its factions");
-    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(IDLERS), num(1.0)]);
-    assert!(g.crime_enemy(loafer) && g.would_attack(loafer, player), "the flag on its faction");
     call(&mut g, ADD_TO_FACTION, LOAFER_REF, &[form(RATS), num(0.0)]);
-    assert!(g.would_attack(loafer, player), "Rats are no friend of the player yet");
     call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(RATS), num(1.0), num(1.0)]);
-    assert!(!g.crime_enemy(loafer), "the disguise faction is the player's friend");
     assert!(!g.would_attack(loafer, player));
     assert_eq!(call(&mut g, GET_FACTION_RELATION, LOAFER_REF, &[form(PLAYER)]), 3.0, "Friend");
-    call(&mut g, REMOVE_FROM_FACTION, LOAFER_REF, &[form(RATS)]);
-    assert!(g.would_attack(loafer, player), "a sniffer the pulse took out of it sees through");
+    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(IDLERS), num(1.0)]);
+    assert!(g.crime_enemy(loafer) && g.would_attack(loafer, player), "the flag comes first");
+    assert_eq!(call(&mut g, GET_FACTION_RELATION, LOAFER_REF, &[form(PLAYER)]), 1.0, "Enemy");
+    // GangerB (GangB, then Idlers; Aggressive) stands for Ranger Ghost, whose record lists
+    // ArmorNCRFactionNV first: the friendship comes first and it stays a friend.
+    let ganger = FormId(GANGER_B_REF);
+    call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(GANG_B), num(1.0), num(1.0)]);
+    assert!(!g.crime_enemy(ganger) && !g.would_attack(ganger, player), "the friend comes first");
+    assert_eq!(call(&mut g, GET_FACTION_RELATION, GANGER_B_REF, &[form(PLAYER)]), 3.0, "Friend");
+    // An ally (SetAlly … 0 0) wins wherever it stands (the w6d8 probes).
+    call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(RATS), num(0.0), num(0.0)]);
+    assert!(!g.crime_enemy(loafer) && !g.would_attack(loafer, player), "an ally");
 }
 
 #[test]
 fn a_flag_on_the_friendly_faction_itself_still_counts() {
     // A crime among the player's friends stays a crime (disguises.md §3): with the
-    // disguise faction flagged too, its friendship does not shield its members.
+    // disguise faction flagged too, its friendship does not shield its members. GangerB's
+    // friend (GangB) comes first, so a flag on Idlers alone leaves it a friend.
     let f = fixture();
     let mut g = game(&f);
-    let (loafer, player) = (FormId(LOAFER_REF), FormId::PLAYER_REF);
-    call(&mut g, ADD_TO_FACTION, LOAFER_REF, &[form(RATS), num(0.0)]);
-    call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(RATS), num(1.0), num(1.0)]);
+    let (ganger, player) = (FormId(GANGER_B_REF), FormId::PLAYER_REF);
+    call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(GANG_B), num(1.0), num(1.0)]);
     call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(IDLERS), num(1.0)]);
-    assert!(!g.would_attack(loafer, player));
-    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(RATS), num(1.0)]);
-    assert!(g.would_attack(loafer, player));
+    assert!(!g.would_attack(ganger, player));
+    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(GANG_B), num(1.0)]);
+    assert!(g.would_attack(ganger, player));
     // A faction reaction of Enemy yields to a shared friendly faction as well (#2560,
     // factions.md §4: allies and friends "cannot attack each other under any
     // circumstances"): the bandit (Raiders, who name the player's faction an enemy) is
     // shielded once one of its factions is the player's ally.
+    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(IDLERS), num(0.0)]);
+    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(GANG_B), num(0.0)]);
     let bandit = FormId(BANDIT_REF);
     assert!(g.would_attack(bandit, player));
     call(&mut g, ADD_TO_FACTION, BANDIT_REF, &[form(GANG_A), num(0.0)]);
@@ -2249,17 +2257,18 @@ fn a_flag_on_the_friendly_faction_itself_still_counts() {
 
 #[test]
 fn an_alarm_about_a_disguised_player_turns_nobody_the_disguise_fools() {
-    // #2611: Own (Rats, flagged) would attack the player and notices it; the helper
-    // (Rats too, Helps Allies) is in the disguise faction (Idlers here, the player's
-    // friend), so it takes the player for a friend: neither the noticed alarm nor the
-    // fight's gives it a grudge (`comrades`). Without the disguise faction the same
+    // #2611: Own (Rats, and GangA, flagged) would attack the player and notices it; the
+    // helper (Rats too, Helps Allies) is in the disguise faction (Idlers here, the
+    // player's friend), so it takes the player for a friend: neither the noticed alarm
+    // nor the fight's gives it a grudge (`comrades`). Without the disguise faction the same
     // fight's alarm brings it in (an_actor_that_starts_fighting_alarms_its_allies_near_it).
     use fnv_game::awareness::Change;
     let f = fixture();
     let mut g = game(&f);
     let (own, helper, player) = (FormId(OWN_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
     only_near(&mut g, &[OWN_REF, HELPER_REF]);
-    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(RATS), num(1.0)]);
+    call(&mut g, ADD_TO_FACTION, OWN_REF, &[form(GANG_A), num(0.0)]);
+    call(&mut g, SET_PC_ENEMY_OF_FACTION, PLAYER, &[form(GANG_A), num(1.0)]);
     call(&mut g, ADD_TO_FACTION, HELPER_REF, &[form(IDLERS), num(0.0)]);
     call(&mut g, SET_ALLY, PLAYER, &[form(PLAYER_FACTION), form(IDLERS), num(1.0), num(1.0)]);
     assert!(g.would_attack(own, player) && !g.would_attack(helper, player), "the helper is fooled");
@@ -2312,13 +2321,16 @@ fn a_crime_against_the_disguise_faction_seen_by_a_member_ends_the_disguise() {
         assert!(g.would_attack(helper, player), "the disguise is blown");
     }
     f.data.faction_flags.insert(FormId(RATS), TRACK_CRIME);
-    // The same kill unseen leaves the disguise.
+    // The same kill unseen leaves the disguise faction, but flags the victim's own for
+    // minutes (crime-karma.md §3.4), and the helper's record lists that first: it turns
+    // while the flag lasts, as the outpost's troopers read Enemy after a silent kill.
     {
         let mut g = game(&f);
         disguised_as_rats(&mut g);
         g.player_kills(own);
-        assert!(!g.player.enemy_of.contains(&FormId(IDLERS)));
-        assert!(!g.would_attack(helper, player), "nobody saw it");
+        assert!(!g.player.enemy_of.contains(&FormId(IDLERS)), "nobody saw it");
+        assert!(g.player.enemy_of.contains(&FormId(RATS)) && g.player.crime_enemies.is_empty());
+        assert!(g.would_attack(helper, player), "by the victim's faction's brief flag");
     }
     // An assault the victim feels: it saw who hit it, and so did the helper.
     {

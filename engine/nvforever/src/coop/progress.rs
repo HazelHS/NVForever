@@ -162,7 +162,7 @@ fn host_quest_notices(def: Option<&fnv_game::quest::QuestDef>, old: Option<&Host
         };
         let text = def.objectives.get(i).and_then(|o| o.text.as_deref()).map(str::trim).unwrap_or("");
         if tell && !text.is_empty() {
-            objectives.push(Objective { quest: n.quest.0, text: text.to_string(), completed: done });
+            objectives.push(Objective { quest: n.quest.0, index: *i, text: text.to_string(), completed: done });
         }
     }
     if !objectives.is_empty() {
