@@ -960,7 +960,6 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 })
             }
         }
-<<<<<<< HEAD
         // ---- Smooth-ironsights value shims ----
         // `SetSmoothIronsightsValue` (`index value`) and alias `GSIV` (`index`) are
         // [observed: plain-text NVSE UDFs read directly as UTF-8 text — Animated Location
@@ -1034,6 +1033,57 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 yes(true)
             }
         }
+        // ---- Project Nevada (`pn_nvse`) clean-room shims ----
+        // The six command names and their call-site argument counts/order are [observed:
+        // read from `SCTX` (script source text) via a Python ESM/ESP record parser in
+        // Project Nevada v2.5 (Nexus Mods `#40040`,
+        // <https://www.nexusmods.com/newvegas/mods/40040>):
+        // - `Project Nevada - Core.esm` `SCPT` `PNxCExplosiveEntryMainScript`
+        //   (`0x0100BBF9`) `SCTX`: `PN_GetProjectileExplosion`, `PN_GetExplosionDamage`,
+        //   `PN_GetExplosionForce`, `PN_SetExplosionForce`, `PN_ListClear` (`PN_ListClear`
+        //   also in `PNxCZoomMainScript` `0x01000DC7` and `PNxCVisonModeMainScript`
+        //   `0x0100BB87`).
+        // - `Project Nevada - Rebalance.esp` `SCPT` `PNxRControllerScript`
+        //   (`0x0300C3C4`) `SCTX`: `PN_SetConditionDamagePenalty`.
+        // No script lines were copied; `pn_nvse.dll` and its source were not consulted].
+        // No public documentation exists for `pn_nvse`; mapping them onto NVForever's
+        // canonical `PROJ`/`EXPL`/`FLST`/condition-damage state (`field_overrides`,
+        // `edited_list`, `condition_penalty`) and return values (leaving vanilla defaults
+        // unchanged when uncalled and `GetCommandOpcode` at 0 until live probe) is
+        // [design] / [hypothesis] for owner review (#6755).
+        "pn_getprojectileexplosion" => {
+            let proj = resolve_base_of_sig(g, form(args, 0).or(subject), b"PROJ");
+            XVal::Ref(proj.and_then(|p| g.projectile_traits(p)).and_then(|t| t.explosion).map_or(0, |e| e.0))
+        }
+        "pn_getexplosiondamage" => {
+            let expl = resolve_base_of_sig(g, form(args, 0).or(subject), b"EXPL");
+            XVal::Num(expl.and_then(|e| g.explosion_traits(e)).map_or(0.0, |t| f64::from(t.damage)))
+        }
+        "pn_getexplosionforce" => {
+            let expl = resolve_base_of_sig(g, form(args, 0).or(subject), b"EXPL");
+            XVal::Num(expl.and_then(|e| g.explosion_traits(e)).map_or(0.0, |t| f64::from(t.force)))
+        }
+        "pn_setexplosionforce" => {
+            let expl = resolve_base_of_sig(g, form(args, 1).or(subject), b"EXPL");
+            let val = args.first().and_then(|v| v.num().ok()).filter(|x| x.is_finite());
+            if let (Some(e), Some(x)) = (expl, val) {
+                let clamped = x.clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+                g.field_overrides.insert((e, "DATA/force".into()), XVal::Num(clamped));
+            }
+            zero
+        }
+        "pn_listclear" => {
+            if let Some(l) = resolve_base_of_sig(g, form(args, 0), b"FLST") {
+                g.edited_list(l).clear();
+            }
+            zero
+        }
+        "pn_setconditiondamagepenalty" => {
+            if let Some(m) = args.first().and_then(|v| v.num().ok()).filter(|m| m.is_finite()) {
+                g.other.jip11.condition_penalty = Some(m.max(0.0) as f32);
+            }
+            zero
+        }
         _ => return None,
     };
     Some(Ok(v))
@@ -1045,6 +1095,17 @@ fn smooth_ironsights_index(args: &[XVal]) -> Option<i32> {
         return None;
     }
     Some(x as i32)
+}
+
+/// Resolve a form or placed/spawned reference to a base form (or `TempCloneForm` clone)
+/// whose record signature matches `sig`.
+fn resolve_base_of_sig(g: &Game, raw: Option<FormId>, sig: &[u8; 4]) -> Option<FormId> {
+    let f = raw?;
+    if g.data.sig(g.unclone(f)) == Some(*sig) {
+        return Some(f);
+    }
+    let base = crate::functions::base_of(g, f)?;
+    (g.data.sig(g.unclone(base)) == Some(*sig)).then_some(base)
 }
 
 /// A form in a decoded field: a number or a "0x…" string.
