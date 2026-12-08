@@ -63,10 +63,11 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, storage_buffer_sized, texture_2d, texture_2d_array, texture_3d, texture_storage_3d, uniform_buffer};
 use bevy::render::render_resource::{
-    AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferUsages, CachedComputePipelineId, CachedPipelineState, ComputePassDescriptor,
-    ComputePipeline, ComputePipelineDescriptor,
-    Extent3d, FilterMode, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, StorageTextureAccess, Texture, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureFormatFeatureFlags, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, UniformBuffer,
+    AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindGroupLayoutId, Buffer, BufferDescriptor, BufferId,
+    BufferUsages, CachedComputePipelineId, CachedPipelineState, ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, Extent3d, FilterMode,
+    PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, SamplerId, ShaderStages, ShaderType, StorageTextureAccess, Texture, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureFormatFeatureFlags, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewId,
+    UniformBuffer,
 };
 use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_world::RenderEntity;
@@ -829,6 +830,20 @@ fn mark_views(commands: &mut Commands, state: &mut AirState, kept: Option<(Entit
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AirGridBindGroupKey {
+    layout: BindGroupLayoutId,
+    uniform: BufferId,
+    grid_view: TextureViewId,
+    lights: BufferId,
+    depths: TextureViewId,
+    comparison: SamplerId,
+    terrain: TextureViewId,
+    cloud: TextureViewId,
+    cloud_sampler: SamplerId,
+    volume: Option<(BufferId, TextureViewId, TextureViewId, BufferId)>,
+}
+
 /// The render world's state: the grid pipeline, the phase's norm, the adapter's answer and
 /// what was logged.
 #[derive(Resource, Default)]
@@ -846,6 +861,9 @@ pub(crate) struct AirState {
     /// The filter pass's layout and pipeline (asked for when `FILTER` is first on).
     filter_layout: Option<BindGroupLayoutDescriptor>,
     filter_pipeline: Option<CachedComputePipelineId>,
+    /// Cached compute bind groups keyed by exact resource identity, cleared on disable/release/refusal.
+    grid_group: Option<(AirGridBindGroupKey, BindGroup)>,
+    filter_group: Option<((BindGroupLayoutId, TextureViewId, TextureViewId), BindGroup)>,
     /// The phase with its norm, made again when the tune's phase changes.
     normed: Option<NormedPhase>,
     /// Whether the adapter can store and sample the volume (the format, once per activation)
@@ -980,12 +998,19 @@ impl AirState {
         }
     }
 
+    /// Drop cached compute bind groups so no stale resource handles survive view loss or mode changes.
+    fn clear_bind_groups(&mut self) {
+        self.grid_group = None;
+        self.filter_group = None;
+    }
+
     /// Nothing held: forget the activation's state (the next one logs again).
     fn release(&mut self) {
         self.held = false;
         self.normed = None;
         self.support = VolumeSupport::default();
         self.drawn = false;
+        self.clear_bind_groups();
         self.told_drawn = false;
         self.told_walk = None;
         self.told_composed = false;
@@ -1306,6 +1331,8 @@ fn prepare_air(
     let limits = device.limits();
     let fits = workgroup_fits(&limits);
     let kind = info.map(|i| (i.vendor, i.device_type));
+    let mut prepared_any = false;
+    let mut any_filter = false;
     for (entity, view, cam, msaa, resolution, gpu) in &mut views {
         if release_interior_froxels(cam) {
             if gpu.is_some() {
@@ -1325,6 +1352,7 @@ fn prepare_air(
             if gpu.is_some() {
                 commands.entity(entity).try_remove::<AirViewGpu>();
             }
+            state.clear_bind_groups();
             continue;
         }
         let (walk, why) = GridWalk::choose(aids().walk, kind, fits, grid.nz);
@@ -1463,7 +1491,14 @@ fn prepare_air(
                 commands.entity(entity).try_insert(AirViewGpu { grid, _volumes: (volume, filtered), grid_view, filter_target, volume_view, uniform: buffer, view: cam.tune.view, compose: compose_id, terrain_view, cloud_view, compose_kept: default() });
             }
         }
+        prepared_any = true;
+        any_filter |= cam.tune.filter;
         state.held = true;
+    }
+    if !prepared_any {
+        state.clear_bind_groups();
+    } else if !any_filter {
+        state.filter_group = None;
     }
 }
 
@@ -1594,6 +1629,67 @@ pub fn grid_dispatched(view: AirView, light_on: bool) -> bool {
     }
 }
 
+struct ResolvedAirGridBindings<'a> {
+    shadows: &'a ViewShadowBindings,
+    offset: &'a ViewLightsUniformOffset,
+    samplers: &'a ShadowSamplers,
+    uniform: bevy::render::render_resource::BindingResource<'a>,
+    lights: bevy::render::render_resource::BindingResource<'a>,
+    uniform_buf: &'a Buffer,
+    lights_buf: &'a Buffer,
+    terrain: TextureView,
+    cloud: TextureView,
+    cloud_sampler: Sampler,
+}
+
+fn resolve_air_grid_bindings<'a>(
+    state: &mut AirState,
+    gpu: &'a AirViewGpu,
+    shadows: Option<&'a ViewShadowBindings>,
+    offset: Option<&'a ViewLightsUniformOffset>,
+    samplers: Option<&'a ShadowSamplers>,
+    light_meta: &'a LightMeta,
+) -> Option<ResolvedAirGridBindings<'a>> {
+    let (Some(shadows), Some(offset), Some(samplers)) = (shadows, offset, samplers) else {
+        state.clear_bind_groups();
+        state.tell("the view has no light or shadow bindings");
+        return None;
+    };
+    let (Some(uniform), Some(lights), Some(uniform_buf), Some(lights_buf)) = (
+        gpu.uniform.binding(),
+        light_meta.view_gpu_lights.binding(),
+        gpu.uniform.buffer(),
+        light_meta.view_gpu_lights.buffer(),
+    ) else {
+        state.clear_bind_groups();
+        state.tell("a uniform buffer is missing");
+        return None;
+    };
+    let Some(terrain) = gpu.terrain_view.clone().or_else(|| state.terrain_fallback.as_ref().map(|(_, v)| v.clone())) else {
+        state.clear_bind_groups();
+        state.tell("no terrain map or stand-in to bind");
+        return None;
+    };
+    let cloud = gpu.cloud_view.clone().or_else(|| state.cloud_fallback.as_ref().map(|(_, v)| v.clone()));
+    let (Some(cloud), Some(cloud_sampler)) = (cloud, state.cloud_sampler.clone()) else {
+        state.clear_bind_groups();
+        state.tell("no cloud image or stand-in to bind");
+        return None;
+    };
+    Some(ResolvedAirGridBindings {
+        shadows,
+        offset,
+        samplers,
+        uniform,
+        lights,
+        uniform_buf,
+        lights_buf,
+        terrain,
+        cloud,
+        cloud_sampler,
+    })
+}
+
 fn release_interior_froxels(cam: &AirCamera) -> bool {
     cam.release_interior_volumes && !grid_dispatched(cam.tune.view, false)
 }
@@ -1618,70 +1714,109 @@ pub(crate) fn air_grid_pass(
     // no filter; the volumes stay allocated, and `drawn` stays false so the composite (which
     // skips such a frame anyway) never reads a volume not written this frame.
     if !grid_dispatched(gpu.view, crate::medium_air_compose::light_on(gpu.uniform.get())) {
+        state.clear_bind_groups();
         return;
     }
     let walk = state.walk;
     let volume = state.volume.pass(&cache, walk);
-    let (Some(id), Some(layout)) = (state.grid_pipelines[walk as usize], state.grid_layout.clone()) else { return };
+    let (Some(id), Some(layout)) = (state.grid_pipelines[walk as usize], state.grid_layout.clone()) else {
+        state.clear_bind_groups();
+        return;
+    };
     let pipeline = match cache.get_compute_pipeline_state(id) {
         // The light volume's variant is ready: the flat one's state does not matter.
         _ if volume.is_some() => volume.as_ref().map(|v| v.grid),
         CachedPipelineState::Ok(_) => cache.get_compute_pipeline(id),
         // The cache's waiting states (a shader or an import not loaded yet): it queues the
         // pipeline again by itself (bevy_render pipeline_cache.rs, "Retry"), so not ready yet.
-        CachedPipelineState::Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable) => return,
+        CachedPipelineState::Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable) => {
+            state.clear_bind_groups();
+            return;
+        }
         CachedPipelineState::Err(e) => {
             let reason = format!("the grid pipeline failed: {e}");
+            state.clear_bind_groups();
             state.tell(&reason);
             return;
         }
-        _ => return,
+        _ => {
+            state.clear_bind_groups();
+            return;
+        }
     };
-    let Some(pipeline) = pipeline else { return };
-    let (Some(shadows), Some(offset), Some(samplers)) = (shadows, offset, samplers) else {
-        state.tell("the view has no light or shadow bindings");
+    let Some(pipeline) = pipeline else {
+        state.clear_bind_groups();
         return;
     };
-    let (Some(uniform), Some(lights)) = (gpu.uniform.binding(), light_meta.view_gpu_lights.binding()) else {
-        state.tell("a uniform buffer is missing");
-        return;
-    };
-    let Some(terrain) = gpu.terrain_view.clone().or_else(|| state.terrain_fallback.as_ref().map(|(_, v)| v.clone())) else {
-        state.tell("no terrain map or stand-in to bind");
-        return;
-    };
-    let cloud = gpu.cloud_view.clone().or_else(|| state.cloud_fallback.as_ref().map(|(_, v)| v.clone()));
-    let (Some(cloud), Some(cloud_sampler)) = (cloud, state.cloud_sampler.clone()) else {
-        state.tell("no cloud image or stand-in to bind");
+    let Some(ResolvedAirGridBindings {
+        shadows,
+        offset,
+        samplers,
+        uniform,
+        lights,
+        uniform_buf,
+        lights_buf,
+        terrain,
+        cloud,
+        cloud_sampler,
+    }) = resolve_air_grid_bindings(
+        &mut state,
+        gpu,
+        shadows,
+        offset,
+        samplers.as_deref(),
+        &light_meta,
+    ) else {
         return;
     };
     let depths = &shadows.directional_light_depth_texture_view;
     let comparison = &samplers.directional_light_comparison_sampler;
-    let group = match volume.as_ref() {
-        None => device.create_bind_group(
-            "medium_air_grid_bind_group",
-            &cache.get_bind_group_layout(&layout),
-            &BindGroupEntries::sequential((uniform, &gpu.grid_view, lights, depths, comparison, &terrain, &cloud, &cloud_sampler)),
-        ),
-        Some(v) => device.create_bind_group(
-            "medium_air_grid_volume_bind_group",
-            &cache.get_bind_group_layout(&v.layout),
-            &BindGroupEntries::sequential((
-                uniform,
-                &gpu.grid_view,
-                lights,
-                depths,
-                comparison,
-                &terrain,
-                &cloud,
-                &cloud_sampler,
-                v.uniform.as_entire_binding(),
-                &v.levels[0],
-                &v.levels[1],
-                v.mean_buffer.as_entire_binding(),
-            )),
-        ),
+    let active_layout = match volume.as_ref() {
+        None => &layout,
+        Some(v) => &v.layout,
     };
+    let group_layout = cache.get_bind_group_layout(active_layout);
+    let grid_key = AirGridBindGroupKey {
+        layout: group_layout.id(),
+        uniform: uniform_buf.id(),
+        grid_view: gpu.grid_view.id(),
+        lights: lights_buf.id(),
+        depths: depths.id(),
+        comparison: comparison.id(),
+        terrain: terrain.id(),
+        cloud: cloud.id(),
+        cloud_sampler: cloud_sampler.id(),
+        volume: volume.as_ref().map(|v| (v.uniform.id(), v.levels[0].id(), v.levels[1].id(), v.mean_buffer.id())),
+    };
+    if state.grid_group.as_ref().is_none_or(|(cached, _)| *cached != grid_key) {
+        let built = match volume.as_ref() {
+            None => device.create_bind_group(
+                "medium_air_grid_bind_group",
+                &group_layout,
+                &BindGroupEntries::sequential((uniform, &gpu.grid_view, lights, depths, comparison, &terrain, &cloud, &cloud_sampler)),
+            ),
+            Some(v) => device.create_bind_group(
+                "medium_air_grid_volume_bind_group",
+                &group_layout,
+                &BindGroupEntries::sequential((
+                    uniform,
+                    &gpu.grid_view,
+                    lights,
+                    depths,
+                    comparison,
+                    &terrain,
+                    &cloud,
+                    &cloud_sampler,
+                    v.uniform.as_entire_binding(),
+                    &v.levels[0],
+                    &v.levels[1],
+                    v.mean_buffer.as_entire_binding(),
+                )),
+            ),
+        };
+        state.grid_group = Some((grid_key, built));
+    }
+    let group = &state.grid_group.as_ref().unwrap().1;
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let mut mean_copied = false;
@@ -1690,7 +1825,7 @@ pub(crate) fn air_grid_pass(
             let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some("medium_air_cloud_mean"), timestamp_writes: None });
             let span = diagnostics.time_span(&mut pass, "nvf_medium_air_cloud_mean");
             pass.set_pipeline(mean);
-            pass.set_bind_group(0, &group, &[offset.offset]);
+            pass.set_bind_group(0, group, &[offset.offset]);
             pass.dispatch_workgroups(1, 1, 1);
             span.end(&mut pass);
         }
@@ -1701,7 +1836,7 @@ pub(crate) fn air_grid_pass(
         let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some("medium_air_grid"), timestamp_writes: None });
         let span = diagnostics.time_span(&mut pass, "nvf_medium_air");
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[offset.offset]);
+        pass.set_bind_group(0, group, &[offset.offset]);
         // One group deep: its four layers of invocations are the columns' chunks of slices.
         pass.dispatch_workgroups(gpu.grid.nx.div_ceil(WORKGROUP), gpu.grid.ny.div_ceil(WORKGROUP), 1);
         span.end(&mut pass);
@@ -1736,11 +1871,16 @@ fn filter_layout() -> BindGroupLayoutDescriptor {
 /// that was not written this frame.
 pub(crate) fn air_filter_pass(view: ViewQuery<&AirViewGpu>, mut state: ResMut<AirState>, cache: Res<PipelineCache>, device: Res<RenderDevice>, mut ctx: RenderContext) {
     let gpu = view.into_inner();
-    let Some(target) = gpu.filter_target.as_ref() else { return };
+    let Some(target) = gpu.filter_target.as_ref() else {
+        state.filter_group = None;
+        return;
+    };
     if !state.drawn {
+        state.filter_group = None;
         return;
     }
     let (Some(id), Some(layout)) = (state.filter_pipeline, state.filter_layout.clone()) else {
+        state.filter_group = None;
         state.drawn = false;
         return;
     };
@@ -1755,18 +1895,24 @@ pub(crate) fn air_filter_pass(view: ViewQuery<&AirViewGpu>, mut state: ResMut<Ai
         _ => None,
     };
     let Some(pipeline) = pipeline else {
+        state.filter_group = None;
         state.drawn = false;
         return;
     };
     let layout = cache.get_bind_group_layout(&layout);
-    let group = device.create_bind_group("medium_air_filter_bind_group", &layout, &BindGroupEntries::sequential((&gpu.grid_view, target)));
+    let filter_key = (layout.id(), gpu.grid_view.id(), target.id());
+    if state.filter_group.as_ref().is_none_or(|(cached, _)| *cached != filter_key) {
+        let built = device.create_bind_group("medium_air_filter_bind_group", &layout, &BindGroupEntries::sequential((&gpu.grid_view, target)));
+        state.filter_group = Some((filter_key, built));
+    }
+    let group = &state.filter_group.as_ref().unwrap().1;
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     {
         let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some("medium_air_filter"), timestamp_writes: None });
         let span = diagnostics.time_span(&mut pass, "nvf_medium_air_filter");
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(gpu.grid.nx.div_ceil(WORKGROUP), gpu.grid.ny.div_ceil(WORKGROUP), gpu.grid.nz);
         span.end(&mut pass);
     }
@@ -4134,5 +4280,90 @@ pub(crate) mod tests {
         app.update();
         assert!((mean(&app) - 0.8).abs() < 1e-6, "the new texels' mean: {}", mean(&app));
         assert_eq!(app.world().resource::<AirCloudMean>().image, Some(image.id()));
+    }
+
+    #[test]
+    fn air_grid_early_returns_clear_cached_bind_groups_while_view_stays_prepared() {
+        let (raw_device, _raw_queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(raw_device);
+        let layout = device.create_bind_group_layout(None, &[]);
+        let bg = device.create_bind_group(None, &layout, &[]);
+        let buf = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let tex = device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let tv = tex.create_view(&Default::default());
+        let sampler = device.create_sampler(&SamplerDescriptor::default());
+
+        let seed = |state: &mut AirState| {
+            let key = AirGridBindGroupKey {
+                layout: layout.id(),
+                uniform: buf.id(),
+                grid_view: tv.id(),
+                lights: buf.id(),
+                depths: tv.id(),
+                comparison: sampler.id(),
+                terrain: tv.id(),
+                cloud: tv.id(),
+                cloud_sampler: sampler.id(),
+                volume: None,
+            };
+            state.grid_group = Some((key, bg.clone()));
+            state.filter_group = Some(((layout.id(), tv.id(), tv.id()), bg.clone()));
+        };
+
+        let gpu = AirViewGpu {
+            grid: AirGrid::for_view(16.0 / 9.0, None, None),
+            _volumes: (tex.clone(), None),
+            grid_view: tv.clone(),
+            filter_target: None,
+            volume_view: tv.clone(),
+            uniform: UniformBuffer::default(),
+            view: AirView::None,
+            compose: None,
+            terrain_view: Some(tv.clone()),
+            cloud_view: Some(tv.clone()),
+            compose_kept: std::sync::Mutex::new(Default::default()),
+        };
+        let light_meta = LightMeta::default();
+        let shadows = ViewShadowBindings {
+            point_light_depth_texture: tex.clone(),
+            point_light_depth_texture_view: tv.clone(),
+            nvf_point_light_far_depth_texture_view: tv.clone(),
+            directional_light_depth_texture: tex.clone(),
+            directional_light_depth_texture_view: tv.clone(),
+        };
+        let offset = ViewLightsUniformOffset { offset: 0 };
+        let samplers = ShadowSamplers {
+            point_light_comparison_sampler: sampler.clone(),
+            point_light_linear_sampler: sampler.clone(),
+            directional_light_comparison_sampler: sampler.clone(),
+            directional_light_linear_sampler: sampler.clone(),
+        };
+
+        // 1. Missing shadow/light bindings clears retained groups in AirState.
+        let mut state = AirState::default();
+        seed(&mut state);
+        assert!(resolve_air_grid_bindings(&mut state, &gpu, None, Some(&offset), Some(&samplers), &light_meta).is_none());
+        assert!(state.grid_group.is_none());
+        assert!(state.filter_group.is_none());
+
+        // 2. Missing uniform / view_gpu_lights buffers clears retained groups in AirState.
+        seed(&mut state);
+        assert!(resolve_air_grid_bindings(&mut state, &gpu, Some(&shadows), Some(&offset), Some(&samplers), &light_meta).is_none());
+        assert!(state.grid_group.is_none());
+        assert!(state.filter_group.is_none());
     }
 }
