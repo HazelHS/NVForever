@@ -438,9 +438,10 @@ impl Rows<'_> {
         let speed = (hi - lo) / (rr.width() - 2.0 * half).max(1.0);
         // At least two decimals shown, as the editor showed them before the kit [observed:
         // upstream main's editor, before-tone.png], and up to four when the value has them
-        // (a preset's 0.018 or 0.002 stays as it is). Only the shown text: fixed decimals
-        // would also round the value when the box takes and leaves focus, and round its
-        // arrow-key steps on a narrow range back to nothing.
+        // (a preset's 0.018 or 0.002 stays as it is) [design]. Only the shown text: fixed
+        // decimals would also round the value when the box takes and leaves focus (egui
+        // parses the shown text back), and round its arrow-key steps on a narrow range back
+        // to nothing [documented: egui 0.36.2 `drag_value.rs`].
         let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed).custom_formatter(|n, _| shown_value(n)));
         // The box's id is the one read above [documented: egui 0.36.2 `drag_value.rs`, its
         // first id is `next_auto_id`]; a later egui that changes this would leave the row
@@ -914,10 +915,15 @@ mod tests {
         let texts = h.texts(&mut draw);
         assert!(texts.iter().any(|t| t == "0.018"), "shown as it is: {texts:?}");
         // Tab to the slider, to the box (its text is the shown value), and on (the box lets go).
+        let mut focused = Vec::new();
         for key in [egui::Key::Tab, egui::Key::Tab, egui::Key::Tab] {
             h.pass(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], &mut draw);
             h.settle(&mut draw);
+            focused.push(h.ctx.memory(|m| m.focused()));
         }
+        // The second Tab put the box in focus and the third took it away again.
+        assert!(focused[1].is_some() && focused[1] != focused[0], "the box had the focus: {focused:?}");
+        assert_ne!(focused[2], focused[1], "and lost it: {focused:?}");
         assert_eq!(v, 0.018, "the value is untouched");
         assert!(!changed, "and no change is reported");
     }
