@@ -473,9 +473,29 @@ fn snapshot_dynamic_input(
             if bindings.invert_y { -motion.delta.y } else { motion.delta.y } * sens,
         )
     };
+    // Read raw player movement axes directly from `ControlInput` so vehicle &
+    // override-camera code mods still receive WASD / left-stick axes even while
+    // `player::read_input` zeroes `MoveIntent` to hold the on-foot avatar still
+    // [design, #6715].
+    let (raw_x, raw_y) = {
+        let digital_x = control_input.digital_movement_pressed(crate::bindings::Control::SlideRight)
+            as i32 as f32
+            - control_input.digital_movement_pressed(crate::bindings::Control::SlideLeft) as i32
+                as f32;
+        let digital_y = control_input.digital_movement_pressed(crate::bindings::Control::Forward)
+            as i32 as f32
+            - control_input.digital_movement_pressed(crate::bindings::Control::Back) as i32 as f32;
+        if let Some(stick) = control_input.move_stick().filter(|v| *v != Vec2::ZERO) {
+            (stick.x, stick.y)
+        } else {
+            (digital_x, digital_y)
+        }
+    };
+    let move_x = if raw_x != 0.0 { raw_x } else { intent.right };
+    let move_y = if raw_y != 0.0 { raw_y } else { intent.forward };
     let axes = AxisSnapshot {
-        move_x: intent.right.clamp(-1.0, 1.0),
-        move_y: intent.forward.clamp(-1.0, 1.0),
+        move_x: move_x.clamp(-1.0, 1.0),
+        move_y: move_y.clamp(-1.0, 1.0),
         look_x,
         look_y,
     };
@@ -4086,6 +4106,43 @@ mod tests {
         assert!(
             vel[1] > 500.0 && vel[2] > 100.0,
             "ReleaseGrab before HandlesReleased must apply throw_impulse, got {vel:?}"
+        );
+    }
+
+    #[test]
+    fn snapshot_dynamic_input_delivers_wasd_axes_even_when_move_intent_is_zeroed() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .insert_state(PlayState::Playing)
+            .init_resource::<DynamicInputRegistry>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .insert_resource(MoveIntent::default())
+            .init_resource::<Bindings>()
+            .init_resource::<ControlConsumeState>()
+            .add_message::<WindowFocused>()
+            .add_systems(Update, snapshot_dynamic_input);
+
+        // Press Forward (W) and SlideRight (D) while `MoveIntent` stays zeroed
+        // (as happens while seated in a vehicle or under an override camera).
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::KeyW);
+            keys.press(KeyCode::KeyD);
+        }
+        app.update();
+
+        let reg = app.world().resource::<DynamicInputRegistry>();
+        assert!(
+            (reg.axis(InputAxis::MoveY) - 1.0).abs() < 1e-4,
+            "expected move-y == 1.0 while holding W with zeroed MoveIntent, got {}",
+            reg.axis(InputAxis::MoveY)
+        );
+        assert!(
+            (reg.axis(InputAxis::MoveX) - 1.0).abs() < 1e-4,
+            "expected move-x == 1.0 while holding D with zeroed MoveIntent, got {}",
+            reg.axis(InputAxis::MoveX)
         );
     }
 }
