@@ -1014,6 +1014,15 @@ view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
 
+Unified group 2 mesh bind-group layouts ([design, #5820 / #5927]):
+`src/render/mesh_bindings.rs` (`MeshLayouts::unified_layouts_enabled`,
+`from_limits`) and `src/render/mesh.rs` (`UnifiedBindGroupCache`) unify group 2
+mesh bind-group layouts on qualifying storage-buffer devices so compatible mesh
+draws avoid unnecessary bind-group layout churn, while keeping morph-target draws
+off the unified model bind-group fast path (selected from the mesh morph key and
+skipped while their morph groups are unavailable). Devices that do not meet the
+storage-buffer limits fall back to upstream's separate layouts unchanged.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
