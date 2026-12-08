@@ -2712,7 +2712,7 @@ forbid = ["hdr: window surface Rgba16Float (scRGB)", "hdr: output on (scRGB)", "
 name = "distant-lights"
 source = "[design, #3013] docs/design/graphics-enhanced.md §3.22 Distant lights at night (engine/nvforever/src/distant_lights.rs, distant_lights.wesl): started with --graphics-only distant-lights at Goodsprings 22:00, the distant lights come on once, list the cells in reach with their light references and glow statics, draw glows, and the glows' pipeline compiles and is ready (pipeline_gate.rs `distant lights pipeline <n> ready`, with NVF_PLAY_TEST_PIPELINE_LOG); the exit summary counts cells, lights, glow statics and glows drawn, without a rendering, validation or pipeline error. Whether towns glow where they should is checked in pictures by hand"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/distant_lights.rs", "engine/nvforever/src/distant_lights.wesl", "engine/nvf-assets/src/model_glow.rs", "engine/nvforever/src/pipeline_gate.rs"]
+paths = ["engine/nvforever/src/distant_lights.rs", "engine/nvforever/src/distant_lights.wesl", "engine/nvforever/src/distant_objects.rs", "engine/nvforever/src/physical_aerial.wesl", "engine/nvf-assets/src/model_glow.rs", "engine/nvforever/src/pipeline_gate.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "22", "--graphics-only", "distant-lights"]
 run_seconds = 30
@@ -2741,7 +2741,7 @@ forbid = [
 name = "distant-lights-physical"
 source = "[design, #3013] docs/design/graphics-enhanced.md §3.22 Distant lights at night under Physical lighting (engine/nvforever/src/distant_lights.rs, distant_lights.wesl `NVF_PHYSICAL_PBR`): started with --graphics-only physical-pbr,distant-lights at Goodsprings 22:00, the distant lights come on with the Physical limits (reach 24 cells, cap 1400), their Physical shader variant compiles and is ready without a rendering, validation or pipeline error, and glows are drawn within the Physical cap"
 areas = ["renderer", "graphics"]
-paths = ["engine/nvforever/src/distant_lights.rs", "engine/nvforever/src/distant_lights.wesl", "engine/nvf-assets/src/model_glow.rs", "engine/nvforever/src/pipeline_gate.rs"]
+paths = ["engine/nvforever/src/distant_lights.rs", "engine/nvforever/src/distant_lights.wesl", "engine/nvforever/src/distant_objects.rs", "engine/nvforever/src/physical_aerial.wesl", "engine/nvf-assets/src/model_glow.rs", "engine/nvforever/src/pipeline_gate.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "22", "--graphics-only", "physical-pbr,distant-lights"]
 run_seconds = 30
