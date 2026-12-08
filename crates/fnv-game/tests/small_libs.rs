@@ -1496,8 +1496,6 @@ fn knvse_play_animation_path_pre_tick_neg_flt_max_and_frequency_scaled_delta() {
 }
 
 #[test]
-<<<<<<< HEAD
-<<<<<<< HEAD
 fn smooth_ironsights_value_shims_round_trip_and_reset_on_new_session() {
     let f = fixture();
     let mut g = game(&f);
@@ -1778,5 +1776,4 @@ fn project_nevada_pn_nvse_shims_cover_expl_proj_list_and_condition_penalty() {
     assert_eq!(q(&mut g_reloaded, "SetFunctionValue (PN_GetExplosionForce PnExpl)"), n(120.0));
     assert_eq!(q(&mut g_reloaded, "SetFunctionValue (ListGetCount PnList)"), n(2.0));
     assert!((g_reloaded.condition_damage_penalty() - 0.67).abs() < 1e-6);
->>>>>>> refs/pr/6765
 }
