@@ -671,12 +671,16 @@ fn menu_keys(
     mut fresh: ResMut<FreshMenu>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     tutorial: Option<Res<crate::tutorial_menu::TutorialView>>,
+    book: Option<Res<crate::book_menu::BookView>>,
     mut out: MessageWriter<MenuInput>,
 ) {
     let keys = keys.snapshot();
     use KeyCode::*;
     // The press that opened the menu is not one of its keys (see [`FreshMenu`]).
-    if std::mem::take(&mut fresh.0) || tutorial.is_some_and(|view| view.owns_input) {
+    if std::mem::take(&mut fresh.0)
+        || tutorial.is_some_and(|view| view.owns_input)
+        || book.is_some_and(|view| view.owns_input)
+    {
         return;
     }
     let Some(m) = active.0.as_ref().filter(|m| m.mode != Mode::Inventory && m.quantity.is_none()) else { return };
@@ -747,7 +751,9 @@ impl WheelHold {
 }
 
 fn tutorial_on_top(script: Option<&crate::script::ScriptState>) -> bool {
-    script.and_then(|st| st.rt.as_ref()).is_some_and(|rt| rt.game.top_menu() == Some(fnv_game::game::menus::TUTORIAL))
+    script.and_then(|st| st.rt.as_ref()).is_some_and(|rt| {
+        matches!(rt.game.top_menu(), Some(fnv_game::game::menus::TUTORIAL | fnv_game::game::menus::BOOK))
+    })
 }
 
 /// Keep [`WheelHold`]: a wheel step holds (moves in the same frame do not count), the
@@ -773,6 +779,7 @@ fn wheel_hold(
 
 /// [`menu_mouse`]'s view of the item menus drawn from their files.
 type MouseTiles<'w> = (Option<Res<'w, crate::tiles::container_menu::ContainerTiles>>, Option<Res<'w, crate::tiles::barter_menu::BarterTiles>>, Option<Res<'w, crate::tiles::container_menu::TileWheelTitle>>);
+type MouseCover<'w> = (Option<Res<'w, crate::tutorial_menu::TutorialView>>, Option<Res<'w, crate::book_menu::BookView>>, Option<Res<'w, crate::script::ScriptState>>);
 
 /// The pointer selects the row it comes onto (the list's highlight follows it
 /// [documented: list_box.xml, the template's rows take the pointer]), unless the wheel
@@ -793,9 +800,12 @@ fn menu_mouse(
     (tile_menu, barter_tiles, tile_title): MouseTiles,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    (tutorial, script): (Option<Res<crate::tutorial_menu::TutorialView>>, Option<Res<crate::script::ScriptState>>),
+    (tutorial, book, script): MouseCover,
 ) {
-    if tutorial.is_some_and(|view| view.owns_input) || tutorial_on_top(script.as_deref()) {
+    if tutorial.is_some_and(|view| view.owns_input)
+        || book.is_some_and(|view| view.owns_input)
+        || tutorial_on_top(script.as_deref())
+    {
         wheel.clear();
         moved.clear();
         return;

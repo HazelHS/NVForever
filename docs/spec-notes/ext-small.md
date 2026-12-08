@@ -34,7 +34,7 @@ game except AnhNVSE (`GetCameraFOV` below), so nothing else here is `[observed]`
 | Function | NVForever |
 |---|---|
 | Sandbox | 0 [documented: "This is NOT a function"; it is in the catalogue as a page] |
-| ShowBookMenu `[showTake] [book]` | on a reference, `Activate player` [documented: "behaves similarly to 'bookref.activate player'"; decision: no Take choice, the engine's book screen has none] |
+| ShowBookMenu `[showTake] [book]` | opens standalone `BookMenu` (1026) (`Game::show_book_menu`) for a placed `BOOK` reference subject or an explicit `BOOK` base/reference argument (`showTake != 0` enables Take on a live placed reference whose `BOOK` `DATA` flags do not set "Can't be Taken") [documented: GECK wiki `ShowBookMenu`, "behaves similarly to 'bookref.activate player'", and `schemas/script/functions.json` (`calling_reference: bookReference`, params `showTakeButton`, `book`, `returns: void`); design: returns `1` when `BookMenu` opens and `0` otherwise, defaults `showTake` to `1` when a placed reference is resolved and `0` for a bare base form, and also accepts a `BOOK` reference in arg 0; Taking transfers the placed reference to `PlayerREF` via default activation without re-triggering `OnActivate` or prematurely granting skill points] |
 | GetButcherPeteVersion | 0 [documented: "if the mod isn't installed it will simply return 0"] |
 | GetLockedAlt | a terminal: 0 open (no lock data, a script unlocked it, hacked), 2 locked out (a failed hack, a Requires Key level), else 1; anything else as GetLocked [documented: the table; hypothesis: the password note is not checked] |
 | GetQuestFailedAlt `quest` | GetQuestFailed [documented] |

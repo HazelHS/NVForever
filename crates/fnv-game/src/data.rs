@@ -379,6 +379,16 @@ impl NoteDef {
     }
 }
 
+/// A book record (`BOOK`, docs/spec-notes/skill-books.md section 1): title (`FULL`),
+/// body text (`DESC`), and `DATA` flags (`scroll`, `cant_be_taken`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BookDef {
+    pub title: Option<String>,
+    pub text: Option<String>,
+    pub scroll: bool,
+    pub cant_be_taken: bool,
+}
+
 /// A terminal (TERM) [documented: xEdit wbDefinitionsFNV.pas TERM; schema
 /// `objects.json`; docs/spec-notes/hacking.md §1].
 #[derive(Debug, Clone, Default)]
@@ -1924,6 +1934,35 @@ impl GameData {
     /// repeated subrecord: AMMO RCIL, WEAP SNAM).
     pub fn record_all(&self, form: FormId, sub: &str) -> Vec<&Json> {
         self.record_fields.get(&form).into_iter().flatten().filter(|(s, _)| s == sub.as_bytes()).map(|(_, v)| v).collect()
+    }
+
+    /// A `BOOK` record's title (`FULL`), body text (`DESC`), and `DATA` flags
+    /// (`scroll` bit 0, `cant_be_taken` bit 1), decoded lazily from [`GameData::record_fields`].
+    pub fn book_def(&self, form: FormId) -> Option<BookDef> {
+        if self.sig(form) != Some(*b"BOOK") {
+            return None;
+        }
+        let mut def = BookDef::default();
+        for (sig, v) in self.record_fields.get(&form).into_iter().flatten() {
+            match sig {
+                b"FULL" => {
+                    def.title = v.as_str().map(str::to_string).filter(|t| !t.trim().is_empty());
+                }
+                b"DESC" => {
+                    def.text = v.as_str().map(str::to_string);
+                }
+                b"DATA" => {
+                    let bits = flag_bits(v.get("flags"));
+                    def.scroll = bits & 1 != 0;
+                    def.cant_be_taken = bits & 2 != 0;
+                }
+                _ => {}
+            }
+        }
+        if def.title.is_none() {
+            def.title = self.full_names.get(&form).cloned().filter(|t| !t.trim().is_empty());
+        }
+        Some(def)
     }
 
     /// A decoded field of a record in [`GameData::record_fields`]: subrecord `sub`, then

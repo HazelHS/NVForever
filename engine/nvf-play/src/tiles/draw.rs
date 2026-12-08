@@ -1779,6 +1779,8 @@ pub const DIALOG_Z: i32 = 90;
 /// T15b: the tutorial menu's, over the other menus as its hand-built drawing is
 /// (`crate::tutorial_menu`) [design].
 pub const TUTORIAL_Z: i32 = 109;
+/// Standalone `BookMenu` (1026), over other menus as the tutorial menu is (`crate::book_menu`).
+pub const BOOK_Z: i32 = 109;
 /// The Pip-Boy's page drawn from tiles, in the Pip-Boy's image: over the shell's root (no
 /// level, 0), whose header it leaves the pointer to, and under the beam and the scanlines
 /// (`crate::pipboy::device_screen`) [design].

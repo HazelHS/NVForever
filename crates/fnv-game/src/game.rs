@@ -1329,6 +1329,26 @@ pub enum MenuPick {
     Form(FormId),
 }
 
+/// The book currently open in `BookMenu` ([`menus::BOOK`], 1026) via `ShowBookMenu`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenBook {
+    /// Monotonic session-local identifier assigned each time `BookMenu` opens (`>= 1`),
+    /// allowing UI systems to detect changes in O(1) without cloning or comparing body text.
+    pub serial: u64,
+    /// Base `BOOK` form being displayed.
+    pub book: FormId,
+    /// Placed world reference when opened from a world ref (used by Take).
+    pub reference: Option<FormId>,
+    /// Whether the Take button is enabled (`showTake != 0`, placed ref exists, and not `cant_be_taken`).
+    pub can_take: bool,
+    /// Whether `BOOK DATA` bit 0 ("Scroll") is set.
+    pub is_scroll: bool,
+    /// Book title (`FULL`, runtime name override, or editor ID fallback).
+    pub title: String,
+    /// Raw `DESC` body text (or `SetFormDescription` override).
+    pub text: String,
+}
+
 /// A menu's [`MenuPick`]s: what it is derived from and its highlighted row. The engine
 /// sets them each frame ([`Game::set_menu_picks`]); not saved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2473,6 +2493,10 @@ pub struct Game<'a> {
     /// The messages of the open tutorial menu (ShowTutorialMenu), its pages in the order
     /// shown [hypothesis: further calls while it is open add pages]. Saved.
     pub tutorial: Vec<FormId>,
+    /// The book open in `BookMenu` (`menus::BOOK`, 1026) via `ShowBookMenu`. Not saved.
+    pub open_book: Option<std::sync::Arc<OpenBook>>,
+    /// Monotonic counter for [`OpenBook::serial`]. Not saved.
+    book_serial: u64,
     /// A loading screen is up: [`Game::tick`] runs no script and game time stops
     /// [observed: GetSecondsPassed did not count a `coc` loading screen,
     /// layer5-captures.md §8.3 e]. Part of the engine API, scripts.md §7.2.
@@ -3767,6 +3791,8 @@ impl<'a> Game<'a> {
             ui_prompt: None,
             ui_vats: false,
             tutorial: Vec::new(),
+            open_book: None,
+            book_serial: 0,
             loading: false,
             message_box: None,
             unread_box_replies: BTreeMap::new(),
@@ -7303,6 +7329,74 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// `ShowBookMenu [showTake] [book]`: open standalone `BookMenu` ([`menus::BOOK`], 1026)
+    /// for a `BOOK` base form and optional placed world reference. Returns `false` if `book`
+    /// is not a `BOOK` record or if a modal message box over the Pip-Boy occludes opening.
+    pub fn show_book_menu(&mut self, book: FormId, reference: Option<FormId>, show_take: bool) -> bool {
+        let base = self.unclone(book);
+        let Some(def) = self.data.book_def(base) else {
+            return false;
+        };
+        let covered_by_boxes = self.menu_under.is_some_and(menus::is_pipboy) && !self.boxes.is_empty();
+        if covered_by_boxes {
+            return false;
+        }
+        let title = self
+            .name_overrides
+            .get(&book)
+            .or_else(|| self.name_overrides.get(&base))
+            .or_else(|| self.forms.saved_names.get(&book))
+            .or_else(|| self.forms.saved_names.get(&base))
+            .or(def.title.as_ref())
+            .or_else(|| self.data.full_names.get(&base))
+            .cloned()
+            .unwrap_or_else(|| self.data.name(base));
+        let text = self
+            .field_overrides
+            .get(&(book, "DESC/".into()))
+            .or_else(|| self.field_overrides.get(&(base, "DESC/".into())))
+            .and_then(|v| match v {
+                fnv_script::vm::XVal::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .or(def.text)
+            .unwrap_or_default();
+        let valid_ref = reference.filter(|&r| self.world.get(r).is_ok_and(|s| s.enabled() && !s.deleted()));
+        let can_take = show_take && valid_ref.is_some() && !def.cant_be_taken;
+        self.book_serial = self.book_serial.wrapping_add(1).max(1);
+        self.open_book = Some(std::sync::Arc::new(OpenBook {
+            serial: self.book_serial,
+            book,
+            reference: valid_ref,
+            can_take,
+            is_scroll: def.scroll,
+            title,
+            text,
+        }));
+        if self.menu != Some(menus::BOOK) {
+            self.menu_under = self.menu.take();
+            self.open_menu(menus::BOOK);
+        }
+        true
+    }
+
+    /// Take the placed world book currently shown in `BookMenu` into the player's inventory
+    /// (without re-triggering its `OnActivate` block) and close `BookMenu`.
+    pub fn take_open_book(&mut self) -> Result<bool, String> {
+        if self.menu != Some(menus::BOOK) {
+            return Ok(false);
+        }
+        let Some(reference) = self.open_book.as_ref().filter(|b| b.can_take).and_then(|b| b.reference) else {
+            return Ok(false);
+        };
+        let picked = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)?;
+        let taken = matches!(picked.activation.outcome, Outcome::PickedUp { .. });
+        if taken {
+            self.close_menu();
+        }
+        Ok(taken)
+    }
+
     /// The engine closed one of its menus (the Pip-Boy, a container…): it is no longer
     /// the open menu, by any of its codes ([`menus::same_menu`]), nor the one waiting
     /// under the tutorial menu. A message box waiting meanwhile then opens. Returns
@@ -7395,6 +7489,16 @@ impl<'a> Game<'a> {
             }
             return Some(m);
         }
+        if m == menus::BOOK {
+            self.open_book = None;
+            self.menu = self.menu_under.take();
+            self.emit(EventKind::MenuClosed { menu: m });
+            self.jip_menu_event("menuclose", m);
+            if self.menu.is_none() && !self.boxes.is_empty() {
+                self.open_menu(menus::MESSAGE);
+            }
+            return Some(m);
+        }
         if m == menus::MESSAGE && answer_box && !self.boxes.is_empty() {
             self.align_queued();
             self.record_front_box_button(0);
@@ -7436,7 +7540,7 @@ impl<'a> Game<'a> {
             self.tutorial.clear();
         }
         let mut closed: Vec<u16> = self.close_menu().into_iter().collect();
-        if closed == [menus::TUTORIAL] && self.menu.is_some() {
+        if matches!(closed.as_slice(), [menus::TUTORIAL | menus::BOOK]) && self.menu.is_some() {
             closed.extend(self.close_menu());
         } else if let Some(code) = covered.filter(|&code| self.engine_menu_closed(code)) {
             closed.push(code);
@@ -9777,10 +9881,12 @@ impl<'a> Game<'a> {
                 }
             }
         }
-        let (menu, menu_under) = if self.menu == Some(menus::MESSAGE) && !self.boxes.is_empty() && boxes.is_empty() {
-            (self.menu_under, None)
+        let (menu, menu_under) = if (self.menu == Some(menus::MESSAGE) && !self.boxes.is_empty() && boxes.is_empty())
+            || self.menu == Some(menus::BOOK)
+        {
+            (self.menu_under.filter(|&m| m != menus::BOOK), None)
         } else {
-            (self.menu, self.menu_under)
+            (self.menu, self.menu_under.filter(|&m| m != menus::BOOK))
         };
         GameSnapshot {
             format: match (retired_scene_bases.is_empty(), self.lambdas.is_empty()) {

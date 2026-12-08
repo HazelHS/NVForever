@@ -24,6 +24,7 @@ mod appearance;
 mod area_effects;
 mod armo_overrides;
 mod ash_piles;
+mod book_menu;
 mod build_identity;
 mod camera_paths;
 mod campfire;
