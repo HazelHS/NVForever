@@ -304,6 +304,25 @@ itr-nvse.dll and plugin implementation source code were not consulted.
 | GetItemModFlags, SetItemModFlags `[flags]` | on an inventory reference: the weapon's mod bits 1, 2, 4; the setter defaults to 1, 0 takes them off [documented]; as GetWeaponRefModFlags; the setter returns 1 when the item was changed, else 0 [hypothesis] |
 | SetWeaponEmissiveColor `r g b mult`, ClearWeaponEmissiveColor | kept for the engine's first-person weapon materials (follow-up); 0 with no weapon in the player's hand [documented: "no first-person weapon node"; hypothesis: the weapon in hand stands for the node], or for a value that is not a finite number [decision]; Clear returns 0 when nothing was set [documented; observed] |
 
+### ITR weapon slot events
+
+- [documented] The Nexus #96922 v2.1.0 changelog lists the event in “Added ITR:OnPreFastTravel, ITR:OnPreWeaponSwitch, …”.
+  The GECK OnWeaponDrop example declares “begin Function {ref rActor, ref rWeapon}”.
+  GECK places the callback before the equipped weapon is dropped. This review
+  could not confirm a public OnPreWeaponSwitch parameter or return contract.
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+  [GECK OnWeaponDrop](https://geckwiki.com/index.php?title=ITR:OnWeaponDrop)
+  [GECK OnPreWeaponSwitch](https://geckwiki.com/index.php?title=ITR:OnPreWeaponSwitch)
+- [observed, operator report] On 2026-12-04, SetEventHandler returned 1.0 for both OnPreWeaponSwitch and OnWeaponDrop on Fallout: New Vegas 1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300 after a fresh coc GSProspectorSaloonInterior. Probe: tools/capture/jip-probes/itr230.steps.json (PR #5742).
+- [design] Report actor, old and new weapon base forms before an eligible
+  equip or explicit unequip, using zero for an empty slot. Same-form selection,
+  draw/holster, load/outfit reconstruction and refused equips stay silent.
+  These are observer callbacks. Handler-driven changes still go through the
+  normal item rules, and nested weapon callbacks are suppressed.
+- [design] A drop of the held weapon is a drop callback. Dropping spare copies
+  of the same base form does not emit. Combat drop attempts choose their
+  physical path once, even when falling back to another inventory removal.
+
 ## 7. The dialogue menu, speech, gestures (batch 2)
 
 | Function | NVForever |

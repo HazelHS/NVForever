@@ -781,15 +781,29 @@ pub fn menu_code(page: Page, repairing: bool, modding: bool) -> u16 {
 /// While the Pip-Boy is up, the scripts' open menu is its page's code ([`menu_code`];
 /// it opens as the inventory, 1002, `crate::script::engine_menu_opened`). Logged:
 /// `pipboy: menu code <code>`.
-fn report_menu(pip: Res<PipBoy>, repair: Res<repair::PipRepair>, modding: Res<item_mod::PipItemMod>, script: Option<ResMut<crate::script::ScriptState>>) {
+fn report_menu(
+    pip: Res<PipBoy>,
+    repair: Res<repair::PipRepair>,
+    modding: Res<item_mod::PipItemMod>,
+    mut sim: Option<ResMut<crate::sim::SimState>>,
+    script: Option<ResMut<crate::script::ScriptState>>,
+) {
     if !pip.opening() || pip.live {
         return;
     }
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
+    crate::menu::publish_pipboy_sub_menu_picks(&mut rt.game, Some(&repair), Some(&modding), false);
     let code = menu_code(pip.page, repair.is_open(), modding.is_open());
-    if rt.game.menu != Some(code) && rt.game.set_pipboy_menu(code) {
-        info!("pipboy: menu code {code}");
+    if rt.game.menu != Some(code) {
+        let changed = match sim.as_deref_mut() {
+            Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.set_pipboy_menu(code)),
+            None => rt.game.set_pipboy_menu(code),
+        };
+        if changed {
+            info!("pipboy: menu code {code}");
+        }
     }
+    crate::menu::publish_pipboy_sub_menu_picks(&mut rt.game, Some(&repair), Some(&modding), true);
 }
 
 /// The `GetPipBoyMode` transition override for the current Pip-Boy animation phase:
@@ -1674,6 +1688,201 @@ mod tests {
             world.resource_mut::<PipBoy>().warming.as_mut().unwrap().covered = true;
             world.run_system_once(report_menu).unwrap();
             assert_eq!(world.resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game.menu, None);
+        }
+    }
+
+    #[test]
+    fn item_mod_menu_open_handler_sees_target_weapon_ref_and_live_world() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_game::game::RunCtx;
+        use fnv_script::vm::XVal;
+        use fnv_sim::inventory::Extra;
+        use fnv_sim::FormId;
+
+        const TEST_WEAPON: FormId = FormId(0x0000_434F);
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        {
+            let rt = script.rt.as_mut().unwrap();
+            let files = fnv_ui::MemSource::default().with(
+                "menus/hud.xml",
+                r#"<menu name="HUDMainMenu"><class>&HUDMainMenu;</class><_OpenRef>0</_OpenRef><_OpenStr>-1</_OpenStr><_OpenMods>-1</_OpenMods><_CloseRef>0</_CloseRef></menu>"#,
+            );
+            fnv_game::ui_loading::load(&mut rt.game, Box::new(files), ["menus/hud.xml".to_owned()]);
+            rt.game.run_query(
+                &format!(
+                    r#"Begin Function {{}}
+                        SetWeaponRequiredStrength 3 {id:#x}
+                        SetOnMenuOpenEventHandler (Begin Function {{int menu}}
+                            ref rWeap
+                            rWeap = GetMenuTargetRef 1061
+                            SetUIFloat "HUDMainMenu/_OpenRef" (IsFormValid rWeap)
+                            SetUIFloat "HUDMainMenu/_OpenStr" (rWeap.GetWeaponRequiredStrength)
+                            SetUIFloat "HUDMainMenu/_OpenMods" (rWeap.GetWeaponRefModFlags)
+                        End) 1 1061
+                        SetOnMenuCloseEventHandler (Begin Function {{int menu}}
+                            ref rWeap
+                            rWeap = GetMenuTargetRef 1061
+                            SetUIFloat "HUDMainMenu/_CloseRef" (IsFormValid rWeap)
+                        End) 1 1061
+                    End"#,
+                    id = TEST_WEAPON.0
+                ),
+                RunCtx::default(),
+            ).unwrap();
+            rt.game.open_menu(menus::INVENTORY);
+        }
+
+        let mut weapon = crate::sim::test_world::item_base(TEST_WEAPON.0);
+        if let fnv_sim::forms::BaseData::Item(item) = &mut weapon.data {
+            item.kind = fnv_sim::forms::ItemKind::Weapon;
+        }
+        let mut sim = crate::sim::test_world::sim(vec![weapon], vec![]);
+        sim.world.add_item(FormId::PLAYER_REF, TEST_WEAPON, 1).unwrap();
+        assert!(sim.world.inventory_mut(FormId::PLAYER_REF).unwrap().set_mods_one(TEST_WEAPON, Extra::default(), 5));
+
+        let mut world = World::new();
+        world.insert_resource(sim);
+        world.insert_resource(script);
+        world.insert_resource(repair::PipRepair::default());
+        world.insert_resource(item_mod::PipItemMod(Some(item_mod::Session {
+            offer: item_mod::Offer {
+                item: TEST_WEAPON,
+                extra: Extra { mods: 5, ..Extra::default() },
+                name: "Test Sidearm +".into(),
+                icon: None,
+                choices: Vec::new(),
+            },
+            first: 0,
+            selected: 0,
+        })));
+        world.insert_resource(PipBoy { page: Page::Items, phase: Phase::Up, ..default() });
+
+        // Opening ItemModMenu (1061) must publish the target weapon ref and swap the live world
+        // BEFORE OnMenuOpen(1061) fires, even when publish_menu_picks has not run yet.
+        world.run_system_once(report_menu).unwrap();
+        {
+            let rt = world.resource::<crate::script::ScriptState>().rt.as_ref().unwrap();
+            assert_eq!(rt.game.menu, Some(menus::ITEM_MOD));
+            assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_OpenRef"), Some(1.0));
+            assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_OpenStr"), Some(3.0));
+            assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_OpenMods"), Some(5.0));
+        }
+        // Verify with_world restored SimState::world cleanly after the handler ran.
+        assert_eq!(world.resource_mut::<crate::sim::SimState>().world.item_count(FormId::PLAYER_REF, TEST_WEAPON), Ok(1));
+
+        // Closing ItemModMenu must let OnMenuClose(1061) still read GetMenuTargetRef 1061,
+        // then clear the closed menu's picks afterwards.
+        world.resource_mut::<item_mod::PipItemMod>().0 = None;
+        world.run_system_once(report_menu).unwrap();
+        {
+            let mut state = world.resource_mut::<crate::script::ScriptState>();
+            let rt = state.rt.as_mut().unwrap();
+            assert_eq!(rt.game.menu, Some(menus::INVENTORY));
+            assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_CloseRef"), Some(1.0));
+            assert_eq!(
+                rt.game.run_query("Begin Function {}\nSetFunctionValue (GetMenuTargetRef 1061)\nEnd", RunCtx::default()).unwrap(),
+                XVal::Ref(0)
+            );
+        }
+    }
+
+    #[test]
+    fn repair_menu_open_and_close_handlers_see_target_and_selected_part_refs() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_game::game::RunCtx;
+        use fnv_script::vm::XVal;
+        use fnv_sim::inventory::Extra;
+        use fnv_sim::FormId;
+
+        const TARGET_ITEM: FormId = FormId(0x0000_5101);
+        const PART_ITEM: FormId = FormId(0x0000_5102);
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        {
+            let rt = script.rt.as_mut().unwrap();
+            let files = fnv_ui::MemSource::default().with(
+                "menus/hud.xml",
+                r#"<menu name="HUDMainMenu"><class>&HUDMainMenu;</class><_OpenTarget>0</_OpenTarget><_OpenSelected>0</_OpenSelected><_CloseTarget>0</_CloseTarget></menu>"#,
+            );
+            fnv_game::ui_loading::load(&mut rt.game, Box::new(files), ["menus/hud.xml".to_owned()]);
+            rt.game.run_query(
+                r#"Begin Function {}
+                    SetOnMenuOpenEventHandler (Begin Function {int menu}
+                        ref rTarget
+                        ref rSelected
+                        rTarget = GetMenuTargetRef 1035
+                        rSelected = GetSelectedItemRef
+                        SetUIFloat "HUDMainMenu/_OpenTarget" (IsFormValid rTarget)
+                        SetUIFloat "HUDMainMenu/_OpenSelected" (IsFormValid rSelected)
+                    End) 1 1035
+                    SetOnMenuCloseEventHandler (Begin Function {int menu}
+                        ref rTarget
+                        rTarget = GetMenuTargetRef 1035
+                        SetUIFloat "HUDMainMenu/_CloseTarget" (IsFormValid rTarget)
+                    End) 1 1035
+                End"#,
+                RunCtx::default(),
+            ).unwrap();
+            rt.game.open_menu(menus::INVENTORY);
+        }
+
+        let target_base = crate::sim::test_world::item_base(TARGET_ITEM.0);
+        let part_base = crate::sim::test_world::item_base(PART_ITEM.0);
+        let mut sim = crate::sim::test_world::sim(vec![target_base, part_base], vec![]);
+        sim.world.add_item(FormId::PLAYER_REF, TARGET_ITEM, 1).unwrap();
+        sim.world.add_item(FormId::PLAYER_REF, PART_ITEM, 1).unwrap();
+
+        let mut world = World::new();
+        world.insert_resource(sim);
+        world.insert_resource(script);
+        world.insert_resource(item_mod::PipItemMod::default());
+        world.insert_resource(repair::PipRepair(Some(repair::Session {
+            offer: repair::Offer {
+                item: TARGET_ITEM,
+                extra: Extra::default(),
+                name: "Test Gear".into(),
+                gear: fnv_game::repair::Gear::Weapon,
+                condition: 0.5,
+                icon: None,
+                parts: vec![repair::Part {
+                    item: PART_ITEM,
+                    extra: Extra::default(),
+                    name: "Test Spare".into(),
+                    condition: 0.6,
+                    kit: false,
+                }],
+            },
+            skill: 50.0,
+            settings: fnv_game::repair::MergeSettings::default(),
+            first: 0,
+            selected: 1,
+            preview: false,
+        })));
+        world.insert_resource(PipBoy { page: Page::Items, phase: Phase::Up, ..default() });
+
+        world.run_system_once(report_menu).unwrap();
+        {
+            let rt = world.resource::<crate::script::ScriptState>().rt.as_ref().unwrap();
+            assert_eq!(rt.game.menu, Some(menus::REPAIR));
+            assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_OpenTarget"), Some(1.0));
+            assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_OpenSelected"), Some(1.0));
+        }
+        {
+            let mut sim = world.resource_mut::<crate::sim::SimState>();
+            assert_eq!(sim.world.item_count(FormId::PLAYER_REF, TARGET_ITEM), Ok(1));
+            assert_eq!(sim.world.item_count(FormId::PLAYER_REF, PART_ITEM), Ok(1));
+        }
+
+        world.resource_mut::<repair::PipRepair>().0 = None;
+        world.run_system_once(report_menu).unwrap();
+        {
+            let mut state = world.resource_mut::<crate::script::ScriptState>();
+            let rt = state.rt.as_mut().unwrap();
+            assert_eq!(rt.game.menu, Some(menus::INVENTORY));
+            assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_CloseTarget"), Some(1.0));
+            assert_eq!(
+                rt.game.run_query("Begin Function {}\nSetFunctionValue (GetMenuTargetRef 1035)\nEnd", RunCtx::default()).unwrap(),
+                XVal::Ref(0)
+            );
         }
     }
 

@@ -70,7 +70,6 @@ png = "0.18"
 # No runtime XML parser or PNG encoder. See docs/design/android-svg-icons.md.
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
 rayon = "1"
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # Only for the window icon type (window_icon.rs); the version Bevy already uses.
 winit = { version = "0.30", default-features = false }
 # 16-bit floats for the FaceGen offset textures (facegen.rs); the version Bevy already uses.
@@ -101,6 +100,12 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 # MIT/Apache-2.0, schannel MIT, openssl Apache-2.0, openssl-sys MIT. Android suppresses
 # player reports (NVF_REPORTS=0) and does not link system OpenSSL.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+# Player reports' CPU and memory lines (reports/mod.rs). [observed] sysinfo 0.39's Apple CPU
+# reader uses macOS-only libc symbols, so iOS builds leave it out and the iOS summary omits
+# those fields (docs/design/player-reports.md).
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
 # The first-start dialogs that ask for the game's folder (setup.rs); MIT.
 [target.'cfg(windows)'.dependencies]

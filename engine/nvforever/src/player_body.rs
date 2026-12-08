@@ -923,6 +923,27 @@ struct WeaponPart {
 /// kNVSE replacement files by a clip file's name, in lower case (`Rig::overrides`).
 type Overrides = Arc<HashMap<String, Vec<String>>>;
 
+#[cfg(test)]
+mod override_prefetch_tests;
+
+#[derive(Default)]
+struct PlayerOverrides {
+    paths: Vec<String>,
+    active: Overrides,
+    pending: Option<Overrides>,
+}
+
+impl PlayerOverrides {
+    fn activate_ready(&mut self, mut ready: impl FnMut(&str) -> bool) {
+        if let Some(pending) = &self.pending {
+            if self.paths.iter().all(|path| ready(path)) {
+                self.active = pending.clone();
+                self.pending = None;
+            }
+        }
+    }
+}
+
 /// One skeleton with its parts, clips and weapon.
 struct Rig {
     view: View,
@@ -4683,18 +4704,19 @@ fn lying_frame(last: &mut Option<LyingView>, settled: &mut bool, frame: Quat, he
 /// kNVSE's SetActorAnimationPath and AnimGroupOverride on the player
 /// (docs/design/knvse-anim.md): each frame the game says which replacement files apply
 /// now, conditions run (`Game::anim_overrides_now`); when that changes, each rig takes
-/// the new files and forgets the clips it chose, so the next pick finds them.
+/// the new files once their prefetches settle and forgets the clips it chose. Until
+/// then the last complete selection keeps playing [design].
 fn apply_anim_overrides(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut state: ResMut<PlayerBody>,
     mut parts: Option<ResMut<ActorParts>>,
     data: Option<Res<nvf_assets::GameData>>,
-    mut current: Local<[(Vec<String>, Overrides); 2]>,
+    mut current: Local<[PlayerOverrides; 2]>,
 ) {
     let (Some(rt), Some(mut sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     let forced = rt.game.take_player_anim_refresh() || std::mem::take(&mut state.force_anim_refresh);
-    let empty = rt.game.anim_paths.actor.is_empty() && rt.game.anim_paths.weapon.is_empty() && rt.game.anim_folders.active.is_empty() && current.iter().all(|c| c.0.is_empty());
+    let empty = rt.game.anim_paths.actor.is_empty() && rt.game.anim_paths.weapon.is_empty() && rt.game.anim_folders.active.is_empty() && current.iter().all(|c| c.paths.is_empty());
     if empty && !forced {
         return;
     }
@@ -4705,7 +4727,8 @@ fn apply_anim_overrides(
         [rt.game.anim_overrides_now(FormId::PLAYER_REF, false), rt.game.anim_overrides_now(FormId::PLAYER_REF, true)]
     });
     for (i, paths) in now.into_iter().enumerate() {
-        if forced || current[i].0 != paths {
+        let current = &mut current[i];
+        if forced || current.paths != paths {
             // By file name, in stack order (a later file wins, `Rig::clip`).
             let mut map: HashMap<String, Vec<String>> = HashMap::new();
             for p in &paths {
@@ -4716,15 +4739,19 @@ fn apply_anim_overrides(
                 }
             }
             info!("player {} rig: {} kNVSE replacement file(s){}", if i == 1 { "First" } else { "Third" }, paths.len(), if paths.is_empty() { String::new() } else { format!(": {}", paths.join(", ")) });
-            current[i] = (paths, Arc::new(map));
+            current.paths = paths;
+            current.pending = Some(Arc::new(map));
         }
+        current.activate_ready(|path| {
+            parts.as_deref_mut().is_none_or(|parts| data.is_none() || parts.prefetched_clip_ready(&format!("meshes\\{path}")))
+        });
     }
     let Some(body) = state.body.as_mut() else { return };
     let rigs = [Some(&mut body.third), body.first.as_mut()];
     for (i, rig) in rigs.into_iter().enumerate() {
         let Some(rig) = rig else { continue };
-        if forced || !Arc::ptr_eq(&rig.overrides, &current[i].1) {
-            rig.overrides = current[i].1.clone();
+        if forced || !Arc::ptr_eq(&rig.overrides, &current[i].active) {
+            rig.overrides = current[i].active.clone();
             rig.clips.clear();
             rig.variants.clear();
         }

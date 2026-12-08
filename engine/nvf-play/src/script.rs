@@ -742,6 +742,14 @@ fn with_ray_caster<R>(phys: &mut PhysState, play: &PlayData, worldspace: u32, f:
     fnv_game::ray::with_caster(&caster, f)
 }
 
+pub(crate) fn with_itr_weapon_events(
+    script: Option<&mut ScriptState>, sim: &mut SimState, f: impl FnOnce(&mut Game),
+) {
+    if let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_itr_weapon_listeners()) {
+        with_world(rt, sim, |rt| f(&mut rt.game));
+    }
+}
+
 pub fn with_world<R>(rt: &mut Runtime, sim: &mut SimState, f: impl FnOnce(&mut Runtime) -> R) -> R {
     std::mem::swap(&mut rt.game.world, &mut sim.world);
     let r = f(rt);

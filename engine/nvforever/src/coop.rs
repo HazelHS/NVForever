@@ -3372,7 +3372,9 @@ fn follow_npcs(
         if !s.has(npc_flag::DEAD) || g.is_dead(FormId(r)) {
             continue;
         }
-        g.extra.entry(FormId(r)).or_default().dead = true;
+        // Dead here too, with its body's death item (an animal's parts and hides): without
+        // it the body lay empty for the guest.
+        g.die_as_in_host_game(FormId(r));
         if bodies.contains(&r) {
             hits.write(ActorHit { form_id: r, died: true, knocked_out: false, location: -1, crippled: false, part_crippled: false, torso_crippled: false, by: None, share: 1.0, guard_broken: false, weapon: None });
         }

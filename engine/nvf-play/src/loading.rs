@@ -339,6 +339,14 @@ impl Loading {
         self.trip.is_some() || self.cover || self.start.is_some()
     }
 
+    /// Fewer pipelines are waited for than last frame: the cap's clock starts again, so the
+    /// cap ends a screen only after [`PIPELINE_CAP_SECS`] without progress. On macOS the
+    /// render thread spreads pipeline creates over the screen's frames (vendored bevy_render
+    /// `nvf_set_loading_screen`), and a steadily shrinking queue there is not stuck.
+    pub fn pipelines_progressed(&mut self) {
+        self.pipelines_since = None;
+    }
+
     /// Whether the start's screen is up ([`StartCover`]). Its time counts on no test
     /// aid's clock (`crate::pause::PlayClock`) and not in `--run-seconds`: they count
     /// from when it comes down.
@@ -1205,6 +1213,20 @@ mod tests {
         let mut wait = vec![PIPELINES];
         assert!(!cap_pipelines(&mut since, &mut capped, &mut wait, 30.0), "not noted twice");
         assert!(wait.is_empty(), "still let go");
+    }
+
+    #[test]
+    fn progress_restarts_the_pipeline_cap() {
+        let mut loading = Loading::default();
+        let mut wait = vec![PIPELINES];
+        assert!(!cap_pipelines(&mut loading.pipelines_since, &mut loading.pipelines_capped, &mut wait, 0.0));
+        loading.pipelines_progressed();
+        let mut wait = vec![PIPELINES];
+        assert!(!cap_pipelines(&mut loading.pipelines_since, &mut loading.pipelines_capped, &mut wait, PIPELINE_CAP_SECS));
+        assert_eq!(wait, [PIPELINES], "still held: the clock started again at the progress");
+        let mut wait = vec![PIPELINES];
+        assert!(cap_pipelines(&mut loading.pipelines_since, &mut loading.pipelines_capped, &mut wait, 2.0 * PIPELINE_CAP_SECS));
+        assert!(wait.is_empty(), "let go after a whole cap without progress");
     }
 
     #[test]

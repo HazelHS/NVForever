@@ -827,3 +827,32 @@ End) 1 "ChildMenu/Main/ActionBtn""#,
     assert_eq!(g.ui_tree.get_float("ChildMenu/_id"), Some(7.0));
     assert_eq!(g.ui_tree.get_string("ChildMenu/_name").as_deref(), Some("actionbtn"));
 }
+
+#[test]
+fn set_ui_string_creates_omitted_builtin_string_traits_matching_tile_kind() {
+    let f = fixture();
+    let mut g = game(&f);
+    let src = MemSource::default().with(
+        "menus\\sample_barter.xml",
+        r#"<menu name="BarterMenu"> <class> &BarterMenu; </class>
+           <rect name="ContentRect">
+             <text name="LabelText"> <font> 2 </font> </text>
+             <image name="BadgeIcon"> <width> 24 </width> </image>
+           </rect> </menu>"#,
+    );
+    g.ui_tree.load_menu(&src, "menus\\sample_barter.xml").unwrap();
+    g.ui_tree.update();
+    g.menu = Some(fnv_game::game::menus::BARTER);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\LabelText\\string"), s("1234")])), 1.0);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\BadgeIcon\\filename"), s("textures\\test\\badge.dds")])), 1.0);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\BadgeIcon\\texatlas"), s("textures\\test\\atlas.xml")])), 0.0);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\BadgeIcon\\clicksound"), s("UIActivate")])), 0.0);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\LabelText\\clicksound"), s("UIActivate")])), 0.0);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\LabelText\\filename"), s("nope.dds")])), 0.0);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\BadgeIcon\\string"), s("nope")])), 0.0);
+    assert_eq!(n(run(&mut g, "SetUIStringAlt", &[s("BarterMenu\\ContentRect\\LabelText\\bogus"), s("nope")])), 0.0);
+    assert_eq!(g.ui_tree.get_string("BarterMenu/ContentRect/LabelText/string").as_deref(), Some("1234"));
+    assert_eq!(g.ui_tree.get_string("BarterMenu/ContentRect/BadgeIcon/filename").as_deref(), Some("textures\\test\\badge.dds"));
+    assert_eq!(g.ui_tree.get_string("BarterMenu/ContentRect/BadgeIcon/texatlas"), None);
+    assert_eq!(g.ui_tree.get_string("BarterMenu/ContentRect/LabelText/clicksound"), None);
+}

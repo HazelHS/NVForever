@@ -38,6 +38,9 @@ mod android_render_diagnostics;
 mod android_render_admission;
 mod mobile_performance;
 mod gpu_occlusion;
+// Physical keyboard and mouse on iPad (UIKit through ios_input.m, built by build.rs).
+#[cfg(target_os = "ios")]
+mod ios_input;
 mod fos_start;
 mod reports;
 mod native_crash;
@@ -1443,6 +1446,17 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 pub fn run() -> AppExit {
     // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
     crash::tune_allocator();
+    // [design] iOS has no desktop folder picker. The user's own game files are copied
+    // into Documents/Game; settings and saves stay outside that read-only input tree.
+    #[cfg(target_os = "ios")]
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        if std::env::var_os("NVFOREVER_DATA").is_none() {
+            std::env::set_var("NVFOREVER_DATA", home.join("Documents/Game/Data"));
+        }
+        if std::env::var_os("NVFOREVER_HOME").is_none() {
+            std::env::set_var("NVFOREVER_HOME", home.join("Library/Application Support/NVForever"));
+        }
+    }
     // Started as this run's exit watcher (exit_watch.rs): wait for the game's process, no game.
     if exit_watch::run_if_watcher() {
         return AppExit::Success;
@@ -2451,11 +2465,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // A handoff's wait before the GPU device, logged before the renderer opens it.
         .add_after::<bevy::log::LogPlugin>(handoff::BeforeGpuLogPlugin)
         .set(WindowPlugin {
-            // Desktop screenshots use exact pixels; Android UI follows its display density.
+            // Desktop screenshots use exact pixels; Android and iPad UI follow the display
+            // density (iPad: its native Retina scale for the full drawable).
             primary_window: Some(Window {
                 title: "NVForever".into(),
-                mode: args.window.mode(),
-                resolution: if cfg!(target_os = "android") {
+                mode: if cfg!(target_os = "ios") {
+                    bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary)
+                } else {
+                    args.window.mode()
+                },
+                resolution: if cfg!(any(target_os = "android", target_os = "ios")) {
                     bevy::window::WindowResolution::new(w, h)
                 } else {
                     bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0)
@@ -3237,6 +3256,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(job) = benchmark {
         benchmark::install(&mut app, job, launched);
     }
+    #[cfg(target_os = "ios")]
+    app.add_plugins(ios_input::IosInputPlugin);
     let exit = app.run();
     // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
     // on Linux a thread still polling while `main` returns faults inside the GPU driver's

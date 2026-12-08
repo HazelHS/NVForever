@@ -45,6 +45,21 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// `r` died in another game, a co-op host's, and this game only draws it: mark it dead
+    /// here and give its body the death item, as a kill here would (the creature parts,
+    /// hides and dog tags an animal's or a gang member's body holds). Without this a
+    /// guest saw an empty animal body. Each game rolls its own items [design: loot stays
+    /// per-player]. A kill's perk lists are the killer's game's, so none are added.
+    /// Returns `false` when `r` was dead already (a second call adds nothing).
+    pub fn die_as_in_host_game(&mut self, r: FormId) -> bool {
+        if self.is_dead(r) {
+            return false;
+        }
+        self.extra.entry(r).or_default().dead = true;
+        self.give_death_items(r, None);
+        true
+    }
+
     /// Owe the placed corpse `r` its death item; it is rolled when its inventory is first
     /// made (`fnv_sim::World::add_death_item`).
     pub(crate) fn owe_death_item(&mut self, r: FormId) {

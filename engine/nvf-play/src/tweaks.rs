@@ -2430,7 +2430,7 @@ fn trigger_dead_zones(tweaks: Res<TweakSettings>, mut pads: Query<&mut bevy::inp
 /// The Last Weapon key: the weapon the player held before the one now is equipped
 /// again (put away, as a hotkey's new weapon is) [design: docs/design/tweaks.md]. The weapons are followed
 /// each frame: `(now, before)`.
-fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut control: ResMut<crate::control::PlayerControl>, mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>) {
+fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut control: ResMut<crate::control::PlayerControl>, mut seen: Local<(Option<fnv_sim::FormId>, Option<fnv_sim::FormId>)>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     use fnv_sim::FormId;
     let forms = sim.forms;
     let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
@@ -2448,6 +2448,9 @@ fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         info!("tweaks: Last Weapon: none to go back to");
         return;
     };
+    crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+        game.itr_before_weapon_equip(FormId::PLAYER_REF, before, fnv_sim::inventory::Pick::ANY, false);
+    });
     match sim.world.equip(FormId::PLAYER_REF, before) {
         Ok(_) => {
             control.weapon_out = false;
@@ -2478,7 +2481,7 @@ fn radio_volume_keys(input: crate::bindings::ControlInput, volumes: Option<Res<c
 /// The Drop Weapon key: the equipped weapon falls in front of the player as the
 /// Pip-Boy's Drop puts it (a new reference turned as the player faces, `RefChanged`)
 /// [design: docs/design/tweaks.md]. Not one that can't be dropped (a quest's).
-fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut changed: MessageWriter<crate::RefChanged>) {
+fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::PlayState>>, mut sim: ResMut<crate::sim::SimState>, mut changed: MessageWriter<crate::RefChanged>, mut script: Option<ResMut<crate::script::ScriptState>>) {
     use fnv_sim::FormId;
     if *state.get() != crate::PlayState::Playing || !input.just_pressed(crate::bindings::Control::DropWeapon) {
         return;
@@ -2493,6 +2496,9 @@ fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         info!("tweaks: Drop Weapon: {item} can't be dropped");
         return;
     }
+    crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
+        game.itr_before_weapon_drop(FormId::PLAYER_REF, item);
+    });
     match sim.world.drop_equipped(FormId::PLAYER_REF, item) {
         Ok(refs) => {
             let heading = sim.world.peek(FormId::PLAYER_REF).map_or(0.0, |p| p.rot[2]);
@@ -2539,9 +2545,9 @@ fn objectives_on_arrival(
         .objectives
         .iter()
         .filter(|(_, o)| o.displayed && !o.completed)
-        .filter_map(|(i, _)| rt.game.objective_text(fnv_sim::FormId(q), *i).map(|t| rt.game.expand_codes(&t)))
-        .filter(|t| !t.trim().is_empty())
-        .map(|t| crate::script_events::Objective { quest: q, text: t.trim().to_string(), completed: false })
+        .filter_map(|(i, _)| rt.game.objective_text(fnv_sim::FormId(q), *i).map(|t| (*i, rt.game.expand_codes(&t))))
+        .filter(|(_, t)| !t.trim().is_empty())
+        .map(|(index, t)| crate::script_events::Objective { quest: q, index, text: t.trim().to_string(), completed: false })
         .collect();
     if !list.is_empty() {
         last.1 = now;

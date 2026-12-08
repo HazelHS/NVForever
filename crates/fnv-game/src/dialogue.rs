@@ -337,10 +337,10 @@ impl<'a> Game<'a> {
     ///   base form) [documented: Category:Dialogue: "Speaker" acts like GetIsID], unless
     ///   the line has a condition on the subject of its own that names who says it
     ///   (GetIsID, or GetInFaction, GetIsClass, GetIsRace, GetIsVoiceType, IsInList):
-    ///   then that condition decides [hypothesis, #2548: Cottonwood Cove's "Halt!"
+    ///   then that condition decides [hypothesis, #2548: Cottonwood Cove's challenge
     ///   greeting 0x0013AC97 names the AAM explorer and tests the explorers' faction,
     ///   and the three other explorers have force-greet packages of their own on
-    ///   GREETING that would end on "Move along." otherwise; 19 lines of FalloutNV.esm
+    ///   GREETING that would end on a dismissal line otherwise; 19 lines of FalloutNV.esm
     ///   have a fixed speaker and such a group condition without GetIsID]. The wiki has the field act like GetIsID "when dialogue is exported";
     ///   262 lines of FalloutNV.esm name a fixed speaker other than the actor of their
     ///   own GetIsID condition, 167 of them the end slides (fixed speaker a Boomer or
@@ -733,8 +733,8 @@ impl<'a> Game<'a> {
     /// [`Game::start_dialogue`], except that **a greeting with the Goodbye flag opens a
     /// conversation too**: the player is held, as in any conversation, until the line is
     /// over, and the Goodbye flag then ends it [owner statement 2026-10-11, of Sunny
-    /// Smiles's "Hear that up on the ridge…" (INFO 0010A1ED, a Goodbye greeting said by
-    /// her Dialogue package VCG02SunnySmilesDialogueSneakStart): it "needs to lock the
+    /// Smiles's greeting INFO 0010A1ED (a Goodbye greeting said by her Dialogue package
+    /// VCG02SunnySmilesDialogueSneakStart): it "needs to lock the
     /// player into dialogue even though there are no responses from the player";
     /// documented: StartConversation's allowMovement, "Enter 1 to enable movement
     /// during conversation", so by default the player does not move; hypothesis: the
@@ -987,6 +987,9 @@ impl<'a> Game<'a> {
         /// What is left of a response the No Auto Continue Dialog tweak holds: next to
         /// nothing, so a click ends it at once.
         const HELD_RESPONSE: f64 = 1e-6;
+        if self.dialogue.is_some() && self.menu.is_none() {
+            self.resume_after_menu();
+        }
         let Some(c) = self.dialogue.as_ref() else { return };
         let actor = c.actor;
         // A conversation opened with the talking actor already dead (`Game::open_dialogue`)
@@ -1109,13 +1112,45 @@ impl<'a> Game<'a> {
         if let Some(c) = self.dialogue.as_mut() {
             c.ending = false;
         }
+        // A Goodbye line ends the conversation whatever its end script opened: the menu a
+        // ShowBarterMenu there sets stays up on its own and nothing is held for it.
         if self.ends_conversation(actor, topic, def) {
             self.end_dialogue_as(ended::GOODBYE);
             return;
         }
+        // Co-op: a fight breaks the conversation off after the line, before anything is held
+        // for a menu (the menu stays up on its own, as after a Goodbye line).
         if self.break_off_for_combat(actor) {
             return;
         }
+        // A menu the end script opened (ShowBarterMenu, ShowRepairMenu, ShowRecipeMenu, a
+        // container or any other the engine draws) holds the conversation: what follows the
+        // line, its follow-up or the choices, waits until the menu is closed
+        // ([`Game::resume_after_menu`]) [design: a line says nothing in front of a menu its
+        // own script opened; observed in NVForever, where the follow-up of a vendor's line
+        // was said in the frame the barter menu opened; the same for the other menus, one
+        // place for them all].
+        if self.menu.is_some() {
+            self.line_after_menu = Some((actor, topic, info));
+            return;
+        }
+        self.after_line(actor, topic, info);
+    }
+
+    /// The conversation goes on once the menu a line's end script opened is closed
+    /// ([`Game::finish_line`]). Nothing is held when the conversation it was held for is over.
+    fn resume_after_menu(&mut self) {
+        let Some((actor, topic, info)) = self.line_after_menu.take() else { return };
+        if self.dialogue.as_ref().is_some_and(|c| c.actor == actor && c.line.is_none()) {
+            self.after_line(actor, topic, info);
+        }
+    }
+
+    /// What follows a line that does not end the conversation ([`Game::finish_line`]): a
+    /// follow-up is said or the choices are offered.
+    fn after_line(&mut self, actor: FormId, topic: FormId, info: FormId) {
+        let dv = self.dialogue_view();
+        let Some(def) = dv.info(&info) else { return };
         if let Some(f) = self.next_follow_up(actor, def) {
             self.drop_held_greet();
             let skip = dv.info(&f).map_or(0, |fd| repeated_responses(def, fd));
@@ -1506,7 +1541,7 @@ impl<'a> Game<'a> {
     }
 
     /// [`Game::choice_text`] as the menu shows it, its player string codes expanded
-    /// ([`Game::expand_codes`]; FalloutNV.esm's topics read "The name's &PCName;."
+    /// ([`Game::expand_codes`]; FalloutNV.esm's topics carry `&PCName;` in their text
     /// [observed]).
     pub fn shown_choice_text(&self, c: &Choice) -> String {
         self.expand_codes(&self.choice_text(c))
@@ -1537,12 +1572,11 @@ impl<'a> Game<'a> {
 
     /// Whether the player is dim: Intelligence at or below
     /// `iDialogueDummySpeakThisIntOrBelow` (3 in FalloutNV.esm [observed]). A dim player's
-    /// lines show their topic's Dumb Response (DIAL TDUM: "Peace." is "Pizza.", "Where
-    /// should I route the power?" is "Where me send shiny juice?" [observed: the 135
-    /// topics that have one]), and lines flagged Low Intelligence are said to it only, those
+    /// lines show their topic's Dumb Response (DIAL TDUM, a simple-minded rewording of the
+    /// prompt [observed: the 135 topics that have one]), and lines flagged Low Intelligence are said to it only, those
     /// flagged High Intelligence only to a player who is not [observed: the masters' Low
-    /// Intelligence lines carry the acting note "{Dummy}", "realizing the player is not very
-    /// smart", their High Intelligence twins "{Non-Dummy}"]. That the setting is the bound
+    /// Intelligence lines carry an acting note saying the speaker sees the player is dim,
+    /// their High Intelligence twins one saying the opposite]. That the setting is the bound
     /// for all three is a [hypothesis] from its name (dialogue.md §2).
     /// A player whose Intelligence cannot be read (no player record) is not dim.
     pub fn player_dim(&mut self) -> bool {
@@ -1895,6 +1929,7 @@ impl<'a> Game<'a> {
 
     fn end_dialogue_as(&mut self, reason: &'static str) -> bool {
         let Some(c) = self.dialogue.take() else { return false };
+        self.line_after_menu = None;
         self.dead_through = None;
         if let Some(l) = c.line {
             self.emit(EventKind::LineEnded { speaker: c.actor, info: l.info, cut: true });
@@ -2226,10 +2261,10 @@ impl<'a> Game<'a> {
 /// How many of a follow-up line's first responses (in response order) only repeat, word
 /// for word, a response the line before it has just said: they are passed over, so a
 /// sentence is not said twice in a row. In FalloutNV.esm two follow-ups do this: Ranger
-/// Ghost's first greeting (INFO 0015E605) says "You a Courier? …" as its second response
-/// and its follow-up 0015E608, which carries her choices and end script, has that one
-/// response again (with its own voice file); Joana's Goodbye "Follow me, hon." (INFO
-/// 0012589A) leads to a Goodbye line of the same words (001263FA) [observed: `fnvtool
+/// Ghost's first greeting (INFO 0015E605) asks the player a question as its second
+/// response and its follow-up 0015E608, which carries her choices and end script, has
+/// that one response again (with its own voice file); Joana's Goodbye line INFO
+/// 0012589A leads to a Goodbye line of the same words (001263FA) [observed: `fnvtool
 /// dialogue lines --all`, 2026-11-30: of 2,477 follow-up links these are the only two
 /// whose target repeats a response's text]. The other greeting leading to 0015E608
 /// (0015E606, for a sneaking player) does not say the sentence, so 0015E608 keeps it.

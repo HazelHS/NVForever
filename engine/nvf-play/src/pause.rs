@@ -8548,22 +8548,6 @@ mod tests {
             "active StartMenu Pause overlay must hide right column & report link: {during:?}"
         );
 
-        // Verify generic `pause_overlay_active` tracks StartMenu column `_enabled == 0`.
-        let mut ui = fnv_ui::Ui::new();
-        let src = fnv_ui::MemSource::default().with(
-            r"menus\options\start_menu.xml",
-            r#"<menu name="StartMenu">
-                <rect name="NOGLOW_BRANCH">
-                    <rect name="main_container"><_enabled>1</_enabled></rect>
-                </rect>
-            </menu>"#,
-        );
-        ui.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
-        ui.update();
-        assert!(!crate::tiles::mods::pause_overlay_active(&ui));
-        let col = ui.find_tile("StartMenu/NOGLOW_BRANCH/main_container").unwrap();
-        ui.set_trait(col, "_enabled", fnv_ui::Value::Num(0.0));
-        ui.update();
-        assert!(crate::tiles::mods::pause_overlay_active(&ui));
+        // What counts as an overlay: `tiles::mods` tests (#6798).
     }
 }

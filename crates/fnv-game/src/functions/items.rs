@@ -244,6 +244,7 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     if g.world.equip_lock(actor, item) == Some(EquipLock::NoEquip) {
         g.world.lock_equip(actor, item, None).map_err(|e| e.to_string())?;
     }
+    g.itr_before_weapon_equip(actor, item, fnv_sim::inventory::Pick::ANY, true);
     let e = match g.world.equip_scripted(actor, item) {
         Ok(e) => e,
         // These scripted EquipItem refusals continue the calling script [observed 2026-11-25:
@@ -320,6 +321,7 @@ pub fn unequip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
     if was_equipped {
         g.dispatch_event("onactorunequip", vec![fnv_script::vm::XVal::Ref(actor.0), fnv_script::vm::XVal::Ref(item.0)], None);
     }
+    g.itr_before_weapon_unequip(actor, item);
     if g.world.unequip(actor, item).map_err(|e| e.to_string())? {
         g.item_block_only(actor, item, event::ON_UNEQUIP, Some(Value::Ref(actor.0)));
         g.queue_code_mod_event(crate::code_mod::Event::Equip { actor, item, equipped: false });
