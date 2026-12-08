@@ -86,6 +86,12 @@
 //!   main thread's slowest gather and apply and the fills discarded for a replaced camera or
 //!   cube). The gather time starts after the per-frame room-marker search for the wait's
 //!   key, which runs every frame either way.
+//! - **How a refill shows** ([`fades`], #6954): a refill of the same place (the eye's step,
+//!   the lamps, the box, the light, the profile) blends in over [`FADE_SECONDS`]
+//!   (nvf_assets `ReflectionCube::fade_to`); a first fill, a new camera or cube, indoors
+//!   against outdoors and another cell are shown at once. Shown at once, the ground lamps'
+//!   and the room's refills made every authored surface's reflection jump as the eye moved
+//!   (the owner's playtest, 2026-12-08: shimmer in motion with a PBR pack) [design].
 //! - **Where** (maintainer decision 2026-11-22, #3238): the main thread only gathers the
 //!   inputs (the sky's state, the lamps, the room marker or the six rays, which need the
 //!   physics world) into owned data ([`FillRequest`]); the fill itself ([`fill`]: the
@@ -151,6 +157,18 @@ pub const COLOUR_STEP: f32 = 1.0 / 128.0;
 pub const SUN_STEP_DEGREES: f32 = 3.0;
 /// Real seconds between two checks of the inputs [design: at most four fills a second].
 pub const CHECK_INTERVAL: f64 = 0.25;
+/// Real seconds over which a refill blends in from what the cube shows (#6954;
+/// [`fades`]) [design: twice the check interval, so walking keeps the cube moving smoothly
+/// instead of in steps].
+pub const FADE_SECONDS: f32 = 0.5;
+
+/// Whether a refill for `reason` blends in (`true`) or is shown at once: a first fill, a new
+/// camera or cube (no reason), indoors against outdoors and another interior cell are a
+/// different place, shown at once; the eye's step, the lamps, the room box and the light
+/// change the same place and fade, as does a new dome profile (#6954) [design].
+pub fn fades(reason: Option<Refill>) -> bool {
+    !matches!(reason, None | Some(Refill::Mode | Refill::Cell))
+}
 /// Samples of each hemisphere's profile over the sine of elevation 0..1.
 const SAMPLES: usize = 33;
 /// The room and the ground lamps are drawn around the eye: they are refilled once the eye
@@ -1394,7 +1412,11 @@ fn apply_fill(
     let started = Instant::now();
     let Filled { levels, samples, ms } = filled;
     let specular = if let Some(mut cube) = cube {
-        cube.set_levels(levels);
+        if fades(request.reason) {
+            cube.fade_to(levels, FADE_SECONDS);
+        } else {
+            cube.set_levels(levels);
+        }
         cube.specular.id()
     } else {
         let mut cube = ReflectionCube::new(images);

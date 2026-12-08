@@ -1135,9 +1135,8 @@ fn nif_fragment(
     // vanilla opaque/mask dielectrics under Physical lighting: folds low normal-alpha specular
     // masks into higher roughness, caps dielectric reflectance at 0.38 (F0 <= 0.023), and
     // filters sub-pixel normal variance so rocky ridges and cracked roads do not sparkle wet
-    // at low grazing sun angles. Authored PBR sets (filtered on their own below, #6954),
-    // env-mapped metals, glass, outfits, skin, eyes, hair, and display-value lighting are
-    // untouched.
+    // at low grazing sun angles. Authored PBR sets, env-mapped metals, glass, outfits, skin,
+    // eyes, hair, and display-value lighting are untouched.
     @if(NVF_PHYSICAL_PBR && !PREPASS_PIPELINE && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !NVF_OUTFIT && !BLEND_MULTIPLY) {
         let desert_dndx = dpdx(pbr_input.N);
         let desert_dndy = dpdy(pbr_input.N);
@@ -1372,26 +1371,6 @@ fn nif_fragment(
     }
     @if(!PREPASS_PIPELINE && (NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP) if surface.emissive_rule.w > 0.5 && !nvf_view_has_cube() {
         pbr_input.material.metallic = 0.0;
-    }
-    // [design] Specular antialiasing for authored sets (#6954): the filter the vanilla
-    // dielectrics above get (after Kaplanyan & Hill 2016; the same variance scale and cap),
-    // here for every authored material, metals too, after the mesh terrain blend and the
-    // per-view metallic hold, so it sees the normal and roughness that are lit. An authored
-    // set's normal map is often finer than a pixel at distance and its ORM roughness low;
-    // with the metal gain's lift the highlight then hops between pixels as the view moves
-    // (the owner's playtest, 2026-12-08). Never smoother than the set says; a surface whose
-    // normal changes slowly across the pixel keeps its roughness. The derivatives are taken
-    // before the branch (uniform control flow).
-    @if(!PREPASS_PIPELINE) {
-        let authored_dndx = dpdx(pbr_input.N);
-        let authored_dndy = dpdy(pbr_input.N);
-        let authored_n_var = dot(authored_dndx, authored_dndx) + dot(authored_dndy, authored_dndy);
-        if surface.emissive_rule.w > 0.5 {
-            let r_set = pbr_input.material.perceptual_roughness;
-            let a_set = r_set * r_set;
-            let a_filtered = sqrt(clamp(a_set * a_set + clamp(0.25 * authored_n_var, 0.0, 0.18), 0.002, 1.0));
-            pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_set, 1.0);
-        }
     }
     // A view with a cube: its reflection (bevy_pbr pbr_functions' environment blocks, compiled
     // for this fragment only by nvforever lights/reflection_gate.rs) is weighted by

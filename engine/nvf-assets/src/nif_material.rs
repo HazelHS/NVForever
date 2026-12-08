@@ -2329,26 +2329,6 @@ mod tests {
         assert!(shader.contains("@if((NVF_PBR_REFLECT || NVF_PBR_METAL) && ENVIRONMENT_MAP && !PREPASS_PIPELINE) fn nvf_metal_base("));
     }
 
-    /// #6954: authored materials get the specular antialiasing (the normal's change across the
-    /// pixel folded into roughness) in the main pass, whatever the lighting and reflection
-    /// switches, after the per-view metallic hold and before the lighting reads roughness, and
-    /// never smoother than the set; the derivatives are taken outside the authored branch.
-    #[test]
-    fn authored_materials_get_specular_antialiasing_after_the_metal_hold() {
-        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
-        let open = "    @if(!PREPASS_PIPELINE) {\n        let authored_dndx = dpdx(pbr_input.N);";
-        assert_eq!(shader.matches(open).count(), 1, "one filter block, under no def but the main pass's");
-        let at = shader.find(open).unwrap();
-        let block = &shader[at..at + shader[at..].find("\n    }\n").unwrap()];
-        let branch = block.find("if surface.emissive_rule.w > 0.5 {").expect("authored materials only");
-        assert!(block.find("dpdy(pbr_input.N)").unwrap() < branch, "derivatives before the branch");
-        assert!(block.contains("clamp(0.25 * authored_n_var, 0.0, 0.18)"), "the vanilla filter's scale and cap");
-        assert!(block.contains("pbr_input.material.perceptual_roughness = clamp(sqrt(a_filtered), r_set, 1.0);"), "never smoother than the set");
-        let hold = shader.find("if surface.emissive_rule.w > 0.5 && !nvf_view_has_cube() {").unwrap();
-        let lit = shader.find("let reflect_weight = ").unwrap();
-        assert!(hold < at && at < lit, "after the metallic hold, before the reflection weight and the lighting");
-    }
-
     /// #5131: under Physical lighting with reflections off authored materials are metallic
     /// (authored.rs `authored_metallic`), so the main pass gets the metal def: the hold in views
     /// without a cube and the metal gain's lift compile in (nif_material.wesl), while the
