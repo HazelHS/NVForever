@@ -412,7 +412,8 @@ End
             assert_eq!(game.ui_tree.get_float(&format!("HUDMainMenu/{name}")), Some(expected), "{menu}");
         }
         assert_eq!(game.ui_tree.get_float(&omitted), None);
-        assert_eq!(call(&mut game, "GetUIFloat", &[path(&omitted)]), -999.0);
+        assert_eq!(call(&mut game, "GetUIFloat", &[path(&omitted)]), 1.0, "{menu} closed child visible reads 1.0 outside OnMenuClose");
+        assert_eq!(call(&mut game, "GetUIFloat", &[path(&format!("{menu}/visible"))]), -999.0, "{menu} closed root stays gated");
         assert_eq!(call(&mut game, "GetUIFloatAlt", &[path(&authored)]), 9.0);
     }
 }
@@ -436,9 +437,23 @@ fn startup_numeric_setter_materializes_child_visible_on_closed_resident_menu() {
     "#);
     game.ui_tree.load_menu(&source, "stats.xml").unwrap();
     game.ui_tree.update();
-    // Before startup script runs, omitted `visible` traits are absent on the closed resident menu.
+    // Before startup script runs, omitted `visible` traits are absent in the raw tree,
+    // yet `GetUIFloat` / `GetUIFloatAlt` read `1.0` on closed resident menu children.
     assert_eq!(game.ui_tree.get_float("StatsMenu/Card/ValueText/visible"), None);
     assert_eq!(game.ui_tree.get_float("StatsMenu/Card/HiddenText/visible"), None);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path("StatsMenu/Card/ValueText/visible")]), 1.0);
+    assert_eq!(call(&mut game, "GetUIFloatAlt", &[path("StatsMenu/Card/HiddenText/visible")]), 1.0);
+    // Closed non-resident menu root and children remain unreadable/unwritable (`-999.0`).
+    let msg_source = MemSource::default().with("msg.xml", r#"
+        <menu name="MessageMenu">
+            <class>&MessageMenu;</class>
+            <rect name="MM_MainRect"><text name="MM_Title"><string>hi</string></text></rect>
+        </menu>
+    "#);
+    game.ui_tree.load_menu(&msg_source, "msg.xml").unwrap();
+    assert_eq!(call(&mut game, "GetUIFloat", &[path("MessageMenu/visible")]), -999.0);
+    assert_eq!(call(&mut game, "GetUIFloat", &[path("MessageMenu/MM_MainRect/visible")]), -999.0);
+    assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("MessageMenu/MM_MainRect/visible"), XVal::Num(0.0)]), 0.0);
     // Menu root omitted visibility remains unreadable/unwritable while closed.
     assert_eq!(call(&mut game, "GetUIFloatAlt", &[path("StatsMenu/visible")]), -999.0);
     assert_eq!(call(&mut game, "SetUIFloatAlt", &[path("StatsMenu/visible"), XVal::Num(0.0)]), 0.0);

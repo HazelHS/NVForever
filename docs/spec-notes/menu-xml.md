@@ -915,24 +915,26 @@ pages]
   the expression and write literal text.
 - [design] A script's numeric read of an omitted `visible` trait defaults to `1`
   on a single complete tile match in an eligible menu, including template clones,
-  and a single script setter can materialize that slot. The lifetime check
-  requires a closable menu to be logically open even when its tiles stay
-  resident (such as Pip-Boy tabs), while `HUDMainMenu` remains eligible
-  throughout the run. Authored `visible` traits take precedence, including for
-  existing-slot reads and writes during a close callback. Bulk setters operate
-  only on existing slots, and template declarations and the three pseudo-tiles
-  have no default.
+  and a single script setter can materialize that slot. For menu roots and
+  during synchronous `OnMenuClose` callbacks, the lifetime check requires a
+  closable menu to be logically open even when its tiles stay resident (such as
+  Pip-Boy tabs), while `HUDMainMenu` remains eligible throughout the run.
+  Authored `visible` traits take precedence, including for existing-slot reads
+  and writes during a close callback. Bulk setters operate only on existing
+  slots, and template declarations and the three pseudo-tiles have no default.
 - [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30
   + JohnnyGuitarNVSE 528, 2026-12-08, `GSDocMitchellHouse`, `FalloutNV.esm` only,
-  isolated staging copy, read-only, `tools/capture/nvse/catalogs/wave4_closed_resident_visible.json`:
-  closed non-resident `MessageMenu` root and children remain `-999.0` across `SetUIFloat` /
-  `SetUIFloatAlt`, while closed resident `InventoryMenu` omitted child
-  `IM_MainRect/IM_HeadlineRect/visible` reads `1.0` and writes `1.0 -> 0.0 -> 1.0`;
-  design, #6747: keep menu roots and synchronous `OnMenuClose` callbacks gated]
-  Outside a synchronous `OnMenuClose` callback, numeric `SetUIFloat` /
-  `SetUIFloatAlt` may also materialize an omitted `visible` trait on a non-root
-  child tile of an always-loaded resident menu while that menu is closed; menu
-  roots remain gated by the open-menu check.
+  isolated staging copy, `tools/capture/nvse/catalogs/wave4_closed_resident_visible.json`:
+  closed non-resident `MessageMenu` root and children remain `-999.0` across `GetUIFloat` /
+  `SetUIFloat` / `SetUIFloatAlt`, while closed resident `InventoryMenu` omitted child
+  `IM_MainRect/IM_HeadlineRect/visible` reads `1.0` before any write and writes
+  `1.0 -> 0.0 -> 1.0`; design, #6747: keep menu roots and synchronous `OnMenuClose`
+  callbacks gated]
+  Outside a synchronous `OnMenuClose` callback, `GetUIFloat` / `GetUIFloatAlt`
+  read `1.0` and numeric `SetUIFloat` / `SetUIFloatAlt` materialize an omitted
+  `visible` trait on a non-root child tile of an always-loaded resident menu
+  while that menu is closed; menu roots and closed non-resident menus remain
+  gated by the open-menu check.
 - [documented: deployed plain text, [Barter Categories Icons 0.1.8](https://www.nexusmods.com/newvegas/mods/87508)]
   `BarterCategories/SetVariables.txt` calls `SetUIFloatAlt "ContainerMenu/_BC_CategoryIconSize" iconSize`
   and `SetUIFloatAlt "ContainerMenu/_ActiveCategoryID" defaultCategory`.

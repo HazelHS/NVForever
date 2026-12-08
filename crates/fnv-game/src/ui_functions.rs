@@ -58,9 +58,31 @@ fn default_visibility_tile(g: &Game<'_>, path: &str, count: Count) -> Option<Til
         .filter(|&tile| crate::ui_loading::accepts_default_visibility(g, g.ui_tree.root_of(tile)))
 }
 
+/// Non-root child tiles of always-loaded resident menus remain readable (`1.0`) and
+/// writable by numeric `SetUIFloat` / `SetUIFloatAlt` for omitted `visible` while the
+/// menu is closed outside a synchronous `OnMenuClose` callback [observed: Fallout: New
+/// Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528,
+/// 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated staging copy,
+/// tools/capture/nvse/catalogs/wave4_closed_resident_visible.json: closed MessageMenu
+/// root/children remain -999.0, while closed resident InventoryMenu omitted child
+/// IM_MainRect/IM_HeadlineRect/visible reads 1.0 and writes 1.0 -> 0.0 -> 1.0; design,
+/// #6747: keep menu roots and synchronous `OnMenuClose` callbacks gated by
+/// `default_visibility_tile`].
+fn closed_resident_child_visibility_tile(g: &Game<'_>, path: &str, count: Count) -> Option<TileId> {
+    if g.closing_menu.is_some() {
+        return None;
+    }
+    g.ui_tree.missing_visibility_target(path, count)
+        .filter(|&tile| g.ui_tree.tile(tile).parent.is_some() && accepts_missing_trait(g, tile))
+}
+
 fn get_float(g: &mut Game<'_>, path: &str, count: Count) -> Option<f64> {
     g.ui_tree.get_counted(path, count).map(Value::num)
-        .or_else(|| default_visibility_tile(g, path, count).map(|_| 1.0))
+        .or_else(|| {
+            default_visibility_tile(g, path, count)
+                .or_else(|| closed_resident_child_visibility_tile(g, path, count))
+                .map(|_| 1.0)
+        })
 }
 
 fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) -> bool {
@@ -69,18 +91,8 @@ fn set_script_value(g: &mut Game<'_>, path: &str, count: Count, value: Value) ->
         g.ui_tree.set_trait(tile, "visible", value);
         return true;
     }
-    // Startup scripts may write numeric `visible` on child tiles of always-loaded resident
-    // menus while the menu is closed [observed: Fallout: New Vegas 1.4.0.525 (040020D0) +
-    // xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse,
-    // FalloutNV.esm only, isolated staging copy, read-only,
-    // tools/capture/nvse/catalogs/wave4_closed_resident_visible.json: closed MessageMenu
-    // root/children remain -999.0, while closed resident InventoryMenu omitted child
-    // IM_MainRect/IM_HeadlineRect/visible transitions 1.0 -> 0.0 -> 1.0]; keep menu roots and
-    // synchronous `OnMenuClose` callbacks gated by `default_visibility_tile` [design, #6747].
-    if matches!(value, Value::Num(_)) && g.closing_menu.is_none() {
-        if let Some(tile) = g.ui_tree.missing_visibility_target(path, count)
-            .filter(|&tile| g.ui_tree.tile(tile).parent.is_some() && accepts_missing_trait(g, tile))
-        {
+    if matches!(value, Value::Num(_)) {
+        if let Some(tile) = closed_resident_child_visibility_tile(g, path, count) {
             g.ui_tree.set_trait(tile, "visible", value);
             return true;
         }
