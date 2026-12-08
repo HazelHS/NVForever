@@ -511,6 +511,8 @@ fn shade_light(
             DirectionalLight { color: sun_light.color, illuminance, shadow_maps_enabled: true, ..default() },
             cascades,
             RenderLayers::from_layers(&[0, ARMS_LAYER, BODY_LAYER]),
+            // On the current seamless doors place's slot (place_layers.rs).
+            crate::place_layers::SlotAware,
             Transform::IDENTITY,
             ChildOf(sun),
         ));
@@ -1404,6 +1406,14 @@ struct Body {
     /// The armour addons (ARMO and WEAP BIPL members, by Editor ID) the first-person rig
     /// wears and drew a shape of, for the log.
     first_addons: Vec<String>,
+}
+
+impl Body {
+    /// Its rigs' top entities, directly under the world root: the third-person rig's root
+    /// and the first-person rig's outer lens (or its root).
+    fn tops(&self) -> impl Iterator<Item = Entity> + '_ {
+        std::iter::once(self.third.root).chain(self.first.as_ref().map(|f| f.lens.map_or(f.root, |[outer, _]| outer)))
+    }
 }
 
 /// The first-person movement clock's steps while the player moves standing on the ground,
@@ -2350,10 +2360,20 @@ fn ensure_body(
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
     root: Query<Entity, With<WorldRoot>>,
+    (parents, children): (Query<&ChildOf>, Query<&Children>),
+    layered: Query<(), crate::place_layers::Layered>,
     (death, knock): (Res<crate::death_cam::DeathCam>, Res<crate::player_knockdown::PlayerKnockdown>),
     (mut script, real, mut last_look): (Option<ResMut<nvf_play::script::ScriptState>>, Res<Time<Real>>, Local<f32>),
 ) {
     let (Some(world), Ok(world_root)) = (world, root.single()) else { return };
+    // [design, #5771] A seamless door's crossing makes the other world root the current one
+    // (world.rs `apply_place_swap`): the body goes under it, retagged for its place's slot.
+    for top in state.body.iter().flat_map(|b| b.tops()) {
+        if parents.get(top).is_ok_and(|p| p.parent() != world_root) {
+            commands.entity(world_root).add_child(top);
+            crate::place_layers::mark_retag(&mut commands, top, &children, &layered);
+        }
+    }
     let (update_3d, equip_mask) = match script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         Some(rt) => (rt.game.take_update_player_3d(), rt.game.take_player_equipped_model_reload()),
         None => (false, 0),
@@ -2394,9 +2414,8 @@ fn ensure_body(
         }
         let old = state.body.take();
         if let Some(old) = &old {
-            commands.entity(old.third.root).despawn();
-            if let Some(f) = &old.first {
-                commands.entity(f.lens.map_or(f.root, |[outer, _]| outer)).despawn();
+            for top in old.tops() {
+                commands.entity(top).despawn();
             }
         }
         let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
@@ -2993,8 +3012,13 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
             let shape = &uses[p].part.shapes[s];
             if let Some(part) = shape.name.as_deref().and_then(crate::pipboy_arm::part) {
                 // The CPU copy: the pointer is followed onto the posed shape
-                // (`pipboy_arm::follow_pointer`).
+                // (`pipboy_arm::follow_pointer`). Keep Pip-Boy glow quads unculled so tiny
+                // button glow meshes on ARMS_LAYER cannot be frustum-culled after warm-up
+                // [design].
                 commands.entity(e).insert((part, crate::pipboy_arm::PartMesh(shape.cpu.clone())));
+                if matches!(part, crate::pipboy_arm::PipBoyPart::Glow(_)) {
+                    commands.entity(e).insert(NoFrustumCulling);
+                }
             }
         }
     }
