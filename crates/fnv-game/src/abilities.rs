@@ -113,7 +113,7 @@ pub const CONDITION_INTERVAL: f64 = 1.0;
 /// SPEL `HeadCrippleEffect` 0x00067572, type Ability, effect Reduced Perception 4 with
 /// the condition GetActorValue PerceptionCondition <= 0; no RACE or NPC_ lists it;
 /// hypothesis: the engine gives it to the actors, as the game's help text says the
-/// head's crippling "applies to you as well as to your enemies"]. Not the player: the
+/// head's crippling affects the player and enemies alike]. Not the player: the
 /// masters' `GenericScript` (SCPT 0x00032DF1) casts `PlayerConcussed` on the player
 /// whenever the player lacks its Concussion effect, and that spell carries the same
 /// Perception −4 under the same condition, so the player's comes from the data

@@ -787,3 +787,70 @@ fn sound_extender_switches_player_and_npc_weapon_fire_sounds_indoors_only() {
     let van_played: Vec<FormId> = drain_play_sounds(&mut app).into_iter().map(|p| p.sound).collect();
     assert!(van_played.contains(&SND_2D), "vanilla empty SoundExtenderTable keeps exterior 2D indoors: {van_played:?}");
 }
+
+#[test]
+fn itr_weapon_engine_switch_and_drop_observe_the_live_slot() {
+    let mut app = bridge_app();
+    run_nvse(&mut app, r#"SetEventHandler "ITR:OnPreWeaponSwitch" (Begin Function {ref actor, ref oldWeapon, ref newWeapon}
+PrintC "%i|%i|%i" actor oldWeapon newWeapon
+End)
+SetEventHandler "ITR:OnWeaponDrop" (Begin Function {ref actor, ref weapon}
+int held
+let held := actor.GetEquipped weapon
+PrintC "%i|%i|%g" actor weapon held
+End)"#);
+    app.world_mut().resource_scope(|world, mut script: Mut<ScriptState>| {
+        let mut forms = CombatForms::default();
+        forms.weapons.insert(WEAP_PISTOL, WeaponStats { health: 100, ..Default::default() });
+        let mut sim = world.resource_mut::<SimState>();
+        let player = FormId::PLAYER_REF;
+        sim.world.add_item(player, WEAP_PISTOL, 1).unwrap();
+        sim.world.add_item(player, WEAP_RIFLE, 1).unwrap();
+        sim.world.equip(player, WEAP_PISTOL).unwrap();
+        let slot = Some(crate::hotkeys::Slot::new(WEAP_RIFLE.0, 0));
+        assert_eq!(crate::hotkeys::use_live_slot(&mut sim, Some(&mut script), slot), crate::hotkeys::Used::Equipped);
+        assert_eq!(crate::hotkeys::use_live_slot(&mut sim, Some(&mut script), slot), crate::hotkeys::Used::InHand);
+
+        sim.world.add_item(NPC_REF, WEAP_PISTOL, 1).unwrap();
+        sim.world.equip(NPC_REF, WEAP_PISTOL).unwrap();
+        let result = wear_weapon(
+            &forms, &mut sim, &mut CombatStats::default(), None, None,
+            Some(&mut script), NPC_REF, WEAP_PISTOL, 100000.0, None,
+        ).unwrap();
+        assert!(result.broke);
+        assert_eq!(sim.world.item_count(NPC_REF, WEAP_PISTOL).unwrap(), 0);
+        assert_eq!(script.rt.as_mut().unwrap().game.console_out, [
+            format!("{:08X}|{:08X}|{:08X}", player.0, WEAP_PISTOL.0, WEAP_RIFLE.0),
+            format!("{:08X}|{:08X}|1", NPC_REF.0, WEAP_PISTOL.0),
+        ]);
+    });
+}
+
+#[test]
+fn itr_weapon_engine_lethal_disarm_emits_once_with_a_same_form_spare() {
+    let mut app = bridge_app();
+    run_nvse(&mut app, r#"SetEventHandler "ITR:OnWeaponDrop" (Begin Function {ref actor, ref weapon}
+int held
+let held := actor.GetEquipped weapon
+PrintC "%i|%i|%g" actor weapon held
+End)"#);
+    {
+        let mut sim = app.world_mut().resource_mut::<SimState>();
+        sim.world.add_item(NPC_REF, WEAP_PISTOL, 2).unwrap();
+        sim.world.equip(NPC_REF, WEAP_PISTOL).unwrap();
+    }
+    app.world_mut().resource_mut::<ActorParts>().by_ref.insert(NPC_REF.0, crate::hitvol::PosedParts {
+        data: FormId(0), segments: Vec::new(), weapon: Some(WEAP_PISTOL),
+    });
+    app.add_systems(Update, (disarm, death_drops).chain());
+    app.update();
+    run_nvse(&mut app, "BridgeNpc.Kill");
+    app.world_mut().resource_mut::<HitFeedback>().disarms.push(NPC_REF);
+    app.update();
+
+    let stats = app.world().resource::<CombatStats>();
+    assert_eq!(stats.disarmed, 1);
+    assert_eq!(stats.death_drops, 1, "the fallback still drops the spare");
+    let game = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+    assert_eq!(game.console_out, [format!("{:08X}|{:08X}|1", NPC_REF.0, WEAP_PISTOL.0)]);
+}

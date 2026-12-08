@@ -47,10 +47,12 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use fnv_nif::scene::{scene_objects, Decoded, SceneObject};
 use fnv_nif::{NifFile, Value};
-use bevy::tasks::{futures::check_ready, Task};
+use bevy::tasks::{block_on, futures::check_ready, Task};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+mod clip_read_tests;
 /// The bone a rigid part without `Prn` hangs from [hypothesis, actors.md §1.2].
 pub const DEFAULT_RIGID_BONE: &str = "Bip01 Head";
 
@@ -431,6 +433,35 @@ impl ActorParts {
         let (data, job) = (data.clone(), key.clone());
         let task = crate::read_pool::read_pool().spawn(async move { read_clip(&data, &job) });
         self.clip_reads.insert(key, task);
+    }
+
+    /// Whether a previously requested clip has settled, including a missing or invalid file.
+    /// Polling never waits for the worker or starts a second read.
+    pub fn prefetched_clip_ready(&mut self, path: &str) -> bool {
+        self.poll_clip(&fnv_vfs::normalize(path))
+    }
+
+    fn poll_clip(&mut self, key: &str) -> bool {
+        if self.clips.contains_key(key) {
+            return true;
+        }
+        let Some(read) = self.clip_reads.get_mut(key).and_then(check_ready) else { return false };
+        self.clip_reads.remove(key);
+        self.store_clip(key.to_owned(), read);
+        true
+    }
+
+    /// Synchronous callers join an existing read. Frame-sensitive callers check
+    /// readiness first so an unfinished read can complete between frames.
+    fn resolve_clip(&mut self, key: String, read: impl FnOnce(&str) -> Result<Clip, String>) -> Option<Arc<Clip>> {
+        if let Some(cached) = self.clips.get(&key) {
+            return cached.clone();
+        }
+        let result = match self.clip_reads.remove(&key) {
+            Some(task) => block_on(task),
+            None => read(&key),
+        };
+        self.store_clip(key, result)
     }
 
     /// Keep a clip read (or its failure) under `key`. A KF file the game does not have is
@@ -848,38 +879,18 @@ impl ActorCtx<'_, '_> {
     /// frames for it instead of reading it in this frame (#1429).
     pub fn clip_ready(&mut self, path: &str) -> bool {
         let key = fnv_vfs::normalize(path);
-        if self.cache.clips.contains_key(&key) {
-            return true;
+        let ready = self.cache.poll_clip(&key);
+        if !ready && !self.cache.clip_reads.contains_key(&key) {
+            let (data, job) = ((*self.models.data).clone(), key.clone());
+            let task = crate::read_pool::read_pool().spawn(async move { read_clip(&data, &job) });
+            self.cache.clip_reads.insert(key, task);
         }
-        if let Some(task) = self.cache.clip_reads.get_mut(&key) {
-            let Some(read) = check_ready(task) else { return false };
-            self.cache.clip_reads.remove(&key);
-            self.cache.store_clip(key, read);
-            return true;
-        }
-        let (data, job) = ((*self.models.data).clone(), key.clone());
-        let task = crate::read_pool::read_pool().spawn(async move { read_clip(&data, &job) });
-        self.cache.clip_reads.insert(key, task);
-        false
+        ready
     }
 
     /// The first controller sequence of the KF file at `path` (loaded on first use).
     pub fn clip(&mut self, path: &str) -> Option<Arc<Clip>> {
-        let key = fnv_vfs::normalize(path);
-        if let Some(c) = self.cache.clips.get(&key) {
-            return c.clone();
-        }
-        // Harvest an already-finished background read before falling back to main-thread I/O.
-        if let Some(task) = self.cache.clip_reads.get_mut(&key) {
-            if let Some(read) = check_ready(task) {
-                self.cache.clip_reads.remove(&key);
-                return self.cache.store_clip(key, read);
-            }
-        }
-        // Still in flight on a worker thread: drop it and read synchronously now.
-        self.cache.clip_reads.remove(&key);
-        let read = read_clip(&self.models.data, &key);
-        self.cache.store_clip(key, read)
+        self.cache.resolve_clip(fnv_vfs::normalize(path), |key| read_clip(&self.models.data, key))
     }
 
     /// The material of shape `i` of the part at `path` with its base texture replaced by

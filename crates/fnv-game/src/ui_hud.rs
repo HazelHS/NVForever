@@ -184,13 +184,23 @@ pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
         ("XPMeter/XPLabel", Some(texts.xp_label.as_str())),
         ("XPMeter/XPLevelUp", Some(texts.xp_level_up.as_str())),
         ("SneakMeter/sneak_nif", texts.sneak.as_deref()),
-        ("Info/justify_center_hotrect/PCShortcutLabel", texts.prompt_key.as_deref()),
-        ("Info/justify_center_hotrect", texts.prompt_verb.as_deref()),
-        ("Info/justify_center_hotrect/button_text", texts.prompt_verb.as_deref()),
     ] {
         if let Some(value) = value {
             if let Some(tile) = ui.find_child_path(root, path) {
                 ui.set_trait_str(tile, "string", value);
+            }
+        }
+    }
+    if let Some(info) = find_info(ui, root) {
+        for (path, value) in [
+            ("justify_center_hotrect/PCShortcutLabel", texts.prompt_key.as_deref()),
+            ("justify_center_hotrect", texts.prompt_verb.as_deref()),
+            ("justify_center_hotrect/button_text", texts.prompt_verb.as_deref()),
+        ] {
+            if let Some(value) = value {
+                if let Some(tile) = ui.find_child_path(info, path) {
+                    ui.set_trait_str(tile, "string", value);
+                }
             }
         }
     }
@@ -254,6 +264,26 @@ pub fn flush(game: &mut Game) {
     }
 }
 
+/// Prompt strings previewed onto `HUDMainMenu/Info` (or `HUDMainMenu/InfoWrap/Info`)
+/// immediately before `OnCrosshairOn` fires so crosshair callbacks observe the new
+/// target's name, verb, shortcut key, lock text, and (for items) value/weight on the
+/// first frame; rolled back cleanly when the prompt is suppressed before `write_game`
+/// runs [design: generalizes #5901].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CrosshairPromptPreview {
+    pub name: String,
+    pub verb: String,
+    pub key: String,
+    pub lock_text: String,
+    /// Formatted `[weight, value]` when the target is a takeable item; `None` leaves
+    /// `justify_right_text:0/1` untouched for non-items.
+    pub figures: Option<[String; 2]>,
+}
+
+pub(crate) fn find_info(ui: &Ui, root: TileId) -> Option<TileId> {
+    ui.find_child_path(root, "Info").or_else(|| ui.find_child_path(root, "InfoWrap/Info"))
+}
+
 struct ItemString {
     tile: TileId,
     retained: Option<Value>,
@@ -261,7 +291,7 @@ struct ItemString {
 }
 
 #[derive(Default)]
-pub(crate) struct ItemPreview([Option<ItemString>; 2]);
+pub(crate) struct ItemPreview([Option<ItemString>; 7]);
 
 impl ItemPreview {
     fn restore(self, ui: &mut Ui) {
@@ -279,22 +309,51 @@ impl ItemPreview {
     }
 }
 
-/// Apply the earlier HUD snapshot before previewing only the new item's caption strings.
-pub(crate) fn publish_item_figures(game: &mut Game, value: &str, weight: &str) {
+/// Apply any earlier deferred HUD snapshot before previewing the new crosshair target's
+/// prompt caption strings onto `HUDMainMenu/Info` (or `InfoWrap/Info`).
+pub(crate) fn publish_prompt_preview(game: &mut Game, preview: &CrosshairPromptPreview) {
     flush(game);
     let ui = &mut game.ui_tree;
     std::mem::take(&mut game.ui_hud_item_preview).restore(ui);
-    let Some(info) = ui.find_tile("HUDMainMenu/Info") else { return };
-    game.ui_hud_item_preview = ItemPreview([
-        ("justify_right_text:0", value),
-        ("justify_right_text:1", weight),
-    ].map(|(path, text)| {
-        let tile = copies::find_under(ui, info, path)?;
+    let Some(root) = ui.find_tile("HUDMainMenu") else { return };
+    let Some(info) = find_info(ui, root) else { return };
+
+    let tiles = [
+        copies::find_under(ui, info, "justify_right_text:0"),
+        copies::find_under(ui, info, "justify_right_text:1"),
+        copies::find_under(ui, info, "justify_center_text:2"),
+        copies::find_under(ui, info, "justify_center_text:1"),
+        ui.find_child_path(info, "justify_center_hotrect"),
+        ui.find_child_path(info, "justify_center_hotrect/button_text"),
+        ui.find_child_path(info, "justify_center_hotrect/PCShortcutLabel"),
+    ];
+    let mut preview_one = |tile: Option<TileId>, text: Option<&str>| -> Option<ItemString> {
+        let tile = tile?;
+        let text = text?;
         let retained = ui.tile(tile).get("string").cloned();
         ui.set_trait_str(tile, "string", text);
         let published = ui.trait_write_serial(tile, "string")?;
         Some(ItemString { tile, retained, published })
-    }));
+    };
+
+    let (weight, value) = match preview.figures.as_ref() {
+        Some([w, v]) => (Some(w.as_str()), Some(v.as_str())),
+        None => (None, None),
+    };
+    let name = (!preview.name.is_empty()).then_some(preview.name.as_str());
+    let lock_text = (!preview.lock_text.is_empty()).then_some(preview.lock_text.as_str());
+    let verb = (!preview.verb.is_empty()).then_some(preview.verb.as_str());
+    let key = (!preview.key.is_empty()).then_some(preview.key.as_str());
+
+    game.ui_hud_item_preview = ItemPreview([
+        preview_one(tiles[0], value),
+        preview_one(tiles[1], weight),
+        preview_one(tiles[2], name),
+        preview_one(tiles[3], lock_text),
+        preview_one(tiles[4], verb),
+        preview_one(tiles[5], verb),
+        preview_one(tiles[6], key),
+    ]);
 }
 
 /// The HUD's file text tiles whose `width` the original's code sets to the drawn text's

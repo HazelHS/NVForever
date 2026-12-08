@@ -2784,8 +2784,8 @@ impl GameData {
 
     /// The lines an actor can say for `topic`, in the order they are tried: its own lines
     /// and the lines it shares from other topics (INFC / INFX, [`GameData::shared_lines`])
-    /// [observed: Red Lucy's choice "What's this place?" (VMS38VMS38RedLucyTopic047) has
-    /// no line of its own and shares the answer of the topic of the same name; of the 257
+    /// [observed: Red Lucy's choice VMS38VMS38RedLucyTopic047 has no line of its own and
+    /// shares the answer of the topic with the same prompt (VMS38VMS38RedLucyTopic004); of the 257
     /// player lines whose choices all lack lines of their own, 250 get a choice with
     /// lines this way, dialogue.md §1.2], sorted as [`GameData::lines_by_priority`].
     pub fn lines_tried(&self, topic: FormId) -> Vec<FormId> {

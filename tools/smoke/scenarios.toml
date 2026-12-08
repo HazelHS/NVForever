@@ -2680,6 +2680,35 @@ forbid = [
 ]
 
 [[scenario]]
+name = "distant-lights-physical"
+source = "[design, #3013] docs/design/graphics-enhanced.md §3.22 Distant lights at night under Physical lighting (engine/nvforever/src/distant_lights.rs, distant_lights.wesl `NVF_PHYSICAL_PBR`): started with --graphics-only physical-pbr,distant-lights at Goodsprings 22:00, the distant lights come on with the Physical limits (reach 24 cells, cap 1400), their Physical shader variant compiles and is ready without a rendering, validation or pipeline error, and glows are drawn within the Physical cap"
+areas = ["renderer", "graphics"]
+paths = ["engine/nvforever/src/distant_lights.rs", "engine/nvforever/src/distant_lights.wesl", "engine/nvf-assets/src/model_glow.rs", "engine/nvforever/src/pipeline_gate.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "22", "--graphics-only", "physical-pbr,distant-lights"]
+run_seconds = 30
+order = [[
+  { text = "distant lights: on (reach 24 cells, cap 1400)", label = "the distant lights come on with Physical limits" },
+  { re = 'distant lights summary: (?P<n>\d+) cells listed', range = [1, 4000], label = "the exit summary: cells in the 24 cells' reach listed" },
+]]
+expect = [
+  { re = 'graphics: .*distant lights', label = "the graphics line names the distant lights" },
+  { text = "distant lights: on (reach 24 cells, cap 1400)", count = 1, label = "the distant lights on once" },
+  { re = 'distant lights summary: \d+ cells listed \(\d+ references\), (?P<n>\d+) lights', range = [1, 200000], label = "light references beyond the loaded area become glows" },
+  { re = 'distant lights summary: .*?, (?P<n>\d+) glow statics, ', range = [1, 200000], label = "statics whose model glows are found around Goodsprings" },
+  { re = 'distant lights summary: .*?, (?P<n>\d+) drawn at most', range = [1, 1400], label = "glows were drawn, within the Physical cap" },
+  { re = 'distant lights pipeline \d+ ready', label = "the Physical glows' pipeline (distant_lights.wesl) compiled and is ready" },
+]
+forbid = [
+  { text = "distant lights: off", label = "the distant lights went off while the switch stayed on" },
+  { text = "Caught rendering error", label = "a rendering (validation) error with Physical distant lights" },
+  { text = "Shader validation error", label = "a Physical glow shader that does not validate" },
+  { text = "Validation Error", label = "a graphics API validation error with Physical distant lights" },
+  { text = "failed and will not be tried again", label = "the Physical glows' pipeline failed for good" },
+  { text = "panicked", label = "a panic with Physical distant lights" },
+]
+
+[[scenario]]
 name = "distant-lights-switch"
 source = "[design, #3013] docs/design/graphics-enhanced.md §3.22 Distant lights at night, Switching (engine/nvforever/src/distant_lights.rs): the settings page's Distant lights row switched on while the game runs at Goodsprings 22:00 turns the glows on and their pipeline compiles; switched off again later it drops them, without a rendering, validation or pipeline error; the exit summary is logged as it was on"
 areas = ["renderer", "graphics", "settings"]
@@ -6987,7 +7016,7 @@ expect = [
 
 [[scenario]]
 name = "quest-messages"
-note = "not shared with house-messages: there its 'Talk to Sunny Smiles' line was never shown on its own (run 2026-10-12); alone it passes"
+note = "not shared with house-messages: there its line for VCG02's objective 3 was never shown on its own (run 2026-10-12); alone it passes"
 source = "CLAUDE.md: after changes to the quest lines at the left (docs/spec-notes/quest-messages.md §7)"
 areas = ["quest-messages", "hud"]
 paths = ["engine/nvf-play/src/quest_messages.rs", "engine/nvf-play/src/script_events.rs"]
@@ -6996,8 +7025,8 @@ args = ["--cell", "GSHouseInterior03", "--play", "--no-voice"]
 run_seconds = 45
 order = [[
   "quest message on screen: Quest added: BACK IN THE SADDLE",
-  { text = "quest message on screen: Talk to Sunny Smiles in the Prospector Saloon." },
-  { text = "quest message on screen: COMPLETED: Talk to Sunny Smiles in the Prospector Saloon. | Meet Sunny Smiles behind the Prospector Saloon." },
+  { re = 'quest message on screen: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', label = "VCG02's objective 3 shown" },
+  { re = 'quest message on screen: COMPLETED: [^|]+ \[quest 0010A214, objective 3\] \| (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 5\]', label = "objective 3 completed, objective 5 shown in the same list" },
 ]]
 
 [[scenario]]
@@ -8704,11 +8733,11 @@ args = ["--cell", "BisonSteve01", "--play", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 52
 order = [[
-  { text = "quest message: Talk to Sunny Smiles in the Prospector Saloon.", label = "the line pushed while the terminal is open" },
+  { re = 'quest message: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', label = "the line pushed while the terminal is open (VCG02's objective 3)" },
   "terminal: the power button pressed",
-  { text = "quest message on screen: Talk to Sunny Smiles in the Prospector Saloon.", label = "drawn only after the terminal closes" },
+  { re = 'quest message on screen: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', label = "drawn only after the terminal closes" },
 ]]
-expect = [{ text = "quest message on screen: Talk to Sunny Smiles in the Prospector Saloon.", count = 1, label = "shown once" }]
+expect = [{ re = 'quest message on screen: (?!COMPLETED: )[^|]+ \[quest 0010A214, objective 3\]', count = 1, label = "shown once" }]
 
 [[scenario]]
 name = "blake-books"
@@ -8783,7 +8812,7 @@ expect = [
 [[scenario]]
 name = "lockpick-scripted-door"
 source = "#6146: a locked door whose OnActivate ends in `Activate` opens the lockpicking menu as pressing E on an unscripted one does (docs/spec-notes/lockpicking.md §4); before, it only said it was locked"
-note = "AerotechOfficeInterior01: door 0x000F81B4 (IndDoorSmAnim01, Easy lock, level 25, no key) has SCPT 0x001777EC, `begin OnActivate player` / `Activate` [observed: fnvtool script decompile; the door of player report R-X2QYUFGT]. The player stands by it with 3 bobby pins and Lockpick 30 and activates it at 12 s"
+note = "AerotechOfficeInterior01: door 0x000F81B4 (IndDoorSmAnim01, Easy lock, level 25, no key) has SCPT 0x001777EC, whose only block runs when the player activates the door and does nothing but pass the activation on to the door's default [observed: fnvtool script decompile; the door of player report R-X2QYUFGT]. The player stands by it with 3 bobby pins and Lockpick 30 and activates it at 12 s"
 areas = ["lockpick"]
 paths = ["engine/nvf-play/src/script_events.rs", "engine/nvf-play/src/lockpick.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_NEAR = "000F81B4", NVF_PLAY_TEST_GIVE = "0000000A:3", NVF_PLAY_TEST_ACTIVATE = "12", NVF_PLAY_TEST_LOCKPICK = "1:skill:30" }
@@ -28930,8 +28959,8 @@ expect = [
   { re = 'tiles: HUDMainMenu drawn from tiles \(\d+ file tiles, [1-9]\d* code tiles\); hand-built HUD hidden\s*$', label = "the messages, quest notices and subtitles are no longer kept hand-built" },
   "corner message: \"You are now Well Rested!\" for 10 s, icon default",
   "tiles: QuestReminder banner Quest added: BACK IN THE SADDLE",
-  "tiles: QuestReminder 1 objectives: Talk to Sunny Smiles in the Prospector Saloon.",
-  "tiles: QuestReminder 2 objectives: COMPLETED: Talk to Sunny Smiles in the Prospector Saloon. | Meet Sunny Smiles behind the Prospector Saloon.",
+  { re = 'tiles: QuestReminder 1 objectives: (?!COMPLETED: )[^|]+', label = "VCG02's objective 3, open" },
+  { re = 'tiles: QuestReminder 2 objectives: COMPLETED: [^|]+ \| (?!COMPLETED: )[^|]+', label = "objective 3 completed over objective 5" },
   { re = 'script: print "tiles notices 130 2 470 400"', label = "the copies at the original's observed paths: the text *:1 at x 130 depth 2, the bracket *:0 470 wide, the subtitle text at x 400" },
 ]
 manual = "tiles_hud_notices_banner.png: \"Quest added\" over BACK IN THE SADDLE at the left, \"You are now Well Rested!\" beside its icon and bracket at the top left, drawn once (no hand-built copy under them); tiles_hud_notices_objectives.png: the two objectives with a filled and an open square, the message still at the top left; compare with quest-messages' and corner-messages' frames"
@@ -33896,11 +33925,11 @@ run_seconds = 38
 expect = [
   { re = 'tiles: StatsMenu Status CND from tiles: .*hardcore on', min = 1, label = "the three buttons shown" },
   { text = "tiles: StatsMenu Sub(3) on its tiles", count = 1, label = "H2O's button" },
-  { re = 'tiles: StatsMenu Status H2O from tiles: .*rads 6[5-9]\d,', min = 1, label = "its meter's value on the root [hypothesis]" },
+  { re = 'tiles: StatsMenu Status H2O from tiles: .*rads \d+, hardcore on \(needs 6[5-9]\d 8[5-9]\d 2[5-9]\d\),', min = 1, label = "the three needs for the root's user11 to user13, the rads kept apart (#6524)" },
   { text = "tiles: StatsMenu Sub(4) on its tiles", count = 1, label = "FOD's button" },
-  { re = 'tiles: StatsMenu Status FOD from tiles: .*rads 8[5-9]\d,', min = 1, label = "its value" },
+  { re = 'tiles: StatsMenu Status FOD from tiles: .*hardcore on \(needs 6[5-9]\d 8[5-9]\d 2[5-9]\d\),', min = 1, label = "its value" },
   { text = "tiles: StatsMenu Sub(5) on its tiles", count = 1, label = "SLP's button" },
-  { re = 'tiles: StatsMenu Status SLP from tiles: .*rads 2[5-9]\d,', min = 1, label = "its value" },
+  { re = 'tiles: StatsMenu Status SLP from tiles: .*hardcore on \(needs 6[5-9]\d 8[5-9]\d 2[5-9]\d\),', min = 1, label = "its value" },
   { text = "StatsMenu drawn by hand", count = 0, label = "the file has every name these pages need" },
 ]
 
@@ -37155,7 +37184,7 @@ name = "mesh-terrain-blend-goodsprings"
 source = "[design] #2661: the test aid's world-space landscape colour cache (engine/nvforever/src/mesh_terrain_blend.rs, terrain_surface.rs)"
 areas = ["rendering", "terrain"]
 paths = ["engine/nvforever/src/mesh_terrain_blend.rs", "engine/nvforever/src/terrain_surface.*", "engine/nvforever/src/terrain_surface_mips.wgsl", "engine/nvforever/src/terrain_capture.wesl", "engine/nvforever/src/terrain.*", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/nif_material.*", "engine/nvf-assets/src/nif_surface_bindings.wesl", "engine/nvf-assets/src/nif_surface_blend.rs", "engine/nvforever/src/mesh_blend_shader_tests.rs", "engine/nvforever/src/fade.rs", "engine/nvforever/src/draw_distance.rs", "engine/nvforever/src/door_fade.rs", "engine/nvforever/src/texture_swap.rs", "engine/nvforever/src/effect_shaders.rs", "engine/nvforever/src/shadow_thin.rs", "engine/nvforever/src/nif_mirror.rs", "engine/nvf-play/src/fade.rs"]
-env = { NVF_PLAY_TEST_MESH_BLEND = "24:surface", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "14:mesh_terrain_blend_goodsprings.png" }
+env = { RUST_LOG = "info,nvforever::mesh_terrain_blend=debug", NVF_PLAY_TEST_MESH_BLEND = "24:surface", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "14:mesh_terrain_blend_goodsprings.png" }
 args = ["--play", "--cell", "Goodsprings", "--hour", "12.5", "--no-voice", "--no-messages"]
 run_seconds = 20
 manual = "[design] Value syntax [band:]view[:shape[:resolution[:shading[:flat,steep]]]], defaults 8, height, 512, full (24:surface here: band 24, the rest defaults; docs/design/graphics-enhanced.md §3.14). Shoot 8:status:hybrid:1024:full first: magenta out of range, red invalid height, orange invalid colour quadrant, cyan rejected bilinear footprint, green success (brightness follows weight); weight, normal and status draw unlit. Inspect publication grids, quadrant paths, exclusions and probe-normal. A comparison sheet: aid absent, 24:surface:height:512:albedo, 8:surface:height:512:albedo, 8:surface:hybrid:512:albedo, 8:surface:hybrid:512:full, 8:surface:hybrid:1024:full at one road view, then the last and aid absent at a rock foot and a cliff base. No golden updates."
@@ -37198,7 +37227,7 @@ name = "mesh-terrain-blend-widths"
 source = "[design] #2661: hybrid v2's flat and steep band widths at the end of the aid's value, and the census of STAT shapes before filtering (engine/nvforever/src/mesh_terrain_blend.rs::parse, census; nif_surface_blend.rs::contact_weight)"
 areas = ["rendering", "terrain"]
 paths = ["engine/nvforever/src/mesh_terrain_blend.rs", "engine/nvforever/src/world.rs", "engine/nvf-assets/src/nif_surface_bindings.wesl", "engine/nvf-assets/src/nif_surface_blend.rs", "engine/nvf-assets/src/nif_material.*"]
-env = { NVF_PLAY_TEST_MESH_BLEND = "8:weight:hybrid:1024:full:0.5,32", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { RUST_LOG = "info,nvforever::mesh_terrain_blend=debug", NVF_PLAY_TEST_MESH_BLEND = "8:weight:hybrid:1024:full:0.5,32", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--play", "--cell", "Goodsprings", "--hour", "12.5", "--no-voice", "--no-messages"]
 run_seconds = 20
 manual = "[design] Comparison set: aid absent, 8:surface:height:1024:full, 8:surface:hybrid:1024:full:0.5,32, 8:surface:hybrid:1024:full:0.5,48, 8:surface:hybrid:1024:full:0.5,64, 8:weight:hybrid:1024:full:0.5,48 at the road view (A) and the rock foot (B); keep the start, ready and census-shape lines beside each frame. There is no colour-coded excluded view: classify the road from its census-shape line (grep its model path; docs/design/graphics-enhanced.md §3.14 says when a line can be missing). No golden updates."
@@ -37216,7 +37245,7 @@ name = "mesh-terrain-blend-setting"
 source = "[design] #2661: the Graphics row mesh-terrain-blend (Blend meshes into ground) on from the command line draws the default look, 8:surface:height:512:full, with STAT and SCOL shapes in the census (engine/nvforever/src/mesh_terrain_blend.rs follow_setting, setting_config; graphics.rs; settings.rs)"
 areas = ["rendering", "terrain", "graphics"]
 paths = ["engine/nvforever/src/mesh_terrain_blend.rs", "engine/nvforever/src/terrain_surface.*", "engine/nvforever/src/terrain_surface_mips.wgsl", "engine/nvforever/src/terrain.*", "engine/nvforever/src/world.rs", "engine/nvforever/src/graphics.rs", "engine/nvforever/src/settings.rs", "engine/nvf-assets/src/nif_surface_blend.rs", "engine/nvf-assets/src/nif_surface_bindings.wesl", "engine/nvf-assets/src/nif_material.wesl"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { RUST_LOG = "info,nvforever::mesh_terrain_blend=debug", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--play", "--cell", "Goodsprings", "--hour", "12.5", "--no-voice", "--no-messages", "--graphics-only", "mesh-terrain-blend"]
 run_seconds = 20
 manual = "[design] Compare the same view with the row off: road shoulders and rock feet take the ground's colour and light within 8 units of it, road tops stay as they are. No golden updates."

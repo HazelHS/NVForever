@@ -243,6 +243,16 @@ pub fn write_lists(ui: &mut Ui, s: &Snapshot, st: &mut MenuTiles) {
         let wanted: Vec<Wanted<'_, RowKey>> = s.lists[i].rows.iter().map(|r| Wanted { key: &r.key, name: &r.name }).collect();
         list::reconcile(ui, st.paths.lists[i], st.paths.template, &mut st.rows[i], &wanted);
         for (row, shown) in st.rows[i].iter().zip(&s.lists[i].rows) {
+            // Assign built-in tile ID 29 to `InventoryMenu` list rows when the XML template omits
+            // `<id>` so `GetActiveUIComponentID` and `"InventoryMenu#29"` selectors match
+            // [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE
+            // 57.30 + JohnnyGuitarNVSE 528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only,
+            // isolated staging copy, read-only,
+            // tools/capture/nvse/catalogs/wave4_inventory_row_id29.json:
+            // IM_InventoryListTemplateRect:0 and :1 report id=29.0].
+            if st.paths.menu == super::inventory_menu::INVENTORY_MENU && ui.tile(row.tile).get("id").is_none() {
+                ui.set_trait(row.tile, "id", Value::Num(29.0));
+            }
             if let Some(t) = list::child(ui, row.tile, st.paths.row_text) {
                 ui.set_trait(t, "string", Value::Str(shown.text.clone()));
                 ui.set_trait(t, "alpha", Value::Num(if shown.dim { 128.0 } else { 255.0 }));

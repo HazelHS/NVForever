@@ -49,15 +49,11 @@ const PATHS: Paths = Paths {
 pub const HAND_BUILT_KEYS: [&str; 16] = ["A", "X", "W", "S", "xup", "xdown", "xleft", "xright", "xbuttona", "xbuttonb", "xbuttonx", "xbuttonlb", "xbuttonrb", "xbuttonlt", "xbuttonrt", "xbuttonstart"];
 
 /// [design] A short or restructured file keeps the entire hand-built view.
+/// Category UI scripts may unload the filter arrows; their bindings still apply when authored.
 pub fn built(ui: &Ui) -> Tiled {
     let mut paths: Vec<String> = [BARTER_MENU, BACKGROUND, ICON, CARD, FLOW, FLOW_ICON, AMOUNT, CAPS, ACCEPT, EXIT].into_iter().chain(PURSES).chain(PATHS.titles).map(str::to_owned).collect();
     for button in [ACCEPT, EXIT] {
         paths.extend(["button_text", "PCShortcutLabel"].map(|t| format!("{button}/{t}")));
-    }
-    for side in ["BM_ContainerRect/BM_Container", "BM_ItemsRect/BM_Items"] {
-        for arrow in ["LeftFilterArrow", "RightFilterArrow"] {
-            paths.push(format!("{BARTER_MENU}/NOGLOW_BRANCH/{side}_{arrow}"));
-        }
     }
     for path in PATHS.lists {
         paths.push(path.into());
@@ -523,6 +519,71 @@ pub(crate) mod tests {
             assert!(!built(&ui).yes(), "{missing}");
         }
         assert!(!built(&Ui::new()).yes());
+    }
+
+    #[test]
+    fn unloaded_filter_arrows_keep_title_clicks_keyboard_bindings_and_list_controls() {
+        use fnv_ui::input::{no_measure, Input, Pointer};
+
+        let mut ui = fixture(|xml| xml);
+        for (name, binding) in PATHS.targets {
+            if let MenuTile::Arrow(side, _) = binding {
+                let (pane, _) = PATHS.titles[*side as usize].rsplit_once('/').unwrap();
+                let path = format!("{pane}/{name}");
+                let tile = ui.find_tile(&path).unwrap();
+                ui.unload_tile(tile);
+                assert!(ui.find_tile(&path).is_none());
+            }
+        }
+        assert_eq!(built(&ui), Tiled::Yes);
+        let mut st = BarterTiles::default();
+        frame(&mut ui, &snapshot(), &mut st);
+        let mut pointer = Pointer::default();
+        for side in SIDES {
+            let i = side as usize;
+            let title = ui.find_tile(PATHS.titles[i]).unwrap();
+            pointer.script_click(&mut ui, title);
+            let report = pointer.step(&mut ui, &[st.menu().unwrap()], &Input::default(), &no_measure);
+            assert_eq!(report.clicks.len(), 1);
+            assert_eq!(st.view.clicked(&ui, report.clicks[0].tile), Some(MenuTile::Title(side)));
+            assert_eq!(st.view.clicked(&ui, st.view.rows[i][0].tile), Some(MenuTile::Row(side, 0)));
+        }
+        assert!(st.view.scroll_to(Side::Player, 1.0));
+        st.view.rewrite(&mut ui);
+        ui.update();
+        let list = st.view.list_tile(&ui, Side::Player).unwrap();
+        assert_eq!(super::super::list::value_shown(&ui, list), Some(1.0));
+        for key in ["A", "X", "W", "S", "xleft"] {
+            assert!(HAND_BUILT_KEYS.contains(&key));
+            assert!(!super::super::menus::key_click_acts(BARTER_MENU, key, &HAND_BUILT_KEYS));
+        }
+    }
+
+    #[test]
+    fn authored_filter_arrows_keep_their_pointer_click_bindings() {
+        use fnv_ui::input::{no_measure, Input, Pointer};
+
+        let mut ui = fixture(|xml| xml);
+        let mut st = BarterTiles::default();
+        assert_eq!(built(&ui), Tiled::Yes);
+        frame(&mut ui, &snapshot(), &mut st);
+        let mut pointer = Pointer::default();
+        for (name, binding) in PATHS.targets {
+            let MenuTile::Arrow(side, by) = *binding else { continue };
+            let (pane, _) = PATHS.titles[side as usize].rsplit_once('/').unwrap();
+            let arrow = ui.find_tile(&format!("{pane}/{name}")).unwrap();
+            let x = if by < 0 { 10.0 } else { 36.0 };
+            for (trait_name, value) in [("x", x), ("y", 115.0), ("width", 20.0), ("height", 12.0), ("target", 1.0)] {
+                ui.set_trait(arrow, trait_name, Value::Num(value));
+            }
+            ui.update();
+            let pane_x = if side == Side::Player { 60.0 } else { 460.0 };
+            let click = Input { at: Some((pane_x + x + 5.0, 120.0)), press: true, ..Default::default() };
+            let report = pointer.step(&mut ui, &[st.menu().unwrap()], &click, &no_measure);
+            assert_eq!(report.clicks.len(), 1);
+            assert_eq!(report.clicks[0].tile, arrow);
+            assert_eq!(st.view.clicked(&ui, arrow), Some(*binding));
+        }
     }
 
     #[test]

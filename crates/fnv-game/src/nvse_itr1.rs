@@ -113,6 +113,8 @@ pub struct RadioPlaying {
 #[derive(Debug, Clone, Default)]
 pub struct ItrState {
     pub kept: ItrKept,
+    /// Weapon slot callbacks suppress nested delivery.
+    pub(crate) dispatching_weapon_event: bool,
     /// DisableCrouching's actors.
     pub no_crouch: BTreeSet<FormId>,
     /// ForceCrouch's crouch (true) or stand (false), over DisableCrouching.

@@ -37,9 +37,6 @@ struct Grade {
     // Photo mode's lens blur (bokeh.rs): the aperture (0: off), the focus (game units),
     // the largest disc (a part of the screen height).
     bokeh: vec4<f32>,
-    // 1: the picture goes to an SDR screen, the sRGB transfer below skips `pow`; 0 (HDR
-    // output) keeps the exact transfer (imagespace.rs).
-    sdr_out: f32,
 }
 
 @group(0) @binding(0) var screen: texture_2d<f32>;
@@ -70,42 +67,11 @@ const VATS_VIGNETTE: f32 = 0.35;
 // the fade) still cover it.
 const SCREEN_MARK: f32 = 0.25;
 
-// The sRGB transfer without `pow` for SDR output [design, #6505]: minimax fits to the
-// curved part of the IEC 61966-2-1 transfer, the straight part near black kept exact. The
-// encode is linear in sqrt(c) and sqrt(sqrt(c)) and lies within 0.028 of an 8-bit step of
-// the exact curve; the decode is a degree-6 polynomial whose result, encoded again, lies
-// within 0.004 of a step; both give 1 at white. Encode then decode lands within 0.032 of a
-// step, so an 8-bit picture moves by at most one step, and only where the exact value lies
-// that near a rounding edge (imagespace.rs `srgb_fit` tests). HDR output keeps the exact
-// transfer: it spreads the top of the range (hdr.rs) and is not 8-bit.
-const ENC_SQRT: f32 = 0.9089883;
-const ENC_QRT: f32 = 0.2564213;
-const ENC_LIN: f32 = -0.12807867;
-const ENC_LSQ: f32 = 0.033448566;
-const ENC_ONE: f32 = -0.07077953;
-const DEC_0: f32 = 0.00087290996;
-const DEC_1: f32 = 0.03444827;
-const DEC_2: f32 = 0.4988174;
-const DEC_3: f32 = 0.768148;
-const DEC_4: f32 = -0.5319713;
-const DEC_5: f32 = 0.31322643;
-const DEC_6: f32 = -0.08354179;
-
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
-    if grade.sdr_out > 0.5 {
-        let s1 = sqrt(c);
-        let s2 = sqrt(s1);
-        let curve = ENC_SQRT * s1 + ENC_QRT * s2 + (ENC_LIN + ENC_LSQ * s1) * c + ENC_ONE;
-        return select(curve, c * 12.92, c <= vec3(0.0031308));
-    }
     return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));
 }
 
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
-    if grade.sdr_out > 0.5 {
-        let curve = (((((DEC_6 * c + DEC_5) * c + DEC_4) * c + DEC_3) * c + DEC_2) * c + DEC_1) * c + DEC_0;
-        return select(curve, c / 12.92, c <= vec3(0.04045));
-    }
     return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));
 }
 
