@@ -141,7 +141,11 @@ screen's height):
   reference) [observed: Chet's `VendorContainerChet` holds his stock and two vendor caps
   lists of 300; his own inventory holds a few items and pocket change]. The merchant's
   own inventory is not offered [hypothesis]. Without a merchant container, the actor's
-  own inventory is used [design].
+  own inventory is used [design], less what the actor has equipped (the weapon in its
+  hands, the armour it wears; a stack with one unit equipped is left out whole)
+  [design, #6941: the Traveling Merchant `VES09Merchant01REF` near Boulder City has no
+  XMRC and no faction with a vendor container; what the original lists for him is not
+  observed].
 - **Owned items lying at a merchant's stand** are not in its barter list [design: the
   stock is the merchant container's alone]. Open question (#3350, observer check 256):
   Bitter Springs Infirmary Blues (VMS40) sends the player to Blake for two books

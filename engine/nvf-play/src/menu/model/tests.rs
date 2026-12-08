@@ -1683,6 +1683,20 @@ fn refresh_items_list_rebuilds_open_inventory_container_barter_preserves_selecti
 }
 
 #[test]
+fn a_merchant_trading_its_own_inventory_does_not_offer_what_it_has_equipped() {
+    let f = fixture();
+    let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+    // No merchant container: the stock is the merchant itself (#6941).
+    w.inventory_mut(FormId(BOX_REF)).unwrap().add(FormId(PISTOL), 1);
+    w.inventory_mut(FormId(BOX_REF)).unwrap().add(FormId(VEST), 1);
+    w.equip(FormId(BOX_REF), FormId(PISTOL)).unwrap();
+    let m = MenuModel::open_barter(&mut w, FormId(BOX_REF), FormId(BOX_REF), FormId(CAPS), 50.0, 0).unwrap();
+    let has = |item: u32| m.list(Side::Container).rows.iter().any(|r| r.item == FormId(item));
+    assert!(!has(PISTOL), "the weapon in its hands is not for sale");
+    assert!(has(VEST) && has(RIFLE), "what it only carries is");
+}
+
+#[test]
 fn hide_item_barter_ex_filters_vendor_player_and_both_sides() {
     let f = fixture();
     let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
