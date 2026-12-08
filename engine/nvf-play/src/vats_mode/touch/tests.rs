@@ -402,7 +402,7 @@ include!("deadeye_tests.rs");
 
 #[test]
 fn itr_playback_leaves_once_when_read_keys_interrupts_firing() {
-    let (mut app, pad, _) = scene(Mode::Tap);
+    let (mut app, pad, _) = scene_with_style(Mode::Tap, VatsStyle::DeadEye);
     {
         let mut script = app.world_mut().resource_mut::<ScriptState>();
         let game = &mut script.rt.as_mut().unwrap().game;

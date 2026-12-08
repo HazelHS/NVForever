@@ -2044,8 +2044,9 @@ impl Combat {
             edid,
             cost,
             style,
-            // A burst's rounds are one mark's (§16.1).
-            rounds_per_shot: if free { 1 } else { cy.ammo_use * style.shots_per_mark() },
+            // Rounds per individual shot (Ammo Use); bursts reserve up to
+            // `shots_per_mark() * rounds_per_shot` via `MarkQueue::bursts`.
+            rounds_per_shot: if free { 1 } else { cy.ammo_use },
             rounds,
             reach: if range > 0.0 { range } else { crate::vats_mode::REACH },
             melee_reach: 0.0,
@@ -2167,7 +2168,7 @@ pub struct VatsWeapon {
     pub cost: f32,
     /// How a mark is spent (vats-mode.md §16).
     pub style: fnv_combat::vats::AttackStyle,
-    /// Rounds one mark takes (a burst's all).
+    /// Rounds one shot takes from the magazine (the weapon's Ammo Use, 1 when free).
     pub rounds_per_shot: u32,
     /// Rounds in the magazine now, or the thrown weapons carried (the marks' limit).
     pub rounds: u32,
@@ -5509,7 +5510,8 @@ fn melee(
     // Block is enabled (`instant_power`, docs/design/tweaks.md; #3753).
     let blocking = control.aiming && !vats_tap;
     let instant_power = blocking && tweaks.as_ref().is_some_and(|t| t.power_attack_if_blocking);
-    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic.then(|| automatic_blow_interval(&w)) };
+    let own_dt = dt * vats.as_deref().map_or(1.0, |v| v.player_rate());
+    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt: own_dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic.then(|| automatic_blow_interval(&w)) };
     let mut strike = None;
     for e in c.swings.tick(input, &c.tuning, SwingTiming::of(None, None, None, speed, fallback)) {
         match e {

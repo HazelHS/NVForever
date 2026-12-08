@@ -541,6 +541,41 @@ impl KillCam {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_with_player_scale(kill: bool, time_global: f32, time_player: f32) -> Self {
+        let mut def = own_shot();
+        def.time_global = time_global;
+        def.time_player = time_player;
+        Self {
+            show: Some(Show {
+                kind: if kill { Kind::Kill } else { Kind::Attack(CamStage::Shoot) },
+                target: FormId(0x1234),
+                shots: Vec::new(),
+                next: 0,
+                playing: Some(Playing {
+                    def,
+                    model: None,
+                    real: 0.0,
+                    length: 1.0,
+                    out_for: 0.0,
+                    origin: Vec3::ZERO,
+                    forward: Vec3::Y,
+                    look: Vec3::Y,
+                    first_turn: Quat::IDENTITY,
+                    imod: None,
+                }),
+                real: 0.0,
+                held: 0,
+                angle: None,
+                fallback: None,
+                seen: None,
+                focus: 0.0,
+                moved: TargetMoved::default(),
+            }),
+            ..Self::default()
+        }
+    }
+
     /// The world clock's speed it asks for (`script::time_multiplier`): the playing
     /// shot's Global time multiplier, else 1.
     pub fn time_scale(&self) -> Option<f32> {

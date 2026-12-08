@@ -86,9 +86,11 @@ Every living actor with a hit volume that is
 
 Hostile or not [documented: any actor can be targeted]. They are ordered left to right
 across the entering view; the one nearest the crosshair is selected first [documented
-for the first; design for the order]. With none, V is refused (`UIVATSEnterFail`), and
-the log says how many actors each rule passed over (`vats_classic::Missed`), so a
-report can be read from the run's log.
+for the first; design for the order]. With none, V is refused (`UIVATSEnterFail`) without
+drawing a holstered weapon or spending entry-AP tweaks, and the log says how many actors
+each rule passed over (`vats_classic::Missed`), so a report can be read from the run's
+log. Entry also succeeds when the player's AP covers a cheaper melee special attack even
+if below the weapon's normal attack cost [design: #6908].
 
 The list is made again every 0.25 real seconds. A queued attack whose target is no
 longer in the list is dropped (its AP was only reserved). When the selected target is
@@ -104,13 +106,18 @@ ends.
 - Block: take the last queued attack back; with none queued, leave.
 - Activate: play the queue. V: leave.
 - Ready / Reload: queue the weapon's special attack on the selected part (§9).
-- Any other action leaves, as Dead Eye (§11.8 there).
+- Any other action leaves while choosing targets, as Dead Eye (§11.8 there). Once
+  playback starts (`Phase::Firing`), non-menu action keys do not cancel playback, while
+  Menu Mode, Wait, and Quick Load pass through so opening the Pip-Boy, pause/Wait menu,
+  or loading a save still ends the mode via `!playing` (Quick Save ends playback unless a
+  kill camera is playing) [design: #6908].
 
 [documented: the game's menu file gives E for Accept, the right mouse button for Return
 and R for the special attack (spec-notes/vats-menu.md §3); design: the controls those
 keys are by default, and the target and part keys, which the file does not name.]
 
-A new target starts on the part with the best chance [design]. Each part's label shows
+A new target builds its preview immediately on entry and target switch and starts on the
+part with the best chance [design: #6908]. Each part's label shows
 its name and chance, the selected one bracketed, with "xN" when N attacks are queued on
 it; with Concentrated Fire the label shows the chance the next attack on it would have.
 Under each label a bar shows the part's condition (its condition actor value of 100; a
