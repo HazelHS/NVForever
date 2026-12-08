@@ -928,6 +928,8 @@ fn system_colour(v: &Value) -> Option<[f32; 3]> {
         // [observed: private jobs hud_jip file_0032, hud_hardcore2 hc4-hc5]
         Value::Num(n) if *n == 1.0 => Some(rgb(interface::hud_rgb())),
         Value::Num(n) if *n == 2.0 => Some(alt()),
+        // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md §3.1.2]
+        Value::Num(n) if *n == 4.0 => Some(rgb(interface::pipboy_rgb())),
         // Other nonzero IDs retain the HUD colour [hypothesis: menu-xml.md §3.1.2].
         Value::Num(n) if *n != 0.0 => Some(rgb(interface::hud_rgb())),
         _ => None,

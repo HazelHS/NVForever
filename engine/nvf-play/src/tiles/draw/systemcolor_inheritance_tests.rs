@@ -79,3 +79,24 @@ fn black_rgb_without_ancestor_systemcolor_stays_black() {
     assert_eq!(drawn.len(), 1);
     assert_eq!(drawn[0].colour[..3], [0.0, 0.0, 0.0]);
 }
+
+#[test]
+fn numeric_systemcolor_4_uses_pipboy_and_2_uses_hudalt() {
+    let src = MemSource::default().with(
+        "color_stat.xml",
+        r#"<menu name="StatsMenu">
+          <systemcolor>&pipboy;</systemcolor>
+          <text name="Healthy"><string>75/75</string><systemcolor>4</systemcolor></text>
+          <text name="LowHP"><string>130/655</string><systemcolor>2</systemcolor></text>
+        </menu>"#,
+    );
+    let mut ui = Ui::new();
+    let menu = ui.load_menu(&src, "color_stat.xml").unwrap();
+    ui.update();
+    let (drawn, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &[], strip: None }, false);
+    assert_eq!(drawn.len(), 2);
+    let pipboy = interface::pipboy_rgb().map(|c| f32::from(c) / 255.0);
+    let alt = crate::reticle::crime_colour().to_srgba();
+    assert_eq!(drawn[0].colour[..3], pipboy);
+    assert_eq!(drawn[1].colour[..3], [alt.red, alt.green, alt.blue]);
+}
