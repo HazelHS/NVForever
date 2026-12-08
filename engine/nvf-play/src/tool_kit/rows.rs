@@ -402,15 +402,21 @@ impl Rows<'_> {
         let slid = track.add(Slider::new(v, range.clone()).show_value(false).clamping(SliderClamping::Always));
         // egui marks a press on a widget without asking whether it is switched off, and its
         // slider follows such a press (a switched-off window in a dialog's first frame,
-        // hit-tested on the pass before): a row that cannot be used changes nothing.
+        // hit-tested on the pass before): a row that cannot be used changes nothing. Put back
+        // at once, so the value box below neither shows nor starts from the pointer's value,
+        // and again after it for what the box changes on its own.
         let usable = track.is_enabled();
+        if !usable {
+            *v = before;
+        }
 
         // The value box, made before the colours are chosen so its keys count: egui's
         // drag-or-type box with no frame, at the speed egui's slider gives its own (value
         // per point along the rail). Its id is the one its Ui hands out next.
         let mut value = self.ui.new_child(UiBuilder::new().max_rect(value_rect).layout(Layout::right_to_left(Align::Center)));
         let typed_id = value.next_auto_id();
-        let typing = value.ctx().memory(|m| m.has_focus(typed_id));
+        // Focus counts only on a box that can be used, as egui's own widgets do.
+        let typing = value.is_enabled() && value.ctx().memory(|m| m.has_focus(typed_id));
         let lit = row.lit || slid.dragged() || slid.has_focus() || typing;
         let c = self.row_color(lit);
         let style = match self.value_styles.iter().find(|(k, _)| *k == c) {
@@ -430,6 +436,10 @@ impl Rows<'_> {
         let half = rr.height() / 2.5 * (TICK.x / TICK.y);
         let speed = (hi - lo) / (rr.width() - 2.0 * half).max(1.0);
         let typed = value.add(DragValue::new(v).range(range).clamp_existing_to_range(true).speed(speed));
+        // The box's id is the one read above [documented: egui 0.36.2 `drag_value.rs`, its
+        // first id is `next_auto_id`]; a later egui that changes this would leave the row
+        // unlit while typing, silently, so check it in debug builds.
+        debug_assert_eq!(typed.id, typed_id, "the value box's id is the one its Ui handed out next");
         if !usable {
             *v = before;
         }
