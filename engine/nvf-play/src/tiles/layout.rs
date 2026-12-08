@@ -472,14 +472,29 @@ fn walk_subtree(ui: &Ui, root: TileId, context: Context, measure: &Measure<'_>, 
         }
         let kind = kind(tile);
         let context = place(tile, &kind, parent, measure);
-        let fill = matches!(kind, Kind::Hotrect) && tile.get(HOTRECT_FILL).is_some_and(Value::truthy);
+        // Leaf non-target `<hotrect>` tiles with explicit `<alpha>`, no `<filename>`, and either
+        // their own `<systemcolor>` or dark `<brightness>0</brightness>` paint as filled boxes
+        // while ordinary unmarked highlight hotrects keep drawing nothing until `HOTRECT_FILL`
+        // [design, #6785; hypothesis: live original-game visual comparison pending].
+        let explicit_fill = matches!(kind, Kind::Hotrect)
+            && tile.get("alpha").is_some()
+            && tile.get("filename").is_none()
+            && !tile.get("target").is_some_and(Value::truthy)
+            && !tile.children.iter().any(|&c| ui.tile(c).live)
+            && (tile.get("systemcolor").is_some() || number(tile, "brightness", 255.0) == 0.0);
+        let fill = matches!(kind, Kind::Hotrect) && (tile.get(HOTRECT_FILL).is_some_and(Value::truthy) || explicit_fill);
         if fill || !matches!(kind, Kind::Menu | Kind::Hotrect) {
+            let alpha = if explicit_fill && !tile.get(OWN_ALPHA).is_some_and(Value::truthy) {
+                parent.alpha * number(tile, "alpha", 255.0).clamp(0.0, 255.0) / 255.0
+            } else {
+                context.alpha
+            };
             out.push(DrawItem {
                 tile: id,
                 kind,
                 rect: context.rect,
                 depth: context.depth,
-                alpha: context.alpha,
+                alpha,
                 visible: context.visible,
                 clip: context.clip,
                 colour: Colour {
@@ -975,5 +990,32 @@ mod tests {
         assert!(matches!(&at("PlainImg").kind, Kind::Image(img) if img.filename == r"Interface\Icons\PipboyImages\plain.dds"));
         assert!(matches!(&at("QuotedNif").kind, Kind::Nif(nif) if nif.filename == r"Meshes\Interface\sample.nif"));
         assert!(matches!(&at("PlainNif").kind, Kind::Nif(nif) if nif.filename == r"Meshes\Interface\plain.nif"));
+    }
+
+    #[test]
+    fn leaf_non_target_hotrect_with_explicit_alpha_emits_fill_while_interactive_and_vanilla_hotrects_do_not() {
+        let (ui, root) = tree(
+            r#"<menu name="BarterMenu">
+              <rect name="PanelBackground">
+                <hotrect name="DarkBackground"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>127.5</alpha><brightness>0</brightness></hotrect>
+                <hotrect name="TintedBackground"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>127.5</alpha><systemcolor>&hudmain;</systemcolor></hotrect>
+                <hotrect name="VanillaHighlight"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>255</alpha></hotrect>
+                <hotrect name="Focus"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>255</alpha><brightness>0</brightness><target>1</target></hotrect>
+                <hotrect name="Row"><x>10</x><y>20</y><width>300</width><height>30</height><alpha>255</alpha><brightness>0</brightness>
+                  <text name="Label"><string>Row</string></text>
+                </hotrect>
+                <hotrect name="OmittedAlpha"><x>10</x><y>20</y><width>300</width><height>200</height><brightness>0</brightness></hotrect>
+              </rect>
+            </menu>"#,
+        );
+        let measure = |_: f64, _: &str, _: Option<f64>| (20.0, 20.0);
+        let items = layout(&ui, root, &measure, true);
+        let names: Vec<&str> = items.iter().map(|i| ui.tile(i.tile).name.as_str()).collect();
+        assert!(names.contains(&"DarkBackground"), "dark explicit-alpha leaf hotrect must paint: {names:?}");
+        assert!(names.contains(&"TintedBackground"), "systemcolor explicit-alpha leaf hotrect must paint: {names:?}");
+        assert!(!names.contains(&"VanillaHighlight"), "unmarked vanilla highlight hotrect must not paint: {names:?}");
+        assert!(!names.contains(&"Focus"), "target hotrect must not paint: {names:?}");
+        assert!(!names.contains(&"Row"), "parent hotrect must not paint: {names:?}");
+        assert!(!names.contains(&"OmittedAlpha"), "omitted-alpha hotrect must not paint: {names:?}");
     }
 }

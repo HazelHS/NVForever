@@ -999,8 +999,11 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     let mut alpha = (item.alpha / 255.0).clamp(0.0, 1.0) as f32;
     // A faint fill reads as the hand-built highlights' does, whose alpha is put through
     // the same curve (`crate::menu::look`, `crate::message_menu`) [design: not compared
-    // with a shot of the original, none shows a highlight yet].
-    if matches!(item.kind, Kind::Hotrect) {
+    // with a shot of the original, none shows a highlight yet]. Explicit-alpha leaf
+    // background hotrects keep linear alpha so their fill matches adjacent `<image>` fade
+    // strips seamlessly [design, #6785; hypothesis: live original-game visual comparison
+    // pending].
+    if matches!(item.kind, Kind::Hotrect) && tile.get(layout::HOTRECT_FILL).is_some_and(Value::truthy) {
         alpha = alpha.powf(2.2);
     }
     let turn = match &look {
@@ -4042,6 +4045,39 @@ mod tests {
         let arrows = pieces.iter().filter(|p| matches!(&p.look, Look::Picture { name, .. } if name.contains("Arrow.dds"))).count();
         assert_eq!(texts.len(), 3, "expected 3 category titles, got {texts:?} (pieces={})", pieces.len());
         assert_eq!(arrows, 3, "expected 3 category arrows, got {arrows}");
+    }
+
+    #[test]
+    fn explicit_alpha_leaf_hotrect_paints_linear_fill_while_vanilla_hotrect_stays_unpainted() {
+        let xml = r#"<menu name="BarterMenu">
+            <rect name="PanelBackground">
+                <locus>1</locus><x>100</x><y>80</y><width>400</width><height>300</height><alpha>255</alpha>
+                <hotrect name="Background">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                    <alpha><copy src="parent" trait="alpha"/><div>2</div></alpha>
+                    <brightness>0</brightness>
+                </hotrect>
+                <hotrect name="VanillaHighlight">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                    <alpha>255</alpha>
+                </hotrect>
+                <hotrect name="OmittedAlpha">
+                    <x>0</x><y>0</y><width>400</width><height>300</height>
+                </hotrect>
+            </rect>
+        </menu>"#;
+        let src = MemSource::default().with("barter.xml", xml);
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "barter.xml").unwrap();
+        ui.update();
+        let measure = |_: f64, _: &str, _: Option<f64>| (0.0, 0.0);
+        let drawn = pieces(&ui, menu, &measure, Select::Whole { kept: &[], strip: None }, true).0;
+        let bg = drawn.iter().find(|p| ui.tile(p.tile).name == "Background").expect("Background fill box");
+        assert_eq!(bg.look, Look::Box);
+        assert!((bg.colour[3] - 0.5).abs() < 1e-4, "linear alpha matches adjacent borders: {}", bg.colour[3]);
+        assert_eq!(bg.colour[..3], [0.0, 0.0, 0.0], "darkened by brightness 0");
+        assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "VanillaHighlight"), "unmarked vanilla hotrect stays unpainted");
+        assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "OmittedAlpha"), "omitted-alpha hotrect stays unpainted");
     }
 
 }
