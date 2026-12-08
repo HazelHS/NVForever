@@ -1571,7 +1571,8 @@ pub fn cancel_input_holds(world: &mut World) {
         control.cancel_input_holds();
     }
     if let Some(mut grab) = world.get_resource_mut::<crate::grab::GrabState>() {
-        grab.tap = None;
+        // The grab key's key-up may never come either: what is held is let go (#6943).
+        grab.let_go();
     }
     if let Some(mut wheel) = world.get_resource_mut::<crate::weapon_wheel::WeaponWheel>() {
         wheel.cancel_input_hold();
