@@ -668,6 +668,12 @@ This keeps both systems O(changed components + entities referencing changed asse
 scanning every mesh entity whenever any mesh or material asset event fires. Drop this patch if
 upstream Bevy indexes `AssetChanged` lookups by asset ID.
 
+Pilot frame specialization (#5148), in `src/material.rs` and `src/wireframe.rs`:
+[design] `PilotFrame` marks the first substep before render extraction. Both collectors
+clear their changed and removed records only on that substep, then accumulate records
+from the remaining substeps until extraction. At 1×, the usual single-step
+clear-and-extract cycle applies.
+
 Another change (sun visibility, #2670 and #2671, docs/design/sun-visibility.md), each part
 marked `NVForever sun visibility`, for nvforever's `sun_visibility.rs`:
 

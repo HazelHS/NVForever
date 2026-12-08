@@ -3299,7 +3299,12 @@ too. Code: `night_sky.rs` and the night part of `sky.wesl`.
   layers (`params.w` 1) the moonlight. The moon disc takes nothing. The additions use the
   arithmetic of the sun's glare beside them: linear RGB added to the part's colour before
   `tony_inverse`, which is the identity under the game's clipping tonemapper (`lights.rs`;
-  the main view is HDR). The twinkle multiplies what a star adds.
+  the main view is HDR). The twinkle multiplies what a star adds. Under Physical lighting the
+  fragment takes its Physical branch (the clearness above 0) and returns before that path, so
+  the branch adds the same three terms itself, through the same two helpers
+  (`night_moon_part`, `night_star_factor`): linear light added to linear light, the same size
+  as on the other path, where `tony_inverse` is close to the identity at the terms' size
+  (0.1 or less) (#6478).
 - **How the values get there** [design]. `night_sky.rs` `update_detail` runs after
   `sky::update_night_sky` and works the detail out from the live `SkyState`, again only when
   the climate, the weather, the weather fading out, the fade, the hour, the days passed or

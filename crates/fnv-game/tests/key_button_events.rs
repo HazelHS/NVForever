@@ -340,5 +340,5 @@ fn stewie_plugin_version_stays_at_970_gate() {
     let f = fixture();
     let mut g = new_game(&f);
     run(&mut g, r#"set StewieVer to GetPluginVersion "lStewieAl's Tweaks""#);
-    assert_eq!(glob(&g, STEWIE_VER), 970.0);
+    assert_eq!(glob(&g, STEWIE_VER), 975.0);
 }

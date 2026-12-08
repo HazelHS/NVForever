@@ -1088,6 +1088,23 @@ def scan_masters(data_dir, canonical):
 
 # --------------------------------------------------------------------------- merge
 
+# Drivables 1.0.2 encounter and race opcodes and author-guide source signatures.
+DRIVABLES_ENCOUNTERS = (
+    ("DrvAddDriver", 0x42EF, "ref", "vehicle", [_p("driver base", "form", "AnyForm", True)]),
+    ("DrvStartEncounter", 0x42F0, "ref", None, [_p("encounter quest", "form", "Quest")]),
+    ("DrvGetEncounterAlive", 0x42F1, "int", None, [_p("encounter quest", "form", "Quest")]),
+    ("DrvStartRace", 0x42F6, "int", None, [_I("laps", True), _p("player vehicle base", "form", "AnyForm", True), _p("opponent vehicle list", "form", "FormList", True)]),
+    ("DrvEndRace", 0x42F7, "int", None, []),
+)
+for name, opcode, returns, receiver, params in DRIVABLES_ENCOUNTERS:
+    record = _x(name, "Drivables", returns, params, ref=receiver)
+    record.update(opcodes=[f"0x{opcode:04X}"], opcode_evidence="observed",
+                  wiki=f"https://into-the-rough.github.io/new-vegas-drivables/modders.html#{name}")
+    if params:
+        record["native_decode_deferred"] = True
+    PAGELESS.append(record)
+
+
 def canonical_map(wiki, xedit):
     """Lowercase identifier -> function key (lowercase documented name)."""
     canon = {}

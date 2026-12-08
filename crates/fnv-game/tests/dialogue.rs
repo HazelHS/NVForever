@@ -17,6 +17,8 @@ use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
 use serde_json::{json, Value as Json};
 
 mod itr_dialogue_text;
+#[path = "dialogue/pilot_voice.rs"]
+mod pilot_voice;
 
 const G_OUT: u32 = 0x800;
 const G_GATE: u32 = 0x801;

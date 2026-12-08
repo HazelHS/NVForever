@@ -107,6 +107,7 @@ pub mod sweep;
 pub mod death_items;
 pub mod debugger;
 pub mod detection;
+pub mod drivables_encounters;
 pub mod fast_travel;
 pub mod itr_contacts;
 pub mod followers;

@@ -817,6 +817,12 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x1205, "TriggerScreenBlood", Impl(fo3::trigger_screen_blood)),
             (0x1227, "FadeSFX", Impl(fo3::fade_sfx)),
             (0x1231, "KillQuestUpdates", Impl(fo3::kill_quest_updates)),
+            // New Vegas Drivables 1.0.2 encounter and race commands.
+            (0x42EF, "DrvAddDriver", Impl(crate::drivables_encounters::call)),
+            (0x42F0, "DrvStartEncounter", Impl(crate::drivables_encounters::call)),
+            (0x42F1, "DrvGetEncounterAlive", Impl(crate::drivables_encounters::call)),
+            (0x42F6, "DrvStartRace", Impl(crate::drivables_encounters::call)),
+            (0x42F7, "DrvEndRace", Impl(crate::drivables_encounters::call)),
             (0x116F, "GetLastPlayerAction", Impl(fo3::get_last_player_action)),
             // New Vegas Drivables 1.0.2 status queries.
             (0x42E3, "DrvGetPlayerVehicle", Impl(crate::drivables::query)),

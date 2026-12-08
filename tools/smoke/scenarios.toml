@@ -1942,6 +1942,67 @@ expect = [
 ]
 
 [[scenario]]
+name = "third-person-motion"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/third_motion.rs, player_body.rs; NVF Features › Visual Only): with Third-person body motion on, in third person the body leans into a run (about 6 degrees at a full run, at most 12), turns its legs into a forward-right run (at most 40 degrees), and sways against a quick turn of the view (at most 15)"
+note = "the view goes to third person at 3 s; the run is ahead from 5 s, ahead and to the right from 7 s, ahead again from 9.5 s with the view turned 60 degrees right in 0.6 s and back, then a stop; the screenshots are taken mid-lean, mid-diagonal and mid-turn"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view", NVF_PLAY_TEST_LOOK = "4:0:0,10:0:0,10.1:10:0,10.2:20:0,10.3:30:0,10.4:40:0,10.5:50:0,10.6:60:0,11:50:0,11.1:40:0,11.2:30:0,11.3:20:0,11.4:10:0,11.5:0:0", NVF_PLAY_TEST_MOVE = "5:1:0,7:1:1,9.5:1:0,12:0:0", NVF_PLAY_TEST_SHOTS = "6.5:third_motion_lean.png,8.5:third_motion_diagonal.png,10.5:third_motion_turn.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--third-person-motion"]
+run_seconds = 15
+expect = [
+  { text = "third-person motion: on", label = "the main switch is on from the command line" },
+  { re = 'third-person motion: lean -?[\d.]+ -?[\d.]+ deg, diagonal -?[\d.]+ deg, sway -?[\d.]+ deg, lag -?[\d.]+ units, camera -?[\d.]+ units, head -?[\d.]+ deg', label = "the debug line while the motion is active" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [100, 1e9], label = "the motion was active in third person" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the run, within the 12 degree limit" },
+  { re = 'third-person motion summary: .*most diagonal (?P<n>[\d.]+) degrees', range = [5, 40.01], label = "the forward-right run turns the legs, within the 40 degree limit" },
+  { re = 'third-person motion summary: .*most turn sway (?P<n>[\d.]+) degrees', range = [0.5, 15.01], label = "the quick turn sways the body, within the 15 degree limit" },
+]
+
+[[scenario]]
+name = "third-person-motion-off"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/third_motion.rs, player_body.rs): Third-person body motion is off by default; the same third-person run and turns without its switch move nothing"
+areas = ["player-body"]
+paths = ["engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { RUST_LOG = "info,nvforever::player_body=debug", NVF_PLAY_TEST_CONTROL = "3:view", NVF_PLAY_TEST_LOOK = "4:0:0,10:0:0,10.1:10:0,10.2:20:0,10.3:30:0,10.4:40:0,10.5:50:0,10.6:60:0,11:50:0,11.1:40:0,11.2:30:0,11.3:20:0,11.4:10:0,11.5:0:0", NVF_PLAY_TEST_MOVE = "5:1:0,7:1:1,9.5:1:0,12:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 15
+expect = [
+  { text = "third-person motion: off", label = "off by default (owner 2026-12-07, #6536)" },
+  { text = "third-person motion summary", count = 0, label = "no frame of motion: the summary is printed only when it was active" },
+  { re = 'third-person motion: lean ', count = 0, label = "no debug line: never active" },
+]
+
+[[scenario]]
+name = "third-person-motion-settings"
+source = "#6510, owner 2026-12-07, #6536 (engine/nvforever/src/settings.rs, crates/nvf-settings-layout/src/lib.rs; docs/settings-reference.md, NVF Features › Visual Only): Third-person body motion turned on on the settings page takes effect in play; Body lean set to 200% and Head follows the view set to While moving on the page are taken; the main switch turned off again mid-run in third person is taken too"
+areas = ["player-body", "settings"]
+paths = ["engine/nvforever/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs", "engine/nvforever/src/third_motion.rs", "engine/nvforever/src/player_body.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "3:5,13:14", NVF_PLAY_TEST_SETTINGS = "4:third-person-motion,4.3:third-person-lean=1,4.6:third-person-head-look=While moving,13.4:third-person-motion", NVF_PLAY_TEST_CONTROL = "6:view", NVF_PLAY_TEST_MOVE = "8:1:0,17:0:0" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 19
+order = [[
+  "third-person motion: off",
+  "settings: third-person-motion on",
+  "third-person motion: on",
+], [
+  { text = "third-person motion: on", label = "the motion is on in play first" },
+  { text = "settings: third-person-motion off", label = "the main switch is turned off on the page mid-run in third person" },
+  { text = "third-person motion: off", label = "play takes the switch turned off while the player keeps running" },
+]]
+expect = [
+  { text = "settings: third-person-motion on", label = "the main switch is turned on on the page" },
+  { text = "settings: third-person-lean 200%", label = "Body lean taken at 200% once the main switch is on" },
+  { text = "settings: third-person-head-look While moving", label = "Head follows the view takes its list choice" },
+  { re = 'third-person motion summary: (?P<n>\d+) frames', range = [50, 1e9], label = "the motion was active in third person after the page turned it on" },
+  { re = 'third-person motion summary: .*most lean (?P<n>[\d.]+) degrees', range = [2, 12.01], label = "the body leans into the run, within the 12 degree limit at 200%" },
+]
+forbid = [
+  { re = 'NVF_PLAY_TEST_SETTINGS: ("|no switch|\S+ is a (list|slider):)', label = "every settings step is understood" },
+  { re = 'NVF_PLAY_TEST_SETTINGS: \S+ is greyed now', label = "no step meets a greyed row: the main switch goes on first" },
+]
+
+[[scenario]]
 name = "first-person-pistol-step-rate"
 source = "#4941 (engine/nvforever/src/player_body.rs first_person_pace; docs/spec-notes/animation.md §9.5): with the 9mm Pistol out, the first-person movement clips step at the original's rate, 1.94 a second walking forward and 2.81-2.91 running; the exit summary counts the arms rig's steps (the start is on the main street clear of the rough ground by the west houses, so the run is one steady stretch)"
 areas = ["player-body"]
@@ -2372,7 +2433,7 @@ forbid = [
 [[scenario]]
 name = "advanced-movement-menu"
 source = "owner 2026-11-15 (\"simplify the Advanced Movement menu\"; engine/nvf-play/src/settings_layout.rs, settings_view.rs; docs/design/player-body.md §1.4a.3): the NVF Features tab lists the Global Toggle and Movement Weight (owner 2026-11-15) under Advanced Movement, then an empty line, Gameplay's three switches, an empty line and Visual Only's three, in the owner's order"
-note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
+note = "With Sprint (#3000) the tab is 24 lines and Sprint's row: 25; with Light campfires (#4885) 26; with Poker tables and Pip-Boy glance after Sprint (the owner's word, 2026-11-27) 28; with Third-person body motion's eight rows after Camera Motion (owner 2026-12-07, #6536, #6510) 36. The window is 11 lines, but `settings_view::drawn_slots` leaves off its last lines while they are an empty line or a heading whose rows would only start in the next window (#2377: a heading is drawn with its first row): line 11 is the Pip-Boy glance row, so lines 1-11 are drawn, ending at it"
 areas = ["player-body", "settings"]
 paths = ["engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/player.rs", "engine/nvforever/src/settings.rs"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:15", NVF_PLAY_TEST_SETTINGS = "11:tab:NVF Features", NVF_PLAY_TEST_PAUSE_MENU = "12:inspect", NVF_PLAY_TEST_SHOTS = "13:advanced_movement_menu.png" }
@@ -2380,7 +2441,7 @@ args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 expect = [
   { re = 'pause menu: inspect: shown \[NVF Features > Advanced Movement\], advanced-movement, movement-weight, , \[NVF Features > Gameplay\], movement-inertia, weapon-handling, advanced-recoil, sprint, poker-tables, PipBoyGlance$', label = "the Global Toggle, Movement Weight, an empty line, Gameplay with Sprint (#3000) and then Poker tables (2026-11-27), in the owner's order, and nothing after it in this window (the note: why ten lines of eleven)" },
-  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 28$', label = "twenty-eight lines in the tab (24, Sprint, Light campfires, Poker tables and Pip-Boy glance); lines 1 to 11 drawn (the note)" },
+  { re = 'pause menu: inspect: NVF Features, .*lines 1-11 of 36$', label = "thirty-six lines in the tab (24, Sprint, Light campfires, Poker tables, Pip-Boy glance and Third-person body motion's eight); lines 1 to 11 drawn (the note)" },
   { text = "pause menu: inspect: window 11 lines, 11 drawn", label = "an 11-line window (the menu overhaul, #2804) drawing all eleven: its last is the Pip-Boy glance row" },
 ]
 
@@ -16030,6 +16091,8 @@ expect = [
   "settings layout: weapon-inertia -> NVF Features > Visual Only",
   "settings layout: animation-smoothing -> NVF Features > Visual Only",
   "settings layout: camera-motion -> NVF Features > Visual Only",
+  "settings layout: third-person-motion -> NVF Features > Visual Only",
+  "settings layout: third-person-interior-drop -> NVF Features > Visual Only",
   { text = "settings layout: inertia-weight", count = 0, label = "the inertia weight is gone (owner 2026-11-15)" },
   "settings layout: resolution -> Display > Screen",
   "settings layout: hud-colour -> Display > Colours",
@@ -41145,3 +41208,35 @@ expect = [
   { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
   "run log: the game exited normally",
 ]
+
+[[scenario]]
+name = "corpse-left-falling-lies-down"
+source = "#6602: corpses the player made were drawn standing after the player left and came back (player report, 0.9.1): a ragdoll taken out of the world still falling was put back at rest in that pose. Two feral ghouls by McBride House are killed by test hits, the player leaves at once (coc into the Prospector Saloon, before the bodies land) and comes back (cow). Fixed with #6140's Ragdolls::falling start (engine/nvforever/src/ragdoll.rs); dead actors drawn again are no longer paced (creature_pace.rs) or set limping (limping.rs)"
+areas = ["world"]
+paths = ["engine/nvforever/src/ragdoll.rs", "engine/nvforever/src/creature_pace.rs", "engine/nvforever/src/limping.rs", "crates/fnv-phys/src/ragdoll.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_HIT = "8:0x000CEA65:900:WeapSniperRifle,8.2:0x000CEA66:900:WeapSniperRifle", NVF_PLAY_TEST_CONSOLE = "8.6:coc GSProspectorSaloonInterior;8.9:close;20:cow WastelandNV 1 -9;20.3:close" }
+args = ["--play", "--world", "WastelandNV", "--pos=4700,-35300,7950", "--heading", "130", "--hour", "12", "--no-voice", "--no-messages"]
+run_seconds = 40
+expect = [
+  { re = 'combat: Feral Ghoul 0x000CEA6[56] killed', count = 2, label = "both ghouls are killed" },
+  { text = "console: Travelling to WastelandNV (1, -9)", label = "the player comes back" },
+  { re = 'ragdoll: actor 000CEA6[56] at rest at .*, trunk (\d+) units over its lowest bone', range = [0, 40], all = true, label = "both corpses lie down: a lying trunk height, not a standing or mid-fall one (#6602)" },
+  { re = 'ragdoll: actor 000CEA6[56] at rest at .*after (\d+\.\d) s of physics', range = [0.5, 30], all = true, label = "each falls on from where it was taken out, not held at rest at once" },
+  { re = 'creature pace: LvlFeralGhoul 0x000CEA6[56] walks', count = 2, label = "paced while alive only, not again as corpses drawn again" },
+]
+
+[[scenario]]
+name = "console-mixed-line-order"
+source = "PR #5753 (#5702, docs/spec-notes/ext-itr.md): a single console line mixing script statements and an overlay command waits for each queued script-frame reply before running the next statement so all three execute in order without stalling"
+note = "One NVF_PLAY_TEST_CONSOLE line runs `tgm; tcg; tai` (script statement, overlay word, script statement) and then closes; order asserts all three replies appear in submission order."
+areas = ["console", "scripts"]
+paths = ["engine/nvf-play/src/console.rs"]
+env = { NVF_PLAY_TEST_CONSOLE = "6:tgm; tcg; tai;8:close" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages"]
+run_seconds = 14
+order = [[
+  { text = "console: God mode on", label = "first script statement (tgm) runs" },
+  { re = 'console: Collision geometry on \(within \d+ units of the camera\)', label = "overlay word (tcg) runs after tgm replies" },
+  { text = "console: Actors' AI off", label = "second script statement (tai) runs after tcg without stalling" },
+  { text = "console: close", label = "console closes cleanly after the mixed line" },
+]]
