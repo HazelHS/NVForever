@@ -605,6 +605,17 @@ fn base_summary(active: &Active, plugins: &[String], data: &Path, mo2: bool, now
         .and_then(|h| std::fs::read_to_string(h.config_file()).ok())
         .map(|t| settings_rows(&t))
         .unwrap_or_default();
+    #[cfg(not(target_os = "ios"))]
+    let cores = Some(sys.cpus().len()).filter(|&n| n > 0);
+    #[cfg(not(target_os = "ios"))]
+    let ram_gib = Some((sys.total_memory() as f64 / (1u64 << 30) as f64).round() as u64).filter(|&g| g > 0);
+    #[cfg(target_os = "android")]
+    let (cores, ram_gib) = android_summary_hardware(
+        cores,
+        ram_gib,
+        || std::thread::available_parallelism().ok().map(usize::from),
+        crate::memory_budget::read_total_ram_mb,
+    );
     Summary {
         install_id: active.install_id.clone(),
         session_id: new_uuid(),
@@ -620,14 +631,33 @@ fn base_summary(active: &Active, plugins: &[String], data: &Path, mo2: bool, now
         #[cfg(not(target_os = "ios"))]
         cpu: sys.cpus().first().map(|c| c.brand().trim().to_string()).filter(|s| !s.is_empty()),
         #[cfg(not(target_os = "ios"))]
-        cores: Some(sys.cpus().len()).filter(|&n| n > 0),
+        cores,
         #[cfg(not(target_os = "ios"))]
-        ram_gib: Some((sys.total_memory() as f64 / (1u64 << 30) as f64).round() as u64).filter(|&g| g > 0),
+        ram_gib,
         settings,
         plugins: plugins.iter().map(|p| (p.clone(), fnv_install::child_ci(data, p).and_then(|f| std::fs::metadata(f).ok()).map(|m| m.len()), None)).collect(),
         mo2,
         ..Default::default()
     }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn android_summary_hardware(
+    cores: Option<usize>,
+    ram_gib: Option<u64>,
+    parallelism: impl FnOnce() -> Option<usize>,
+    total_ram_mb: impl FnOnce() -> Option<u64>,
+) -> (Option<usize>, Option<u64>) {
+    let ram_gib = ram_gib.or_else(|| total_ram_mb().map(|mb| ((mb as f64 / 1024.0).round() as u64).max(1)));
+    (cores.or_else(parallelism), ram_gib)
+}
+
+#[cfg(test)]
+#[test]
+fn android_summary_fills_only_missing_hardware_fields() {
+    assert_eq!(android_summary_hardware(None, None, || Some(8), || Some(7550)), (Some(8), Some(7)));
+    assert_eq!(android_summary_hardware(Some(8), Some(7), || panic!("cores already read"), || panic!("RAM already read")), (Some(8), Some(7)));
+    assert_eq!(android_summary_hardware(None, None, || None, || None), (None, None));
 }
 
 /// The plugins' CRC32s (§3.1 `load_order`), in load order, once [`spawn_plugin_crcs`] has

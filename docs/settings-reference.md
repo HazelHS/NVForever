@@ -995,8 +995,10 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 - On the page: Machine and game CPU use, read once a second. Game use is cores kept busy:
   1.0 is one full core.
 - In full: Machine and game CPU use, read once a second while shown. Windows uses
-  performance counters; Linux uses /proc; macOS uses Mach host statistics and getrusage. Missing machine readings say Not available. Game
-  use is cores kept busy: 1.0 is one full core.
+  performance counters; Linux and Android read machine use from /proc where available, and
+  Android reads game use from its process CPU clock; macOS uses Mach host statistics and
+  getrusage. Missing machine readings say Not available. Game use is cores kept busy: 1.0 is
+  one full core.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1008,7 +1010,8 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 - In full: GPU use, read once a second while shown. Windows: busiest engine across programs.
   Linux: NVIDIA NVML, then amdgpu, then DRM client time. DRM reads game use and says game;
   the other Linux sources read whole-device use. macOS: the GPU driver's whole-GPU utilisation
-  (IORegistry `PerformanceStatistics`). Missing readings say Not available.
+  (IORegistry `PerformanceStatistics`). Android uses readable mobile GPU counters for
+  whole-device use. Missing readings say Not available.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1019,20 +1022,20 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 - In full: The graphics memory the game holds against the budget the driver gives it
   (Vulkan's memory budget, read every 2 seconds). It is the driver's figure: it counts the
   blocks kept empty for reuse, so it is what the game holds, not the size of what is drawn.
-  Left out on a graphics chip that shares the machine's RAM, which has no budget of its own.
-  Marked ! while the game keeps fewer unused models and textures because it is near the
-  budget.
+  Desktop integrated GPUs leave out this row. Android includes unified device-local
+  heaps and shows only their capacity if the driver exposes no process budget. On desktop,
+  ! marks a budget that is keeping fewer unused models and textures.
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `fps-counter-ram`: Counter: RAM
 
 - On the page: The game's RAM and the machine's RAM in use. Marked ! while under a tenth is
-  free and the game keeps fewer unused assets. Windows, Linux and macOS.
+  free and the game keeps fewer unused assets. Windows, Linux, macOS and Android.
 - In full: The game's memory in RAM (once a second while the counter shows: its working set
-  on Windows, resident set on Linux, memory footprint on macOS) and the share of the
-  machine's RAM in use (read every 2 seconds; on macOS the kernel's available-memory level).
-  Marked ! while the game keeps fewer unused models and textures because the machine has
-  under a tenth of its RAM free.
+  on Windows, resident set on Linux and Android, memory footprint on macOS) and the share of
+  the machine's RAM in use (read every 2 seconds; on macOS the kernel's available-memory
+  level). Marked ! while the game keeps fewer unused models and textures because the machine
+  has under a tenth of its RAM free.
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `fps-counter-loaded`: Counter: loaded

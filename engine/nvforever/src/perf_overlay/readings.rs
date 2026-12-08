@@ -255,6 +255,8 @@ pub struct Readings {
     pub gpu_game: bool,
     /// This process's GPU memory and its budget, MB (`MemoryBudget::vram_use_mb`).
     pub vram_mb: Option<(u64, u64)>,
+    /// Android heap capacity when the driver gives no usage or budget.
+    pub vram_capacity_mb: Option<u64>,
     /// The game's working set, MB.
     pub game_ram_mb: Option<u64>,
     /// The machine's RAM in use, a share (`MemoryBudget::ram_share`).
@@ -319,13 +321,15 @@ pub const LABELS: [&str; 9] = ["FPS", "", "SPLIT", "CPU", "GPU", "VRAM", "RAM", 
 /// from the start (its line grows as frames come).
 pub fn rows(r: &Readings, on: &Rows) -> Vec<Row> {
     let fps = r.frame.as_ref().map_or_else(|| "--".to_string(), |f| fps_text(f, on.low));
+    let vram = r.vram_mb.map(|(used, budget)| vram_text(used, budget))
+        .or_else(|| r.vram_capacity_mb.map(|capacity| format!("-- / {} GB", gb(capacity))));
     let parts = [
         (on.fps, Some(fps), false),
         (on.graph, Some(String::new()), false),
         (on.split, r.split.as_ref().map(split_text), false),
         (on.cpu, Some(cpu_text(r.cpu, r.game_cores)), false),
         (on.gpu, Some(gpu_text(r.gpu, r.gpu_game)), false),
-        (on.vram, r.vram_mb.map(|(used, budget)| vram_text(used, budget)), r.vram_warn),
+        (on.vram, vram, r.vram_warn),
         (on.ram, ram_text(r.game_ram_mb, r.ram_share), r.ram_warn),
         (on.loaded, r.loaded.as_ref().map(loaded_text), false),
         (on.upscale, r.upscale.as_ref().map(upscale_text), false),
@@ -831,6 +835,13 @@ mod tests {
     }
 
     #[test]
+    fn the_gpu_capacity_row_marks_usage_as_missing() {
+        let on = Rows { vram: true, ..Rows::default() };
+        let r = Readings { vram_capacity_mb: Some(4096), ..Readings::default() };
+        assert!(rows(&r, &on).iter().any(|row| row.value == "-- / 4.0 GB"));
+    }
+
+    #[test]
     fn rows_are_those_switched_on_with_something_to_read() {
         let on = Rows::default();
         // [design, #2249] A showing starts with waiting FPS and explicit unavailable usage.
@@ -850,6 +861,7 @@ mod tests {
             gpu: Some(71.0),
             gpu_game: false,
             vram_mb: Some((2150, 11_673)),
+            vram_capacity_mb: None,
             game_ram_mb: Some(4813),
             ram_share: Some(0.62),
             vram_warn: true,

@@ -160,6 +160,8 @@ objc2-metal-fx = { version = "0.3", default-features = false, features = ["std",
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { workspace = true, features = ["android-native-activity"] }
 jni = "0.21"
+# Reuse the libc version used on Linux for Android CPU clocks and RAM sizing.
+libc = "0.2"
 
 [build-dependencies]
 # The program icon in the Windows executable (build.rs); MIT.
