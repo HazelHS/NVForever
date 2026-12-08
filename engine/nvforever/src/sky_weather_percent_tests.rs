@@ -387,3 +387,63 @@ fn classification_bridge_uses_the_same_report_before_clock_cadence() {
     a.update();
     assert_eq!(classes(&mut a.world_mut().non_send_mut::<Session>().0), [0.0, 0.75, 0.0]);
 }
+
+#[test]
+fn exact_24h_forward_clock_jump_advances_fade_and_rolls_climate() {
+    const LISTED: u32 = 0x910;
+    const REGION_W: u32 = 0x911;
+    let mut s = sky();
+    s.days_passed = 25.0;
+    s.clock_seen = true;
+    s.climate.volatility = 255;
+    s.weather = Weather { form_id: LISTED, edid: Some("Clear".into()), ..Default::default() };
+    s.pick = LISTED;
+    s.choices = vec![Choice { weather: s.weather.clone(), chance: 100, global: None }];
+    let region = RegionWeather {
+        form_id: 0x33,
+        edid: Some("TestRegion".into()),
+        world: Some(11),
+        areas: vec![vec![[100.0, 100.0], [200.0, 100.0], [200.0, 200.0], [100.0, 200.0]]],
+        flags: fnv_world::sky::REGION_WEATHER_OVERRIDE,
+        ..Default::default()
+    };
+    s.regions = vec![RegionList {
+        region: region.clone(),
+        choices: vec![Choice {
+            weather: Weather { form_id: REGION_W, edid: Some("Dust".into()), ..Default::default() },
+            chance: 100,
+            global: None,
+        }],
+    }];
+    let regions = vec![region];
+    s.place_outdoors(&regions, 11, 4200.0, 150.0);
+    s.place_outdoors(&regions, 11, 150.0, 150.0);
+    s.follow_game_clock(12.0625, 25.0);
+    assert!((s.fade - 0.25).abs() < 1e-5);
+    let rolls_before = s.rolls;
+
+    // Exact 24h forward wait: identical GameHour (12.0625), GameDaysPassed 25 -> 26.
+    s.follow_game_clock(12.0625, 26.0);
+    assert_eq!(s.days_passed, 26.0);
+    assert_eq!(s.fade, 1.0, "24h whole-day wait must finish active fade");
+    assert!(s.prev.is_none());
+    assert!(s.rolls > rolls_before, "24h whole-day wait must run climate volatility rolls");
+}
+
+#[test]
+fn same_day_12h_jump_preserves_main_jump_behaviour_without_advancing_held_fade() {
+    let mut s = transition();
+    s.days_passed = 25.0;
+    s.hour = 2.0;
+    s.clock_seen = true;
+    s.follow_game_clock(2.0625, 25.0);
+    assert!((s.fade - 0.25).abs() < 1e-5);
+    assert!(s.script.is_some_and(|sw| sw.hold));
+
+    // +12h jump on the same day keeps main's jump branch (does not advance a held fade).
+    s.follow_game_clock(14.0625, 25.0);
+    assert_eq!(s.days_passed, 25.0);
+    assert!((s.hour - 14.0625).abs() < 1e-5);
+    assert!((s.fade - 0.25).abs() < 1e-5, "single-day 12h jump must leave main's jump rule unchanged");
+    assert!(s.prev.is_some());
+}

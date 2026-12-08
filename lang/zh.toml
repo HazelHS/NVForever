@@ -5,6 +5,8 @@
 name = "简体中文"
 
 [words]
+"Virtualize long menu lists" = "虚拟化长菜单列表"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "开启：长列表仅创建可见行及附近的行。读取列表行的模组可能无法正常工作。关闭：所有行均可用。"
 # Load Game: original save import
 "Import original game save" = "导入原版游戏存档"
 "Browse for save file..." = "浏览存档文件..."
@@ -2413,6 +2415,13 @@ name = "简体中文"
 "Kick {name}" = "踢出 {name}"
 "Ban {name}" = "封禁 {name}"
 "Close Lobby" = "关闭大厅"
+# [design; engine/nvf-play/src/lobby.rs and engine/nvforever/src/coop.rs] Split screen's lobby: opened to online players, and closed again.
+"This lobby is for player 2 on this PC only. Open it to online players and friends can join with a code." = "此大厅仅供本机上的玩家 2 使用。向在线玩家开放后，朋友可凭代码加入。"
+"Open to online players" = "向在线玩家开放"
+"Close to online players" = "对在线玩家关闭"
+"Co-op connection is set to LAN only: change it in Settings to open this lobby to online players." = "合作连接设为仅局域网：请在设置中更改，以便向在线玩家开放此大厅。"
+"This lobby cannot be opened to online players." = "无法向在线玩家开放此大厅。"
+"No online code: {why}" = "没有在线代码：{why}"
 "Join Lobby" = "加入大厅"
 "Type the host's lobby code, or its address (ip:port):" = "输入主机的大厅代码，或它的地址（ip:端口）："
 "Looking for the host..." = "正在寻找主机……"

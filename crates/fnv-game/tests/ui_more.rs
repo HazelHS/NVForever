@@ -1319,3 +1319,34 @@ fn get_ui_string_keeps_unknown_xml_entity_spelling_and_stock_symbols_typed() {
         assert_eq!(g.ui_tree.get(path), Some(&Value::Sym(symbol.into())));
     }
 }
+
+#[test]
+fn runtime_script_runner_and_compile_script_share_hud_bar_owner_scope() {
+    let f = fixture();
+    let mut g = game(&f);
+    // Script Runner creates a HUD bar at startup; a CompileScript UDF updates/shows it later.
+    // Both execute under runtime mod index 0xFF and must share the same HUD bar owner scope,
+    // while unrelated ESP plugins remain isolated.
+    g.other.plugin = "ScriptRunner\\ln_hud_widget.txt".into();
+    assert_eq!(n(run(&mut g, "HudBarCreate", &[s("WidgetBar"), x(0.0), x(0.0), x(0.0)])), 1.0);
+    g.other.plugin = "CompileScript HudWidget/HandlerUDF.gek".into();
+    assert_eq!(n(run(&mut g, "HudBarExists", &[s("WidgetBar")])), 1.0);
+    assert_eq!(n(run(&mut g, "HudBarShowBar", &[s("WidgetBar"), x(1.0)])), 1.0);
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("WidgetBar"), x(10.0)])), 1.0);
+    // An ESP plugin still cannot see or hide runtime-owned HUD bars.
+    g.other.plugin = "other.esp".into();
+    assert_eq!(n(run(&mut g, "HudBarExists", &[s("WidgetBar")])), 0.0);
+    run(&mut g, "HudBarShowBar", &[s("WidgetBar"), x(0.0)]);
+    // Named runtime callers (`query` / `console`) share the runtime 0xFF scope, and empty ""
+    // stays console's match-any wildcard.
+    g.other.plugin = "query".into();
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("WidgetBar"), x(10.0)])), 1.0);
+    g.other.plugin = "console".into();
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("WidgetBar"), x(10.0)])), 1.0);
+    g.other.plugin.clear();
+    assert_eq!(n(run(&mut g, "HudBarExists", &[s("WidgetBar")])), 1.0);
+    g.other.plugin = "CompileScript HudWidget/ProcessUDF.gek".into();
+    assert_eq!(n(run(&mut g, "HudBarGetVisible", &[s("WidgetBar"), x(10.0)])), 1.0);
+    run(&mut g, "HudBarDestroy", &[s("WidgetBar")]);
+    assert_eq!(n(run(&mut g, "HudBarExists", &[s("WidgetBar")])), 0.0);
+}

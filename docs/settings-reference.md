@@ -979,7 +979,8 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 
 - On the page: What a frame took on the main thread, the render thread (its wait for the
   window in brackets) and the GPU. The GPU part needs this row on at the start.
-- In full: What a frame took on the main thread (the game's own work), on the render thread
+- In full: What a frame took on the main thread (the game's own work and the handoff to the
+  render thread, the wait marked extract in brackets), on the render thread
   (preparing the picture, including the wait for the window's next image, shown in brackets:
   with vertical sync that wait is the display's time, not work) and on the graphics card
   (the render passes it times, from GPU timestamps), each the mean over half a second. A
@@ -2309,6 +2310,14 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - On the page: Quick Loot lists each item's value divided by its weight.
 - Greyed while Quick Loot is off. Off by default.
 - Registered in `engine/nvf-play/src/quick_loot.rs`
+
+## Tweaks › Pip-Boy Items
+
+### `menu-list-virtualization`: Virtualize long menu lists
+
+- On the page: On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available.
+- Under the Menus category in Tweaks. Off by default.
+- Registered in `engine/nvf-play/src/tweaks.rs`.
 
 ## Tweaks › Flashlight
 

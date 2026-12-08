@@ -310,16 +310,27 @@ fn template_inheritance_and_leveled_actor_resolution() {
 
     // Child uses template for Base Data + Model/Animation.
     // 1) Own-record flags (No Knockdowns = high bit 10, No VATS Melee = high bit 4) set on the
-    //    template must NOT affect child, while Base Data flags (Invulnerable = high bit 15) DO.
-    q(&mut g, &format!("SetActorBaseFlagsHigh {} TestCreaTemplate", (1 << 4) | (1 << 10) | (1 << 15)));
+    //    template must NOT affect child, and neither do a creature's Is Ghost (high bit 13)
+    //    and Invulnerable (high bit 15): VHDYesMan is Invulnerable, its Base Data template
+    //    VMQTopsYesMan is not (#6518).
+    q(&mut g, &format!("SetActorBaseFlagsHigh {} TestCreaTemplate", (1 << 4) | (1 << 10) | (1 << 13) | (1 << 15)));
     assert!(g.can_knock_down(CREA_CHILD_REF), "Base Data template does not supply No Knockdowns");
     assert!(!g.no_vats_melee(CREA_CHILD_REF), "Base Data template does not supply No VATS Melee");
-    assert!(g.is_immune(CREA_CHILD_REF), "Base Data template supplies Invulnerable");
+    assert!(!g.is_immune(CREA_CHILD_REF), "Base Data template does not supply Invulnerable");
+    assert!(!g.is_ghost(CREA_CHILD_REF), "Base Data template does not supply Is Ghost");
 
-    // Setting No Knockdowns + No VATS Melee on the child's own base DOES take effect.
-    q(&mut g, &format!("SetActorBaseFlagsHigh {} TestCreaChild", (1 << 4) | (1 << 10)));
+    // Setting them on the child's own base DOES take effect, one at a time for the two
+    // that both make it immune.
+    q(&mut g, &format!("SetActorBaseFlagsHigh {} TestCreaChild", (1 << 4) | (1 << 10) | (1 << 15)));
     assert!(!g.can_knock_down(CREA_CHILD_REF));
     assert!(g.no_vats_melee(CREA_CHILD_REF));
+    assert!(g.is_immune(CREA_CHILD_REF), "the child's own Invulnerable holds");
+    assert!(!g.is_ghost(CREA_CHILD_REF));
+    q(&mut g, &format!("SetActorBaseFlagsHigh {} TestCreaChild", (1 << 4) | (1 << 10) | (1 << 13)));
+    assert!(g.is_ghost(CREA_CHILD_REF), "the child's own Is Ghost holds");
+    // The template's own flags are cleared again for what follows.
+    q(&mut g, "SetActorBaseFlagsHigh 0 TestCreaTemplate");
+    q(&mut g, &format!("SetActorBaseFlagsHigh {} TestCreaChild", (1 << 4) | (1 << 10)));
 
     // Base Data + Model/Animation low flags (Essential = 1, Respawn = 3, Walks = 6, No Blood Spray = 11)
     // on the template propagate to child.

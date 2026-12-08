@@ -192,6 +192,7 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         casing: None,
         casing_entity: None,
         sighting: None,
+        sighting_entity: None,
         scope_eye: None,
         use_lens: false,
         sight_relief: None,
@@ -206,6 +207,7 @@ fn authored_rig(world: &mut World, view: View, root_x: f32) -> OwnedRig {
         wound_up: None,
         wound_hit: None,
         sighting2: None,
+        sighting2_entity: None,
         attack_eject: None,
         ejected: false,
         carry: None,
@@ -294,9 +296,9 @@ fn pose_frame_with_pipboy_dt(
     pipboy: Option<f32>,
 ) {
     let mut state =
-        SystemState::<(ResMut<ActorParts>, ModelCtx, Query<&mut Transform>, Query<&ChildOf>)>::new(world);
+        SystemState::<(ResMut<ActorParts>, ModelCtx, Query<&mut Transform>, Query<&ChildOf>, ScriptEditedQuery)>::new(world);
     {
-        let (mut parts, mut models, mut transforms, parents) = state.get_mut(world).expect("authored fixture resources are installed");
+        let (mut parts, mut models, mut transforms, parents, script_edited) = state.get_mut(world).expect("authored fixture resources are installed");
         let mut ctx = ActorCtx {
             cache: &mut parts,
             models: &mut models,
@@ -322,7 +324,7 @@ fn pose_frame_with_pipboy_dt(
                 motion: None,
             },
             &mut ctx,
-            (&mut transforms, &parents),
+            (&mut transforms, &parents, &script_edited),
         );
     }
     state.apply(world);

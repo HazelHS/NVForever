@@ -6,6 +6,8 @@
 name = "Español"
 
 [words]
+"Virtualize long menu lists" = "Virtualizar listas largas de menús"
+"On: build only visible rows and nearby rows in long lists. Mods that read list rows may break. Off: keep every row available." = "Sí: las listas largas solo crean las filas visibles y cercanas. Los mods que leen filas pueden fallar. No: todas las filas siguen disponibles."
 # Load Game: original save import
 "Import original game save" = "Importar partida original"
 "Browse for save file..." = "Buscar archivo de guardado..."
@@ -1180,6 +1182,13 @@ name = "Español"
 "Kick {name}" = "Expulsar a {name}"
 "Ban {name}" = "Vetar a {name}"
 "Close Lobby" = "Cerrar sala"
+# [design; engine/nvf-play/src/lobby.rs and engine/nvforever/src/coop.rs] Split screen's lobby: opened to online players, and closed again.
+"This lobby is for player 2 on this PC only. Open it to online players and friends can join with a code." = "Esta sala es solo para el jugador 2 en este PC. Ábrela a jugadores en línea y tus amigos podrán unirse con un código."
+"Open to online players" = "Abrir a jugadores en línea"
+"Close to online players" = "Cerrar a jugadores en línea"
+"Co-op connection is set to LAN only: change it in Settings to open this lobby to online players." = "La conexión cooperativa está en «solo LAN»: cámbialo en Ajustes para abrir esta sala a jugadores en línea."
+"This lobby cannot be opened to online players." = "Esta sala no se puede abrir a jugadores en línea."
+"No online code: {why}" = "Sin código en línea: {why}"
 "Join Lobby" = "Unirse a sala"
 "Type the host's lobby code, or its address (ip:port):" = "Escribe el código de sala del anfitrión, o su dirección (ip:puerto):"
 "Looking for the host..." = "Buscando al anfitrión…"

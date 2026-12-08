@@ -108,3 +108,103 @@ fn base_weapon_insert_node_replays_into_equipped_player_weapon_and_formats_block
         assert_eq!(query(g, "SetFunctionValue (ModelHasBlock PlayerREF \"FirstOnly\" 2)"), XVal::Num(0.0), "extra arg 2 is not treated as pcModel=1P");
     });
 }
+
+#[test]
+fn base_weapon_attach_model_without_pipe_replays_into_equipped_player_weapon_and_detaches_on_unequip() {
+    with_game(|g| {
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, tree("Weapon"));
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, tree("Weapon"));
+        g.scene.use_separate_player_models();
+
+        g.world.add_item(FormId::PLAYER_REF, RIFLE, 1).unwrap();
+        // Bare model path (no `|`) attaches to the weapon's root node ("Weapon" on PlayerREF).
+        query(g, "AttachModel OwnedRifle 1 \"opt\\lens.nif\"");
+        let pre = g.scene.take_attachment_changes();
+        assert!(
+            !pre.iter().any(|c| c.reference == FormId::PLAYER_REF),
+            "not equipped yet, must not replay onto PlayerREF: {pre:?}"
+        );
+
+        g.world.equip(FormId::PLAYER_REF, RIFLE).unwrap();
+        g.tick();
+        let attach = g.scene.take_attachment_changes();
+        for view in [ModelView::FirstPerson, ModelView::ThirdPerson] {
+            assert!(
+                attach.iter().any(|c| c.reference == FormId::PLAYER_REF
+                    && c.view == view
+                    && c.target == "Weapon"
+                    && c.model == "opt\\lens.nif"
+                    && c.mode == 3),
+                "expected {view:?} Weapon attachment on equip, got {attach:?}"
+            );
+        }
+
+        // Unequipping detaches the replayed base-weapon model cleanly (mode = 2).
+        g.world.unequip(FormId::PLAYER_REF, RIFLE).unwrap();
+        g.tick();
+        let detach = g.scene.take_attachment_changes();
+        for view in [ModelView::FirstPerson, ModelView::ThirdPerson] {
+            assert!(
+                detach.iter().any(|c| c.reference == FormId::PLAYER_REF
+                    && c.view == view
+                    && c.target == "Weapon"
+                    && c.model == "opt\\lens.nif"
+                    && c.mode == 2),
+                "expected {view:?} Weapon detach on unequip, got {detach:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn swapping_between_weapons_sharing_attach_model_emits_detach_then_reattach() {
+    with_game(|g| {
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::FirstPerson, tree("Weapon"));
+        g.scene.set_tree_for(FormId::PLAYER_REF, ModelView::ThirdPerson, tree("Weapon"));
+        g.scene.use_separate_player_models();
+
+        g.world.add_item(FormId::PLAYER_REF, RIFLE, 1).unwrap();
+        g.world.add_item(FormId::PLAYER_REF, RIFLE2, 1).unwrap();
+        query(g, "AttachModel OwnedRifle 1 \"opt\\lens.nif\"");
+        query(g, "AttachModel OwnedRifle2 1 \"opt\\lens.nif\"");
+        let _ = g.scene.take_attachment_changes();
+
+        g.world.equip(FormId::PLAYER_REF, RIFLE).unwrap();
+        g.tick();
+        let _ = g.scene.take_attachment_changes();
+
+        // Swapping directly to RIFLE2 (which shares the same AttachModel NIF) must detach
+        // the previous weapon's instance (mode 2) and attach a fresh one (mode 3).
+        g.world.equip(FormId::PLAYER_REF, RIFLE2).unwrap();
+        g.tick();
+        let changes = g.scene.take_attachment_changes();
+        for view in [ModelView::FirstPerson, ModelView::ThirdPerson] {
+            let modes: Vec<u8> = changes
+                .iter()
+                .filter(|c| {
+                    c.reference == FormId::PLAYER_REF
+                        && c.view == view
+                        && c.target == "Weapon"
+                        && c.model == "opt\\lens.nif"
+                })
+                .map(|c| c.mode)
+                .collect();
+            assert_eq!(modes, vec![2, 3], "expected detach (2) then re-attach (3) for {view:?} on weapon swap");
+        }
+
+        // Steady frame on RIFLE2 emits no duplicate attachment changes.
+        g.tick();
+        assert!(g.scene.take_attachment_changes().is_empty());
+    });
+}
+
+#[test]
+fn non_weapon_reference_with_bare_attach_model_path_returns_zero_and_queues_no_attach() {
+    with_game(|g| {
+        g.scene.set_tree(FIRST, tree("OwnedRoot"));
+        let ret = query(g, "SetFunctionValue (AttachModel OwnedRefA 1 \"opt\\lens.nif\")");
+        assert_eq!(ret, XVal::Num(0.0), "non-weapon reference with bare path must return 0");
+        assert!(g.scene.take_edits().is_empty(), "must queue no SceneEdit::Attach");
+        assert!(g.scene.take_attachment_changes().is_empty(), "must queue no attachment_change");
+    });
+}

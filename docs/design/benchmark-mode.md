@@ -1094,10 +1094,13 @@ p95 and p99 use nearest rank. Each low is the mean of the slowest
 reciprocal FPS. Hitch counts use strict cutoffs of 33.3 ms and 50 ms. Overall statistics
 pool the raw frame intervals for a preset.
 
-[design] Main and render wall times reuse the performance overlay's schedule spans.
-The render span includes surface wait, which is also given separately. A missing
-reading is null. Cell and entity counts are snapshots. GPU memory uses the latest
-engine-tracked VRAM reading in MiB, which can be reused across consecutive frames.
+[design] Main and render wall times reuse the performance overlay's schedule spans. The
+main thread's frame is its own schedule plus what comes between two runs of it: the
+pipelined-rendering handoff, the extraction, the window events, and a frame limit's wait
+where the anti-lag plugin moves it to the handoff; it is given separately as
+`extract_wait_ms`. The render span includes surface wait, which is also given separately.
+A missing reading is null. Cell and entity counts are snapshots. GPU memory uses the
+latest engine-tracked VRAM reading in MiB, which can be reused across consecutive frames.
 GPU samples are asynchronous and carry the encoder recording offset in nanoseconds
 from the measurement start. They include the encoder timestamp envelope and
 individual top-level pass intervals when supported. Benchmark mode enables timestamps

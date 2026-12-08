@@ -2799,7 +2799,9 @@ fn apply_nvse_cosave(
         Err(_) => inc_skip("cosave_jip_added_script_var", "JPSV chunk malformed"),
     }
 
-    // 7. Decoded chunks whose target state is not yet persisted in `GameSnapshot` (JPLR, SOAT).
+    // 7. Decoded chunks not yet imported from `.nvse` co-saves (JPLR has no `GameSnapshot`
+    //    field; SOAT's `time_a`/`time_b` initial-vs-remaining field order is still unobserved
+    //    per `docs/spec-notes/nvse-cosaves.md` §5.2).
     match nvse.jip_linked_refs() {
         Ok(links) => {
             for _ in links {
@@ -2811,7 +2813,7 @@ fn apply_nvse_cosave(
     match nvse.showoff_aux_timers() {
         Ok(timers) => {
             for _ in timers {
-                inc_skip("cosave_showoff_aux_timer", "GameSnapshot does not persist aux timers");
+                inc_skip("cosave_showoff_aux_timer", "SOAT time_a/time_b field order unobserved");
             }
         }
         Err(_) => inc_skip("cosave_showoff_aux_timer", "SOAT chunk malformed"),

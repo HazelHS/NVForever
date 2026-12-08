@@ -892,10 +892,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             XVal::Num(form(args, 0).map(|f| base(g, f)).and_then(|b| g.destruction(b)).map_or(0, |d| d.stages.len()) as f64)
         }
         // ---- weapons ----
-        // ShowOff's index into DNAM flags1 [observed: gaps4, the 10mm pistol reads 0 on
-        // 0–5 and SetWeaponFlag 5 1 reads back 1; documented: WeaponHasFlag /
-        // SetWeaponFlag aliases GetWeaponHasFlag / SetWeaponHasFlag, calling reference
-        // weaponRefr or optional weapon baseForm].
+        // ShowOff's 32-bit index into WEAP DNAM flags: bits 0–7 are `DNAM/flags1`,
+        // bits 8–31 are `DNAM/flags2` (`k - 8`: e.g. 16 = Don't Use 3rd Person IS
+        // Animations, 20 = Scope has NightVision, 21 = Scope from Mod) [observed: gaps4,
+        // the 10mm pistol reads 0 on 0–5 and SetWeaponFlag 5 1 reads back 1; documented:
+        // WeaponHasFlag / SetWeaponFlag aliases GetWeaponHasFlag / SetWeaponHasFlag,
+        // calling reference weaponRefr or optional weapon baseForm; hypothesis: ShowOff
+        // WeaponHasFlag/SetWeaponFlag indices 8..=31 map consecutively to DNAM/flags2
+        // bits 0..=23; gaps4 live observation covers indices 0..=5].
         "weaponhasflag" | "getweaponhasflag" | "setweaponflag" | "setweaponhasflag" => {
             let set = matches!(name, "setweaponflag" | "setweaponhasflag");
             let resolve_weapon = |g: &Game, f: FormId| -> Option<FormId> {
@@ -912,20 +916,24 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 None => subject.and_then(|r| resolve_weapon(g, r).or_else(|| crate::functions::items::equipped_weapon(g, r))),
             };
             let Some(w) = w else { return Some(Ok(zero)) };
-            let flags = match crate::nvse::record_value(g, w, "DNAM", "flags1") {
-                Some(XVal::Num(x)) => x as u64,
-                _ => 0,
-            };
             let k = num(args, 0, -1.0);
             if !(0.0..32.0).contains(&k) {
                 return Some(Ok(zero));
             }
+            let k = k as u64;
+            let (field_name, bit) = if k < 8 { ("flags1", k) } else { ("flags2", k - 8) };
+            let flags = match crate::nvse::record_value(g, w, "DNAM", field_name) {
+                Some(XVal::Num(x)) => x as u64,
+                _ => 0,
+            };
             if !set {
-                return Some(Ok(yes(flags >> (k as u64) & 1 != 0)));
+                return Some(Ok(yes((flags >> bit) & 1 != 0)));
             }
-            let new = if num(args, 1, 0.0) != 0.0 { flags | 1 << (k as u64) } else { flags & !(1 << (k as u64)) };
-            g.field_overrides.insert((w, "DNAM/flags1".into()), XVal::Num(new as f64));
-            g.playable_overrides.remove(&w);
+            let new = if num(args, 1, 0.0) != 0.0 { flags | (1 << bit) } else { flags & !(1 << bit) };
+            g.field_overrides.insert((w, format!("DNAM/{field_name}")), XVal::Num(new as f64));
+            if k < 8 {
+                g.playable_overrides.remove(&w);
+            }
             zero
         }
         "getweaponsound" | "setweaponsound" => {
@@ -1137,6 +1145,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let (Some(a), Some(item)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
             let n = g.world.item_count(a, item).unwrap_or(0).min(num(args, 1, 1.0).max(1.0) as i32);
             if n > 0 {
+                g.itr_before_weapon_stack_drop(a, item, n, fnv_sim::inventory::Pick::ANY);
                 if let Ok(made) = g.world.drop_item(a, item, n) {
                     g.emit(crate::trace::EventKind::ItemRemoved { from: a, item, count: n, silent: false });
                     for r in made {

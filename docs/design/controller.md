@@ -385,9 +385,9 @@ modifier; each is taken once every button is up. A stick direction is taken at o
   existing glyph renderer. The tile page shows its optional `IM_HotkeyButton` with the
   same pad hint and keeps the file's label. Held-digit/click/Enter assignment with the
   keyboard is unchanged. Smokes: `pipboy-hotkey-assign-pad`, `tiles-items-hotkey-pad`.
-- On the Pip-Boy DATA page's maps the right stick moves the cursor (the highlight box),
-  pushed past an edge it pans the map, and the left stick's up and down zooms in and out
-  smoothly while held [observed: the original; the speeds are design], built in
+- On the Pip-Boy DATA page's maps the left stick moves the cursor (the highlight box),
+  pushed past an edge it pans the map, and the right stick's up and down zooms in and out
+  smoothly while held [observed: a player's report of the original, #6675; the opposite was built first, from a claim with no source recorded, and no capture of the original with a controller settles it yet]; the speeds are design. Built in
   `pipboy/data.rs` (`stick_cursor`, `scroll_map`, `stick_zoom`). On the World Map, A (the
   confirm button) on a highlighted marker asks to fast travel there, as a click does
   [observed: the original], also in `pipboy/data.rs`.

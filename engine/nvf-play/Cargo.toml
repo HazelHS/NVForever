@@ -6,6 +6,16 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+# The library's own unit tests are left out of a plain `cargo test` in engine/ and run as a
+# check of their own (#6725), on a CI runner of their own: built beside nvf-play's and
+# nvforever's libraries on one 4-core runner, they were the engine job's critical path
+# (932 s of its 1,763 s build, cargo's timing report). The check names the features that
+# nvforever's dev-dependencies turn on in the workspace build, so the same tests compile
+# (tools/smoke/tests/test_check_lists.py keeps the list equal). An explicit `--lib`, and
+# `--all-targets` (clippy), still select them.
+test = false
+
 [dependencies]
 bevy.workspace = true
 nvf-assets.workspace = true

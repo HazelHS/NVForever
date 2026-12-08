@@ -5533,6 +5533,7 @@ dependencies = [
  "ash",
  "bevy",
  "bevy_egui",
+ "bevy_winit",
  "clap",
  "core-foundation-sys",
  "flate2",

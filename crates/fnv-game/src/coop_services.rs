@@ -2,15 +2,15 @@
 //! act on the guest, the player in the dialogue, and are its own.
 //!
 //! **How the masters' doctors work** [observed: FalloutNV.esm's script records]:
-//! - Rad removal: the line's result sets a stage of a doctor quest and takes the caps
-//!   (INFO 0x000CE87F `SetStage VDoctors 30`, `player.RemoveItem Caps 100`); the stage's
-//!   result is `player.RestoreAV RadiationRads 1000` (QUST 0x000CE959 stage 30).
-//! - Healing and the addiction cure: the line sets the doctor's own Variable01 (1 heals,
-//!   2 cures) and takes the caps (INFO 0x000CE882 `SetActorValue Variable01 1`,
-//!   `player.RemoveItem Caps 75`). The doctor's object script then holds the player's
-//!   controls, fades the screen and, 8 s later (10 s for the cure), sets the quest's
-//!   stage 10 (`player.ResetHealth`) or 20 (the addictions' spells removed) and puts
-//!   Variable01 to 3 (SCPT 0x0013A7F6, and a dozen alike).
+//! - Rad removal: the line's result script sets stage 30 of the doctors' quest VDoctors
+//!   and takes the player's caps (INFO 0x000CE87F); that stage's result script clears
+//!   the player's radiation (QUST 0x000CE959 stage 30).
+//! - Healing and the addiction cure: the line's result script sets the doctor's own
+//!   Variable01 (1 heals, 2 cures) and takes the player's caps (INFO 0x000CE882). The
+//!   doctor's object script then holds the player's controls, fades the screen and, 8 s
+//!   later (10 s for the cure), sets the quest's stage 10 (whose result restores the
+//!   player's health) or 20 (the addictions' spells removed) and moves Variable01 on to
+//!   3 (SCPT 0x0013A7F6, and a dozen alike).
 //!
 //! **Why a guest got nothing.** A guest was offered only lines that trade, deal Caravan,
 //! exchange chips or call ResetHealth themselves; and a replication guest's game runs no

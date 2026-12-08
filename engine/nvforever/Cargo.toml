@@ -10,6 +10,12 @@ autobins = false
 [lib]
 path = "src/main.rs"
 crate-type = ["rlib"]
+# The library's own unit tests (about 3,900) are left out of a plain `cargo test` in engine/
+# and run as a check of their own, `cargo test --release --locked -p nvforever --lib`, which
+# CI gives a parallel job (#6725): compiling this crate a second time with its tests was the
+# longest part of the engine job, beside `nvf-play`'s, and the two no longer share a runner.
+# An explicit `--lib`, and `--all-targets` (clippy), still select them.
+test = false
 
 [[bin]]
 name = "nvforever"
@@ -70,7 +76,6 @@ png = "0.18"
 # No runtime XML parser or PNG encoder. See docs/design/android-svg-icons.md.
 tiny-skia = { version = "=0.11.4", default-features = false, features = ["std", "simd"] }
 rayon = "1"
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # Only for the window icon type (window_icon.rs); the version Bevy already uses.
 winit = { version = "0.30", default-features = false }
 # 16-bit floats for the FaceGen offset textures (facegen.rs); the version Bevy already uses.
@@ -101,6 +106,12 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 # MIT/Apache-2.0, schannel MIT, openssl Apache-2.0, openssl-sys MIT. Android suppresses
 # player reports (NVF_REPORTS=0) and does not link system OpenSSL.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+# Player reports' CPU and memory lines (reports/mod.rs). [observed] sysinfo 0.39's Apple CPU
+# reader uses macOS-only libc symbols, so iOS builds leave it out and the iOS summary omits
+# those fields (docs/design/player-reports.md).
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
 # The first-start dialogs that ask for the game's folder (setup.rs); MIT.
 [target.'cfg(windows)'.dependencies]
@@ -162,6 +173,10 @@ nvf-play = { workspace = true, features = ["test-support", "report-test-support"
 # [design, review of #6124] A ready reflection cube and its attach step for the physical IBL
 # tests (physical_ibl.rs).
 nvf-assets = { workspace = true, features = ["test-support"] }
+# [#6725] The feature nvf-play's own tests turn on (its dev-dependencies), named here too so
+# that `cargo test -p nvforever --lib` resolves the same features as the whole workspace's
+# `cargo test` and reuses its build of the Bevy stack instead of building it again.
+bevy_winit = { version = "=0.20.1", features = ["cursor-test-support"] }
 
 [[example]]
 name = "dialogue_model_capture"

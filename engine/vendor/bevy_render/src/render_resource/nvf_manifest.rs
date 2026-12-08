@@ -375,6 +375,9 @@ pub struct PipelineManifest {
     served: AtomicU32,
     claimed: AtomicU32,
     fresh: AtomicU32,
+    /// NVForever (Metal): microseconds the render thread spent building the list's pipelines
+    /// under loading screens (vendored `pipeline_cache.rs` `nvf_build_list_inline`).
+    inline_us: core::sync::atomic::AtomicU64,
 }
 
 impl Default for PipelineManifest {
@@ -400,6 +403,7 @@ impl PipelineManifest {
             served: AtomicU32::new(0),
             claimed: AtomicU32::new(0),
             fresh: AtomicU32::new(0),
+            inline_us: core::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -483,6 +487,25 @@ impl PipelineManifest {
     /// Whether anything was asked for since the last save.
     pub fn changed(&self) -> bool {
         self.changed.load(Relaxed)
+    }
+
+    /// Milliseconds the render thread spent building the list's pipelines so far.
+    pub fn inline_ms(&self) -> f64 {
+        self.inline_us.load(Relaxed) as f64 / 1000.0
+    }
+
+    pub(crate) fn add_inline_time(&self, d: core::time::Duration) {
+        self.inline_us.fetch_add(d.as_micros() as u64, Relaxed);
+    }
+
+    /// The list's entries whose shaders were loaded when last looked at, left to build: what
+    /// a loading screen waits for on Metal (entries waiting for a shader this run never loads
+    /// are not counted, so they cannot hold a screen).
+    pub fn ready_to_build(&self) -> usize {
+        if !self.loaded() {
+            return 0;
+        }
+        lock(&self.queue).todo.len()
     }
 
     /// Whether the file was read (or there was none).

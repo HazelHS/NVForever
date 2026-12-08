@@ -175,6 +175,18 @@ static NEXT_TREE: AtomicU32 = AtomicU32::new(1);
 /// loading a menu takes a few].
 const RESHAPED_RUN_WARNING: u32 = 120;
 
+/// Kinds of shape change kept for [`Ui::take_reshape_warning`] [design: a bound, so a
+/// run of many kinds costs no more].
+const RESHAPE_KINDS: usize = 8;
+
+/// One kind of shape change in a run of reshaped updates ([`Ui::take_reshape_warning`]).
+struct ReshapeKind {
+    what: &'static str,
+    at: &'static Location<'static>,
+    count: u32,
+    tile: TileId,
+}
+
 /// Sentinel id for [`DEAD`] tiles in `const` contexts [design].
 const DEAD_ID: TileId = TileId { tree: 0, index: 0, gen: 0 };
 
@@ -716,6 +728,11 @@ pub struct Ui {
     reshaped_run: u32,
     reshape_told: bool,
     reshaped_by: Option<(&'static str, &'static Location<'static>)>,
+    /// Each kind of shape change since the run of reshaped updates began: what did it,
+    /// from where, how often and the tile it last changed, at most [`RESHAPE_KINDS`] kinds;
+    /// named in [`Ui::take_reshape_warning`] [design: a run's last change alone did not
+    /// say what kept the tree changing].
+    reshape_kinds: Vec<ReshapeKind>,
     /// The public call under way and where it was called from, for `reshaped_by`.
     op: Option<(&'static str, &'static Location<'static>)>,
     /// The loaded menus (and `globals()`, `screen()`, `strings()`), in load order.
@@ -868,6 +885,14 @@ impl Ui {
         self.shape += 1;
         self.value_gen += 1;
         self.reshaped_by = self.op;
+        if let Some((what, at)) = self.op {
+            if let Some(kind) = self.reshape_kinds.iter_mut().find(|k| k.what == what && k.at == at) {
+                kind.count += 1;
+                kind.tile = tile;
+            } else if self.reshape_kinds.len() < RESHAPE_KINDS {
+                self.reshape_kinds.push(ReshapeKind { what, at, count: 1, tile });
+            }
+        }
         self.dirty = true;
         let root = self.root_of(tile);
         self.dirty_roots.insert(root);
@@ -929,7 +954,8 @@ impl Ui {
 
     /// [design: #1061] Once, when the shape changed before each of the last
     /// [`RESHAPED_RUN_WARNING`] updates: a line naming the last call that changed it and
-    /// where from. The engine asks after each update and logs it.
+    /// all contributing shape-change kinds, counts, and last-affected tile paths across
+    /// the run. The engine asks after each update and logs it.
     pub fn take_reshape_warning(&mut self) -> Option<String> {
         if self.reshape_told || self.reshaped_run < RESHAPED_RUN_WARNING {
             return None;
@@ -939,7 +965,17 @@ impl Ui {
             Some((what, at)) => format!("{what} called at {}:{}", at.file(), at.line()),
             None => "unknown".into(),
         };
-        Some(format!("ui tree: its shape changed before each of {} updates in a row; last change: {by}", self.reshaped_run))
+        let mut kinds: Vec<&ReshapeKind> = self.reshape_kinds.iter().collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.count));
+        let kinds: Vec<String> = kinds
+            .iter()
+            .map(|k| format!("{} at {}:{} x{} (last on {})", k.what, k.at.file(), k.at.line(), k.count, self.path_of(k.tile)))
+            .collect();
+        Some(format!(
+            "ui tree: its shape changed before each of {} updates in a row; last change: {by}; changes in the run: {}",
+            self.reshaped_run,
+            kinds.join(", ")
+        ))
     }
 
     pub fn screen(&self) -> TileId {
@@ -1852,6 +1888,35 @@ impl Ui {
     pub fn missing_builtin_numeric_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
         self.unique_missing_trait_target(path, count, is_builtin_numeric_trait)
     }
+
+    /// The live tile and its direct child count when `path` names a missing `childcount`
+    /// trait on a unique menu tile [design: menu-xml.md §6.1]. Leaves `Tile::get` and
+    /// `Ui::get_float` absence semantics unchanged and does not check the menu's game lifetime.
+    pub fn missing_childcount_target(&self, path: &str, count: Count) -> Option<(TileId, usize)> {
+        let (tile, _) = self.unique_missing_trait_target(path, count, |name| name.eq_ignore_ascii_case("childcount"))?;
+        Some((tile, self.tile(tile).children.len()))
+    }
+
+    /// The live tile and missing standard string tile trait matching the tile's kind
+    /// (`string` on `<text>`, `filename` on `<image>`) named by a path with exactly one
+    /// complete tile match under a menu root [observed: Fallout: New Vegas 1.4.0.525
+    /// (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 528, 2026-12-08,
+    /// GSDocMitchellHouse, FalloutNV.esm only, isolated staging copy,
+    /// tools/capture/nvse/catalogs/wave4_ui_string_omitted_traits.json; stock XML
+    /// omission verified via Python BSA inspection of `Fallout - Misc.bsa`
+    /// `menus\main\hud_main_menu.xml` (`XPAmount` omits `<string>`) and
+    /// `menus\main\inventory_menu.xml` (`IM_ItemIcon` omits `<filename>`): `<text>`
+    /// omitted `string` writes `"" -> "probe_txt_1" -> "probe_txt_2"`,
+    /// `IM_ItemIcon/filename` `SetUIString`/`SetUIStringAlt` writes succeed starting from
+    /// `"Interface\\Shared\\empty.dds"`, while omitted `texatlas`, `clicksound`,
+    /// mismatched kinds, and unknown traits (`bogustrait`) stay `""` (no-op);
+    /// hypothesis: materializing omitted `<image>` `filename` when initially absent and
+    /// `SetUIStringEx` sharing the same setter path].
+    pub fn missing_builtin_string_trait_target<'a>(&self, path: &'a str, count: Count) -> Option<(TileId, &'a str)> {
+        let (tile, name) = self.unique_missing_trait_target(path, count, is_builtin_string_trait)?;
+        let kind = self.tile(tile).kind.as_str();
+        is_builtin_string_trait_for_kind(kind, name).then_some((tile, name))
+    }
     fn unique_missing_trait_target<'a>(
         &self, path: &'a str, count: Count, accepts: impl FnOnce(&str) -> bool,
     ) -> Option<(TileId, &'a str)> {
@@ -2599,6 +2664,7 @@ impl Ui {
             self.reshaped_run += 1;
         } else {
             self.reshaped_run = 0;
+            self.reshape_kinds.clear();
         }
         self.update_values()
     }
@@ -2853,12 +2919,48 @@ impl Ui {
                 *deps = (*deps).max(tile.children_changed);
                 Value::Num(tile.children.len() as f64)
             }
-            // A trait not there reads 0 [hypothesis].
+            // A trait not there reads 0 [hypothesis], except omitted built-in
+            // visibility/opacity/brightness traits on real UI tiles (excluding
+            // `screen`, `strings`, and `globals`), per tile kind (applying `GetUIFloat`
+            // observations to XML `<copy>` reads is [hypothesis]):
+            // - `<text>`: `alpha=255`, `brightness=255` [observed: Fallout: New Vegas
+            //   1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE
+            //   528, 2026-12-08, GSDocMitchellHouse, FalloutNV.esm only, isolated staging
+            //   copy, read-only, tools/capture/nvse/catalogs/wave4_ui_trait_defaults.json;
+            //   `fnvtool bsa extract` on `Fallout - Misc.bsa` `menus\main\hud_main_menu.xml`
+            //   confirms `XPAmount` omits `<alpha>`/`<brightness>` and authors `<visible>`],
+            //   `visible=1` [design: matches NVForever's visible-by-default rendering for
+            //   unauthored `<text>` tiles]
+            // - `<menu>`: `brightness` missing (-999 -> 0) [observed: same catalog;
+            //   `fnvtool bsa extract` confirms `HUDMainMenu` omits `<brightness>` and
+            //   authors `<alpha>`/`<visible>`]; omitted `alpha` and `visible` stay at 0
+            //   (absent) until a live `<menu>` omitted-trait probe runs
+            // - `<rect>`: `visible=1`, `alpha`/`brightness` missing (-999 -> 0)
+            //   [observed: same catalog; `fnvtool bsa extract` confirms `HitPoints`,
+            //   `XPMeter`, `RadiationMeter`, and `IM_HeadlineRect` omit all three]
+            // - `<image>`: stays at 0 (absent) until an `<image>` omitted-trait probe runs
+            // - `screen`/`strings`/`globals`: all missing (-999 -> 0) [observed: same catalog]
+            // Keeps `red`/`green`/`blue` at 0 for `<systemcolor>` inheritance (#6742).
             None => {
                 let tile = self.tile(t);
                 Self::record_dep(&mut struct_deps, StructDep::MissingTrait { tile: t, seen_traits: tile.traits_shape });
                 if *src == Src::Strings && name.starts_with('&') && expr::PLAYER_TEXT_CODES.contains(&name) {
                     Value::Str(name.into())
+                } else if ![self.screen, self.strings, self.globals].contains(&Some(t)) {
+                    let kind = tile.kind.as_str();
+                    let is_alpha_255 = name.eq_ignore_ascii_case("alpha")
+                        && kind.eq_ignore_ascii_case("text");
+                    let is_brightness_255 = name.eq_ignore_ascii_case("brightness")
+                        && kind.eq_ignore_ascii_case("text");
+                    if kind.eq_ignore_ascii_case("image") || kind.eq_ignore_ascii_case("menu") {
+                        Value::default()
+                    } else if is_alpha_255 || is_brightness_255 {
+                        Value::Num(255.0)
+                    } else if name.eq_ignore_ascii_case("visible") {
+                        Value::Num(1.0)
+                    } else {
+                        Value::default()
+                    }
                 } else {
                     Value::default()
                 }
@@ -3037,6 +3139,20 @@ fn is_builtin_numeric_trait(name: &str) -> bool {
         }
     }
     false
+}
+
+fn is_builtin_string_trait(name: &str) -> bool {
+    name.eq_ignore_ascii_case("string") || name.eq_ignore_ascii_case("filename")
+}
+
+fn is_builtin_string_trait_for_kind(kind: &str, name: &str) -> bool {
+    if name.eq_ignore_ascii_case("string") {
+        kind.eq_ignore_ascii_case("text")
+    } else if name.eq_ignore_ascii_case("filename") {
+        kind.eq_ignore_ascii_case("image")
+    } else {
+        false
+    }
 }
 
 fn split_slice<'a, 'b>(path: &'a str, stack: &'b mut [&'a str; 16], heap: &'b mut Vec<&'a str>) -> &'b [&'a str] {

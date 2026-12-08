@@ -59,6 +59,17 @@ come from MO2; its code does not. Only this page changes.
     installer with it again, and **Remove** deletes the kept copy after a second click (the
     mods it made stay).
   - Saves.
+  - Tools: outside programs the player adds by file picker (a program, a `.sh` file or an
+    AppImage), each with its own arguments and starting folder. A path inside the game
+    folder is stored relative to it; a path that is gone says "not found" and **Locate…**
+    sets it again. **Run** starts the program beside the launcher. Programs see the game
+    folder's `Data` as it is: the mod list's layers are not visible to them yet. Nothing is
+    downloaded, bundled or looked for online. Such a program (xEdit, for one) may write into
+    `Data`: that is the player's choice of program, as the maintainer decided on #5315
+    (2026-12-07); NVForever itself still writes nothing into the game folder. So the first
+    **Run** of each program shows a notice saying it may change files in `Data`, with **Run
+    it** and **Cancel**; once a program has started it is not asked about again, unless its
+    path changes (`tools-ack.txt`).
   - Profile: the name box and Add profile, then the profiles as a list: a left click picks
     one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on
     the picked one (right-click a profile for the same menu).

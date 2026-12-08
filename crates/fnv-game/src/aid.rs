@@ -133,6 +133,15 @@ pub fn grows(code: u16) -> bool {
     matches!(code, RAD_LEVEL | DEHYDRATION | HUNGER | SLEEP_DEPRIVATION)
 }
 
+/// Whether a card writes a change of `code` with a minus: a detrimental effect lowers a
+/// value, but a value that grows ([`grows`]) moves the other way, so "Damage Rads" adds
+/// rads and "Restore Rads" takes them away [design: the card shows the way the value
+/// moves; player report R-8E5EREHW read "Rads -10" on a Nuka-Cola as rads taken away,
+/// #6599].
+pub fn written_minus(code: u16, detrimental: bool) -> bool {
+    detrimental != grows(code)
+}
+
 /// S.P.E.C.I.A.L. and skills: a negative temporary modifier does not take them below 0
 /// [documented: GECK wiki ActorValue].
 fn floored(code: u16) -> bool {
@@ -142,9 +151,8 @@ fn floored(code: u16) -> bool {
 /// Whether a base effect that restores `code` acts over and over while a permanent effect
 /// (an ability, a stage of radiation sickness) is active: a Value Modifier on Health with
 /// No Duration, without Recover, neither Hostile nor Detrimental [hypothesis; aid-items.md
-/// §3]. In the masters that is one base effect, `Regen` ("Regeneration"), whose users'
-/// own words ask for it ("you will regenerate more and more health", "slowly regenerate
-/// lost Health") [observed: FalloutNV.esm and the add-ons]. The plain "Restore Health"
+/// §3]. In the masters that is one base effect, `Regen`, whose users' own descriptions
+/// say health comes back over time [observed: FalloutNV.esm and the add-ons]. The plain "Restore Health"
 /// (no such flag) and the 10,000 damage of the fatal stages stay at once.
 pub fn regenerates(m: &MagicEffectDef, code: u16) -> bool {
     const UNWANTED: u32 = MagicEffectDef::RECOVER | MagicEffectDef::HOSTILE | MagicEffectDef::DETRIMENTAL;
@@ -342,7 +350,11 @@ impl Game<'_> {
     /// order the effects name them: only the effects whose conditions pass now (the perk
     /// checks of skill magazines, Stimpaks and Blood Packs, Hardcore), with the potency
     /// [`Game::ingest`] would use; an effect over time counted whole (its amount a second
-    /// times its seconds); effects on the same value added up. Nothing changes.
+    /// times its seconds); effects on the same value added up. Each amount is signed the
+    /// way the value moves: a value that grows ([`grows`]: rads, Hardcore's needs) is
+    /// positive for a "Damage" effect, which raises it, and negative for a "Restore"
+    /// (#6599). The rads an item gives carry the perks' Modify Radiation Consumed, as
+    /// [`Game::ingest`] applies it. Nothing changes.
     /// For the item's EFFECTS figure (docs/spec-notes/aid-items.md §14) [hypothesis: the
     /// original's Stimpak shows "HP +40", 30 at a Medicine potency near 1.33, owner's
     /// screenshot; one line per value, owner's playtest list 7 item 5].
@@ -359,8 +371,9 @@ impl Game<'_> {
         } else {
             1.0
         };
+        let rads = self.entry_point(actor, crate::perks::MODIFY_RADIATION_CONSUMED, 1.0).0;
         let health = self.entry_point(actor, crate::perks::MODIFY_RECOVERED_HEALTH, 1.0).0;
-        let mods = Mods { potency, duration, health, ..Mods::default() };
+        let mods = Mods { potency, duration, rads, health, ..Mods::default() };
         let mut out: Vec<(u16, f64)> = Vec::new();
         for (index, e) in items.iter().enumerate() {
             let label = format!("{} effect {index} (preview)", data.name(base));
@@ -373,6 +386,8 @@ impl Game<'_> {
                 ChangeKind::PerSecond => c.amount * mods.seconds(m.as_ref(), e),
                 ChangeKind::Once | ChangeKind::Modifier => c.amount,
             };
+            // `Game::change_value` takes a growing value's amount the other way round.
+            let amount = if grows(c.code) { -amount } else { amount };
             match out.iter_mut().find(|(code, _)| *code == c.code) {
                 Some(line) => line.1 += amount,
                 None => out.push((c.code, amount)),

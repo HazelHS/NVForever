@@ -50,6 +50,9 @@ const MCM_INSTALLED: &str = "MCMInstalled";
 /// [design].
 pub const MODS_Z: i32 = 115;
 
+/// Stacking level for non-interactive `StartMenu` Pause tiles below Pause chrome [design].
+pub const PAUSE_OVERLAY_Z: i32 = 105;
+
 /// The archived start menu file's tile names, kept per file path (`super::draw`).
 pub type KeptNames = Option<(String, Option<HashSet<String>>)>;
 
@@ -102,10 +105,40 @@ pub const MCM_MODS: &str = "MCMMods";
 /// MenuRefresh.gek resets it to 0].
 pub const MCM_SEARCH_ACTIVE: &str = "StartMenu/_MCMExt+Search";
 
-/// Whether a StartMenu mod currently holds keyboard focus for text entry (`MCM_SEARCH_ACTIVE == 1`,
-/// used to suppress Pause Backspace and tile hotkeys while typing [design, #6376]).
+/// Help-overlay search-focus trait on `StartMenu` (`1` while typing into the help overlay
+/// search box) [documented: Modern Help Menu v1.0.6, Nexus Mods #94135
+/// (<https://www.nexusmods.com/newvegas/mods/94135>),
+/// `Menus\Prefabs\Stentorious\ModernHelpMenu\StartMenu\Main.xml`; plain-text XML only,
+/// no DLL consulted].
+pub const HELP_SEARCH_ACTIVE: &str = "StartMenu/_HelpMenu+Search";
+
+/// Help-overlay visibility trait on `StartMenu` (`> 0` while the help overlay takes over
+/// the Pause screen) [documented: Modern Help Menu v1.0.6, Nexus Mods #94135
+/// (<https://www.nexusmods.com/newvegas/mods/94135>),
+/// `Menus\Prefabs\Stentorious\ModernHelpMenu\StartMenu\Main.xml` and `BackButtonClone.xml`;
+/// plain-text XML only, no DLL consulted].
+pub const HELP_MENU_VISIBLE: &str = "StartMenu/_HelpMenu+Visible";
+
+/// Help-overlay Back button tile on `StartMenu` [documented: Modern Help Menu v1.0.6,
+/// Nexus Mods #94135 (<https://www.nexusmods.com/newvegas/mods/94135>),
+/// `Menus\Prefabs\Stentorious\ModernHelpMenu\StartMenu\BackButtonClone.xml`; plain-text XML
+/// only, no DLL consulted].
+pub const HELP_MENU_BACK: &str = "StartMenu/NOGLOW_BRANCH/ModernHelpMenuBack";
+
+/// [design] Whether a mod-installed `StartMenu` Help overlay is present in the loaded
+/// `StartMenu` UI tree. Returns `false` on unmodded vanilla `StartMenu` so the Pause menu
+/// stays completely unchanged when no Help overlay mod is installed.
+pub fn help_overlay_installed(ui: &Ui) -> bool {
+    ui.menu(START_MENU).is_some()
+        && (ui.get_float(HELP_MENU_VISIBLE).is_some() || ui.find_tile(HELP_MENU_BACK).is_some())
+}
+
+/// Whether a StartMenu mod currently holds keyboard focus for text entry (`MCM_SEARCH_ACTIVE == 1`
+/// or `HELP_SEARCH_ACTIVE == 1`, used to suppress Pause Backspace and tile hotkeys while typing
+/// [design, #6376]).
 pub fn text_input_active(ui: &Ui) -> bool {
     ui.get_float(MCM_SEARCH_ACTIVE) == Some(1.0)
+        || ui.get_float(HELP_SEARCH_ACTIVE) == Some(1.0)
 }
 
 /// The Mods page's state over its frames (`crate::script` keeps it; `crate::pause` reads
@@ -174,11 +207,99 @@ pub fn close(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
     *page = ModsPage::default();
 }
 
-/// Whether a `StartMenu` mod overlay has taken over Pause on `Page::Main` by disabling
-/// the main menu column (`StartMenu/NOGLOW_BRANCH/main_container/_enabled == 0`) [design].
+/// Whether a `StartMenu` mod overlay has taken over Pause on `Page::Main`:
+/// - Modern Help Menu (`StartMenu/_HelpMenu+Visible > 0`), even before `prepare_column`; or
+/// - a modded `StartMenu` (`has_mod_added_tiles`) whose pause column was already prepared
+///   (`childcount` set by [`prepare_column`]) and then disabled by a mod (`_enabled == 0`).
+///
+/// `_enabled` 0 alone is no sign of a mod: the original's file leaves it false and the code
+/// writes 1 [observed: menu-xml.md §10.1], which here only [`prepare_column`] does (with
+/// `childcount`). So it counts only on a start menu with a mod's tiles whose column was
+/// made ready first; otherwise the unmodded pause menu lost every entry (#6798) [design:
+/// #6800, #6837].
 pub fn pause_overlay_active(ui: &Ui) -> bool {
-    ui.menu(START_MENU).is_some()
+    let Some(menu) = ui.menu(START_MENU) else { return false };
+    if ui.get_float(HELP_MENU_VISIBLE).is_some_and(|v| v > 0.0) {
+        return true;
+    }
+    let Some(column) = ui.find_tile(COLUMN) else { return false };
+    ui.has_mod_added_tiles(menu)
+        && ui.tile(column).get("childcount").is_some()
         && ui.get_float(&format!("{COLUMN}/_enabled")).is_some_and(|v| v == 0.0)
+}
+
+/// [design] Stacking level for `StartMenu` mod tiles: raised above Pause chrome (`MODS_Z`) on
+/// `Page::Mods` or while an interactive `StartMenu` overlay is active on `Page::Main`.
+pub fn pause_overlay_z(ui: Option<&Ui>, mods: bool) -> i32 {
+    if mods || ui.is_some_and(pause_overlay_active) {
+        MODS_Z
+    } else {
+        PAUSE_OVERLAY_Z
+    }
+}
+
+/// [design] Close an active `StartMenu` Pause overlay on Escape: dispatches `OnMenuClick` on
+/// [`HELP_MENU_BACK`] if present, clears [`HELP_MENU_VISIBLE`] and [`HELP_SEARCH_ACTIVE`] if
+/// present on `StartMenu`, and restores `COLUMN/_enabled = 1`.
+pub fn close_pause_overlay(game: &mut fnv_game::Game<'_>) {
+    use fnv_ui::value::Value;
+    if let Some(back) = game.ui_tree.find_tile(HELP_MENU_BACK) {
+        let path = game.ui_tree.indexed_path_of(back);
+        let id = fnv_game::ui_input::tile_id(&game.ui_tree, back);
+        let name = game.ui_tree.indexed_name_of(back);
+        game.jip_menu_click(START_MENU, &path, f64::from(menus::START), id, &name);
+    }
+    if let Some(root) = game.ui_tree.menu(START_MENU) {
+        if game.ui_tree.get_float(HELP_MENU_VISIBLE).is_some() {
+            game.ui_tree.set_trait(root, "_HelpMenu+Visible", Value::Num(0.0));
+        }
+        if game.ui_tree.get_float(HELP_SEARCH_ACTIVE).is_some() {
+            game.ui_tree.set_trait(root, "_HelpMenu+Search", Value::Num(0.0));
+        }
+    }
+    if let Some(column) = game.ui_tree.find_tile(COLUMN) {
+        game.ui_tree.set_trait(column, "_enabled", Value::Num(1.0));
+    }
+    game.ui_tree.update_values();
+}
+
+/// [design] Ensure the code-owned `lb_item_hotrect` row exists under
+/// `StartMenu/NOGLOW_BRANCH/main_container` with its `string` set to the `sHelp` game setting
+/// (default `"Help"`) so pause-menu scripts hooking `lb_item_hotrect` find the Help entry
+/// without polluting mod-tile detection (`Origin::Code`).
+pub fn ensure_help_hotrect(game: &mut fnv_game::Game<'_>) -> Option<fnv_ui::TileId> {
+    use fnv_ui::value::Value;
+    let help_label = match game.world.setting_value("sHelp") {
+        Some(fnv_sim::settings::Setting::Str(s)) => s.clone(),
+        _ => "Help".to_string(),
+    };
+    let files = game.ui_files.as_deref().map(|f| f as &dyn fnv_ui::Source);
+    let empty = fnv_ui::MemSource::default();
+    let src = files.unwrap_or(&empty);
+    let ui = &mut game.ui_tree;
+    ui.find_tile(COLUMN)?;
+    let tile = ui
+        .find_tile(&format!("{COLUMN}/lb_item_hotrect"))
+        .or_else(|| ui.add_code_tile_from_template(src, COLUMN, "lb_item_template", None))?;
+    ui.set_trait(tile, "target", Value::Num(1.0));
+    ui.set_trait(tile, "visible", Value::Num(1.0));
+    ui.set_trait(tile, "string", Value::Str(help_label));
+    Some(tile)
+}
+
+/// [design] Dispatch a JIP `OnMenuClick` on the Pause column's `Help` hotrect with
+/// `GetActiveUIComponentFullName` focused on it. Returns the number of handlers invoked
+/// (0 when unmodded).
+pub fn click_pause_help(game: &mut fnv_game::Game<'_>) -> usize {
+    let Some(tile) = ensure_help_hotrect(game) else {
+        return 0;
+    };
+    game.ui_tree.update_values();
+    game.ui_pointer.over = Some(tile);
+    let path = game.ui_tree.indexed_path_of(tile);
+    let id = fnv_game::ui_input::tile_id(&game.ui_tree, tile);
+    let name = game.ui_tree.indexed_name_of(tile);
+    game.jip_menu_click(START_MENU, &path, f64::from(menus::START), id, &name)
 }
 
 /// Drive the input to MCM's XML expression, which applies its own one-frame mask.
@@ -358,6 +479,36 @@ mod tests {
         assert!(!available(off, &ui, Some(&src), &mut kept), "the switch off");
     }
 
+    /// #6798: the original's start menu (its column's `_enabled` left false, no mod's tiles)
+    /// is no overlay, nor is a modded one whose column was never made ready; a mod turning
+    /// off the column [`prepare_column`] enabled is.
+    #[test]
+    fn only_a_mod_turning_off_the_ready_column_is_a_pause_overlay() {
+        let path = r"menus\options\start_menu.xml";
+        let vanilla = r#"<menu name="StartMenu">
+            <rect name="NOGLOW_BRANCH"> <rect name="main_container"> <_enabled>&false;</_enabled> </rect> </rect>
+        </menu>"#;
+        let src = MemSource::default().with(path, vanilla);
+        let mut ui = Ui::new();
+        assert!(!pause_overlay_active(&ui), "no start menu");
+        ui.load_menu(&src, path).unwrap();
+        ui.update();
+        assert_eq!(ui.get_float(&format!("{COLUMN}/_enabled")), Some(0.0), "the file leaves the column off");
+        assert!(!pause_overlay_active(&ui), "the original's start menu is no overlay");
+        // A mod's tile (MCM's), the column not made ready yet: still none.
+        assert!(ui.inject_text(&src, "StartMenu", r#"<rect name="MCM"/>"#));
+        ui.update();
+        assert!(!pause_overlay_active(&ui), "a modded start menu before the column is ready");
+        // Made ready (`_enabled` 1), then a mod's overlay turns the column off.
+        assert!(prepare_column(&mut ui, Some(&src)));
+        ui.update();
+        assert!(!pause_overlay_active(&ui), "the column on");
+        let column = ui.find_tile(COLUMN).unwrap();
+        ui.set_trait(column, "_enabled", fnv_ui::value::Value::Num(0.0));
+        ui.update();
+        assert!(pause_overlay_active(&ui), "a mod turned the ready column off");
+    }
+
     #[test]
     fn a_loose_reskin_of_the_start_menu_is_no_mods_page() {
         let on = super::super::vanilla::TileMenus { start: true, ..Default::default() };
@@ -412,7 +563,7 @@ mod tests {
         let game = &mut state.rt.as_mut().unwrap().game;
         let src = MemSource::default().with(
             r"menus\options\start_menu.xml",
-            r#"<menu name="StartMenu"><class>&StartMenu;</class><_MCMExt+Search>0</_MCMExt+Search></menu>"#,
+            r#"<menu name="StartMenu"><class>&StartMenu;</class><_MCMExt+Search>0</_MCMExt+Search><_HelpMenu+Search>0</_HelpMenu+Search></menu>"#,
         );
         game.ui_tree.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
         game.ui_tree.update();
@@ -431,6 +582,10 @@ mod tests {
         game.ui_tree.update();
         tick(game, &mut page);
         assert!(!page.text_input, "search inactive again after Enter sets trait to 2");
+
+        game.ui_tree.set_trait(root, "_HelpMenu+Search", fnv_ui::value::Value::Num(1.0));
+        game.ui_tree.update();
+        assert!(text_input_active(&game.ui_tree), "search active when StartMenu/_HelpMenu+Search == 1");
 
         // Navigation, editing, and numpad DirectInput scancodes must resolve.
         use bevy::prelude::KeyCode;
@@ -554,5 +709,169 @@ mod tests {
         let disabled_msg = mcm_open_failure_details(game);
         assert!(disabled_msg.contains("MCM quest running=true"), "{disabled_msg}");
         assert!(disabled_msg.contains("script_disabled=true"), "{disabled_msg}");
+    }
+
+    #[test]
+    fn pause_help_hotrect_exists_and_dispatches_on_menu_click() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        let sub = |sig: &[u8; 4], data: Vec<u8>| Subrecord { sig: *sig, data, extended: false };
+        let z = |s: &str| [s.as_bytes(), &[0]].concat();
+        let rec = |sig: &[u8; 4], fid: u32, subs: &[Subrecord]| {
+            let p = write_subrecords(subs);
+            [&sig[..], &(p.len() as u32).to_le_bytes(), &0u32.to_le_bytes(), &fid.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &p].concat()
+        };
+        let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+        let tp = write_subrecords(&[sub(b"HEDR", hedr)]);
+        let tes4 = [&b"TES4"[..], &(tp.len() as u32).to_le_bytes(), &1u32.to_le_bytes(), &0u32.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &tp].concat();
+        let gmst = rec(b"GMST", 0x900, &[sub(b"EDID", z("sHelp")), sub(b"DATA", z("Help"))]);
+        let grup = [&b"GRUP"[..], &((24 + gmst.len()) as u32).to_le_bytes(), &b"GMST"[..], &0i32.to_le_bytes(), &[0; 8], &gmst].concat();
+        let plugin = fnv_esm::Plugin::parse(&[tes4, grup].concat(), "HelpGmst.esm".into()).unwrap();
+
+        let mut state = crate::script::ScriptState::over_plugins(&[plugin]);
+        let game = &mut state.rt.as_mut().unwrap().game;
+        let src = MemSource::default().with(
+            r"menus\options\start_menu.xml",
+            r#"<menu name="StartMenu">
+                <class>&StartMenu;</class>
+                <_HelpClicks>0</_HelpClicks>
+                <_HelpMenuId>0</_HelpMenuId>
+                <_HelpTileId>0</_HelpTileId>
+                <_HelpMenu+Visible>0</_HelpMenu+Visible>
+                <rect name="NOGLOW_BRANCH">
+                    <rect name="main_container">
+                        <template name="lb_item_template">
+                            <hotrect name="lb_item_hotrect">
+                                <id>42</id>
+                                <target>1</target>
+                                <string></string>
+                            </hotrect>
+                        </template>
+                    </rect>
+                </rect>
+            </menu>"#,
+        );
+        game.ui_tree.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
+        game.ui_tree.update();
+
+        let mut vanilla_ui = Ui::new();
+        let vanilla_src = MemSource::default().with(
+            r"menus\options\start_menu.xml",
+            r#"<menu name="StartMenu"><class>&StartMenu;</class><rect name="NOGLOW_BRANCH"><rect name="main_container"></rect></rect></menu>"#,
+        );
+        vanilla_ui.load_menu(&vanilla_src, r"menus\options\start_menu.xml").unwrap();
+        vanilla_ui.update();
+        assert!(!help_overlay_installed(&vanilla_ui), "unmodded vanilla StartMenu has no Help overlay");
+
+        let tile = ensure_help_hotrect(game).expect("Help hotrect created under main_container");
+        game.ui_tree.update_values();
+        assert!(help_overlay_installed(&game.ui_tree), "mod-installed Help overlay trait is detected");
+        assert!(!pause_overlay_active(&game.ui_tree), "overlay inactive on initial Pause");
+        assert_eq!(pause_overlay_z(Some(&game.ui_tree), false), PAUSE_OVERLAY_Z);
+        assert_eq!(
+            game.ui_tree.get_string("StartMenu/NOGLOW_BRANCH/main_container/lb_item_hotrect/string").as_deref(),
+            Some("Help"),
+        );
+        assert!(
+            !available(
+                super::super::vanilla::TileMenus { start: true, ..Default::default() },
+                &game.ui_tree,
+                Some(&src),
+                &mut None,
+            ),
+            "code-owned Help hotrect must not trigger ModsEntry on vanilla StartMenu"
+        );
+        assert_eq!(fnv_game::ui_input::tile_id(&game.ui_tree, tile), 42.0);
+
+        game.run_query(
+            r#"Begin Function { }
+SetOnMenuClickEventHandler (begin function {int iMenuID, int iTileID, string_var sTileName}
+    if eval sTileName == "lb_item_hotrect" && GetUIString (GetActiveUIComponentFullName + "/string") == GetStringSetting "sHelp"
+        SetUIFloat "StartMenu/_HelpClicks" ((GetUIFloat "StartMenu/_HelpClicks") + 1)
+        SetUIFloat "StartMenu/_HelpMenuId" iMenuID
+        SetUIFloat "StartMenu/_HelpTileId" iTileID
+        SetUIFloatAlt "StartMenu/_HelpMenu+Visible" 1
+    endif
+end) 1 "StartMenu\NOGLOW_BRANCH\main_container\lb_item_hotrect"
+End
+"#,
+            Default::default(),
+        )
+        .unwrap();
+
+        let ran = click_pause_help(game);
+        assert_eq!(ran, 1);
+        assert_eq!(game.ui_tree.get_float("StartMenu/_HelpClicks"), Some(1.0));
+        assert_eq!(game.ui_tree.get_float("StartMenu/_HelpMenuId"), Some(1013.0));
+        assert_eq!(game.ui_tree.get_float("StartMenu/_HelpTileId"), Some(42.0));
+        assert!(pause_overlay_active(&game.ui_tree), "Help overlay activates after click");
+        assert_eq!(pause_overlay_z(Some(&game.ui_tree), false), MODS_Z, "active Help overlay elevates above Pause chrome");
+
+        close_pause_overlay(game);
+        assert!(!pause_overlay_active(&game.ui_tree), "close_pause_overlay cleanly dismisses Help overlay");
+        assert_eq!(pause_overlay_z(Some(&game.ui_tree), false), PAUSE_OVERLAY_Z);
+    }
+
+    #[test]
+    fn pause_overlay_active_guards_vanilla_disabled_column_default() {
+        use fnv_ui::{MemSource, Ui};
+        use fnv_ui::value::Value;
+
+        let xml = r#"<menu name="StartMenu">
+            <class>&StartMenu;</class>
+            <_HelpMenu+Visible>0</_HelpMenu+Visible>
+            <rect name="NOGLOW_BRANCH">
+                <rect name="main_container">
+                    <_enabled>&false;</_enabled>
+                    <template name="lb_item_template">
+                        <hotrect name="lb_item_hotrect"><string></string></hotrect>
+                    </template>
+                </rect>
+            </rect>
+        </menu>"#;
+        let src = MemSource::default().with(r"menus\options\start_menu.xml", xml);
+
+        // 1. Unmodded StartMenu with default `<_enabled>&false;</_enabled>` must stay inactive.
+        let mut ui = Ui::new();
+        ui.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
+        ui.update();
+        assert_eq!(ui.get_float(&format!("{COLUMN}/_enabled")), Some(0.0));
+        assert!(
+            !pause_overlay_active(&ui),
+            "unmodded StartMenu with default _enabled=0 must not trigger pause_overlay_active"
+        );
+
+        // 2. Modern Help Menu (`HELP_MENU_VISIBLE > 0`) activates even before `prepare_column`.
+        ui.set_float(HELP_MENU_VISIBLE, 1.0);
+        ui.update_values();
+        assert!(
+            pause_overlay_active(&ui),
+            "Modern Help Menu visible trait must activate even before prepare_column"
+        );
+        ui.set_float(HELP_MENU_VISIBLE, 0.0);
+        ui.update_values();
+        assert!(!pause_overlay_active(&ui));
+
+        // 3. Modded StartMenu (`<rect name="MCM"/>`) BEFORE `prepare_column` stays inactive.
+        assert!(ui.inject_text(&src, START_MENU, r#"<rect name="MCM"/>"#));
+        ui.update();
+        assert!(ui.has_mod_added_tiles(ui.menu(START_MENU).unwrap()));
+        assert!(
+            !pause_overlay_active(&ui),
+            "modded StartMenu before prepare_column (no childcount) must stay inactive"
+        );
+
+        // 4. Modded StartMenu AFTER `prepare_column` (childcount set, _enabled=1):
+        //    inactive while _enabled=1, active once a mod sets _enabled=0.
+        assert!(prepare_column(&mut ui, Some(&src)));
+        ui.update_values();
+        assert!(!pause_overlay_active(&ui), "prepared column with _enabled=1 is inactive");
+
+        let col = ui.find_tile(COLUMN).unwrap();
+        ui.set_trait(col, "_enabled", Value::Num(0.0));
+        ui.update_values();
+        assert!(
+            pause_overlay_active(&ui),
+            "modded StartMenu after prepare_column with _enabled=0 must activate pause_overlay_active"
+        );
     }
 }

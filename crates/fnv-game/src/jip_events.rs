@@ -4,8 +4,11 @@
 //! - several handlers for one event run **newest first** [observed: ev.order];
 //! - a handler that declares fewer parameters than the event passes never runs
 //!   [observed: ev.noparams, ev.oneparam]; NVForever logs why [decision];
-//! - registrations are not saved: a load starts with none [documented for the ragdoll
-//!   event; hypothesis for the others, jip-events.md §1].
+//! - registrations are not saved: `SetOnRagdollEventHandler` is flushed on load
+//!   [documented: GECK Wiki SetOnRagdollEventHandler], while other loaded-`SCPT`
+//!   handlers carry across same-session loads [hypothesis; design: excludes lambdas,
+//!   `CompileScript` handles, array filters, and dynamic `0xFF` ref filters;
+//!   jip-events.md §1].
 
 use crate::game::{Game, RunCtx};
 use fnv_script::vm::{Value, XVal};
@@ -72,13 +75,19 @@ pub struct JipEvents {
 }
 
 impl JipEvents {
-    /// Carry active main-loop registrar metadata across `Game::take_session`.
-    pub(crate) fn take_main_loop_registrars(
+    /// Carry active handler and main-loop registrar metadata across `Game::take_session`.
+    pub(crate) fn take_session_registrars(
         &self,
-        kept: &[MainLoop],
+        kept_handlers: &[JipHandler],
+        kept_main_loop: &[MainLoop],
     ) -> (std::collections::HashMap<u64, Arc<Registrar>>, u64) {
         let mut out = std::collections::HashMap::new();
-        for m in kept {
+        for h in kept_handlers {
+            if let Some(r) = self.registrars.get(&h.seq) {
+                out.insert(h.seq, Arc::clone(r));
+            }
+        }
+        for m in kept_main_loop {
             if let Some(r) = self.registrars.get(&m.seq) {
                 out.insert(m.seq, Arc::clone(r));
             }
@@ -86,15 +95,16 @@ impl JipEvents {
         (out, self.seq)
     }
 
-    /// Restore carried main-loop registrar metadata and advance `seq` so new
-    /// registrations in the restored `Game` never collide with carried `MainLoop.seq`.
-    pub(crate) fn restore_main_loop_registrars(
+    /// Restore carried handler and main-loop registrar metadata and advance `seq` so new
+    /// registrations in the restored `Game` never collide with carried `seq` values.
+    pub(crate) fn restore_session_registrars(
         &mut self,
         registrars: std::collections::HashMap<u64, Arc<Registrar>>,
         seq: u64,
     ) {
-        let max_kept = self.main_loop.iter().map(|m| m.seq).max().unwrap_or(0);
-        self.seq = self.seq.max(seq).max(max_kept);
+        let max_handler = self.handlers.iter().map(|h| h.seq).max().unwrap_or(0);
+        let max_main_loop = self.main_loop.iter().map(|m| m.seq).max().unwrap_or(0);
+        self.seq = self.seq.max(seq).max(max_handler).max(max_main_loop);
         self.registrars.extend(registrars);
     }
 }
@@ -418,9 +428,10 @@ impl Game<'_> {
         }
     }
 
-    /// Recheck session callbacks against the destination before they can dispatch [design].
-    pub(crate) fn put_main_loop(
+    /// Recheck session callbacks and restore JIP session handlers before they can dispatch [design].
+    pub(crate) fn put_jip_session(
         &mut self,
+        handlers: Vec<JipHandler>,
         mut callbacks: Vec<MainLoop>,
         mut registrars: std::collections::HashMap<u64, Arc<Registrar>>,
         seq: u64,
@@ -438,8 +449,9 @@ impl Game<'_> {
             );
             false
         });
+        self.jip.handlers = handlers;
         self.jip.main_loop = callbacks;
-        self.jip.restore_main_loop_registrars(registrars, seq);
+        self.jip.restore_session_registrars(registrars, seq);
     }
 
     /// Run the handlers of a JIP event, newest first; returns how many ran.

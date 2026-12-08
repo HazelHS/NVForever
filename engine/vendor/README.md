@@ -123,6 +123,14 @@ single slow frame charged to a render system that only writes a buffer
 (`upload_light_probes`, `write_binned_instance_buffers`) can be matched to a new memory
 block. `std` is linked for the clock (wgpu-hal turns the crate's `std` feature off).
 
+Host-coherent system RAM preference for Vulkan `CpuToGpu` staging ([design,
+#5866 / #5940]): `src/vulkan/mod.rs` adds `CpuToGpuCandidates`,
+`cpu_to_gpu_memory_type_candidates`, and `try_allocate_in_order` to rank
+`HOST_VISIBLE | HOST_COHERENT` memory types in tiers (write-combined host RAM,
+cached host RAM, then device-local host-visible fallback) and try candidates in
+order so staging uploads avoid draining device-local BAR VRAM while preserving
+fallback across eligible memory types.
+
 ## bevy_core_pipeline 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 HDR output (docs/design/hdr-output.md). Changes, marked `NVForever HDR output`:
@@ -174,6 +182,13 @@ the line.
 Source: crates.io `bevy_core_pipeline` 0.20.1, archive SHA-256
 `2463cf477b683bfe8567c43142295d00ed980f8e2a293c0a69e2f9e10e9c0aaf`.
 
+Prepass texture scratch reuse and depth-downsample bind-group caching ([design, #5873 / #5969]):
+`src/core_3d/mod.rs` adds `PrepassTextureScratch` so `prepare_core_3d_depth_textures` and
+`prepare_prepass_textures` reuse `Local` `CachedTexture` maps (cleared at start and end of
+each frame) instead of reallocating per frame. `src/mip_generation/experimental/depth.rs`
+adds `DownsampleDepthBindGroupCache` and `ViewDepthPyramid::from_cached_texture` to reuse
+cached depth-pyramid views and bind groups across steady-state frames.
+
 ## bevy_post_process 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Bevy's post-processing, for its auto exposure, which meters the view for the game's eye
@@ -221,6 +236,16 @@ A third auto-exposure change (#3917), marked `NVForever (#3917)`, in `src/auto_e
   `RenderEntity` and left `ViewAutoExposurePipeline` attached, so removing `AutoExposure`
   (switching Light glow off via Quality Low) left the compute pass running on SDR views
   and carried stale GPU exposure state into a later switch back up.
+
+Auto-exposure and bloom bind-group / mip-view caching ([design, #5873 / #5969]):
+`src/auto_exposure/mod.rs` and `src/auto_exposure/buffers.rs` add
+`AutoExposureBindGroupCache` (keyed by canonicalized target-view pairs in
+`AutoExposureBaseKey`) and `retain_active_bind_groups` to prune views missing either an
+auto-exposure buffer or `ViewTarget` (covered by
+`retain_active_bind_groups_prunes_views_missing_view_target`). `src/bloom/mod.rs` caches
+per-mip `TextureView`s (`BloomTexture::view`) and both ping-pong first-downsample bind
+groups, cleans up bloom components when `Bloom` or the viewport is removed, and guards
+uniform-buffer lookups without panicking.
 
 ## bevy_pbr 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -455,7 +480,8 @@ shadows, nvforever light_shadows.rs, docs/design/graphics-enhanced.md §3.17), m
   of the same signatures return `max(1 - weight × (1 - shadow), 0)` with the weight from
   bits 24..31 (`nvf_shadow_weight`, `nvf_weigh_shadow`; `nvf_shadow_fade` is the weight held
   to 1). `nvf_fetch_point_shadow_weighed` and `nvf_fetch_spot_shadow_weighed` give the same
-  not held to 0, and `apply_pbr_lighting`'s point and spot loops call those: with a weight
+  not held to 0 (and short-circuit to `1.0` before sampling when `weight <= 0`, #6218), and
+  `apply_pbr_lighting`'s point and spot loops call those: with a weight
   past 1 a place the map shades in full gets less than none of the light, which nvforever's
   display sum takes off the other light there (its edits make Bevy's own sum take
   `max(shadow, 0)`). The weight is applied here, not in `pbr_functions.wesl`, whose
@@ -681,7 +707,11 @@ marked `NVForever sun visibility`, for nvforever's `sun_visibility.rs`:
   the new `DirectionalLightFlags::NVF_OUTDOOR_SUN` (bit 4; `mesh_view_types.wesl`
   `DIRECTIONAL_LIGHT_FLAGS_NVF_OUTDOOR_SUN_BIT`) in the GPU flags of the directional light
   whose render entity has it, so a shader can tell the outdoor sun from other directional
-  lights without assuming an index.
+  lights without assuming an index. The companion component `NvfPrimaryKeyLight` (#6217)
+  sets `DirectionalLightFlags::NVF_PRIMARY_KEY` (bit 5; `mesh_view_types.wesl`
+  `DIRECTIONAL_LIGHT_FLAGS_NVF_PRIMARY_KEY_BIT`) for the scene's primary key directional
+  light (outdoor sun/moon or interior key light, never `ArmsShade` or auxiliary lights), so
+  screen-space contact shadows do not assume directional light index 0.
 - `src/render/mesh_view_bindings.rs`: the render-world view component
   `NvfSunVisibilityBindings` (a uniform buffer, a filterable float 2D texture for the
   clouds, an unfilterable float 2D texture for the terrain shadow-height map and a
@@ -966,11 +996,41 @@ Graphics pass 2026-11-23, four more changes:
   4K DLSS Quality, maxed settings] `uniform_allocation` 0.21 and `bin_unpacking` 0.20 ms
   a frame → both under 0.05; process CPU time 27.3 → 23.6 ms a frame.
 
+Whole-chain gate for GPU preprocessing (#5898/#5899, comments start `NVForever: run only
+once the whole preprocessing chain exists`), `src/render/gpu_preprocess.rs`:
+`PreprocessPipelines::pipelines_are_loaded` also requires the bin unpacking pipeline and
+the three uniform allocation pipelines (local scan, global scan, fan) in
+`GpuPreprocessingMode::Culling`, the only mode `prepare_preprocess_pipelines` prepares them
+in (it returns before them when culling isn't supported, so `PreprocessingOnly` waits only
+for its two preprocess pipelines, as upstream), and `allocate_uniforms`, `unpack_bins`, the early and late
+preprocess nodes and the three indirect-parameter builders return early until it is true.
+Upstream each pass runs as soon as its own pipeline exists, and the draws' gate leaves out
+bin unpacking and uniform allocation; when pipelines become ready over several frames
+(macOS pipeline creates paced under a loading screen) part of the chain ran on offsets and
+counts the missing passes never wrote, and with Bevy's unchecked shader modules that was a
+GPU page fault or a hang on Metal. [observed 2026-12-05, M5 Pro, cold Metal cache, paced
+creates] runs with a GPU fault or hang: 5 of 16 without the gate, 0 of 16 with it; no
+change in loading-screen time or longest frame. Applies on all platforms; whether the
+partial chain faults off Metal is [hypothesis]. The checks take the cache lookup as a
+closure (`nvf_chain_loaded`, replacing upstream's per-pipeline `is_loaded` helpers) so the
+`nvf_chain_gate_tests` unit tests can build `PreprocessPipelines` without creating pipelines.
+
 EON diffuse lighting ([design, #4932]): `src/render/pbr_lighting.wesl` adds
 `LightingInput::nvf_eon_o_over_avg`. The engine's display shader fills this
 view-dependent factor once per fragment and reuses it across its direct lights.
 Skin, hair and transmissive shading use their own parameters through the
 shared diffuse BRDF and compute their dielectric transmission locally.
+
+Per-view bind-group caches and cluster buffer reuse ([design, #5873 / #5969]):
+`src/render/mesh_view_bindings.rs` adds `MeshViewBindGroupCache` with a 4-slot
+`SmallLru4` per-view cache (`MESH_VIEW_BG_MAX_IDLE_FRAMES = 4`) and invalidation on
+target size, layout, or despawn (covered by
+`small_lru4_hits_4_way_ping_pong_evicts_lru_and_prunes_stale_slots`).
+`src/prepass/mod.rs` adds `PrepassViewBindGroupCache` for steady-state prepass view bind
+groups. `src/cluster/mod.rs` reuses `ViewClusterBindings` and power-of-two `RawBufferVec`
+storage capacities (`storage_buffer_capacity`), and `src/cluster/gpu.rs` uses
+`StoreOp::Store` on desktop GPUs for the tiny dummy cluster color attachment (keeping
+`StoreOp::Discard` on Android) so `wgpu_core`'s encoder `discards` list stays empty.
 
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -1462,6 +1522,24 @@ each part marked by a comment starting `NVForever`:
   (`nvf_list_pool`, half the compile pool's default threads), which builds each inside a
   validation error scope. For the JSON of the recipes the crate depends on `serde` and
   `serde_json` and on `wgpu-types` with `serde` (all already in the build).
+- Pipeline creates paced under loading screens on macOS (#5898/#5899), `NVForever` comments in
+  `src/render_resource/pipeline_cache.rs`: `nvf_set_loading_screen(up)` (set by nvforever
+  `world.rs` `loading_gate` on macOS while a start's or travel's screen is up) and
+  `nvf_screen_paced`. While it is up, `process_queue` stops creating pipelines for the frame
+  once `NVF_SCREEN_FRAME_BUDGET` (50 ms, `[design]`) is spent; the rest stay queued for the
+  next frame. On macOS pipelines are created on the render thread, and upstream creates every
+  queued one in the same frame: on a cold Metal shader cache a screen asks for 150-250 at
+  once and that frame lasted 9-13 s, the screen's spinner frozen [observed 2026-12-04, M5
+  Pro]. Elsewhere the flag is set by no one and nothing changes.
+- The pipeline list on macOS, which has no list pool: under a loading screen the render thread
+  builds the list's pipelines itself (`nvf_build_list_inline`, one at a time in what is left of
+  the frame's 50 ms after the game's own), for at most `NVF_LIST_SCREEN_BUDGET` (3 s,
+  `[design]`) of its time a screen, the rest under later screens; `nvf_list_screen_time_left`
+  tells nvforever's `pipeline_gate` whether the screen still waits for it. `PipelineManifest`
+  gains `ready_to_build` and `inline_ms`. Before this the list was never built on macOS and
+  every pipeline first asked after a screen compiled during play: on a 9-travel Vegas route
+  with a cold Metal cache, 5.4 s of creates after the travel screens (one 2.7 s frame), none
+  with the capped list [observed 2026-12-07/08, M5 Pro].
 
 Without the setters and with `NVF_PIPELINE_THREADS=0`, upstream's path runs (no list pool
 either), except that the modules are made outside the lock.
@@ -1505,6 +1583,11 @@ top-level, and sum matching GPU measurements per frame. The recorder reserves
 1024 timestamp queries, emits `zz:frame_gpu_wall`, and collects pipeline statistics
 only with `NVF_PLAY_TEST_PROFILE_STATS=1`. `src/gpu_readback.rs` completes failed
 maps and range reads so their staging buffers can be retired.
+
+Per-frame render-phase and view-target map reuse ([design, #5873 / #5969]):
+`src/render_phase/mod.rs` iterates `&self.unbatchable_meshes` directly instead of cloning
+and rehashing each `(batch_set_key, bin_key)` key, and `src/view/mod.rs` reuses a `Local`
+`textures` map in `prepare_view_targets` (cleared at start and end of the system).
 
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
@@ -1644,6 +1727,13 @@ Windows swapchain acquire-fence timeout and diagnostics (marked `NVForever (2026
 - `vulkan::get_unexpected_err`: logs the raw `vk::Result` (`log::error!`) before returning
   `DeviceError::Unexpected` so any remaining unexpected driver error code is preserved in run
   logs.
+
+Budget-eligible heap filtering for Vulkan `CpuToGpu` staging ([design,
+#5866 / #5940]): `src/vulkan/device.rs` (`budgeted_resource_memory_type_bits`,
+`cpu_to_gpu_budget_memory_type_bits`) and `src/vulkan/mod.rs` intersect
+`gpu_allocator::vulkan::cpu_to_gpu_memory_type_candidates` with per-heap
+`VK_EXT_memory_budget` headroom so full device-local heaps do not reject staging
+allocations when host-coherent system RAM still has budget headroom.
 
 ## naga 30.0.1 (MIT OR Apache-2.0, the gfx-rs developers)
 

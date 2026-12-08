@@ -212,6 +212,95 @@ fn worker_texture_key(
     })
 }
 
+/// [design] Decodes textures on a read-pool thread ahead of their first use on the main
+/// thread, into the same worker list models prepared there use ([`WorkerTextures`]): the
+/// main thread's first [`TextureCache::get`] or [`TextureCache::normal`] of one then takes
+/// the decoded image under its reserved handle instead of opening and reading the file
+/// (`TextureCache::load_key`). For the textures a cell draws outside its models (its
+/// landscape layers and its water), read ahead with the cell (`nvforever::world`).
+/// The main thread's own load stays the fallback: a texture not warmed yet is loaded there
+/// as before, and a warm that loses that race leaves the main thread's copy in the cache
+/// ([`TextureCache::take_workers`] keeps an entry already there).
+#[derive(Clone)]
+pub struct TextureWarmer {
+    data: GameData,
+    cached: Arc<TextureSnapshot>,
+    workers: Arc<WorkerTextures>,
+    images: AssetHandleProvider,
+    bc_supported: bool,
+}
+
+impl TextureWarmer {
+    pub(crate) fn new(data: GameData, cached: Arc<TextureSnapshot>, workers: Arc<WorkerTextures>, images: AssetHandleProvider, bc_supported: bool) -> Self {
+        Self { data, cached, workers, images, bc_supported }
+    }
+
+    /// Decode the colour texture at a NIF texture path as [`TextureCache::get`] with
+    /// `srgb` set loads it; whether it is (or already was) decoded.
+    pub fn colour(&self, raw_path: &str) -> bool {
+        self.warm(raw_path, TextureUsage::Color)
+    }
+
+    /// As [`Self::colour`], for linear data ([`TextureCache::get`] with `srgb` unset).
+    pub fn linear(&self, raw_path: &str) -> bool {
+        self.warm(raw_path, TextureUsage::Linear)
+    }
+
+    /// As [`Self::colour`], for a material normal slot ([`TextureCache::normal`]).
+    pub fn normal(&self, raw_path: &str) -> bool {
+        self.warm(raw_path, TextureUsage::Normal)
+    }
+
+    /// [design] Decode any terrain height map (`authored_height` `_p` or DXT5
+    /// `alpha_height`) for a landscape diffuse path on the read pool when Authored
+    /// materials are on, so `TerrainCtx::folded_material` finds it without reading disk.
+    pub fn terrain_heights(&self, raw_path: &str) {
+        self.terrain_heights_with(crate::authored::enabled(), raw_path);
+    }
+
+    pub(crate) fn terrain_heights_with(&self, enabled: bool, raw_path: &str) {
+        if !enabled {
+            return;
+        }
+        let key = resolved_path(raw_path, |p| self.data.vfs.exists(p));
+        if !crate::authored::key_eligible(&key) {
+            return;
+        }
+        if self.data.pbr_index().lookup(&key).is_some() {
+            let (data, cached, workers, images, bc) = (&self.data, &self.cached, &self.workers, &self.images, self.bc_supported);
+            let _ = crate::authored::find_height(data, true, &key, &workers.authored, |path, usage| {
+                let (h, format, _) = worker_texture_exact(path, usage, data, cached, workers, images, bc)?;
+                Some((h, Some(format)))
+            });
+            return;
+        }
+        if !self.bc_supported {
+            return;
+        }
+        let ah_key = (key, TextureUsage::AlphaHeight);
+        if self.cached.contains_key(&ah_key) {
+            return;
+        }
+        let _ = self.workers.load_once(ah_key, &self.images, |path| {
+            let Some(bytes) = self.data.read(path) else {
+                return Err(String::new());
+            };
+            match crate::guard::guarded(|| alpha_height_image(&bytes)) {
+                Ok(Some(mut image)) => {
+                    image.texture_descriptor.label = Some(folder_label(path));
+                    Ok(DecodedTexture { image, lacks_alpha: true, srgb_code: false, source: None })
+                }
+                Ok(None) => Err(String::new()),
+                Err(e) => Err(e),
+            }
+        });
+    }
+
+    fn warm(&self, raw_path: &str, usage: TextureUsage) -> bool {
+        worker_texture(raw_path, usage, &self.data, &self.cached, &self.workers, &self.images, self.bc_supported).is_some()
+    }
+}
+
 impl WorkerTextures {
     fn load_gate(&self, key: &(String, TextureUsage)) -> Arc<Mutex<()>> {
         let mut loading = self.loading.lock().expect("worker texture gates");
@@ -782,7 +871,13 @@ impl TextureCache {
         drop(entries);
         for (key, error) in self.workers.failed.lock().expect("worker textures").iter_mut() {
             let Some(e) = error.take() else { continue };
-            texture_failed(&mut self.failures, &key.0, &e);
+            if key.1 == TextureUsage::AlphaHeight {
+                if !e.is_empty() {
+                    bevy::log::info_once!("landscape heights: {} {e}; such textures stay flat (the only one said)", key.0);
+                }
+            } else {
+                texture_failed(&mut self.failures, &key.0, &e);
+            }
             self.map.entry(key.clone()).or_insert(None);
         }
         self.generation += u64::from(n > 0);
@@ -962,6 +1057,34 @@ impl TextureCache {
         let key = (path, TextureUsage::AlphaHeight);
         if let Some(h) = self.map.get(&key) {
             return h.clone().map(|(h, _)| (h, ALPHA_HEIGHT_DEPTH));
+        }
+        // Decoded or checked on a worker thread ([`TextureWarmer::terrain_heights`]).
+        {
+            let mut entries = self.workers.entries.lock().expect("worker textures");
+            if let Some(w) = entries.get_mut(&key) {
+                if let Some(mut image) = w.image.take() {
+                    filtering::publish(&mut image);
+                    let _ = images.insert(w.handle.id(), image);
+                    w.stored_at = Some(0.0);
+                }
+                let h = (w.handle.clone(), w.lacks_alpha);
+                drop(entries);
+                self.map.insert(key, Some(h.clone()));
+                self.generation += 1;
+                return Some((h.0, ALPHA_HEIGHT_DEPTH));
+            }
+            drop(entries);
+            let mut failed = self.workers.failed.lock().expect("worker textures");
+            if let Some(err) = failed.get_mut(&key) {
+                let err = err.take();
+                drop(failed);
+                if let Some(e) = err.filter(|e| !e.is_empty()) {
+                    bevy::log::info_once!("landscape heights: {} {e}; such textures stay flat (the only one said)", key.0);
+                }
+                self.map.insert(key, None);
+                self.generation += 1;
+                return None;
+            }
         }
         // The file may be read ahead for its picture: looked at, not taken.
         let bytes = self.ahead.get(&key.0).map(|(b, _)| std::borrow::Cow::Borrowed(b.as_slice())).or_else(|| data.read(&key.0).map(std::borrow::Cow::Owned));
@@ -2069,6 +2192,10 @@ pub(crate) mod bc5_tests {
             let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(&root, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
             Self { root, data }
         }
+
+        pub(crate) fn root(&self) -> &std::path::Path {
+            &self.root
+        }
     }
 
     impl Drop for OwnedData {
@@ -2535,5 +2662,72 @@ mod dx10_tests {
         assert_eq!(cache.generation, gen_before + 1);
         assert_eq!(cache.map.get(&key), Some(&None));
         assert_eq!(cache.failures.len(), 1);
+    }
+
+    /// A texture warmed on a read-pool thread ([`TextureWarmer`]) is taken by the
+    /// main thread's first load under the warmed handle, without opening the file again
+    /// (it is gone from disk by then), in the role it was warmed for only; a texture the
+    /// cache held when the warmer was made is not decoded again.
+    #[test]
+    fn a_warmed_texture_is_taken_by_the_main_thread_without_reading_its_file() {
+        let owned = bc5_tests::OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let warmer = TextureWarmer::new(owned.data.clone(), Arc::new(TextureSnapshot::new()), cache.workers.clone(), images.get_handle_provider(), true);
+        let w = warmer.clone();
+        let warmed = bevy::tasks::block_on(crate::read_pool::read_pool().spawn(async move { (w.colour("old.dds"), w.linear("missing.dds")) }));
+        assert_eq!(warmed, (true, false), "the colour role decoded; a missing file is remembered, not decoded");
+        assert_eq!(cache.workers.entries_len(), 1);
+        let warmed_handle = cache.workers.entries.lock().unwrap().get(&("textures\\old.dds".to_string(), TextureUsage::Color)).map(|w| w.handle.clone()).unwrap();
+        // The main thread reads nothing from here on: the file is gone.
+        std::fs::remove_file(owned.root().join("textures/old.dds")).unwrap();
+        let got = cache.get("old.dds", true, &owned.data, &mut images, None).expect("taken from the warmed list");
+        assert_eq!(got, warmed_handle);
+        assert!(images.contains(&got), "the decoded image went into the store under its reserved handle");
+        // Another role of the same file was not warmed: the main thread would read it (and,
+        // the file being gone, fails), as before the warm.
+        assert!(cache.get("old.dds", false, &owned.data, &mut images, None).is_none());
+        // A missing file warmed is a remembered failure the main thread does not look up again.
+        assert!(cache.get("missing.dds", false, &owned.data, &mut images, None).is_none());
+        // A warmer made once the cache holds the texture finds it in its snapshot.
+        let snapshot = Arc::new(cache.snapshot(&images));
+        let again = TextureWarmer::new(owned.data.clone(), snapshot, cache.workers.clone(), images.get_handle_provider(), true);
+        assert!(again.colour("old.dds"));
+        assert_eq!(cache.workers.entries_len(), 1, "no second decode of a held texture");
+    }
+
+    /// Terrain alpha heights warmed via [`TextureWarmer::terrain_heights_with`] are
+    /// reused by [`TextureCache::alpha_height_with`] without reading disk, and flat-alpha
+    /// diffuses remember their negative result without logging a texture failure.
+    #[test]
+    fn warmed_terrain_alpha_height_reuses_worker_result_without_rereading() {
+        let owned = bc5_tests::OwnedData::new();
+        // Write a DXT5 with varying alpha (block byte 0 = 0, byte 1 = 255) under landscape\.
+        let land_dir = owned.root().join("textures/landscape");
+        std::fs::create_dir_all(&land_dir).unwrap();
+        let mut varied = [0u8; 16];
+        varied[0] = 0;
+        varied[1] = 255;
+        varied[2] = 0b10_000_001; // mixes endpoints 0 and 255 across texels
+        let varied_path = land_dir.join("varied.dds");
+        let flat_path = land_dir.join("flat.dds");
+        std::fs::write(&varied_path, bc5_tests::dds(b"DXT5", 4, 4, 1, &varied)).unwrap();
+        std::fs::write(&flat_path, bc5_tests::dds(b"DXT5", 4, 4, 1, &[255u8; 16])).unwrap();
+        let data = GameData::new(Arc::new(fnv_vfs::Vfs::open(owned.root(), &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
+        let mut cache = TextureCache::default();
+        let mut images = Assets::<Image>::default();
+        let warmer = TextureWarmer::new(data.clone(), Arc::new(TextureSnapshot::new()), cache.workers.clone(), images.get_handle_provider(), true);
+        warmer.terrain_heights_with(true, "landscape\\varied.dds");
+        warmer.terrain_heights_with(true, "landscape\\flat.dds");
+        // Delete both files so any main-thread disk read would fail or miss.
+        std::fs::remove_file(&varied_path).unwrap();
+        std::fs::remove_file(&flat_path).unwrap();
+        let _ = std::fs::remove_dir(&land_dir);
+
+        let (h, depth) = cache.alpha_height_with(true, "landscape\\varied.dds", &data, &mut images, None).expect("warmed alpha height reused");
+        assert_eq!(depth, ALPHA_HEIGHT_DEPTH);
+        assert!(images.contains(&h));
+        assert!(cache.alpha_height_with(true, "landscape\\flat.dds", &data, &mut images, None).is_none());
+        assert_eq!(cache.failures.len(), 0, "flat alpha is not a texture failure");
     }
 }

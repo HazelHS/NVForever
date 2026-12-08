@@ -523,9 +523,9 @@ pub fn set_pc_can_use_power_armor(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<
 }
 
 /// The message the player gets on trying to wear power armour without the training: the
-/// masters' `PowerArmorMessage` ("You lack the specialized training needed to move in
-/// Power Armor.", a message box) [observed: MESG 00058FEF, the one message of the
-/// masters with that text; hypothesis: that the engine shows it on the refusal, as the
+/// masters' `PowerArmorMessage` (a message box saying the player lacks the training to
+/// move in power armour) [observed: MESG 00058FEF, the one message of the masters that
+/// says so; hypothesis: that the engine shows it on the refusal, as the
 /// box flag says it is a box]. It waits for the open menu (the Pip-Boy) to close, as any
 /// message box shown under a menu (`Game::show_box`). Returns the message, `None` when
 /// the load order has none.

@@ -61,10 +61,10 @@ use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode,
-    FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindGroupLayoutId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    Extent3d, FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::GpuImage;
@@ -380,6 +380,50 @@ struct PictureCamera {
     frames: u32,
 }
 
+/// 2-slot ping-pong bind-group cache for `ViewTarget::post_process_write` source alternation.
+struct ScopePingPongCache<S, K, T> {
+    scope: Option<S>,
+    slots: [Option<(K, T)>; 2],
+    next_slot: usize,
+}
+
+impl<S, K, T> Default for ScopePingPongCache<S, K, T> {
+    fn default() -> Self {
+        Self { scope: None, slots: [None, None], next_slot: 0 }
+    }
+}
+
+impl<S: Copy + PartialEq, K: Copy + PartialEq, T> ScopePingPongCache<S, K, T> {
+    fn clear(&mut self) {
+        self.scope = None;
+        self.slots = [None, None];
+        self.next_slot = 0;
+    }
+
+    fn get_or_insert_with(&mut self, scope: S, key: K, create: impl FnOnce() -> T) -> &T {
+        if self.scope != Some(scope) {
+            self.scope = Some(scope);
+            self.slots = [None, None];
+            self.next_slot = 0;
+        }
+        let slot_idx = match self.slots.iter().position(|slot| slot.as_ref().is_some_and(|(k, _)| *k == key)) {
+            Some(idx) => idx,
+            None => {
+                let idx = self.slots.iter().position(Option::is_none).unwrap_or_else(|| {
+                    let i = self.next_slot;
+                    self.next_slot = (i + 1) & 1;
+                    i
+                });
+                self.slots[idx] = Some((key, create()));
+                idx
+            }
+        };
+        &self.slots[slot_idx].as_ref().unwrap().1
+    }
+}
+
+type ScopeBindGroupScope = (BindGroupLayoutId, Extent3d, TextureViewId, TextureViewId, TextureViewId);
+
 /// Render-world pipelines and 1×1 identity fallback views for [`scope_composite_pass`].
 #[derive(Resource)]
 struct ScopeCompositePipelines {
@@ -389,6 +433,8 @@ struct ScopeCompositePipelines {
     black: TextureView,
     base: RenderPipelineDescriptor,
     by_format: HashMap<TextureFormat, CachedRenderPipelineId>,
+    /// 2-slot ping-pong bind group cache cleared on scope exit, resize, overlay swap, or view despawn.
+    bind_groups: ScopePingPongCache<ScopeBindGroupScope, TextureViewId, BindGroup>,
 }
 
 /// Pipeline specialized for the main camera's target format.
@@ -430,7 +476,15 @@ fn init_scope_composite(mut commands: Commands, device: Res<RenderDevice>, queue
         fragment: Some(FragmentState { shader: assets.load("embedded://nvforever/scope_composite.wesl"), ..default() }),
         ..default()
     };
-    commands.insert_resource(ScopeCompositePipelines { layout, sampler, white, black, base, by_format: HashMap::default() });
+    commands.insert_resource(ScopeCompositePipelines {
+        layout,
+        sampler,
+        white,
+        black,
+        base,
+        by_format: HashMap::default(),
+        bind_groups: ScopePingPongCache::default(),
+    });
 }
 
 type ScopeCompositeViews<'w, 's> = Query<'w, 's, (Entity, &'static ExtractedView), (With<ImageSpaceGrade>, Without<LensGrade>)>;
@@ -439,8 +493,12 @@ fn prepare_scope_composite(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     mut pipelines: ResMut<ScopeCompositePipelines>,
+    targets: Res<ScopeCompositeTargets>,
     views: ScopeCompositeViews,
 ) {
+    if views.is_empty() || targets.over.is_none() {
+        pipelines.bind_groups.clear();
+    }
     let ScopeCompositePipelines { base, by_format, .. } = &mut *pipelines;
     for (entity, view) in &views {
         let format = view.target_format;
@@ -459,27 +517,42 @@ fn scope_composite_pass(
     view: ViewQuery<(&ViewTarget, &ScopeCompositePipelineId)>,
     targets: Res<ScopeCompositeTargets>,
     gpu_images: Res<RenderAssets<GpuImage>>,
-    pipelines: Res<ScopeCompositePipelines>,
+    mut pipelines: ResMut<ScopeCompositePipelines>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     mut ctx: RenderContext,
 ) {
-    let Some(over_id) = targets.over else { return };
+    let Some(over_id) = targets.over else {
+        pipelines.bind_groups.clear();
+        return;
+    };
     let (target, pid) = view.into_inner();
     if !crate::ssao::format_matches(target, pid.1) {
+        pipelines.bind_groups.clear();
         return;
     }
-    let Some(pipeline) = cache.get_render_pipeline(pid.0) else { return };
-    let Some(over) = gpu_images.get(over_id) else { return };
+    let Some(pipeline) = cache.get_render_pipeline(pid.0) else {
+        pipelines.bind_groups.clear();
+        return;
+    };
+    let Some(over) = gpu_images.get(over_id) else {
+        pipelines.bind_groups.clear();
+        return;
+    };
+    let target_size = target.main_texture().size();
+    let post = target.post_process_write();
+    let pipelines = &mut *pipelines;
     let mul = targets.multiply.and_then(|id| gpu_images.get(id)).map_or(&pipelines.white, |g| &g.texture_view);
     let add = targets.add.and_then(|id| gpu_images.get(id)).map_or(&pipelines.black, |g| &g.texture_view);
     let layout = cache.get_bind_group_layout(&pipelines.layout);
-    let post = target.post_process_write();
-    let bind_group = device.create_bind_group(
-        "scope_composite_bind_group",
-        &layout,
-        &BindGroupEntries::sequential((post.source, &pipelines.sampler, &over.texture_view, mul, add)),
-    );
+    let scope = (layout.id(), target_size, over.texture_view.id(), mul.id(), add.id());
+    let bind_group = pipelines.bind_groups.get_or_insert_with(scope, post.source.id(), || {
+        device.create_bind_group(
+            "scope_composite_bind_group",
+            &layout,
+            &BindGroupEntries::sequential((post.source, &pipelines.sampler, &over.texture_view, mul, add)),
+        )
+    });
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some("scope_composite_pass"),
         color_attachments: &[Some(RenderPassColorAttachment { view: post.destination, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -489,7 +562,7 @@ fn scope_composite_pass(
         multiview_mask: None,
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
+    pass.set_bind_group(0, bind_group, &[]);
     pass.draw(0..3, 0..1);
 }
 
@@ -1410,5 +1483,28 @@ mod tests {
             .resource::<EmbeddedAssetRegistry>()
             .remove_asset(std::path::Path::new("nvforever/scope_composite.wesl"));
         assert!(removed.is_some(), "scope_composite.wesl should be registered in EmbeddedAssetRegistry");
+    }
+
+    #[test]
+    fn scope_ping_pong_cache_invalidates_on_resize_overlay_swap_and_scope_exit() {
+        let mut cache = ScopePingPongCache::<(u32, u32, u32), u32, u32>::default();
+        let mut builds = 0u32;
+        let scope_a = (1920, 1, 2);
+
+        assert_eq!(*cache.get_or_insert_with(scope_a, 10, || { builds += 1; 1 }), 1);
+        assert_eq!(*cache.get_or_insert_with(scope_a, 11, || { builds += 1; 2 }), 2);
+        assert_eq!(*cache.get_or_insert_with(scope_a, 10, || panic!("expected hit")), 1);
+        assert_eq!(*cache.get_or_insert_with(scope_a, 11, || panic!("expected hit")), 2);
+        assert_eq!(builds, 2);
+
+        // Viewport resize or overlay texture change drops both slots.
+        let scope_resized = (2560, 1, 2);
+        assert_eq!(*cache.get_or_insert_with(scope_resized, 10, || { builds += 1; 3 }), 3);
+        assert!(cache.slots[1].is_none());
+        assert_eq!(builds, 3);
+
+        // Scope exit (`targets.over == None`) drops all cached handles immediately.
+        cache.clear();
+        assert!(cache.scope.is_none() && cache.slots.iter().all(Option::is_none));
     }
 }

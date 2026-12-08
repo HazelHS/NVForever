@@ -1258,3 +1258,43 @@ mod tests {
 #[cfg(test)]
 #[path = "imagespace_live_trait_tests.rs"]
 mod live_trait_tests;
+
+/// The grade shader (imagespace.wesl): the exact IEC 61966-2-1 sRGB transfer on every output
+/// (a pow-free fit on SDR output cost more than `pow` on an Intel N150, #6505), and the HDR
+/// excess's grade skipped when a pixel has no light above 1 (of zero it gives zero).
+#[cfg(test)]
+mod grade_shader {
+    /// The transfer lines are the exact ones, with no other branch, and the excess's grade
+    /// sits behind the test for light above 1.
+    #[test]
+    fn exact_transfer_and_the_empty_excess_skip() {
+        let shader = include_str!("imagespace.wesl").replace("\r\n", "\n");
+        for line in [
+            "fn to_srgb(c: vec3<f32>) -> vec3<f32> {\n    return select(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3(0.0031308));\n}\n",
+            "fn to_linear(c: vec3<f32>) -> vec3<f32> {\n    return select(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, c <= vec3(0.04045));\n}\n",
+            "    var excess = max(lin - vec3(1.0), vec3(0.0));\n    let has_excess = any(excess > vec3(0.0));\n",
+            "        if has_excess {\n            let le = dot(excess, vec3(0.2125, 0.7154, 0.0721));\n            excess = mix(vec3(le), excess, grade.saturation);\n            excess = mix(excess, le * grade.tint.rgb, grade.tint.a);\n            excess = max(excess * grade.brightness, vec3(0.0));\n        }\n",
+        ] {
+            assert!(shader.contains(line), "imagespace.wesl has no\n{line}");
+        }
+        assert_eq!(shader.matches("let le = ").count(), 1, "the excess is graded once, behind `has_excess`");
+    }
+
+    /// The grade shader, its import replaced by the fullscreen vertex output it brings, is
+    /// valid WGSL (imagespace.wesl has no WESL conditions).
+    #[test]
+    fn the_shader_is_valid_wgsl() {
+        use wgpu::naga;
+        let source = include_str!("imagespace.wesl").replace("\r\n", "\n");
+        // As bevy_core_pipeline 0.19.1 fullscreen.wgsl declares it.
+        let mut plain = String::from("struct FullscreenVertexOutput {\n    @builtin(position) position: vec4<f32>,\n    @location(0) uv: vec2<f32>,\n};\n");
+        for line in source.lines().filter(|l| !l.starts_with("import ")) {
+            assert!(!line.contains("@if"), "a WESL condition this test does not resolve: {line}");
+            plain.push_str(line);
+            plain.push('\n');
+        }
+        let module = naga::front::wgsl::parse_str(&plain).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&plain)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(module.entry_points.iter().any(|e| e.name == "fragment"));
+    }
+}

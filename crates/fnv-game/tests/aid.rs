@@ -897,6 +897,32 @@ fn god_mode_keeps_damaging_effects_off_the_player() {
     assert!(near(av(&mut g, RAD_LEVEL), 10.0));
 }
 
+/// The card writes a value that grows the way it moves (#6599, player report R-8E5EREHW):
+/// a Damage Rads item adds rads and a Restore Rads item takes them away, a Restore Hunger
+/// item takes hunger away; the rads given carry Modify Radiation Consumed, as the use does.
+#[test]
+fn the_preview_writes_growing_values_the_way_they_move() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(g.aid_preview(P, FormId(NUKA)), vec![(RAD_LEVEL, 10.0)]);
+    // A Medicine item at Medicine 15: potency 1.3.
+    assert_eq!(g.aid_preview(P, FormId(RADAWAY)), vec![(RAD_LEVEL, -65.0)]);
+    assert_eq!(g.aid_preview(P, FormId(BREAD)), vec![(HUNGER, -30.0)]);
+    let rads = g.av_short_name(RAD_LEVEL);
+    assert_eq!(g.item_effect_text(P, FormId(NUKA)), format!("{rads} +10"));
+    assert_eq!(g.item_effect_text(P, FormId(RADAWAY)), format!("{rads} -65"));
+    // The record's own list (no preview) has the same signs.
+    assert!(!g.magic_changes(FormId(NUKA))[0].detrimental);
+    assert!(g.magic_changes(FormId(RADAWAY))[0].detrimental);
+    // Half the rads with the perk, and the use gives what the card said.
+    g.player.perks.insert(FormId(LEAD_BELLY), 1);
+    assert_eq!(g.aid_preview(P, FormId(NUKA)), vec![(RAD_LEVEL, 5.0)]);
+    g.ingest(P, FormId(NUKA));
+    assert!(near(av(&mut g, RAD_LEVEL), 5.0));
+    // A value that does not grow keeps its signs.
+    assert!(!fnv_game::aid::written_minus(HEALTH, false) && fnv_game::aid::written_minus(HEALTH, true));
+}
+
 /// In god mode a script does not hurt the player (#2792, the maintainer's request on
 /// #2743: "no trap may damage the player in god mode"): the bear trap's DamageActorValue
 /// on Health and a leg, and a ModActorValue or ForceActorValue that would lower Health

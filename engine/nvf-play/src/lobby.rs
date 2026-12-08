@@ -265,6 +265,10 @@ pub enum LobbyRequest {
     Create(HostOptions),
     /// Close it (guests are told the game ended).
     Close,
+    /// Split screen's lobby (for player 2 only) opened to online players: a code is asked for.
+    OpenOnline(HostOptions),
+    /// Split screen's lobby closed to online players again; player 2 stays.
+    CloseOnline,
     /// A guest leaves its host's lobby.
     Leave,
     /// Look for the host of this code or address, with the lobby's password (empty: none).
@@ -314,6 +318,12 @@ enum Confirm {
 pub enum Hosting {
     #[default]
     Off,
+    /// Split screen's lobby for player 2 on this PC only: no online code is asked for until
+    /// the host opens it to online players ([`LobbyRequest::OpenOnline`]).
+    Local {
+        /// Why the last try to open it failed, if it did.
+        note: Option<String>,
+    },
     Open {
         code: String,
         /// Anything friends should know to get in, if anything.
@@ -556,6 +566,8 @@ enum Act {
     ReportNo,
     Create,
     Close,
+    OpenOnline,
+    CloseOnline,
     Leave,
     Join,
     Back,
@@ -675,6 +687,9 @@ fn acts(screen: &LobbyScreen, state: &LobbyState) -> Vec<Act> {
             let split = screen.split.map(|_| Act::Split);
             match state.hosting {
                 Hosting::Off => switch.into_iter().chain([Act::Public, Act::TitleBox, Act::PasswordBox, Act::ShowPassword, Act::Create]).chain(split).chain([Act::Back]).collect(),
+                Hosting::Local { .. } => [Act::Public, Act::TitleBox, Act::PasswordBox, Act::ShowPassword].into_iter().chain(host_acts(state)).chain([Act::OpenOnline]).chain(split).chain([Act::Back]).collect(),
+                // Split screen's lobby ends with split screen: only its online side closes.
+                Hosting::Open { .. } if state.split => switch.into_iter().chain(host_acts(state)).chain([Act::CloseOnline]).chain(split).chain([Act::Back]).collect(),
                 Hosting::Open { .. } => switch.into_iter().chain(host_acts(state)).chain([Act::Close]).chain(split).chain([Act::Back]).collect(),
             }
         }
@@ -1060,6 +1075,8 @@ fn input(
                 "report-yes" => Some(Act::ReportYes),
                 "report-no" => Some(Act::ReportNo),
                 "close" => Some(Act::Close),
+                "open-online" => Some(Act::OpenOnline),
+                "close-online" => Some(Act::CloseOnline),
                 // The Lobby menu itself, opened without the Co-op screen.
                 "options" => {
                     if screen.mode.is_none() {
@@ -1302,6 +1319,12 @@ fn take(screen: &mut LobbyScreen, state: &LobbyState, act: Act, asks: &mut Messa
         }
         Act::Close => {
             asks.write(LobbyRequest::Close);
+        }
+        Act::OpenOnline => {
+            asks.write(LobbyRequest::OpenOnline(screen.host.clone()));
+        }
+        Act::CloseOnline => {
+            asks.write(LobbyRequest::CloseOnline);
         }
         Act::Leave => {
             asks.write(LobbyRequest::Leave);
@@ -1670,6 +1693,25 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
                     v.push(Button(Act::Create, tr("Create Lobby").into()));
                     split_piece(&mut v, screen);
                 }
+                Hosting::Local { note } => {
+                    v.push(Line(tr("This lobby is for player 2 on this PC only. Open it to online players and friends can join with a code.").into(), Shade::Bright));
+                    if let Some(n) = note {
+                        v.push(Line(n.clone(), Shade::Bright));
+                    }
+                    host_options(&mut v, screen);
+                    players(&mut v, state);
+                    for (peer, name) in &state.asks {
+                        v.push(Line(trf("{name} asks to join:", &[("name", name)]), Shade::Bright));
+                        v.push(Button(Act::LetIn(*peer), trf("Let {name} In", &[("name", name)])));
+                        v.push(Button(Act::TurnAway(*peer), trf("Turn {name} Away", &[("name", name)])));
+                    }
+                    for (id, name) in &state.guests {
+                        v.push(Button(Act::Kick(*id), trf("Kick {name}", &[("name", name)])));
+                        v.push(Button(Act::Ban(*id), trf("Ban {name}", &[("name", name)])));
+                    }
+                    v.push(Button(Act::OpenOnline, tr("Open to online players").into()));
+                    split_piece(&mut v, screen);
+                }
                 Hosting::Open { code, note } => {
                     v.push(Line(tr("Lobby code:").into(), Shade::Dim));
                     v.push(Big(code.clone()));
@@ -1693,7 +1735,11 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
                         v.push(Button(Act::Kick(*id), trf("Kick {name}", &[("name", name)])));
                         v.push(Button(Act::Ban(*id), trf("Ban {name}", &[("name", name)])));
                     }
-                    v.push(Button(Act::Close, tr("Close Lobby").into()));
+                    if state.split {
+                        v.push(Button(Act::CloseOnline, tr("Close to online players").into()));
+                    } else {
+                        v.push(Button(Act::Close, tr("Close Lobby").into()));
+                    }
                     split_piece(&mut v, screen);
                 }
             }
@@ -2337,6 +2383,39 @@ mod tests {
         s.split = Some(true);
         take(&mut s, &LobbyState::default(), Act::Split, &mut w);
         assert_eq!(s.split_ask, Some(false), "End Split Screen asks for it off");
+    }
+
+    /// Split screen's lobby (for player 2 on this PC) shows no code and no "asking": its page
+    /// has the host's choices and one action, Open to online players; once opened it shows
+    /// the code and the matching Close to online players, never Close Lobby (that would end
+    /// player 2's lobby too). Single player and an ordinary lobby keep Create and Close Lobby.
+    #[test]
+    fn split_screens_lobby_has_a_separate_open_to_online_players_action() {
+        let mut screen = opened(Mode::Host);
+        screen.coop = true;
+        screen.split = Some(true);
+        let local = LobbyState { hosting: Hosting::Local { note: None }, split: true, guests: vec![(1, "Bruiser".into())], ..default() };
+        let p = pieces(&screen, &local);
+        assert!(p.contains(&Piece::Button(Act::OpenOnline, "Open to online players".into())), "{p:?}");
+        assert!(!p.iter().any(|x| matches!(x, Piece::Big(_) | Piece::Button(Act::Close | Act::Create | Act::CloseOnline, _))), "no code, nothing to close: {p:?}");
+        assert!(!format!("{p:?}").contains("asking"));
+        assert_eq!(acts(&screen, &local), vec![Act::Public, Act::TitleBox, Act::PasswordBox, Act::ShowPassword, Act::Kick(1), Act::Ban(1), Act::OpenOnline, Act::Split, Act::Back]);
+        // The action asks with the host's choices, as Create Lobby does.
+        screen.host.title = "Vegas run".into();
+        let asked = run_take(&mut screen, &local, &[Act::OpenOnline]);
+        assert_eq!(asked, vec![LobbyRequest::OpenOnline(HostOptions { public: false, title: "Vegas run".into(), password: String::new() })]);
+        // Opened: the code, and the matching action.
+        let open = LobbyState { hosting: Hosting::Open { code: "K7Q-M2X".into(), note: None }, split: true, ..default() };
+        let p = pieces(&screen, &open);
+        assert!(p.contains(&Piece::Big("K7Q-M2X".into())));
+        assert!(p.contains(&Piece::Button(Act::CloseOnline, "Close to online players".into())));
+        assert!(!p.iter().any(|x| matches!(x, Piece::Button(Act::Close, _))));
+        assert_eq!(acts(&screen, &open), vec![Act::CloseOnline, Act::Split, Act::Back]);
+        assert_eq!(run_take(&mut screen, &open, &[Act::CloseOnline]), vec![LobbyRequest::CloseOnline]);
+        // An ordinary lobby (no split screen) is as it was.
+        let plain = LobbyState { hosting: Hosting::Open { code: "K7Q-M2X".into(), note: None }, ..default() };
+        assert!(acts(&screen, &plain).contains(&Act::Close) && !acts(&screen, &plain).contains(&Act::CloseOnline));
+        assert!(coop_held(&local).is_some());
     }
 
     /// The switch cannot go off while a lobby is open or this game is a guest: its row

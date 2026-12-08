@@ -1322,11 +1322,17 @@ impl SkyState {
     /// re-evaluated every frame.
     pub fn follow_game_clock(&mut self, hour: f32, days_passed: f32) {
         self.clock_seen = true;
+        let h_now = hour.rem_euclid(24.0);
+        let day = days_passed.floor();
         let ahead = (hour - self.hour).rem_euclid(24.0);
+        let total_forward = (day - self.days_passed) * 24.0 + (h_now - self.hour);
+        // An exact whole-day wait (24h, 48h, ...) repeats `GameHour` so `ahead < 1/120`
+        // even though `days_passed` advanced by >= 1 full day [design, #5483].
+        let whole_day_wait = ahead < 1.0 / 120.0 && total_forward >= 24.0 - 1.0 / 120.0;
         // While the volume is drawn an ongoing fade also moves between the steps, by the
         // interval since the last clock reading, so the cloud field and its cached sunlight
         // move together.
-        if ahead < 1.0 / 120.0 {
+        if ahead < 1.0 / 120.0 && !whole_day_wait {
             let give = (ahead - self.clock_ahead).min(ahead - self.fade_given);
             if self.smooth_fade && give > 0.0 {
                 self.fade_given += give;
@@ -1334,18 +1340,22 @@ impl SkyState {
             }
             self.clock_ahead = ahead;
         }
-        if (1.0 / 120.0..12.0).contains(&ahead) {
-            self.days_passed = days_passed.floor();
+        if whole_day_wait {
+            self.days_passed = day;
+            self.advance_fade((total_forward - self.fade_given).max(0.0));
+            self.set_hour(hour, true);
+        } else if (1.0 / 120.0..12.0).contains(&ahead) {
+            self.days_passed = day;
             self.advance_fade((ahead - self.fade_given).max(0.0));
             self.set_hour(hour, false);
         } else if ahead >= 12.0 {
             // The game's clock was set back (or far on): a jump, not time passing.
-            self.days_passed = days_passed.floor();
+            self.days_passed = day;
             self.set_hour(hour, true);
         }
         // Between the steps the sun light still moves with the clock (`sun_hour`).
         let ahead = (hour - self.hour).rem_euclid(24.0);
-        self.sun_hour = (ahead < 1.0 / 120.0).then_some(hour.rem_euclid(24.0));
+        self.sun_hour = (ahead < 1.0 / 120.0).then_some(h_now);
     }
 
     /// The hour the sun light's direction is taken from: the game clock's own between the
