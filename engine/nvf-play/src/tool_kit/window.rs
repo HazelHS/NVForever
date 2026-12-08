@@ -159,8 +159,13 @@ impl<'a> ToolWindow<'a> {
                         ui.set_width(inner_w);
                         // egui hands an area last frame's size as its room (400 units on the
                         // first, its sizing pass), so a body's scroll area would never grow
-                        // past that: the room is the view below the anchored top instead.
-                        ui.set_max_height((ui.ctx().content_rect().height() - self.top - 2.0 * PAD).max(0.0));
+                        // past that. The bodies size themselves to the view below the top
+                        // ([`Shell::rows`]); the window's own limit is the whole view's height,
+                        // so a pass whose body is still too tall (laid out for the guessed
+                        // footer) measures its footer in full: past a lower limit the footer
+                        // came out shorter, a different height each pass, and the window
+                        // took four passes to settle [observed: the reopen tests, 2026-12-08].
+                        ui.set_max_height(ui.ctx().content_rect().height());
                         ui.add(Label::new(RichText::new(self.title).font(bold(TITLE_EM)).color(shade(rgb, BRIGHT))).wrap());
                         if let Some(sub) = self.subtitle {
                             ui.add(Label::new(RichText::new(sub).font(FontId::proportional(SMALL_EM)).color(shade(rgb, DIM))).wrap());

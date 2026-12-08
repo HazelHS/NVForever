@@ -140,7 +140,15 @@ fn ui(ctx: &egui::Context, e: &mut PresetEditor, presets: &TonePresets, linear: 
             drawn.extend(asked.rows);
         }
     }
-    e.intents.extend(out);
+    // egui may lay a frame out more than once (the tool kit asks for it when a size it
+    // measured changed); a held slider then asks for the same edit again in the later pass,
+    // with no new input. The same edit twice in a row is one edit.
+    for intent in out {
+        if matches!(intent, Intent::Edit(_)) && e.intents.last() == Some(&intent) {
+            continue;
+        }
+        e.intents.push(intent);
+    }
     drawn
 }
 
