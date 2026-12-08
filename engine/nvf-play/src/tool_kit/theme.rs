@@ -244,6 +244,8 @@ mod tests {
         frame(Some(1.0), &mut last);
         frame(Some(1.0), &mut last);
         assert!((ctx.pixels_per_point() - want).abs() < 1e-4, "and so is a move to a 100 % monitor");
+        frame(Some(1.0), &mut last);
+        assert!(!ctx.has_requested_repaint(), "settled, asking for the same scale every pass asks for no repaint");
         assert!(!ctx.options(|o| o.zoom_with_keyboard));
         assert!(!keep(&ctx, 1080.0, &mut last));
         let _green = interface::colours_at([26, 255, 128], interface::AMBER_RGB);

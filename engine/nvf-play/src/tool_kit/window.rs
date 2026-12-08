@@ -14,6 +14,12 @@
 //!   does) and keeps the height of its tallest body seen while open, so switching tabs does
 //!   not make it jump [observed: photo_mode.rs keeps its longest tab's height]; a body
 //!   taller than the view scrolls.
+//! - **A body's room** [design]: the view below the window's anchored top, less what came
+//!   after that body in the last frame (its buttons and notices, measured). A notice line
+//!   that appears or goes is therefore counted one frame late: on a view too short for the
+//!   whole window, the window runs past the view's bottom for that one frame (egui keeps it
+//!   on screen by moving it up) and settles in the next. Accepted rather than reserving room
+//!   for lines that may never come.
 
 use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
@@ -99,6 +105,10 @@ impl<'a> ToolWindow<'a> {
                         let sheet = ui.painter().add(Shape::Noop);
                         let inner_w = width - 2.0 * PAD;
                         ui.set_width(inner_w);
+                        // egui hands an area last frame's size as its room (400 units on the
+                        // first, its sizing pass), so a body's scroll area would never grow
+                        // past that: the room is the view below the anchored top instead.
+                        ui.set_max_height((ui.ctx().content_rect().height() - self.top - 2.0 * PAD).max(0.0));
                         ui.add(Label::new(RichText::new(self.title).font(bold(TITLE_EM)).color(shade(rgb, BRIGHT))).wrap());
                         if let Some(sub) = self.subtitle {
                             ui.add(Label::new(RichText::new(sub).font(FontId::proportional(SMALL_EM)).color(shade(rgb, DIM))).wrap());
@@ -154,8 +164,8 @@ fn sheet_shape(content: Rect) -> Shape {
 
 /// The window's focus state from egui's memory, its rows cleared for this frame.
 fn take_nav(ctx: &egui::Context, id: Id) -> Nav {
-    let mut nav = ctx.data(|d| d.get_temp::<Nav>(id)).unwrap_or_default();
-    nav.clear();
+    let mut nav = ctx.data_mut(|d| d.remove_temp::<Nav>(id)).unwrap_or_default();
+    nav.start(ctx.cumulative_pass_nr());
     nav
 }
 
@@ -318,6 +328,7 @@ mod tests {
         assert_eq!(a.rect, b.rect, "settled");
         assert!((a.rect.top() - PANEL_TOP).abs() < 0.5, "not pushed up: {:?}", a.rect);
         assert!(a.rect.bottom() <= crate::tool_kit::headless::VIEW.y + 1.0, "{:?}", a.rect);
+        assert!(a.rect.bottom() > crate::tool_kit::headless::VIEW.y - 2.0, "the body takes the room it has, not egui's 400-unit first guess: {:?}", a.rect);
         assert!(a.rows.len() == 40 + 1 && a.rows[39].rect.bottom() > a.rect.bottom(), "the body scrolls");
     }
 

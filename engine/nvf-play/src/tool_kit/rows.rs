@@ -22,6 +22,7 @@ use super::theme::bold;
 use super::window::Density;
 use bevy_egui::egui::{self, Align, Align2, Button, Color32, DragValue, FontId, Label, Layout, Pos2, Rect, Response, RichText, Sense, Slider, SliderClamping, Stroke, TextEdit, TextStyle, Ui, UiBuilder};
 use fnv_util::words::tr;
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 
 /// What a row is, for the focus model and the help lines of slice 2.
@@ -57,8 +58,8 @@ pub struct RowInfo {
     /// Whether it can be used (not inside a part that is switched off).
     pub enabled: bool,
     /// Its click targets, left to right or top to bottom: a choice's `<`, value and `>`
-    /// (then, while its list is open, the list's items), a bar's buttons, a list's items,
-    /// the tabs.
+    /// (then, while its list is open, the list's items in view), a bar's buttons, a list's
+    /// items in view (not scrolled out), the tabs.
     pub parts: Vec<Rect>,
     /// Drawn highlighted: under the pointer or focused.
     pub lit: bool,
@@ -70,8 +71,13 @@ pub struct Nav {
     /// The focused row's index in [`Nav::rows`]. Slice 1 never sets it.
     pub focused: Option<usize>,
     rows: Vec<RowInfo>,
-    /// The widest slider label seen while the window is open: the compact label column.
+    /// The slider labels measured since the window opened, and the widest of them: the
+    /// compact label column. Forgotten when the window opens again, so a language changed
+    /// in between is measured afresh [design].
+    label_ws: HashMap<String, f32>,
     label_w: f32,
+    /// The egui pass the window was last drawn in: a gap means it was closed in between.
+    seen: u64,
 }
 
 impl Nav {
@@ -79,8 +85,26 @@ impl Nav {
         &self.rows
     }
 
-    pub(super) fn clear(&mut self) {
+    /// Starts the window's frame in egui pass `pass`: the rows cleared, the focus kept, the
+    /// label measures forgotten when the window was not drawn in the pass before (it has
+    /// opened again).
+    pub(super) fn start(&mut self, pass: u64) {
         self.rows.clear();
+        if pass != self.seen.wrapping_add(1) {
+            self.label_ws.clear();
+            self.label_w = 0.0;
+        }
+        self.seen = pass;
+    }
+
+    /// A slider label's width, measured once while the window is open.
+    fn label_width(&mut self, painter: &egui::Painter, label: &str) -> f32 {
+        if let Some(w) = self.label_ws.get(label) {
+            return *w;
+        }
+        let w = painter.layout_no_wrap(label.to_string(), FontId::proportional(ENTRY_EM), Color32::PLACEHOLDER).size().x;
+        self.label_ws.insert(label.to_string(), w);
+        w
     }
 
     /// Registers the next row; its index and whether it is focused.
@@ -213,36 +237,49 @@ impl Rows<'_> {
         right.visuals_mut().override_text_color = Some(c);
         let step = |ui: &mut Ui, s: &str| ui.add(Button::new(RichText::new(s)).frame(false));
         let gt = step(&mut right, ">");
-        let value = step(&mut right, options.get(chosen).copied().unwrap_or(""));
+        // No option chosen (a name that is gone): an empty value, still a fair target.
+        let shown = options.get(chosen).copied().unwrap_or("");
+        let value = if shown.is_empty() { right.add(Button::new("").frame(false).min_size(egui::vec2(VALUE_W, 0.0))) } else { step(&mut right, shown) };
         let lt = step(&mut right, "<");
+        let at = (chosen < n).then_some(chosen);
         let mut out = None;
         if n > 0 {
+            // From no choice, < goes to the last option and > to the first.
+            let back = at.map_or(n - 1, |c| (c + n - 1) % n);
+            let next = at.map_or(0, |c| (c + 1) % n);
             if lt.clicked() {
-                out = Some((chosen.min(n - 1) + n - 1) % n);
+                out = Some(back);
             }
-            if gt.clicked() {
-                out = Some((chosen.min(n - 1) + 1) % n);
-            }
-            if !popup && value.clicked() {
-                out = Some((chosen.min(n - 1) + 1) % n);
+            if gt.clicked() || (!popup && value.clicked()) {
+                out = Some(next);
             }
         }
         if popup {
-            let font = FontId::proportional(ENTRY_EM);
-            let widest = options.iter().map(|o| right.painter().layout_no_wrap((*o).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).fold(0.0, f32::max);
-            let rgb = self.rgb;
-            egui::Popup::from_toggle_button_response(&value).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                egui::ScrollArea::vertical().max_height(CHOICE_LIST_ITEMS * LIST_STEP).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (k, o) in options.iter().enumerate() {
-                        let item = list_item(ui, rgb, o, k == chosen, widest + MARKER_W + GAP);
-                        parts.push(item.rect);
-                        if item.clicked() {
-                            out = Some(k);
+            if right.is_enabled() {
+                let rgb = self.rgb;
+                egui::Popup::from_toggle_button_response(&value).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+                    // Room for the whole list, not egui's guess from the popup's last size.
+                    ui.set_max_height(CHOICE_LIST_ITEMS * LIST_STEP);
+                    let font = FontId::proportional(ENTRY_EM);
+                    let widest = options.iter().map(|o| ui.painter().layout_no_wrap((*o).to_string(), font.clone(), Color32::PLACEHOLDER).size().x).fold(0.0, f32::max);
+                    egui::ScrollArea::vertical().max_height(CHOICE_LIST_ITEMS * LIST_STEP).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (k, o) in options.iter().enumerate() {
+                            let item = list_item(ui, rgb, o, k == chosen, widest + MARKER_W + GAP);
+                            if in_view(ui, item.rect) {
+                                parts.push(item.rect);
+                            }
+                            if item.clicked() {
+                                out = Some(k);
+                            }
                         }
-                    }
+                    });
                 });
-            });
+            } else {
+                // Switched off while its list was open (edits began some other way): the
+                // list closes and none of its items answers.
+                egui::Popup::close_id(right.ctx(), egui::Popup::default_response_id(&value));
+            }
         }
         parts.splice(0..0, [lt.rect, value.rect, gt.rect]);
         self.nav.end(row.i, row.rect, parts, row.lit);
@@ -259,11 +296,11 @@ impl Rows<'_> {
         let row = self.place(RowKind::Slider, label, h);
         let r = row.rect;
         let x0 = r.left() + MARKER_W;
-        let label_w = self.ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(ENTRY_EM), Color32::PLACEHOLDER).size().x;
-        self.nav.label_w = self.nav.label_w.max(label_w);
-        let column = (MARKER_W + self.nav.label_w + GAP).clamp(self.width * LABEL_SHARE, self.width * LABEL_MAX_SHARE);
         let (label_rect, track_rect, value_rect) = match self.density {
             Density::Compact => {
+                let label_w = self.nav.label_width(self.ui.painter(), label);
+                self.nav.label_w = self.nav.label_w.max(label_w);
+                let column = (MARKER_W + self.nav.label_w + GAP).clamp(self.width * LABEL_SHARE, self.width * LABEL_MAX_SHARE);
                 let lr = Rect::from_min_max(egui::pos2(x0, r.top()), egui::pos2(r.left() + column - GAP, r.bottom()));
                 let vr = Rect::from_min_max(egui::pos2(r.right() - VALUE_W, r.top()), r.max);
                 let tr = Rect::from_min_max(egui::pos2(lr.right() + GAP, r.top()), egui::pos2(vr.left() - GAP, r.bottom()));
@@ -365,7 +402,9 @@ impl Rows<'_> {
             let w = ui.available_width();
             for (k, item) in items.iter().enumerate() {
                 let r = list_item(ui, rgb, item.as_ref(), chosen == Some(k), w);
-                parts.push(r.rect);
+                if in_view(ui, r.rect) {
+                    parts.push(r.rect);
+                }
                 if r.clicked() {
                     out = Some(k);
                 }
@@ -400,6 +439,12 @@ impl Rows<'_> {
         }
         shown.inner
     }
+}
+
+/// Whether a list item is wholly in view (not scrolled out): only those are click
+/// targets in a row's parts.
+fn in_view(ui: &Ui, rect: Rect) -> bool {
+    ui.clip_rect().expand(0.5).contains_rect(rect)
 }
 
 /// A list item `w` wide: bright with the `>` marker when chosen, a faint bar under the
@@ -490,6 +535,7 @@ mod tests {
         );
         for r in &shown.rows {
             assert!(r.rect.is_positive(), "{r:?}");
+            assert!(shown.rect.contains_rect(r.rect), "every row in view, none scrolled out: {r:?} in {:?}", shown.rect);
         }
         for w in shown.rows.windows(2) {
             assert!(w[1].rect.top() >= w[0].rect.bottom() - 0.5, "top to bottom: {w:?}");
@@ -589,20 +635,27 @@ mod tests {
     fn the_label_column_fits_the_longest_label() {
         let h = Headless::new();
         let mut v = 0.0;
-        let long = "A label of some length";
-        let draw = |ctx: &egui::Context, v: &mut f32| {
-            ToolWindow::new("labels", "Tool").density(Density::Compact).width(500.0).show(ctx, |s| {
+        // The editor's longest English label (about 207 units), within the column's 55 % of
+        // 456; and one longer than that, which is held at 55 %.
+        let fits = "Highlight Roll-off";
+        let draw = |ctx: &egui::Context, v: &mut f32, long: &str| {
+            ToolWindow::new(("labels", long.len()), "Tool").density(Density::Compact).width(500.0).show(ctx, |s| {
                 s.rows(|r| {
                     r.slider("Short", v, 0.0..=1.0);
                     r.slider(long, v, 0.0..=1.0);
                 })
             })
         };
-        let shown = h.settle(|ctx| draw(ctx, &mut v));
-        let want = h.ctx.fonts_mut(|f| f.layout_no_wrap(long.to_string(), FontId::proportional(ENTRY_EM), Color32::WHITE).size().x);
+        let shown = h.settle(|ctx| draw(ctx, &mut v, fits));
+        let want = h.ctx.fonts_mut(|f| f.layout_no_wrap(fits.to_string(), FontId::proportional(ENTRY_EM), Color32::WHITE).size().x);
+        assert!(want > 456.0 * LABEL_SHARE - MARKER_W - GAP, "the test label is wider than the narrowest column: {want}");
         let (short, longer) = (&shown.rows[0], &shown.rows[1]);
         assert_eq!(short.parts[0].left(), longer.parts[0].left(), "one column for every row");
         assert!(longer.parts[0].left() - longer.rect.left() >= MARKER_W + want, "the long label is not cut short");
+        let too_long = "A label much too long for any column";
+        let shown = h.settle(|ctx| draw(ctx, &mut v, too_long));
+        let r = &shown.rows[1];
+        assert!((r.parts[0].left() - r.rect.left() - 456.0 * LABEL_MAX_SHARE).abs() < 0.5, "held at the widest column, the track keeps the rest");
     }
 
     #[test]
