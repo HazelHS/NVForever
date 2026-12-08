@@ -19,10 +19,10 @@
 //!   not make it jump [observed: photo_mode.rs keeps its longest tab's height]; a body
 //!   taller than the view scrolls.
 //! - **A body's room** [design]: the view below the window's anchored top, less what came
-//!   after that body in the last frame (its buttons and notices, measured), so a notice
-//!   line that appears or goes is counted a frame late; accepted rather than reserving
-//!   room for lines that may never come: on a view too short for the whole window, the new
-//!   line's first frame runs below the view's bottom edge. The window is not kept on screen
+//!   after that body in the last pass (its buttons and notices, measured). A pass whose
+//!   footer came out other than the room was worked out for (the guess on opening, a notice
+//!   line come or gone) is laid out again with the measured one, within the frame while
+//!   egui allows another pass. The window is not kept on screen
 //!   by egui (`constrain` off): egui would judge it by the size of the pass before, which
 //!   on an opening frame is the discarded pass's, and move a window that fits up for a
 //!   frame [observed: the reopen tests, 2026-12-08]; the kit's own sizing keeps it inside.
@@ -30,17 +30,19 @@
 //!   its content overflowed to in the last pass, the tallest body and what follows each
 //!   body live in the window's [`Nav`] and are forgotten when the window opens again (it
 //!   was not drawn in the egui pass before). On that pass the window asks egui to discard
-//!   it and lay out once more within the frame (`Context::request_discard`: at most one
-//!   extra pass, as egui's `max_passes` is 2, and no repaint is asked for [documented: egui
-//!   0.36.2 `context.rs`]), so the first frame shown already has the measured width and
-//!   room. bevy_egui runs each frame through `Context::run_ui`, which honours it
-//!   [documented: bevy_egui 0.43.1 `lib.rs`, `run_egui_context_pass_loop_system`].
-//!   Not so the very first frame of a freshly opened tool panel [hypothesis]: its first
-//!   pass installs the fonts and the scale and already spends the frame's one discard on
-//!   the scale (`super::theme::keep`), so the window first appears in the second pass,
-//!   where egui refuses another discard; that frame may show nothing (egui's unseen sizing
-//!   pass of a new area) and the next is settled. The headless tests do not run `keep`,
-//!   so they do not see this.
+//!   it and lay out again within the frame (`Context::request_discard`; no repaint is
+//!   asked for [documented: egui 0.36.2 `context.rs`]): the next pass is laid out with the
+//!   measures, and a third, which the kit allows (`super::theme::prepare`, egui's default
+//!   is two), checks the footer they gave, so the first frame shown already has the
+//!   measured width and room. bevy_egui runs each frame through `Context::run_ui`, which
+//!   honours it [documented: bevy_egui 0.43.1 `lib.rs`, `run_egui_context_pass_loop_system`].
+//!   Not so the very first frame of a freshly opened tool panel [hypothesis]: egui reads
+//!   the pass count when a frame starts, before the panel's first pass sets three, and that
+//!   pass spends the frame's one discard on the scale (`super::theme::keep`), so the window
+//!   first appears in the second pass, where egui refuses another discard; that frame may
+//!   show nothing (egui's unseen sizing pass of a new area) and the next is settled. The
+//!   headless tests set three passes from the start and do not run `keep`, so they do not
+//!   see this.
 
 use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
@@ -164,14 +166,19 @@ impl<'a> ToolWindow<'a> {
                             ui.add(Label::new(RichText::new(sub).font(FontId::proportional(SMALL_EM)).color(shade(rgb, DIM))).wrap());
                         }
                         let content_top = ui.max_rect().top();
-                        let (out, bottoms) = {
-                            let mut shell = Shell { ui, nav: &mut nav, top: self.top, content_top, density: self.density, width: inner_w, rgb, bottoms: Vec::new(), tab: None };
+                        let (out, bottoms, used) = {
+                            let mut shell = Shell { ui, nav: &mut nav, top: self.top, content_top, density: self.density, width: inner_w, rgb, bottoms: Vec::new(), used_after: Vec::new(), tab: None };
                             let out = add(&mut shell);
-                            (out, std::mem::take(&mut shell.bottoms))
+                            (out, std::mem::take(&mut shell.bottoms), std::mem::take(&mut shell.used_after))
                         };
-                        // What came after each body this frame: its room in the next.
+                        // What came after each body this pass: its room in the next. A body
+                        // laid out for another footer (the guess on opening, a notice line
+                        // come or gone) lays the pass out again with the measured one.
                         let bottom = ui.min_rect().bottom();
                         nav.after = bottoms.iter().map(|b| (bottom - b).max(0.0)).collect();
+                        if nav.after.iter().zip(&used).any(|(m, u)| (m - u).abs() > 0.5) {
+                            ui.ctx().request_discard("a tool window's footer changed height");
+                        }
                         ui.painter().set(sheet, sheet_shape(ui.min_rect().expand(PAD)));
                         out
                     })
@@ -249,6 +256,8 @@ pub struct Shell<'a> {
     /// The bottom of each body laid out so far this frame: each keeps its own scroll and
     /// height.
     bottoms: Vec<f32>,
+    /// The footer height each body's room was worked out with this pass.
+    used_after: Vec<f32>,
     /// The chosen tab, once the tabs are drawn: each tab's bodies scroll on their own.
     tab: Option<usize>,
 }
@@ -309,6 +318,7 @@ impl Shell<'_> {
         let block = self.bottoms.len();
         let tallest = self.nav.tallest.get(block).copied().unwrap_or(0.0);
         let after = self.nav.after.get(block).copied().unwrap_or(FOOTER_GUESS);
+        self.used_after.push(after);
         let above = self.ui.cursor().top() - self.content_top;
         let view_h = self.ui.ctx().content_rect().height();
         let room = (view_h - self.top - PAD - above - after - PAD).max(2.0 * LIST_STEP);
@@ -320,6 +330,9 @@ impl Shell<'_> {
             .auto_shrink([false, true])
             .show(self.ui, |ui| {
                 ui.set_min_height(tallest.min(room));
+                // The rows take the width the scroll area gives its content: less the scroll
+                // bar's room when it shows, so the bar never widens the window.
+                let width = ui.available_width().min(width);
                 let out = add(&mut Rows::new(ui, nav, density, width, rgb));
                 (out, ui.min_rect().height())
             })

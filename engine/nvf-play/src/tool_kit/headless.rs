@@ -27,6 +27,7 @@ impl Headless {
     /// empty pass (the fonts take effect at the start of a pass).
     pub fn new() -> Self {
         let ctx = egui::Context::default();
+        theme::prepare(&ctx);
         ctx.set_fonts(theme::fonts());
         let style = std::sync::Arc::new(theme::style(&Look { rgb: interface::hud_rgb(), ppu: 1.0 }));
         ctx.set_style_of(Theme::Dark, style.clone());
@@ -36,10 +37,10 @@ impl Headless {
         h
     }
 
-    /// One frame with `events`; `ui` draws it. egui may run a second pass in a frame when
-    /// the first asks to be discarded (a tool window that opened): the result returned is
-    /// the first pass's that is kept, the one egui would show. The input reaches the first
-    /// pass only.
+    /// One frame with `events`; `ui` draws it. egui may run more passes in a frame when one
+    /// asks to be discarded (a tool window that opened; up to three, as the kit's
+    /// `theme::prepare` allows): the result returned is the first pass's that is kept, the
+    /// one egui would show. The input reaches the first pass only.
     pub fn pass<R>(&self, events: Vec<Event>, mut ui: impl FnMut(&egui::Context) -> R) -> R {
         let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, VIEW)), events, ..Default::default() };
         let mut kept = None;

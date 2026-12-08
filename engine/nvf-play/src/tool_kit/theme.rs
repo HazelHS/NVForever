@@ -118,6 +118,19 @@ pub fn style(look: &Look) -> Style {
     s
 }
 
+/// The kit's egui options: no Ctrl +/- zoom of egui's own (the kit sets the scale), and up
+/// to three passes in a frame, so a frame that opens a window can measure it (its tabs,
+/// its footer), lay it out with those measures and still check them (a third pass when a
+/// measure moved) before anything is shown [design]. egui's default is two
+/// [documented: egui 0.36.2 `memory/mod.rs`, `Options::max_passes`]; the count takes
+/// effect from the next frame (egui reads it when a frame starts).
+pub fn prepare(ctx: &egui::Context) {
+    ctx.options_mut(|o| {
+        o.zoom_with_keyboard = false;
+        o.max_passes = std::num::NonZeroUsize::new(3).expect("three");
+    });
+}
+
 /// Keeps the look of now on `ctx` for a view `physical_height` pixels high; call it on
 /// every pass.
 ///
@@ -127,8 +140,8 @@ pub fn style(look: &Look) -> Style {
 ///   has changes nothing [documented: egui 0.36.2, `Context::set_pixels_per_point` and
 ///   `set_zoom_factor` compare first]. A new value takes effect at the next pass, so a pass
 ///   drawn at another scale asks egui to discard it and lay out again at the new one
-///   (`request_discard`: at most one extra pass, egui's `max_passes` being 2; the next
-///   pass is at the scale asked for, so it does not ask again).
+///   (`request_discard`: the kit allows three passes in a frame, [`prepare`]; the next pass
+///   is at the scale asked for, so it does not ask again).
 /// - The style for both of egui's themes and no Ctrl +/- zoom of egui's own are set only
 ///   when the HUD colour differs from `last`'s (the style uses nothing else of the look).
 ///   Whether the look changed at all; logs `tool kit: look for HUD colour <r>,<g>,<b> at
@@ -148,7 +161,7 @@ pub fn keep(ctx: &egui::Context, physical_height: f32, last: &mut Option<Look>) 
         let style = Arc::new(style(&look));
         ctx.set_style_of(Theme::Dark, style.clone());
         ctx.set_style_of(Theme::Light, style);
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        prepare(ctx);
     }
     *last = Some(look);
     let [r, g, b] = look.rgb;
