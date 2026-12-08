@@ -310,6 +310,35 @@ mod tests {
     }
 
     #[test]
+    fn presets_list_closes_when_edits_start() {
+        let mut b = Bench::new();
+        let names = b.p.names();
+        let at = names.iter().position(|x| x == MOJAVE_FILMIC_NAME).unwrap();
+        let other = (at + 1) % names.len();
+        let value = find(&b.settle(), tr("Presets")).parts[1];
+        b.click(value.center());
+        let item = find(&b.settle(), tr("Presets")).parts[3 + other];
+        // Edits begin while the list is open (a value set some other way than a click).
+        b.p.draft = Some(TonePreset { exposure: b.p.base_preset_ref().exposure + 0.5, ..b.p.base_preset_ref().clone() });
+        assert_eq!(find(&b.settle(), tr("Presets")).parts.len(), 3, "the list closes");
+        // What lies under the closed list's place may answer (a tab); no pick may come.
+        let sent = b.click(item.center());
+        assert!(!sent.iter().any(|i| matches!(i, Intent::Pick(_))), "its items send nothing: {sent:?}");
+    }
+
+    #[test]
+    fn presets_behind_the_name_dialog_send_nothing() {
+        let mut b = Bench::new();
+        let parts = find(&b.settle(), tr("Presets")).parts.clone();
+        b.e.modal = Modal::Name;
+        b.settle();
+        for part in [parts[2], parts[1], parts[0]] {
+            assert!(b.click(part.center()).is_empty(), "a click at {part:?} went through the dialog");
+            b.settle();
+        }
+    }
+
+    #[test]
     fn save_and_revert_on_a_file_preset() {
         let mut b = dirty_file_preset();
         let parts = bar(&b.settle()).parts.clone();
