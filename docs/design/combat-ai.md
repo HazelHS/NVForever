@@ -892,7 +892,7 @@ on again. This is in addition to §10.3 (an ally that sees a fight joins it). Lo
   to its peek point and back behind (a `Duck` post, not a `Cover` one) [design: owner
   2026-10-18, Violet turned between her way and her target at a caravan]. Creatures face the way they go. Summary at exit: `fight move summary:
   drawn fighters facing their target moved … s forward, … s sideways (strafing), … s
-  back`.
+  back`. Going at an angle between two of those ways: §12.6.3.
 - Melee fighters and creatures close in as before (§5); they flee by the same rules.
 
 ### 12.6.1 Cover from the gunman firing at the fighter (2026-10-19)
@@ -970,6 +970,71 @@ The fix [design]:
   to have room and nobody inside; its fight's cover edges are in the open [observed: all
   25 spots of a run of 2026-10-23 had full room], so the unit tests in `combat_tactics`
   check a wall beside a spot, a spot inside a wall and a kerb below the knee.
+
+### 12.6.3 Diagonal strafes: the legs turn to the way (NPC diagonal movement, #6536)
+
+**What the strafing above does at an angle** [design: read from NVForever's own code; checked
+by smoke `npc-diagonal-movement` with the row off]. A person's locomotion plays one walk or run clip
+of four ways: `fnv_actor::locomotion::direction` takes the way within 45° of the travel in
+the body's axes (forward, back, left, right) and `choose` its walk or run, and
+`Locomotion::layers` lays that one clip on the legs (a second only while a change of clip
+fades). Nothing blends two ways, as the player's body does (`player_clips::direction_weights`
+mixes the forward or back clip with a side one). So a fighter facing its target while it
+goes at an angle, to a flank place round its target or backing off past something, plays a
+clip whose feet step up to 45° off where it goes, and they slide sideways over the ground.
+
+**The row** (Graphics › World and Animation, `npc-diagonal-movement`; off by default,
+owner decision 2026-12-08, #6536; `engine/nvforever/src/npc_diagonal.rs`) [design]:
+
+- The lower body turns about the actor's up axis toward the travel, by the angle between
+  the playing clip's way and it: at `Bip01 NonAccum`, which the pelvis and the legs hang
+  from, so the clip's feet step where the actor goes. The first bone from there toward the
+  head that no leg hangs from turns back as far: `Bip01 Spine` on the people's and the
+  super mutants' skeletons, `Bip01 Spine1` on the feral ghouls', whose legs hang from the
+  spine [observed: `fnvtool nif decode` of `characters\_male`, `creatures\smspinebreaker`
+  and `creatures\ghoul` `skeleton.nif`]. The upper body keeps the clips' pose in the
+  actor's space, so the chest, the arms and the gun stay on the target. It is the player's
+  diagonal turn (`third_motion.rs`) for the four ways NPCs have: forward and back the hips
+  turn into the diagonal, on a side clip they turn so its sidestep goes where the actor
+  goes.
+- At most 40° either way (the player's limit; the clip chosen is within 45°, so at most 5°
+  of slide is left), eased in and out with a time constant of 0.2 s of the game's clock
+  (the player's): the same at any frame rate, slowed with VATS and slow motion, held when
+  the clock stands. While two clips cross-fade the wanted turn is their angles mixed by the
+  blend's weights, so a change of clip at 45° brings the hips round with the clips instead
+  of flipping them; an idle fading out counts as no turn, so the turn comes in with the
+  walk, and so does a clip more than a quarter turn off the travel (the way reversed while
+  it still plays: a change of clip does not start while one fades in, `Blend::step`; no
+  turn makes its steps go there, and the side to turn to would flip from frame to frame).
+- Who: drawn actors whose skeleton has `Bip01 NonAccum` with both thighs and the head
+  below it, and that are people (an NPC_ or leveled NPC base: humans and ghouls) or
+  creatures of the types Super Mutant or Feral Ghoul (CREA DATA). Deathclaws and
+  protectrons have the same bones and are left out by their type; never the player's body
+  (not an actor) nor a co-op player's stand-in (the player's base). Not while dead,
+  hidden, on furniture, in the air or swimming. Today only people strafe (`Core::aims`);
+  creatures face the way they go, so their travel is straight ahead and nothing turns.
+- It runs after `locomotion::drive` and before `foot_ik::place` (the feet are set on the
+  ground on the turned legs) and `head_look::track`, on the animated pose; a bone that no
+  clip posed since keeps the rotation the animation gave it (`head_look::animated_rotation`),
+  so nothing adds up frame after frame. Off, or at rest, nothing is written.
+- Cost: an actor at rest is a few comparisons; one that turns reads a few rotations and
+  writes two; one that moves has its two feet read after the transforms are propagated
+  (the slide below); nothing is allocated per frame. The summary line gives the
+  microseconds a frame.
+- Log: `npc diagonal movement: <skeleton>: turns … back (…)` once per skeleton; with the
+  row off, the first time each actor goes 10° to 45° off its clip's way (`its feet
+  slide`), with it on the first time its legs turn more than 10°; at debug level every half
+  second while an actor goes more than 10° off; `npc diagonal movement summary` at exit:
+  for the row off and on, the seconds at 10° to 45° off, the clips' and the feet's mean
+  angle to the travel then, the seconds further off (a clip catching up with a change of
+  way), the largest turn, and how fast the standing foot slid over the ground going
+  straight along the clip's way, at an angle with the row off and with it on: the lower
+  foot while it is within 3 units of its height in the bind pose (as foot IK's planted
+  foot), its speed from frame to frame on the drawn skeleton, so the slide the eye sees is
+  measured, not worked out from the angles.
+- Not built: walk clips of their own for the diagonals (the data has none for NPCs, and we
+  ship no animation); a side clip's hips turn up to 40° off the target while the chest
+  stays on it.
 
 ### 12.7 Watching fights: the test aids and the summary
 

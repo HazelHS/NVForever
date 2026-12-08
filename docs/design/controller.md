@@ -230,7 +230,12 @@ read as milliradians a second at full push [hypothesis], pushed a little turning
 (the push squared) [design]. The left stick moves the way it is pushed; under 0.6 of a
 full push the player walks while Always Run is on [design]. A stick pushed past half way
 counts as its direction's button (for Auto Move's stop and getting up from a seat).
-`Invert Y` serves both mouse and stick.
+`Invert Y` serves both mouse and stick. Under a share of a full push the game's actions take
+a stick as centred (`pad::action_dead_zone`): 0.24 for the left stick [observed: the
+original's `GetDeadZoneLS` default, docs/spec-notes/ext-input.md §3; owner decision
+2026-12-07, #6536], 0.12 for the right [design: the owner asked for the left only; the
+original's `GetDeadZoneRS` is 0.27]. The Tweaks tab's Controller Dead Zones, when on, and
+Android's Controller stick dead zone row (one value for both) take their place.
 
 The buttons are kept in `[Controller]` by the controls' INI names (`Activate=A`,
 `Forward=Left Stick Up`, `Hotkey5=None`) with `Look Speed Horizontal` and `Look Speed

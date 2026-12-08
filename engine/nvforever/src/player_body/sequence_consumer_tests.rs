@@ -234,6 +234,7 @@ fn neutral_frame(dt: f32) -> Frame {
         dt,
         stance: Stance::Stand,
         dirs: None,
+        mirror_left: false,
         fast: false,
         female: false,
         limping: false,

@@ -357,6 +357,27 @@ mod shared_table_tests {
     /// rows, owner 2026-12-07, #6536; #5771's Seamless doors row), by the group it registers with.
     pub(super) const KNOWN: &[(&str, &str)] = &[
         ("detached-camera", "Gameplay"),
+        // The detached camera's 360-degree movement rows (owner 2026-12-07, #6536).
+        ("detached-camera-sneak", "Gameplay"),
+        ("detached-camera-weapon-out", "Gameplay"),
+        ("detached-camera-idles", "Gameplay"),
+        ("detached-camera-lean", "Gameplay"),
+        ("detached-camera-turn", "Gameplay"),
+        ("detached-camera-face-turn", "Gameplay"),
+        // The holstered camera spot (owner 2026-12-07, #6536).
+        ("holstered-camera", "Gameplay"),
+        ("holstered-camera-x", "Gameplay"),
+        ("holstered-camera-z", "Gameplay"),
+        // The aiming camera spot (owner 2026-12-08, #6536).
+        ("aim-shoulder-camera", "Gameplay"),
+        ("aim-shoulder-camera-x", "Gameplay"),
+        ("aim-shoulder-camera-z", "Gameplay"),
+        ("aim-shoulder-camera-distance", "Gameplay"),
+        // The vanity camera on a key (owner 2026-12-07, #6536).
+        ("vanity-camera-key", "Gameplay"),
+        ("vanity-camera-swing-x", "Gameplay"),
+        ("vanity-camera-swing-y", "Gameplay"),
+        ("vanity-camera-distance", "Gameplay"),
         ("gore-shake", "Gameplay"),
         ("advanced-movement", "Gameplay"),
         ("movement-weight", "Gameplay"),
@@ -447,6 +468,8 @@ mod shared_table_tests {
         ("location-load-screens", "Interface"),
         ("head-tracking", "World"),
         ("foot-ik", "World"),
+        // NPC diagonal movement (owner 2026-12-08, #6536).
+        ("npc-diagonal-movement", "World"),
         ("sky-clock", "World"),
         ("resolution", "Display"),
         ("borderless", "Display"),

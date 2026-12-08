@@ -146,10 +146,11 @@ impl Plugin for FootIkPlugin {
     fn build(&self, app: &mut App) {
         info!("foot ik: {} (--no-foot-ik)", if self.enabled { "on" } else { "off" });
         // After the frame's animation (and the player's body, in BodySet) posed the
-        // skeletons; transforms are propagated in PostUpdate.
+        // skeletons, and after NPC diagonal movement turned the legs it bends
+        // (npc_diagonal.rs); transforms are propagated in PostUpdate.
         app.insert_resource(FootIkSettings { enabled: self.enabled })
             .init_resource::<FootIkStats>()
-            .add_systems(Update, (attach, place).chain().after(crate::locomotion::drive).after(nvf_play::player::BodySet))
+            .add_systems(Update, (attach, place).chain().after(crate::locomotion::drive).after(nvf_play::player::BodySet).after(crate::npc_diagonal::turn))
             .add_systems(Last, report);
     }
 }

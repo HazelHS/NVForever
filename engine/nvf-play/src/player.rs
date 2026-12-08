@@ -442,6 +442,8 @@ impl Plugin for PlayerPlugin {
             .init_resource::<crate::control::LockStats>()
             .init_resource::<Bindings>()
             .init_resource::<crate::control::BodyView>()
+            .init_resource::<crate::control::HolsteredCamera>()
+            .init_resource::<crate::control::AimCamera>()
             .init_resource::<ViewDriven>()
             .init_resource::<NoClip>()
             .insert_resource(NearAid::from_env())
@@ -455,7 +457,6 @@ impl Plugin for PlayerPlugin {
             .init_resource::<PlayerToddler>()
             .init_resource::<Lunge>()
             .add_systems(Update, take_knockbacks.after(PlaySet::Input).before(PlaySet::Physics))
-            .init_resource::<crate::control::DetachedCamera>()
             .add_systems(
                 Update,
                 (crate::control::enforce_locks, aiming_walks, encumbered_walks, toddler_walks, flinch_holds_walk, dialogue_lead_walks, crate::control::detach_camera).chain().after(PlaySet::Input).before(PlaySet::Physics),
@@ -560,19 +561,98 @@ impl Plugin for PlayerPlugin {
                 ask_keep: false,
             },
         );
-        crate::settings::add_setting(
-            app,
+        // The detached camera's switch and its 360-degree movement rows (`crate::control`).
+        crate::control::add_detached_camera(app);
+        // The holstered and the aiming camera spots and where they are: each slider greyed
+        // while its switch is off (`settings_layout::NEEDS`) [design: owner 2026-12-07 and
+        // 2026-12-08, #6536].
+        type Holstered = crate::control::HolsteredCamera;
+        type Aiming = crate::control::AimCamera;
+        use crate::control::{spot_part, spot_stops, spot_units, AIM_DISTANCES, SPOT_X, SPOT_Z};
+        for s in [
             crate::settings::Setting {
-                key: "detached-camera",
+                key: "holstered-camera",
                 group: crate::pause::GROUP_MENUS,
-                label: "Detached third-person camera",
-                note: "On: in third person with your weapon away the mouse turns the camera around you and you run whichever way you push. Off: the camera stays behind you.",
+                label: "Holstered camera spot",
+                note: "On: in third person with your weapon away the camera sits at a spot of its own, set below, and moves back over your shoulder as you draw. Off: one spot.",
                 switches: "",
-                get: |w| w.resource::<crate::control::DetachedCamera>().0,
-                set: |w, on| w.resource_mut::<crate::control::DetachedCamera>().0 = on,
+                get: |w| w.resource::<Holstered>().on,
+                set: |w, on| w.resource_mut::<Holstered>().on = on,
                 slider: None,
             },
-        );
+            crate::settings::Setting::slider(
+                "holstered-camera-x",
+                crate::pause::GROUP_MENUS,
+                "Holstered camera sideways",
+                "How far right of you the camera sits with your weapon away, in game units: 0 straight behind you, below 0 to your left (the drawn shoulder is 40).",
+                crate::settings::Slider::choice(
+                    spot_stops(SPOT_X),
+                    |w| spot_part(w.resource::<Holstered>().spot[0], SPOT_X),
+                    |w, v| w.resource_mut::<Holstered>().spot[0] = spot_units(v, SPOT_X),
+                    |v| format!("{:.0}", spot_units(v, SPOT_X)),
+                ),
+            ),
+            crate::settings::Setting::slider(
+                "holstered-camera-z",
+                crate::pause::GROUP_MENUS,
+                "Holstered camera height",
+                "How high the camera sits with your weapon away, in game units: -10 is the drawn shoulder's height; higher numbers raise it over your head.",
+                crate::settings::Slider::choice(
+                    spot_stops(SPOT_Z),
+                    |w| spot_part(w.resource::<Holstered>().spot[1], SPOT_Z),
+                    |w, v| w.resource_mut::<Holstered>().spot[1] = spot_units(v, SPOT_Z),
+                    |v| format!("{:.0}", spot_units(v, SPOT_Z)),
+                ),
+            ),
+            crate::settings::Setting {
+                key: "aim-shoulder-camera",
+                group: crate::pause::GROUP_MENUS,
+                label: "Closer camera while aiming",
+                note: "On: in third person, aiming a gun brings the camera in close behind your right shoulder, set below; letting go takes it back. Off: it stays where it is.",
+                switches: "",
+                get: |w| w.resource::<Aiming>().on,
+                set: |w, on| w.resource_mut::<Aiming>().on = on,
+                slider: None,
+            },
+            crate::settings::Setting::slider(
+                "aim-shoulder-camera-x",
+                crate::pause::GROUP_MENUS,
+                "Aiming camera sideways",
+                "How far right of you the camera sits while you aim, in game units (the camera over your shoulder sits at 40 when you do not aim).",
+                crate::settings::Slider::choice(
+                    spot_stops(SPOT_X),
+                    |w| spot_part(w.resource::<Aiming>().spot[0], SPOT_X),
+                    |w, v| w.resource_mut::<Aiming>().spot[0] = spot_units(v, SPOT_X),
+                    |v| format!("{:.0}", spot_units(v, SPOT_X)),
+                ),
+            ),
+            crate::settings::Setting::slider(
+                "aim-shoulder-camera-z",
+                crate::pause::GROUP_MENUS,
+                "Aiming camera height",
+                "How high the camera sits while you aim, in game units: -10 is the shoulder camera's height when you do not aim; higher numbers raise it.",
+                crate::settings::Slider::choice(
+                    spot_stops(SPOT_Z),
+                    |w| spot_part(w.resource::<Aiming>().spot[1], SPOT_Z),
+                    |w, v| w.resource_mut::<Aiming>().spot[1] = spot_units(v, SPOT_Z),
+                    |v| format!("{:.0}", spot_units(v, SPOT_Z)),
+                ),
+            ),
+            crate::settings::Setting::slider(
+                "aim-shoulder-camera-distance",
+                crate::pause::GROUP_MENUS,
+                "Aiming camera distance",
+                "How far behind you the camera sits while you aim, in game units, never farther than the mouse wheel has it (170 at the start).",
+                crate::settings::Slider::choice(
+                    spot_stops(AIM_DISTANCES),
+                    |w| spot_part(w.resource::<Aiming>().distance, AIM_DISTANCES),
+                    |w, v| w.resource_mut::<Aiming>().distance = spot_units(v, AIM_DISTANCES),
+                    |v| format!("{:.0}", spot_units(v, AIM_DISTANCES)),
+                ),
+            ),
+        ] {
+            crate::settings::add_setting(app, s);
+        }
         crate::settings::add_setting(
             app,
             crate::settings::Setting {
@@ -1183,7 +1263,7 @@ const SMOOTH_LOOK_RATE: f32 = 8.0;
 /// right stick's (`crate::pad`); after the Toggle POV hold it circles the camera instead
 /// (control.rs). Not while a script has locked looking: the view stays where it is
 /// [documented: GECK wiki DisablePlayerControls, LookingFlag].
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn mouse_look(
     motion: Res<AccumulatedMouseMotion>,
     (pads, time, vats): (crate::pad::ActionPads, Res<Time>, Option<Res<crate::vats_mode::VatsMode>>),
@@ -1203,7 +1283,7 @@ pub(crate) fn mouse_look(
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
     assist: Option<Res<crate::aim_assist::AimAssistState>>,
     (talk, switches, mut mouse_guard, gyro, platform, touch_switch, controller_aim, ads): LookContext<'_, '_>,
-    (tweaks, mut smooth, without_focus): (Option<Res<crate::tweaks::TweakSettings>>, Local<Vec2>, Option<Res<crate::split_screen::PlayerTwo>>),
+    (tweaks, mut smooth, without_focus, vanity): (Option<Res<crate::tweaks::TweakSettings>>, Local<Vec2>, Option<Res<crate::split_screen::PlayerTwo>>, Option<Res<crate::vanity::Vanity>>),
 ) {
     if platform.as_deref().is_some_and(|gate| !gate.allows_actions()) { *smooth = Vec2::ZERO; return; }
     let dialogue = *state.get() == PlayState::Dialogue;
@@ -1330,6 +1410,8 @@ pub(crate) fn mouse_look(
         // The player's tweak: a controller turns the circling camera twice as fast [design: docs/design/tweaks.md].
         let fast = bindings.device == crate::bindings::InputDevice::Controller && tweaks.as_ref().is_some_and(|t| t.faster_pad_orbit);
         let delta = if fast { delta * 2.0 } else { delta };
+        // The vanity camera on a key: the mouse swings it as its rows ask (`crate::vanity::swing`).
+        let delta = crate::vanity::swing(delta, vanity.as_deref(), bindings.device == crate::bindings::InputDevice::Controller && !mouse_too);
         let o = &mut control.orbit;
         let (yaw, pitch) = look_with(o.yaw, o.pitch, delta, s, inv);
         // Keep the yaw in (−π, π] so the swing back takes the short way.

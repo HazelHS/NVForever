@@ -177,7 +177,14 @@ pub const SECTIONS: &[Section] = &[
     section("Gameplay", Some("Game"), &["difficulty", "difficulty-player-damage", "difficulty-npc-damage", "difficulty-kill-xp", "hardcore", "reload-slows", "UsePipBoy", "sound-cover", "npc-weapon-mods", "sneak-bounding-box"]),
     // "V.A.T.S." as the data spells it (MESG `HelpVATS`).
     section("Gameplay", Some("V.A.T.S."), &["vats-style", "vats-slowdown", "kill-camera"]),
-    section("Gameplay", Some("Camera"), &["detached-camera", "true-iron-sights", "first-person-body", "weapon-lower", "gore-shake", "field-of-view", "viewmodel-field-of-view"]),
+    // The detached camera's 360-degree movement rows right after its switch: the list, the
+    // switches, then the sliders [owner 2026-12-07, #6536].
+    // The holstered camera spot after the detached camera, its two sliders right after it;
+    // then the aiming camera spot, its three sliders right after it [owner 2026-12-07 and
+    // 2026-12-08, #6536].
+    // The vanity camera on a key after the holstered camera spot, its three sliders right
+    // after it [owner 2026-12-07, #6536].
+    section("Gameplay", Some("Camera"), &["detached-camera", "detached-camera-sneak", "detached-camera-weapon-out", "detached-camera-idles", "detached-camera-lean", "detached-camera-turn", "detached-camera-face-turn", "holstered-camera", "holstered-camera-x", "holstered-camera-z", "aim-shoulder-camera", "aim-shoulder-camera-x", "aim-shoulder-camera-z", "aim-shoulder-camera-distance", "vanity-camera-key", "vanity-camera-swing-x", "vanity-camera-swing-y", "vanity-camera-distance", "true-iron-sights", "first-person-body", "weapon-lower", "gore-shake", "field-of-view", "viewmodel-field-of-view"]),
     section("Gameplay", Some("Dialogue"), &["dialogue-zoom", "dialogue-look", "dialogue-recentre", "menu-pause", "dialogue-goodbye-hint", "lip-sync"]),
     section("Gameplay", Some("Saving"), &["autosave-travel", "autosave-fast-travel", "autosave-wait", "autosave-sleep", "autosave-scripts"]),
     section("Gameplay", Some("Combat"), &["localized-dt-dr"]),
@@ -285,6 +292,8 @@ pub const SECTIONS: &[Section] = &[
             "controls:bind:Rest",
             "controls:bind:Toggle POV",
             "controls:padbind:Orbit Camera",
+            // NVForever's own, greyed while its Gameplay › Camera switch is off (#6536).
+            "controls:bind:Vanity Camera",
             "controls:bind:QuickSave",
             "controls:bind:QuickLoad",
             "controls:bind:Photo Mode",
@@ -352,7 +361,8 @@ pub const SECTIONS: &[Section] = &[
     section("Graphics", Some("Lighting and Effects"), &["ambient-occlusion", "volumetric-clouds", "light-shafts", "heat-haze", "desert-haze", "volumetric-light", "volumetric-light-strength", "aerial-perspective", "night-sky-detail", "physical-pbr", "subsurface-scattering", "ssgi", "tonemap-preset", "bloom", "grade", "glow", "eye-adaptation", "neon-glow"]),
     section("Graphics", Some("Water"), &["water-reflections", "water-mirror", "water-effects"]),
     section("Graphics", Some("Detail and Distance"), &["distant-lod", "full-detail", "distant-objects", "grass", "anisotropic", "authored-materials", "authored-reflections", "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "mesh-terrain-blend", "occlusion-culling", "smooth-terrain", "decal-limit", "object-distance", "actor-distance", "item-distance", "grass-distance", "tree-distance", "distant-lights"]),
-    section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "sky-clock"]),
+    // NPC diagonal movement beside the other actors' animation rows (#6536).
+    section("Graphics", Some("World and Animation"), &["head-tracking", "foot-ik", "npc-diagonal-movement", "sky-clock"]),
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
     section(NVF_FEATURES_TAB, Some("Advanced Movement"), &["advanced-movement", "movement-weight"]),
     // Sprint after Advanced Recoil (#3000).
@@ -1230,6 +1240,24 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("third-person-turn-sway", "third-person-motion", "Needs Third-person body motion."),
     ("third-person-head-bob", "third-person-motion", "Needs Third-person body motion."),
     ("third-person-interior-drop", "third-person-motion", "Needs Third-person body motion."),
+    // The vanity camera on a key's rows apply only with its switch on [owner 2026-12-07, #6536].
+    ("vanity-camera-swing-x", "vanity-camera-key", "Needs Vanity camera on a key."),
+    ("vanity-camera-swing-y", "vanity-camera-key", "Needs Vanity camera on a key."),
+    ("vanity-camera-distance", "vanity-camera-key", "Needs Vanity camera on a key."),
+    // The holstered camera spot's place applies only with its switch on [owner 2026-12-07, #6536].
+    ("holstered-camera-x", "holstered-camera", "Needs Holstered camera spot."),
+    ("holstered-camera-z", "holstered-camera", "Needs Holstered camera spot."),
+    // The aiming camera spot's place applies only with its switch on [owner 2026-12-08, #6536].
+    ("aim-shoulder-camera-x", "aim-shoulder-camera", "Needs Closer camera while aiming."),
+    ("aim-shoulder-camera-z", "aim-shoulder-camera", "Needs Closer camera while aiming."),
+    ("aim-shoulder-camera-distance", "aim-shoulder-camera", "Needs Closer camera while aiming."),
+    // The detached camera's 360-degree movement rows apply only with it on [owner 2026-12-07, #6536].
+    ("detached-camera-sneak", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-weapon-out", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-idles", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-lean", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-turn", "detached-camera", "Needs Detached third-person camera."),
+    ("detached-camera-face-turn", "detached-camera", "Needs Detached third-person camera."),
 ];
 
 /// The Controls tab's rows that are shown only while the input device is a controller

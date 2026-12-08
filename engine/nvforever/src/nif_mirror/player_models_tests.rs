@@ -286,6 +286,28 @@ fn held_and_queued_transforms_expire_on_direct_player_model_replacement() {
 }
 
 #[test]
+fn a_held_turn_or_place_marks_its_node_while_the_hold_lives() {
+    let (mut app, _files, third, first) = naming_fixture();
+    let (third_bone, first_bone) = (third.1.nodes[1], first.1.nodes[1]);
+    let marked = |app: &App, e: Entity| app.world().get::<ScriptHeldNode>(e).is_some();
+    // A turn held on the third-person model's bone; only a scale on the first-person one's.
+    call(&mut app, "setnifblockrotation", &[XVal::Str("SharedBone".into()), XVal::Num(10.0), XVal::Num(20.0), XVal::Num(30.0), XVal::Num(0.0), XVal::Num(1.0)]);
+    call(&mut app, "setnifblockscale", &[XVal::Str("SharedBone".into()), XVal::Num(2.0), XVal::Num(2.0)]);
+    app.update();
+    assert!(marked(&app, third_bone));
+    assert!(!marked(&app, first_bone), "a scale is neither a turn nor a place");
+    call(&mut app, "setnifblocktranslation", &[XVal::Str("SharedBone".into()), XVal::Num(7.0), XVal::Num(8.0), XVal::Num(9.0), XVal::Num(2.0)]);
+    app.update();
+    assert!(marked(&app, first_bone));
+    // Taken out of its model, the node's hold ends, and its mark with it.
+    let elsewhere = app.world_mut().spawn(Transform::IDENTITY).id();
+    app.world_mut().entity_mut(third_bone).insert(ChildOf(elsewhere));
+    app.update();
+    assert!(!marked(&app, third_bone));
+    assert!(marked(&app, first_bone));
+}
+
+#[test]
 fn disappearance_and_reappearance_never_transfer_first_rig_holds_or_fall_back() {
     let (mut app, _files, third, first) = naming_fixture();
     call(&mut app, "setnifblockscale", &[XVal::Str("SharedBone".into()), XVal::Num(2.0), XVal::Num(2.0)]);
