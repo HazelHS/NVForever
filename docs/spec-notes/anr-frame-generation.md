@@ -6,25 +6,13 @@
 - [documented: Apex Compute lists “Source code: coming soon” and describes the full package's OptiScaler source separately.](https://github.com/apex-compute/ANR/blob/FG-V.B20/README.md)
 - [documented: Apex Compute says “Until then we do not allow any third party redistribution.”](https://github.com/apex-compute/ANR/issues/9#issuecomment-6857895225)
 - [documented: Apex Compute's direct provider replay uses “Its own NGX D3D12 exports” with a host-side parameter map.](https://github.com/apex-compute/ANR/blob/FG-V.B20/record/replay/README.md)
-- ANR release artifact verification found Vulkan NGX exports in the pinned DLL. Export names alone do not specify the Vulkan parameter ABI, image layouts, device features, synchronization or presentation contract. The public D3D12 replay and the OptiScaler addon instructions cover different host paths.
+- ANR release artifact verification found Vulkan NGX exports in the pinned DLL (`NVSDK_NGX_VULKAN_Init_Ext2`, `PopulateParameters_Impl`, `CreateFeature1`, `EvaluateFeature`, `ReleaseFeature`, `Shutdown1`). Their parameter ABI and Vulkan image layouts (`Backbuffer`: `SHADER_READ_ONLY_OPTIMAL`, `Depth`/`MVecs`: `TRANSFER_DST_OPTIMAL`, `OutputInterpolated`: `GENERAL`) match Apex Compute's public `record/capture/capture.cpp` and NVIDIA's `nvsdk_ngx_defs_dlssg.h` / `nvsdk_ngx_defs_vk.h` / `nvsdk_ngx_params.h`.
 
-[design] Provide a Windows download action on the existing Frame generation row, under
-Display › Frame Generation and Latency. Require an affirmative answer to the owned
-Windows prompt, with No selected by default. The prompt identifies the publisher,
-beta release and absence of a published open-source license. The download action changes
-neither the INI choice nor render configuration. When `--no-default-network` is present,
-hide the action and refuse the request before opening the network. Start a background
-worker after acknowledgment, suppress duplicate requests in the current session, and
-allow retry after a failure. The existing Off, FSR 3.1 and DLSS modes retain their behavior.
-This change does not execute the DLL. A native renderer integration needs a validated
-Vulkan host contract and a hardened loader before exposing ANR as a selectable mode.
-
-[design] A future Vulkan loader should pin read-only file handles, verify the identity
-of the loaded module, and refuse an `<exe>.local` marker beside the executable.
-Microsoft documents that DLL redirection can affect a load requested with a full path.
-The marker check and library load are separate operations, so the proposed check
-leaves a race in a writable executable directory.
-[Microsoft DLL redirection documentation](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-redirection)
+[design] Fork-only experimental runtime integration:
+- Expose `ANR (Experimental)` (`anr`) on the `Frame generation` row under `Display › Frame Generation and Latency`, off by default so vanilla, FSR 3.1, and DLSS behavior remain unchanged.
+- Provide opt-in download, verification, and removal in both `nvf-launcher` and in-game Settings (`Download Apex Neural Rendering…` and selecting `ANR (Experimental)` while files are missing). Require explicit affirmative consent naming `apex-compute/ANR`, `FG-V.B20`, absence of a standard open-source license, and experimental status; refuse network access when `--no-default-network` is active.
+- Harden the Windows Vulkan loader (`anr_fg.rs`, `nvf_dlss_files::anr::Bundle`): lock the ancestor directory chain with `OBJ_DONT_REPARSE`, verify all 30 pinned files by size and SHA-256 (permitting only plain `nr_fg-*.log` runtime logs at the `anr` root across restarts), hold a read-only handle on `nvngx_dlssg.dll`, refuse `<exe>.local` DLL redirection before loading, verify the loaded module's `FileIdentity` and canonical path after `LoadLibraryExW`, refuse to collide if another `nvngx_dlssg.dll` (NVIDIA DLSS-G) is already loaded in-process, and fall back cleanly with a logged diagnostic on any failure.
+- Present generated `Rgba16Float` (scRGB16) frames through NVForever's existing `fg_presenter` + `fg_ui_layer` pipeline without bundling any ANR binaries in git.
 
 ## Release pins
 

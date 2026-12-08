@@ -198,6 +198,18 @@ fn check_directory_path(directory: &File, path: &Path) -> io::Result<()> {
 const FOLDER: &str = FOLDER_NAME;
 const SHARE_DIRECTORY: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
+/// ANR `FG-V.B20` writes timestamped diagnostic logs (`nr_fg-YYYYMMDD-HHMMSS.log`) at the root of
+/// its provider folder during runs. Allow only plain `.log` files matching that prefix at the root;
+/// every DLL, executable, or other unexpected entry remains refused.
+fn is_anr_runtime_log(name: &OsStr) -> bool {
+    let Some(s) = name.to_str() else { return false };
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("nr_fg-")
+        && lower.ends_with(".log")
+        && lower.len() > "nr_fg-.log".len()
+        && lower.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn staging_name() -> String {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     format!(".anr-download-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
@@ -309,19 +321,37 @@ impl Tree {
     }
 
     fn verify(&self, parent: &File, path: &Path) -> io::Result<()> {
+        self.verify_inner(parent, path, true)
+    }
+
+    fn verify_inner(&self, parent: &File, path: &Path, allow_runtime_logs: bool) -> io::Result<()> {
         check_directory_path(parent, path)?;
         for entry in fs::read_dir(path)? {
-            let name = entry?.file_name();
-            if !name.to_str().is_some_and(|name| self.0.contains_key(name)) {
-                return Err(invalid("The ANR folder contains an unexpected entry"));
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|name| self.0.contains_key(name)) {
+                continue;
             }
+            if allow_runtime_logs && is_anr_runtime_log(&name) {
+                let file = open_relative_name(
+                    parent,
+                    &name,
+                    FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE,
+                )?;
+                check_kind(&file, false)?;
+                continue;
+            }
+            return Err(invalid("The ANR folder contains an unexpected entry"));
         }
         for (&name, node) in &self.0 {
             let sharing = if node.is_dir() { SHARE_DIRECTORY } else { FILE_SHARE_READ };
             let file = open_relative(parent, name, GENERIC_READ, sharing, FILE_OPEN, node.options())?;
             node.check(&file)?;
             match &node.item {
-                Item::Folder(folder) => folder.verify(&file, &path.join(name))?,
+                Item::Folder(folder) => folder.verify_inner(&file, &path.join(name), false)?,
                 Item::File(pin) => {
                     let mut hash = fnv_util::sha256::Stream::new();
                     let size = io::copy(&mut file.take(pin.size + 1), &mut HashWriter(&mut hash))?;

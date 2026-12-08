@@ -146,6 +146,11 @@ impl FrameGeneration {
     pub fn fsr(&self) -> bool {
         self.kind == FrameGenKind::Fsr
     }
+
+    /// Experimental Apex Neural Rendering frame generation is chosen.
+    pub fn anr(&self) -> bool {
+        self.kind == FrameGenKind::Anr
+    }
 }
 
 /// Frames DLSS Frame Generation generates per real frame (the Generated frames row: 1 = 2x,
@@ -210,6 +215,9 @@ pub fn anr_unavailable_reason(world: &World) -> Option<&'static str> {
         }
         return None;
     }
+    if let Some(why) = crate::anr_fg::session_failed() {
+        return Some(why);
+    }
     if crate::upscaler::effective(world).sgsr2().is_some() {
         Some("Needs FSR 3.1 or DLSS")
     } else if !crate::upscaler::temporal_active(world) {
@@ -226,12 +234,8 @@ pub fn anr_unavailable_reason(world: &World) -> Option<&'static str> {
 #[derive(Resource, Clone, Copy, Default)]
 pub struct FrameGenSupport(pub bool);
 
-/// Whether frame generation can run: on, supported, FSR the effective upscaler
-/// (`graphics::fsr_active`: never with DLSS drawing, #2198) and vsync on. DLSS draws in its own
-/// pass (`dlss::dlss_pass`) and only on a camera without FSR's component, so with FSR effective
-/// (also in a session that loaded Streamline, `NVF_DLSS_PRELOAD=1`) FSR's pass drew the frame
-/// frame generation follows.
-pub fn usable(world: &World) -> bool {
+/// Whether FSR 3.1 frame generation can run.
+pub fn fsr_usable(world: &World) -> bool {
     world.resource::<FrameGeneration>().fsr()
         // Never while Streamline's DLSS Frame Generation is loaded (DLSS Frame Generation, #2317): its
         // proxy swapchain paces and presents, the presenter's two presents would be its app frames.
@@ -239,6 +243,19 @@ pub fn usable(world: &World) -> bool {
         && world.get_resource::<FrameGenSupport>().is_some_and(|s| s.0)
         && crate::graphics::fsr_active(world)
         && world.resource::<crate::frame_pace::FramePace>().sync.vsync()
+}
+
+/// Whether experimental ANR frame generation can run this frame.
+pub fn anr_usable(world: &World) -> bool {
+    world.resource::<FrameGeneration>().anr()
+        && !crate::dlss::frame_generation_loaded()
+        && crate::anr_download::installed_on_disk()
+        && anr_unavailable_reason(world).is_none()
+}
+
+/// Whether presenter-backed frame generation (FSR 3.1 or experimental ANR) can run.
+pub fn usable(world: &World) -> bool {
+    fsr_usable(world) || anr_usable(world)
 }
 
 /// The settings row's dimmed status, when it cannot run.
@@ -339,6 +356,7 @@ impl Plugin for FrameGenPlugin {
             // Before NVIDIA low latency's present-end marker: handing the frame over stands for
             // the render thread's present (nv_low_latency.rs).
             .add_systems(Render, hand_to_presenter.in_set(RenderSystems::Render).after(render_system).before(crate::nv_low_latency::present_end));
+        crate::anr_fg::add_systems(render);
     }
 
     fn finish(&self, app: &mut App) {
@@ -509,6 +527,7 @@ fn log_switch(world: &World, mut said: Local<Option<SwitchState>>) {
 #[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct FrameGenRequest {
     on: bool,
+    mode: Option<FrameGenKind>,
     playing: bool,
     /// The window's monitor's refresh rate, when known: the presenter never presents closer
     /// than one refresh.
@@ -519,6 +538,16 @@ impl FrameGenRequest {
     /// Frame generation is on and can run ([`usable`]; FSR's log line says so).
     pub(crate) fn on(&self) -> bool {
         self.on
+    }
+
+    /// Which presenter-backed backend (`Fsr` or `Anr`) is active when [`on`] is true.
+    pub(crate) fn mode(&self) -> Option<FrameGenKind> {
+        self.mode
+    }
+
+    /// True while the game is in `PlayState::Playing`.
+    pub(crate) fn playing(&self) -> bool {
+        self.playing
     }
 }
 
@@ -553,12 +582,15 @@ fn extract(
     mut request: ResMut<FrameGenRequest>,
     mut presenters: ResMut<Presenters>,
     usable: Extract<Res<FrameGenUsable>>,
+    choice: Extract<Res<FrameGeneration>>,
     play_state: Extract<Option<Res<State<nvf_play::PlayState>>>>,
     refresh: Extract<Option<Res<crate::frame_pace::Refresh>>>,
     windows: Query<(Entity, Has<DeferredSwapchain>, Has<SurfaceData>), With<ExtractedWindow>>,
 ) {
+    let on = usable.0 && !crate::dlss::frame_generation_loaded();
     *request = FrameGenRequest {
-        on: usable.0 && !crate::dlss::frame_generation_loaded(),
+        on,
+        mode: on.then_some(choice.kind),
         playing: play_state.as_ref().is_none_or(|s| *s.get() == nvf_play::PlayState::Playing),
         refresh_millihertz: refresh.as_ref().and_then(|r| r.millihertz),
     };
@@ -598,7 +630,7 @@ struct Presenters {
 /// This frame's generated frames for [`hand_to_presenter`], by window (main-world entity):
 /// the windows a presenter shows.
 #[derive(Resource, Default)]
-struct PendingGenerated(Mutex<Vec<(Entity, wgpu::Texture)>>);
+pub(crate) struct PendingGenerated(pub(crate) Mutex<Vec<(Entity, wgpu::Texture)>>);
 
 /// `NVF_TEST_RENDER_STALL_MS=<ms>`: the render world spends that long on the CPU each frame,
 /// after the window's image would be taken at the start of the frame and before the frame is
@@ -622,7 +654,7 @@ struct FrameGenRenderer(Option<(OpticalFlowContext, FrameInterpolationContext)>)
 /// The frames whose real image waits for the second present, where the render thread presents
 /// (`NVF_FG_PRESENTER=0`): the window and the image.
 #[derive(Resource, Default)]
-struct PendingReal(Mutex<Vec<(Entity, wgpu::Texture)>>);
+pub(crate) struct PendingReal(pub(crate) Mutex<Vec<(Entity, wgpu::Texture)>>);
 
 fn any_pending(pending: Res<PendingReal>) -> bool {
     !pending.0.lock().unwrap().is_empty()
@@ -630,10 +662,10 @@ fn any_pending(pending: Res<PendingReal>) -> bool {
 
 /// Counts for the periodic log line.
 #[derive(Resource)]
-struct Stats {
+pub(crate) struct Stats {
     since: Instant,
-    real: AtomicU64,
-    generated: AtomicU64,
+    pub(crate) real: AtomicU64,
+    pub(crate) generated: AtomicU64,
     /// When each present was handed over (the generated frame's, then the real one's).
     presents: std::sync::Arc<Mutex<Vec<Instant>>>,
     /// The swapchain calls' totals when the period began (bevy_render `SWAPCHAIN_WAITS`).
@@ -730,10 +762,10 @@ impl PreparedFrameGen {
 
 /// The format the frames are generated in (the main texture's, which the HUD-less copy is
 /// copied from).
-const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// A display-sized texture in the format the frames are generated in.
-fn frame_texture(device: &wgpu::Device, size: UVec2, label: &str, usage: wgpu::TextureUsages) -> wgpu::Texture {
+pub(crate) fn frame_texture(device: &wgpu::Device, size: UVec2, label: &str, usage: wgpu::TextureUsages) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
@@ -747,7 +779,7 @@ fn frame_texture(device: &wgpu::Device, size: UVec2, label: &str, usage: wgpu::T
 }
 
 /// Optical flow needs at least 128x128 (its seven-level pyramid).
-fn supports_size(output: UVec2) -> bool {
+pub(crate) fn supports_size(output: UVec2) -> bool {
     output.min_element() >= 128
 }
 
@@ -760,10 +792,11 @@ fn prepare(
     mut renderer: ResMut<FrameGenRenderer>,
     mut views: Query<(Entity, Option<&PreparedUpscale>, Has<PreparedFsr>, &mut CameraMainTextureUsages, Option<&mut PreparedFrameGen>)>,
 ) {
+    let want_fsr = request.on && request.mode == Some(FrameGenKind::Fsr);
     for (entity, prepared, fsr_draws, mut usages, old) in &mut views {
         // Only a view FSR draws (frame generation is FSR's own); its sizes are the common
         // prepared view's.
-        let Some(fsr) = prepared.filter(|f| fsr_draws && request.on && supports_size(f.output_size)) else {
+        let Some(fsr) = prepared.filter(|f| fsr_draws && want_fsr && supports_size(f.output_size)) else {
             if old.is_some() {
                 commands.entity(entity).remove::<PreparedFrameGen>();
             }
@@ -1335,7 +1368,7 @@ fn log_gpu_times(time: Res<Time<Real>>, store: Res<bevy::diagnostic::Diagnostics
 /// The capture switch's state (`NVF_FRAME_GEN_CAPTURE_*`): images copied this frame wait in
 /// buffers until [`write_capture`] maps and writes them after the frame's submit.
 #[derive(Resource)]
-struct Capture {
+pub(crate) struct Capture {
     dir: Option<std::path::PathBuf>,
     start: f64,
     frames: u32,
@@ -1358,7 +1391,7 @@ impl Capture {
     }
 
     /// Copy `images` (Rgba16Float, display size) for writing, while the capture window is open.
-    fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, images: &[(&str, &wgpu::Texture)]) {
+    pub(crate) fn record(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, images: &[(&str, &wgpu::Texture)]) {
         if self.dir.is_none() {
             return;
         }

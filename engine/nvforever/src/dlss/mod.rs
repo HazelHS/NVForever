@@ -1145,6 +1145,10 @@ pub fn end_now(main_world: &mut World, why: &str) {
         // ended (both may poll the device while finishing); held until the process ends.
         let quiet = crate::gpu_poll::quiet();
         frame_gen::end_now(render_app.as_mut().map(|a| a.world_mut()), why);
+        // Shut down experimental ANR while the render thread is parked and the poll gate is
+        // held (no-op when ANR was never initialized), avoiding a second channel/gate wait
+        // when DLSS Super Resolution and ANR Frame Generation are both active.
+        crate::anr_fg::shutdown();
         shutdown();
         note(Level::INFO, format!("exit: {why}: Streamline shut down before the process ends"));
         drain_log();

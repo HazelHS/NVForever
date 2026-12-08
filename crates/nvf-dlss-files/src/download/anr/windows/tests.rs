@@ -228,6 +228,34 @@ fn anr_bundle_open_verifies_pins_and_refuses_tampering_and_dot_local() {
     assert!(err.to_string().contains("redirection"), "{err}");
     fs::remove_file(&dot_local).unwrap();
 
+    // Runtime nr_fg-*.log files written by ANR at the root of anr/ are permitted across restarts.
+    let runtime_log = scratch.0.join(FOLDER).join("nr_fg-20261207-185212.log");
+    fs::write(&runtime_log, b"[info] ok\n").unwrap();
+    let reopened = Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).unwrap().expect("bundle with runtime log");
+    drop(reopened);
+
+    // Hard-linked nr_fg-*.log files are refused so log writes cannot target files outside anr/.
+    let outside_log = scratch.0.join("outside.log");
+    fs::write(&outside_log, b"keep").unwrap();
+    let hardlinked_log = scratch.0.join(FOLDER).join("nr_fg-hardlink.log");
+    fs::hard_link(&outside_log, &hardlinked_log).unwrap();
+    let err = Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).err().unwrap();
+    assert!(err.to_string().contains("hard-linked"), "{err}");
+    fs::remove_file(&hardlinked_log).unwrap();
+    fs::remove_file(&outside_log).unwrap();
+
+    // A directory named nr_fg-*.log is refused.
+    let dir_log = scratch.0.join(FOLDER).join("nr_fg-dir.log");
+    fs::create_dir(&dir_log).unwrap();
+    assert!(Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).is_err());
+    fs::remove_dir(&dir_log).unwrap();
+
+    // A DLL disguised with the nr_fg- prefix is still rejected.
+    let disguised = scratch.0.join(FOLDER).join("nr_fg-evil.dll");
+    fs::write(&disguised, b"bad").unwrap();
+    assert!(Bundle::open_with_pins(&exe, &[DLL_PIN, PIN], PROVIDER_DLL).is_err());
+    fs::remove_file(&disguised).unwrap();
+
     // Unexpected file in anr/ is rejected.
     let rogue = scratch.0.join(FOLDER).join("rogue.dll");
     fs::write(&rogue, b"bad").unwrap();
@@ -245,8 +273,9 @@ fn anr_uninstall_removes_installed_tree_and_refuses_junctions() {
     // Absent folder is a no-op.
     uninstall(&scratch.0).unwrap();
 
-    // Install and uninstall cleanly.
+    // Install, create a runtime nr_fg-*.log, and uninstall cleanly.
     install(&scratch.0, &[DLL_PIN, PIN], sample_bundle_payload, |_| Ok(())).unwrap();
+    fs::write(scratch.0.join(FOLDER).join("nr_fg-20261207-191157.log"), b"[info] ok\n").unwrap();
     assert!(scratch.0.join(FOLDER).join(PROVIDER_DLL).is_file());
     uninstall(&scratch.0).unwrap();
     assert!(!scratch.0.join(FOLDER).exists());

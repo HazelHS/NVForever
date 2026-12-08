@@ -153,6 +153,7 @@ mod anti_lag;
 mod dlss;
 mod dlss_download;
 mod anr_download;
+mod anr_fg;
 mod nv_low_latency;
 mod frame_pace;
 mod frame_telemetry;
@@ -693,10 +694,11 @@ struct Args {
     latency_reduction: bool,
     /// Frame generation: `fsr` (the default with no value) for FSR 3.1's, a frame made between
     /// each two real frames from optical flow and the motion FSR gets (frame_gen.rs; needs --fsr,
-    /// any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation through Streamline
-    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off), or
-    /// `off`. Turns latency reduction on with it. Once any setting is saved, NVForever.ini's Frame
-    /// generation row wins over this flag, as for every row.
+    /// any mode, and vsync), `dlss` for NVIDIA's DLSS Frame Generation through Streamline
+    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off),
+    /// `anr` for experimental Apex Neural Rendering (`FG-V.B20`, Windows Vulkan, opt-in files),
+    /// or `off`. Turns latency reduction on with it. Once any setting is saved, NVForever.ini's
+    /// Frame generation row wins over this flag, as for every row.
     #[arg(long, num_args = 0..=1, default_missing_value = "fsr", value_parser = parse_frame_generation)]
     frame_generation: Option<frame_gen::FrameGenKind>,
     /// With --play: draw the text overlay (the developer's position, loading counts and
@@ -3381,6 +3383,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // on Linux a thread still polling while `main` returns faults inside the GPU driver's
     // destructors, and Streamline's shutdown below wants no Vulkan call in parallel.
     gpu_poll::stop();
+    // Shut down experimental ANR NGX session before Streamline/Vulkan teardown.
+    anr_fg::shutdown();
     // The app and its renderer are gone; Streamline shut down before the device and instance it
     // used (dlss/, "Shutdown"). Nothing when Streamline was not loaded.
     dlss::shutdown();
