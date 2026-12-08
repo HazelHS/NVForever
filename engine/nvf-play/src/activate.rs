@@ -402,6 +402,9 @@ impl TargetPicker<'_,'_,'_>{
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         // Trigger volumes do not block the view [hypothesis].
         filter.exclude_layers.insert(layers::TRIGGER);
+        // Nor does what the player's grab holds in front of the eye: the crosshair names
+        // what is beyond it (#6943).
+        filter.exclude.extend(p.world.held_key());
         let far_hit = p.world.queries().ray(eye, dir, fnv_game::functions::senses::RETICLE_REACH, &filter);
         far = far_hit.as_ref().map(|h| h.distance);
         far_limb = far_hit.as_ref().and_then(|h| reticle_target_limb(h.owner, parts, combat));

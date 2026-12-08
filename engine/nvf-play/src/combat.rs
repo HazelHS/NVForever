@@ -3445,6 +3445,9 @@ struct PhysView<'a> {
     /// While set, the only actor a ray can strike ([`ActorFire::sure`]): every other
     /// actor's hit volume is passed. Set round the step of such a shot.
     only: std::cell::Cell<Option<ActorId>>,
+    /// What the player's grab holds (`crate::grab`): the player's own rays pass it, as
+    /// they pass the player (#6943).
+    held: Option<Key>,
 }
 
 impl PhysView<'_> {
@@ -3480,6 +3483,11 @@ impl CombatWorld for PhysView<'_> {
         let can_hit_player = !excludes_player(ignore);
         if !can_hit_player {
             f.exclude.extend(self.player);
+        }
+        // The body the player holds is carried in front of the eye: the player's own shots
+        // and swings pass it, or one held (or left held) there stops every shot (#6943).
+        if ignore.contains(&PLAYER) {
+            f.exclude.extend(self.held);
         }
         // The shooter's own hit volume and character.
         f.exclude.extend(ignore.iter().filter(|&&a| a != PLAYER).flat_map(|&a| [Key::Actor(a as u32), Key::Character(a as u32)]));
@@ -3674,8 +3682,9 @@ fn view<'p>(phys: &'p mut PhysState, script: Option<&ScriptState>, sim: Option<&
     let npcs = phys.npcs.values().map(|b| b.ch.key()).collect();
     let mut aims: HashMap<ActorId, Vec<V3>> = actors.iter().map(|&(id, ..)| (id, phys.world.actor_part_centers(id as u32))).filter(|(_, v)| !v.is_empty()).collect();
     aims.extend(corpses.iter().map(|&(id, ..)| (id, phys.world.ragdoll_body_centers(id as u32))).filter(|(_, v)| !v.is_empty()));
+    let held = phys.world.held_key();
     phys.world.update_queries();
-    PhysView { q: phys.world.queries(), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, aims, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None) }
+    PhysView { q: phys.world.queries(), player, npcs, actors, actor_block_radii: &phys.actor_block_radii, corpses, aims, ghosts, passes: layers::shot_ignores(), only: std::cell::Cell::new(None), held }
 }
 
 /// An actor's current value as the formulas read it (within its range: S.P.E.C.I.A.L.
@@ -8531,6 +8540,23 @@ mod tests {
             phys.world.set_actor_volume(id, fnv_phys::HitVolume { feet: [100.0, 0.0, 2.0], radius: 20.0, height: 16.0, dead: true });
         }
         phys
+    }
+
+    #[test]
+    fn the_players_shots_pass_the_corpse_the_player_holds() {
+        // #6943: a mole rat carcass held (or left held) in front of the view stopped every
+        // shot the player fired. Others' shots still strike it.
+        let id = 0x6943u32;
+        let mut phys = corpse_world(id, false);
+        let (from, to) = ([-300.0, 0.0, 10.0], [300.0, 0.0, 10.0]);
+        let struck = |phys: &mut PhysState, ignore: &[ActorId]| view(phys, None, None).ray(from, to, ignore).and_then(|h| h.actor);
+        assert_eq!(struck(&mut phys, &[PLAYER]), Some(id as ActorId), "not held: the player's shot strikes it");
+        assert!(phys.world.grab(fnv_phys::GripOn::Ragdoll(id), [100.0, 0.0, 10.0], fnv_phys::HoldParams::default()).is_some());
+        assert_eq!(phys.world.held_key(), Some(fnv_phys::Key::Actor(id)));
+        assert_eq!(struck(&mut phys, &[PLAYER]), None, "held: the player's shot passes it");
+        assert_eq!(struck(&mut phys, &[0x1234]), Some(id as ActorId), "another's shot still strikes it");
+        phys.world.release_grip(None);
+        assert_eq!(struck(&mut phys, &[PLAYER]), Some(id as ActorId), "let go: struck again");
     }
 
     #[test]
