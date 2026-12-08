@@ -78,6 +78,7 @@ mod medium;
 mod medium_air;
 mod medium_air_compose;
 mod medium_air_grid;
+mod medium_air_local;
 mod mesh_asset_sync;
 mod medium_air_light;
 mod volumetric_clouds;
@@ -154,9 +155,15 @@ mod light_shadow_detail;
 mod light_shadows;
 mod lights;
 mod photo_lights;
+mod atmo_luts;
+mod cloud_archetypes;
+mod physical_aerial;
+mod physical_aerial_hook;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
+mod tool_panel;
+mod preset_editor;
 mod limbs;
 mod lips;
 mod memory_budget;
@@ -170,6 +177,7 @@ mod lockpick_view;
 mod roulette_view;
 mod blackjack_view;
 mod body_weapons;
+mod body_watch;
 #[cfg(feature = "dialogue-model-capture")]
 pub mod dialogue_capture;
 mod terminal_view;
@@ -273,12 +281,15 @@ mod ffx_api;
 mod fg_ui_layer;
 mod frame_gen;
 mod fsr;
+#[cfg(target_os = "macos")]
+mod metalfx;
 mod upscaler;
 mod speech_look;
 mod stream_pace;
 mod stress_sample;
 mod profile;
 mod perf_overlay;
+mod place_layers;
 mod occlusion;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod room_beam_census;
@@ -1042,6 +1053,10 @@ struct Args {
     /// settings page's Sound tab switch `reverb`, kept in the INI, wins).
     #[arg(long)]
     no_reverb: bool,
+    /// With --play: muffle placed sounds behind walls, floors and closed doors (the
+    /// settings page's Sound tab switch `sound-occlusion`, kept in the INI, wins).
+    #[arg(long)]
+    sound_occlusion: bool,
     /// With --play: dialogue voice volume, 1 = as recorded.
     #[arg(long, default_value_t = 1.0)]
     voice_volume: f32,
@@ -1398,6 +1413,8 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 
 /// Start the engine from the desktop command line.
 pub fn run() -> AppExit {
+    // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
+    crash::tune_allocator();
     // Started as this run's exit watcher (exit_watch.rs): wait for the game's process, no game.
     if exit_watch::run_if_watcher() {
         return AppExit::Success;
@@ -2291,7 +2308,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
-                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube once the reflection gate is in; under Physical lighting the cube then takes the sky's image-based light's place and every surface takes flat ambient)",
+                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
                 (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",
@@ -2411,7 +2428,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
-    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
+    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
     .add_plugins((medium_air_grid::MediumAirPlugin, medium_air_light::AirLightPlugin))
     // Its solid cores of blended shapes (most only while the light is drawn).
@@ -2479,6 +2496,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(shadow_anchor::ShadowAnchorPlugin)
     // Interiors draw the rooms seen through portals only (rooms.rs).
     .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
+    // Seamless doors' places on their layer slots, and the cameras and lights that go with the
+    // player on the current one's (place_layers.rs; nothing to do with the row off).
+    .add_plugins(place_layers::PlaceLayersPlugin)
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
     .insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() })
     .insert_resource(sky_state)
@@ -2650,7 +2670,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.insert_resource(nvf_play::script::NoMessages);
     }
     app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, ..Default::default() });
-    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, ..Default::default() });
+    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, occlusion: args.sound_occlusion, ..Default::default() });
     app.insert_resource(nvf_play::combat::HitMarks { show: args.hit_markers });
     if args.god {
         nvf_play::combat::set_god_mode(true);
@@ -2688,6 +2708,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
+            // Seamless doors' render side: the staged place, its swap (#5771).
+            .add_plugins(world::SeamlessWorldPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
@@ -2834,6 +2856,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creature_pace::CreaturePacePlugin);
             // How fast chosen actors walk (NVF_PLAY_TEST_WALK_PROBE; nothing without it).
             app.add_plugins(walk_probe::WalkProbePlugin);
+            // Where chosen actors' bodies hang, this place or the staged one
+            // (NVF_PLAY_TEST_BODY_WATCH; nothing without it).
+            app.add_plugins(body_watch::BodyWatchPlugin);
             // Heads held by a script's Look (script_look.rs).
             app.add_plugins(script_look::ScriptLookPlugin);
             // Actors in Combat attack their target (npc_combat.rs).
@@ -3055,6 +3080,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if play.is_some() {
         // The console's render toggles (`tll` and the like): the game's own state.
         console_toggles::register(&mut app);
+    }
+    if args.play {
+        // Panels of live in-game tools (#5831); idle until a tool opens one.
+        app.add_plugins(tool_panel::ToolPanelPlugin);
+        // The visual preset editor (#5831) on that panel; closed until its binding.
+        app.add_plugins(preset_editor::PresetEditorPlugin);
     }
     if play_settings {
         settings::register(&mut app);
@@ -3368,6 +3399,8 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         // camera's prepass), JohnnyGuitar PreIS 3D camera overlays, and the volumetric clouds
         // (this camera alone marches them, #2991).
         bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER]),
+        // On the current seamless doors place's slot (place_layers.rs).
+        place_layers::SlotAware,
     )).id();
     if start.play {
         commands.entity(cam).insert(nvf_play::PlayerCamera);
@@ -3430,6 +3463,7 @@ fn keys(
     (tweaks, bindings): (Option<Res<nvf_play::tweaks::TweakSettings>>, Option<Res<nvf_play::bindings::Bindings>>),
     mut hidden: Option<ResMut<nvf_play::free_cam::MenusHidden>>,
     mut held: Local<Option<(u8, bool, std::path::PathBuf)>>,
+    live_tool: Option<Res<nvf_play::live_tool::LiveTool>>,
 ) {
     let input = input.snapshot();
     // A screenshot under the Shift Hides Menus tweak: the HUD goes for a few frames, the
@@ -3457,7 +3491,10 @@ fn keys(
     // guard. It went to the working folder unguarded, and the count restarted at 1 each
     // run, over the last run's shots [#1987].
     // Without the game's bindings (the viewer), F12.
-    let shot = match bindings.as_deref() {
+    // Not while a live tool holds the controls (`nvf_play::live_tool`), as the other play
+    // controls.
+    let tool = live_tool.is_some_and(|t| t.holds());
+    let shot = !tool && match bindings.as_deref() {
         Some(b) => nvf_play::bindings::binding_just_pressed(Some(b), nvf_play::bindings::Control::Screenshot, |k| input.just_pressed(k), |_| false),
         None => input.just_pressed(KeyCode::F12),
     };
@@ -3522,12 +3559,10 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
     }
 }
 
-/// Publish this bridge pass's sky observation; clock/fade scheduling stays unchanged.
+/// Publish a confirmed sky observation even when it matches the game's cold-start seed.
 fn report_script_weather(g: &mut fnv_game::Game<'_>, sky: &sky::SkyState) {
     let (shown, raining) = (fnv_sim::FormId(sky.weather.form_id), sky.raining());
-    if g.weather.shown != Some(shown) || g.weather.raining != raining {
-        g.set_shown_weather(shown, raining);
-    }
+    g.set_shown_weather(shown, raining);
     // Progress changes even while the shown form and stable-rain flag do not.
     g.set_shown_weather_sample(sky.fade, sky.weather.classification, sky.prev.is_none());
 }
@@ -3848,6 +3883,65 @@ mod tests {
     }
 
     #[test]
+    fn itr_weather_bridge_confirms_the_matching_seed_before_the_first_change() {
+        use bevy::prelude::{App, Update};
+        use fnv_game::weather::NV_DEFAULT_WEATHER;
+        use nvf_play::script::ScriptState;
+
+        // The game seeds NVDefaultWeather when the authored load order contains it.
+        let record = |sig: &[u8], flags: u32, id: u32, payload: &[u8]| {
+            [
+                sig, &(payload.len() as u32).to_le_bytes(), &flags.to_le_bytes(),
+                &id.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], payload,
+            ].concat()
+        };
+        let header = [
+            b"HEDR".as_slice(), &12u16.to_le_bytes(), &1.34f32.to_le_bytes(),
+            &0i32.to_le_bytes(), &0x800u32.to_le_bytes(),
+        ].concat();
+        let mut bytes = record(b"TES4", 1, 0, &header);
+        const NEXT: u32 = 0x0012_37D7;
+        let mut weathers = record(b"WTHR", 0, NV_DEFAULT_WEATHER.0, &[]);
+        weathers.extend(record(b"WTHR", 0, NEXT, &[]));
+        bytes.extend([
+            b"GRUP".as_slice(), &((24 + weathers.len()) as u32).to_le_bytes(), b"WTHR",
+            &0i32.to_le_bytes(), &[0; 8], &weathers,
+        ].concat());
+        let plugin = fnv_esm::Plugin::parse(&bytes, "WeatherFixture.esm".into()).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        let mut sky = crate::sky::authored_session_sky();
+        sky.weather.form_id = NV_DEFAULT_WEATHER.0;
+        sky.weather.classification = 1;
+        sky.prev = None;
+        sky.fade = 1.0;
+        assert_eq!(game.weather.shown, Some(NV_DEFAULT_WEATHER));
+        assert_eq!(game.weather.raining, sky.raining());
+        game.run_source(r#"SetEventHandler "ITR:OnWeatherChange" (Begin Function {ref oldWeather, ref newWeather}
+PrintC "%i|%i" oldWeather newWeather
+End)"#, Default::default()).unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(script)
+            .insert_resource(sky)
+            .add_systems(Update, super::script_weather);
+        app.update();
+        {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.tick();
+            assert!(game.console_out.is_empty());
+        }
+        app.world_mut().resource_mut::<crate::sky::SkyState>().weather.form_id = NEXT;
+        app.update();
+        app.update();
+        let mut script = app.world_mut().resource_mut::<ScriptState>();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.tick();
+        assert_eq!(game.console_out, ["00064609|001237D7"]);
+    }
+
+    #[test]
     fn a_saves_day_starts_the_sky_and_not_the_game() {
         // A save's day, over --day for the sky, never in the game's start clock (#1607).
         assert_eq!(start_days(None, Some(25.375), Some(5.0)), (5.0, 25.0));
@@ -4083,3 +4177,7 @@ mod tests {
 
 #[cfg(test)]
 mod mesh_blend_shader_tests;
+
+/// Serialize test fixtures that save and restore process-wide mod file roots.
+#[cfg(test)]
+static MOD_FILE_ROOTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -1322,6 +1322,9 @@ pub struct Combat {
     /// The weapon and mod sound the player's shots last played, while it is a silenced
     /// one: its log line is written once (weapon-mods.md §7).
     silenced_logged: Option<(FormId, FormId)>,
+    /// The weapon and SoundExtender `*INTERIOR` sound the player's shots last played,
+    /// logged once per `(weapon, interior_sound)` pair (`docs/spec-notes/sound-extender.md`).
+    interior_sound_logged: Option<(FormId, FormId)>,
     /// The Fists form (WEAP `Fists`), the unarmed weapon.
     fists: Option<FormId>,
     ammo: Option<FormId>,
@@ -1409,6 +1412,10 @@ pub struct Combat {
     /// The spread cone's half-angle in degrees a shot would leave in now, while a weapon
     /// with a firing cycle is drawn and ready; for the crosshair (`crate::reticle`).
     pub crosshair_cone: Option<f32>,
+    /// For a shot of several projectiles (a shotgun): the cone the shot's middle leaves in,
+    /// the weapon's own spread left out (`fnv_combat::spread::aim_cone_deg`), for the
+    /// crosshair's Shotguns row (`crate::reticle::look`, #6663). `None` for one projectile.
+    pub crosshair_aim_cone: Option<f32>,
     /// The player's spread (PSp, spread units, after "Calculate Gun Spread" perks) at the
     /// same time: a scope's sway (docs/spec-notes/weapon-scopes.md §5).
     pub player_spread: Option<f32>,
@@ -1493,6 +1500,7 @@ impl Combat {
             equipped: None,
             mods: 0,
             silenced_logged: None,
+            interior_sound_logged: None,
             fists,
             ammo: None,
             self_ammo: false,
@@ -1534,6 +1542,7 @@ impl Combat {
             load_ammo: None,
             chosen_ammo: std::collections::BTreeMap::new(),
             crosshair_cone: None,
+            crosshair_aim_cone: None,
             player_spread: None,
             grenade_hold: 0.0,
             grenade_held: false,
@@ -2223,10 +2232,12 @@ impl Plugin for CombatPlugin {
                 (track_limbs, (perk_speed, stat_speed), player_flinch, arm_sway, weapon_state, equip_sync, run_pace, reload_pace, weapon_sounds, fire, melee).chain().in_set(PlaySet::Activation).run_if(in_state(PlayState::Playing)).run_if(resource_exists::<Combat>),
             )
             // The fights, shots in flight and their results are the world's: they go on behind
-            // this player's menu while another co-op player is in play (`crate::coop_hold`).
+            // this player's menu while another co-op player is in play (`crate::coop_hold`), and
+            // stand still while a seamless door's black holds the game, as behind a loading
+            // screen (`crate::seamless::world_runs`, #5771).
             .add_systems(
                 Update,
-                ((actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().after(melee).in_set(PlaySet::Activation).run_if(crate::coop_hold::world_steps).run_if(resource_exists::<Combat>),
+                ((actor_attacks, sync_player_anim_events).chain(), fly, crate::dismember::resolve, (crate::mines::tick, crate::grass_fire::tick).chain(), crate::thrown::land, disarm, death_drops, meltdown, log_combat_lines).chain().after(melee).in_set(PlaySet::Activation).run_if(crate::coop_hold::world_steps).run_if(crate::seamless::world_runs).run_if(resource_exists::<Combat>),
             )
             // Another player's hits land while this player talks, too: the world stands
             // still behind a conversation, and a guest's hit that came then would be
@@ -2234,7 +2245,12 @@ impl Plugin for CombatPlugin {
             // the conversation (`fnv_game::Game::update_dialogue`). Without co-op no
             // [`RemoteHit`] is ever written, so this does nothing [design].
             .add_systems(Update, remote_hits.in_set(PlaySet::Activation).after(fly).before(crate::dismember::resolve).run_if(remote_hits_land).run_if(resource_exists::<Combat>))
-            .add_systems(Update, (draw_marks, watch_hit_effects, leave_space_shots).run_if(resource_exists::<Combat>))
+            .add_systems(Update, (draw_marks, watch_hit_effects).run_if(resource_exists::<Combat>))
+            // The frame a crossing's swap trades the physics worlds (end of PlaySet::Physics),
+            // before the shots step in PlaySet::Activation (#5771). Its message registered here
+            // too: apps built without the seamless plugin (tests) still run the system.
+            .add_message::<crate::seamless::PlaceSwap>()
+            .add_systems(Update, leave_space_shots.after(crate::seamless::swap::apply_swap).before(fly).run_if(resource_exists::<Combat>))
             .add_systems(Last, report);
     }
 }
@@ -3976,7 +3992,7 @@ pub(crate) fn fire(
     mut sounds: MessageWriter<PlaySound>,
     mut casings: MessageWriter<CasingFx>,
     mut loops: MessageWriter<LoopSound>,
-    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>),
+    (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks, location, ws): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::Location>>, Option<Res<crate::world_sounds::WorldSounds>>),
 ) {
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     let dt = time.delta_secs();
@@ -4037,6 +4053,7 @@ pub(crate) fn fire(
     // And reloading with none of the ammo in use left swaps to another carried type [design: docs/design/tweaks.md].
     let empty_swap = reload && script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.empty_reload_swaps_ammo);
     c.crosshair_cone = None;
+    c.crosshair_aim_cone = None;
     c.player_spread = None;
     // Scripts' EjectCasing requests (`fnv_game::nvse_jg10`) are taken every frame, so
     // those made with no gun out (or for other actors) do not pile up or fire later.
@@ -4254,6 +4271,7 @@ pub(crate) fn fire(
         let (actor_spread, _) = player_weapon_perk(script.as_deref_mut(), &mut sim, fnv_game::perks::CALCULATE_GUN_SPREAD, id, actor_spread);
         let cone = spread::cone_deg(actor_spread.max(0.0), c.kick.bloom, &w, &effects);
         c.crosshair_cone = Some(if c.no_spread { 0.0 } else { cone });
+        c.crosshair_aim_cone = (chain.projectiles_per_shot > 1).then(|| if c.no_spread { 0.0 } else { spread::aim_cone_deg(actor_spread.max(0.0), c.kick.bloom, &effects) });
         if std::mem::take(&mut c.kick_just_settled) {
             info!(
                 "combat: kick settled {:.2} s after the last shot, crosshair cone {cone:.2} deg; the burst climbed the view {:.2} deg up, {:.2} deg sideways",
@@ -4329,7 +4347,16 @@ pub(crate) fn fire(
                 }
                 // A weapon with a looping shoot sound (the minigun has no other) plays
                 // it for as long as shots keep coming [hypothesis: when the game does].
-                if let Some(sound) = weapon_fx.and_then(|f| f.shoot_loop) {
+                // SoundExtender dedicated interior weapon sound switching swaps to
+                // `<base_edid>INTERIOR` when firing indoors (`docs/spec-notes/sound-extender.md`).
+                let in_interior = location.as_deref().is_some_and(|at| at.interior.is_some());
+                let sound_extender = ws.as_deref().map(|w| w.sound_extender());
+                if let Some(base_sound) = weapon_fx.and_then(|f| f.shoot_loop) {
+                    let sound = if in_interior {
+                        sound_extender.map_or(base_sound, |se| se.resolve_interior(base_sound))
+                    } else {
+                        base_sound
+                    };
                     if c.looping.is_none_or(|(s, _)| s != sound) {
                         if let Some((old, _)) = c.looping {
                             loops.write(LoopSound { sound: old, on: false });
@@ -4339,10 +4366,26 @@ pub(crate) fn fire(
                     c.looping = Some((sound, LOOP_SOUND_HOLD));
                 }
                 // The player's own shot: the 2D sound where the weapon has one, the mod
-                // set's with a Silence or Suppressor mod on (weapon-mods.md §7).
+                // set's with a Silence or Suppressor mod on (weapon-mods.md §7), switched
+                // to `<edid>INTERIOR` indoors when SoundExtender has a paired `SOUN`.
                 let silenced = w.sound_mod_on(mods);
                 let shoot = weapon_fx.map(|f| f.shoot_sounds(silenced)).unwrap_or_default();
-                if let Some(sound) = shoot.own {
+                if let Some(base_sound) = shoot.own {
+                    let interior_override = in_interior
+                        .then(|| sound_extender.and_then(|se| se.resolve_interior_override(base_sound)))
+                        .flatten();
+                    let sound = interior_override.unwrap_or(base_sound);
+                    if let Some(ov) = interior_override {
+                        if c.interior_sound_logged != Some((id, ov)) {
+                            info!(
+                                "combat: {} shoots interior sound {} (SoundExtender override for {})",
+                                w.edid.as_deref().unwrap_or("?"),
+                                sound_edid(sfx.as_deref(), ov),
+                                sound_edid(sfx.as_deref(), base_sound)
+                            );
+                            c.interior_sound_logged = Some((id, ov));
+                        }
+                    }
                     if shoot.silenced && c.silenced_logged != Some((id, sound)) {
                         info!("combat: {} shoots its silenced sound {}", w.edid.as_deref().unwrap_or("?"), sound_edid(sfx.as_deref(), sound));
                     }
@@ -5908,6 +5951,13 @@ type ShotEffects<'w> = (MessageWriter<'w, PlaySound>, MessageWriter<'w, ImpactFx
 type Guard<'w> = (Option<Res<'w, PlayerControl>>, Option<Res<'w, WeaponAnim>>, Option<Res<'w, Player>>);
 
 /// Other actors' attacks (module notes): their shots go into flight as the player's do,
+type ActorAttackSound<'w> = (
+    Option<Res<'w, Sfx>>,
+    Option<Res<'w, crate::sfx::SecondListener>>,
+    Option<Res<'w, crate::world_sounds::WorldSounds>>,
+    Option<Res<'w, crate::Location>>,
+);
+
 /// their blows are dealt at once.
 #[allow(clippy::too_many_arguments)]
 fn actor_attacks(
@@ -5920,7 +5970,7 @@ fn actor_attacks(
     mut hud: Option<ResMut<HudMessage>>,
     (mut shots, mut blows): (MessageReader<ActorFire>, MessageReader<ActorStrike>),
     (mut fired, mut sounds, mut messages, mut pushes, mut scaled): ActorAttackOut,
-    (sfx, second): (Option<Res<Sfx>>, Option<Res<crate::sfx::SecondListener>>),
+    (sfx, second, ws, location): ActorAttackSound,
     (mut impacts, mut broken, mut knocks): (MessageWriter<ImpactFx>, MessageWriter<WeaponBroken>, MessageWriter<Knockback>),
     (control, anim, player): Guard,
     mut dm: ResMut<crate::dismember::Dismemberment>,
@@ -5970,10 +6020,19 @@ fn actor_attacks(
         }
         // Heard where it is fired: the weapon's 3D shoot sound, its distant one beyond
         // the 3D sound's reach, the mod set's with a Silence or Suppressor mod on the
-        // unit in use (weapon-mods.md §7).
+        // unit in use (weapon-mods.md §7), switched to `<edid>INTERIOR` indoors when
+        // SoundExtender has a paired `SOUN` (`docs/spec-notes/sound-extender.md`).
         if let Some(fx) = sfx.as_deref().and_then(|x| x.forms.weapons.get(&s.weapon)) {
             let silenced = mods != 0 && c.forms.weapons.get(&s.weapon).is_some_and(|w| w.sound_mod_on(mods));
-            let shoot = fx.shoot_sounds(silenced);
+            let mut shoot = fx.shoot_sounds(silenced);
+            let in_interior = location.as_deref().is_some_and(|at| at.interior.is_some());
+            if in_interior {
+                if let Some(se) = ws.as_deref().map(|w| w.sound_extender()) {
+                    shoot.own = shoot.own.map(|id| se.resolve_interior(id));
+                    shoot.near = shoot.near.map(|id| se.resolve_interior(id));
+                    shoot.dist = shoot.dist.map(|id| se.resolve_interior(id));
+                }
+            }
             let near_max = shoot.near.and_then(|n| sfx.as_deref().and_then(|x| x.forms.sounds.get(&n))).map_or(0.0, |n| n.max_distance);
             // From the nearer listener (split screen's player 2 too, `crate::sfx::heard_distance`).
             let distance = player.as_deref().map_or(0.0, |p| crate::sfx::heard_distance(p.eye(), second.as_deref(), seen_from));
@@ -6220,15 +6279,33 @@ fn script_shot(sim: &SimState, from: FormId, weapon: FormId, muzzle: Option<[f32
 /// would go on in the new one at the same numbers (#1986). They are dropped, their script
 /// references with them [design]. A charge or mine at rest is a reference of its cell and
 /// stays there. Not gated on play, as the loading screen is up when the travel goes out.
-fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut script: Option<ResMut<ScriptState>>, mut visuals: ResMut<ShotVisuals>, mut snap: Option<ResMut<crate::bullet_snap::BulletSnap>>) {
-    if travel.read().count() == 0 {
+/// A seamless door's crossing (`crate::seamless::PlaceSwap`, #5771) leaves them behind the
+/// same way, in the frame its swap trades the physics worlds and before the shots step
+/// again: the place left stays staged at its own coordinates, which the place entered can
+/// share (the Bison Steve hotel's two floors), and a blast left going off there would pick
+/// its victims in the place entered [design, #5771].
+fn leave_space_shots(
+    (mut travel, mut swaps): (MessageReader<crate::Travel>, MessageReader<crate::seamless::PlaceSwap>),
+    mut c: ResMut<Combat>,
+    mut sim: ResMut<SimState>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut visuals: ResMut<ShotVisuals>,
+    mut snap: Option<ResMut<crate::bullet_snap::BulletSnap>>,
+) {
+    let (travelled, crossed) = (travel.read().count() > 0, swaps.read().count() > 0);
+    if !travelled && !crossed {
         return;
     }
     if let Some(s) = snap.as_deref_mut() {
         s.clear_tracking();
     }
+    // What only shows (splashes, a mine's blast still to show, a finished shot's fade) goes
+    // whatever else flies: it would show at the place left's numbers in the place entered.
     c.splashes.clear();
+    c.mine_blasts.clear();
+    c.ghosts.clear();
     visuals.water_entries.clear();
+    visuals.flying.clear();
     let n = c.flying.len() + c.pending.len() + c.boom.len();
     if n == 0 {
         return;
@@ -6237,9 +6314,6 @@ fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Com
     c.flying.clear();
     c.pending.clear();
     c.boom.clear();
-    c.mine_blasts.clear();
-    c.ghosts.clear();
-    visuals.flying.clear();
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         with_world(rt, &mut sim, |rt| {
             for r in gone {
@@ -6247,7 +6321,7 @@ fn leave_space_shots(mut travel: MessageReader<crate::Travel>, mut c: ResMut<Com
             }
         });
     }
-    info!("combat: a door travel drops {n} shot(s) and blast(s) of the space left");
+    info!("combat: {} drops {n} shot(s) and blast(s) of the space left", if travelled { "a door travel" } else { "a seamless crossing" });
 }
 
 /// The charges `actor` put down that wait for their detonator (#1986): the references
@@ -8741,6 +8815,7 @@ mod tests {
                 equipped: Some(Some(FormId(RIFLE))),
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -8781,6 +8856,7 @@ mod tests {
                 load_magazine: None,
                 load_ammo: None,
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -8969,6 +9045,7 @@ mod tests {
                 equipped: None,
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -9010,6 +9087,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9338,6 +9416,7 @@ mod tests {
                 equipped: None,
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: None,
                 ammo: None,
                 self_ammo: false,
@@ -9379,6 +9458,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
@@ -9680,6 +9760,7 @@ mod tests {
                 equipped: Some(None),
                 mods: 0,
                 silenced_logged: None,
+            interior_sound_logged: None,
                 fists: Some(FISTS),
                 ammo: None,
                 self_ammo: false,
@@ -9721,6 +9802,7 @@ mod tests {
                 load_ammo: None,
                 chosen_ammo: std::collections::BTreeMap::new(),
                 crosshair_cone: None,
+            crosshair_aim_cone: None,
                 player_spread: None,
                 grenade_hold: 0.0,
                 grenade_held: false,
