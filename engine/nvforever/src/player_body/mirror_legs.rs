@@ -28,7 +28,7 @@
 //! - **As they are**: the clavicles, the arms, the hands and the fingers keep the clip's own
 //!   tracks, unmirrored and on their own side, at the clip's own times. With a weapon drawn
 //!   the rig mirrors nothing (`player_body`): under the mirrored chest the arms' own tracks
-//!   swung the weapon across the body toward the step [observed: screenshots, 2026-12-08].
+//!   swung the weapon across the body toward the step [design: NVForever's test screenshots, 2026-12-08].
 //!
 //! Every clip of a blend going to the left is mirrored so (the forward clip too), so the
 //! blend is the mirror image of the one going to the right; a set that plays its own left

@@ -849,7 +849,7 @@ type TouchPointerInput<'w> = (Option<Res<'w,nvf_play::pipboy::PointerPresentatio
 /// after the body was posed (in `PointerSet`), the screen was a frame behind the turn, and the arm coming up,
 /// turned all the way each frame on a reading a frame old, swung between the ends of its range: the first
 /// reading up was anywhere from 9 to 56 degrees off, the arm thrown out of the view as it came up
-/// [observed: smoke pipboy-glance-equip-holds-arm, 2026-12-08, a reading each frame].
+/// [design: NVForever's smoke pipboy-glance-equip-holds-arm, 2026-12-08, a reading each frame].
 #[allow(clippy::too_many_arguments)]
 fn face_eye(
     pip: Res<PipBoy>,

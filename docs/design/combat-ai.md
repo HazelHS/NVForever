@@ -973,8 +973,8 @@ The fix [design]:
 
 ### 12.6.3 Diagonal strafes: the legs turn to the way (NPC diagonal movement, #6536)
 
-**What the strafing above does at an angle** [observed: code, and smoke
-`npc-diagonal-movement` with the row off]. A person's locomotion plays one walk or run clip
+**What the strafing above does at an angle** [design: read from NVForever's own code; checked
+by smoke `npc-diagonal-movement` with the row off]. A person's locomotion plays one walk or run clip
 of four ways: `fnv_actor::locomotion::direction` takes the way within 45° of the travel in
 the body's axes (forward, back, left, right) and `choose` its walk or run, and
 `Locomotion::layers` lays that one clip on the legs (a second only while a change of clip

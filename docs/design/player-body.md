@@ -923,8 +923,8 @@ by eye]), the wiring `player_body.rs` [design throughout]:
   blend is the mirror image of ahead and to the right. The clavicles, the arms and the
   hands keep the clip's own tracks, unmirrored. Every other set plays its own clips: with a
   weapon drawn the arms hold it under the clip's own chest (under the mirrored chest the
-  rifle and the pistol swung across the body toward the step [observed: screenshots,
-  2026-12-08]), and a weapon's own left clips, `h2hleft.kf` down the sights included, are
+  rifle and the pistol swung across the body toward the step [design: NVForever's own test
+  screenshots, 2026-12-08]), and a weapon's own left clips, `h2hleft.kf` down the sights included, are
   already the right ones' mirror images. The first-person rig, the NPCs and the motion
   switched off play the original clips.
 - **Footfalls.** The head bob steps on the body's clips' `Left`/`Right` keys as the footstep
