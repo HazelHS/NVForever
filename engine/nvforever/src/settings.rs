@@ -954,6 +954,26 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("caravan-tips", "the game's interface, which a benchmark does not draw"),
     ("dynamic-crosshair", "the game's interface, which a benchmark does not draw"),
     ("crosshair-style", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-size", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-thickness", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-gap", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-colour", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-own-opacity", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-opacity", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-first-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-third-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-aim-first-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-aim-third-person", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-scoped", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-no-gun", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-shows", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-limit", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-speed", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-spread-scale", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-shotguns", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-shotgun-style", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-outline", "the game's interface, which a benchmark does not draw"),
+    ("crosshair-aim-no-sights", "the game's interface, which a benchmark does not draw"),
     ("location-load-screens", "the game's interface, which a benchmark does not draw"),
     ("ui-scale", "the game's interface, which a benchmark does not draw"),
     ("menu-scale", "the game's interface, which a benchmark does not draw"),
@@ -3978,6 +3998,23 @@ dlss-model=Preset K
         app.add_systems(PostStartup, apply_stored);
         app.update();
         app
+    }
+
+    #[test]
+    fn android_launcher_smooth_default_yields_to_saved_fast() {
+        use bevy::light::ShadowFilteringMethod::{Gaussian, Hardware2x2};
+        use clap::Parser;
+
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let path = std::env::temp_dir().join(format!("nvf-android-shadow-{}.ini", uuid::Uuid::new_v4()));
+        let line = crate::android_startup_line(Vec::new());
+        let args = Args::try_parse_from(&line).unwrap();
+        let mut app = ini_app(&path, "[Settings]\nshadow-filter=Fast\n", UpscalerChoice::Off, given_switches(&args, &line));
+        app.insert_resource(Graphics::preset(crate::graphics_preset(&args)));
+        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Gaussian);
+        apply_stored(app.world_mut());
+        assert_eq!(app.world().resource::<Graphics>().shadow_filter, Hardware2x2);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

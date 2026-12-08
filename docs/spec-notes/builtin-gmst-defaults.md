@@ -30,7 +30,8 @@ or the base add-ons, yet mods and console commands read or mutate them at run ti
 Each seeded default below is absent as a `GMST` record in `FalloutNV.esm` and is
 documented with its default value on the GECK wiki
 (`https://geckwiki.com/index.php?title=FCombatEnvironmentBloodChance` and
-`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`). Settings already
+`https://geckwiki.com/index.php?title=Complete_List_of_GameSettings`), or uses
+NVForever's `[design]` default where noted. Settings already
 shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 
 | Editor ID | Type | Default | Provenance | Live engine consumer |
@@ -69,6 +70,9 @@ shipped in `FalloutNV.esm` (such as `fKnockbackForceMax`) are not seeded here.
 | `fSneakSoundsMult` | `Float` | `1.6` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "fSneakSoundsMult, 1.600000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sounds_mult`, already `1.6`) |
 | `iSoundLevelLoud` | `Int` | `100` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelLoud, 100.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_loud`, already `100`) |
 | `iSoundLevelNormal` | `Int` | `50` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iSoundLevelNormal, 50.000000"]` | `crates/fnv-game/src/detection.rs` (`Settings::default().sound_normal`, already `50`) |
+| `fPlayerPipBoyLightTimer` | `Float` | `1.0` | `[design: matches nvf_play::flashlight::HOLD_SECONDS (1.0s); not seeded at 0.8 from the bulk GECK wiki GMST list so unmodded vanilla hold is unchanged]` | `engine/nvf-play/src/flashlight.rs` (`menu_key` hold threshold via `World::setting_f32`) |
+| `iHackingMinWords` | `Int` | `5` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iHackingMinWords, 5.000000"]` | None yet (script/console store parity) |
+| `iHackingMaxWords` | `Int` | `20` | `[documented: https://geckwiki.com/index.php?title=Complete_List_of_GameSettings, "iHackingMaxWords, 20.000000"]` | None yet (script/console store parity) |
 
 Presence in `FalloutNV.esm` was checked via `docs/spec-notes/combat-rules.md` §17
 (`[observed, fnvtool esm decode]` for `fWeaponConditionJam1`–`4`) and
@@ -85,10 +89,18 @@ records are present. The 11 seeded activation/search/stealth/sound defaults abov
 live-probed in the running original game (`[hypothesis]` that the runtime matches the GECK
 wiki table).
 
+Absence from `FalloutNV.esm` was verified via
+`[observed: 2026-12-07, fnvtool esm inventory FalloutNV.esm]`, confirming 0
+`iHackingMinWords` and 0 `iHackingMaxWords` `GMST` records in `FalloutNV.esm`. The 2
+seeded hacking word-count defaults above were not live-probed in the running original game
+(`[hypothesis]` that the runtime matches the GECK wiki table).
+
 ## 3. Vanilla impact
 
-Unmodded vanilla gameplay is unchanged:
-
+- `fPlayerPipBoyLightTimer` (`1.0`) is read by `engine/nvf-play/src/flashlight.rs`
+  (`menu_key` hold threshold via `World::setting_f32`): unmodded vanilla Pip-Boy light hold
+  duration stays at the owner's `1.0`s (`nvf_play::flashlight::HOLD_SECONDS`), while any
+  plugin, script, or modular INI overriding `fPlayerPipBoyLightTimer` takes effect.
 - `fCombatEnvironmentBloodChance` already defaulted to `0.75` (`WORLD_BLOOD_CHANCE`) when
   absent from the load order.
 - The 8 stealth and weapon-sound defaults (`fDetectionSneakLightMod`, `fSneakAlertMod`,
@@ -96,8 +108,9 @@ Unmodded vanilla gameplay is unchanged:
   `iSoundLevelLoud`, `iSoundLevelNormal`) match `crates/fnv-game/src/detection.rs::Settings::default()`,
   and `iActivatePickLength = 150` matches existing `fnv-ai`/`coop` defaults.
 - The remaining seeded settings in §2 (including `fWeaponConditionJam5`..`10`,
-  `fWeaponConditionReloadJam1`..`10`, `fCombatSearchSightRadius`, `fSneakLostMin`, and the
-  earlier store-parity settings) have no live gameplay/HUD consumer reading them yet, and
+  `fWeaponConditionReloadJam1`..`10`, `fCombatSearchSightRadius`, `fSneakLostMin`,
+  `iHackingMinWords`, `iHackingMaxWords`, and the earlier store-parity settings) have no
+  live gameplay/HUD consumer reading them yet, and
   unmodded `FormStore::settings` continues to hold only loaded plugin `GMST` records until
   a modular INI explicitly overrides a known built-in default via `apply_setting_override`.
 - Unknown setting names continue to fail cleanly (`No game setting <name>` / `0`).

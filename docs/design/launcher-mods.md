@@ -45,6 +45,19 @@ come from MO2; its code does not. Only this page changes.
 - **Tabs.**
   - Plugins: the load order and backups.
   - Conflicts: which mod wins each file.
+  - Overwrite: every file below the launcher home's `overwrite` folder, with its size and a
+    **Make a mod from it** button that moves them into a new mod at the top of the list.
+  - Downloads: the archives kept in the launcher home's `downloads` folder, with their size
+    and the mod each one made. A copy of an archive (or of a single file installed by itself,
+    such as a plugin) is put there after its install succeeds; one of another size under the
+    same name replaces the kept one, and one of the same size is taken as the same archive.
+    The copy runs off the UI thread: the tab shows how far it is with a bar, the Mods toolbar
+    shows its percentage, and closing the window while it runs asks first. When the launcher
+    closes itself meanwhile (Close the launcher when the game starts, or the other launcher
+    started by an update or a roll back), it asks whether to close now, losing the copy, or
+    when the copy ends. Nothing is downloaded from the internet. **Install…** opens the
+    installer with it again, and **Remove** deletes the kept copy after a second click (the
+    mods it made stay).
   - Saves.
   - Profile: the name box and Add profile, then the profiles as a list: a left click picks
     one, a double click loads it, and Load, Open folder, Duplicate, Rename and Delete act on
@@ -54,6 +67,32 @@ come from MO2; its code does not. Only this page changes.
   A tab whose feature has not landed yet says so.
 - **Buttons.** Install mod…, Add staged mod… and Catch new files. Dropping a file on
   the list still installs it. No button reorders mods or plugins automatically.
+- **An install runs in the background** (#5396). Unpacking an archive (Quick Install's OK
+  or Manual) and copying a mod into the mods folder (OK, the wizard's Install, Manual's
+  OK, the loose-file question, the folder pick) run on a thread of their own. A strip
+  above the page names the archive or mod, the step (unpacking, the archive inside,
+  copying) and a bar: bytes against the total when it is known, a moving bar for an
+  outside unpacker (7z, unar, unrar, bsdtar) or a nested archive, and the file being
+  copied. Files are unpacked, and files of 64 MiB and up copied, 1 MiB at a time, so the
+  bar moves and **Stop** works inside one big archive file; smaller files keep the
+  system's fast copy.
+  - The rest of the page is off meanwhile, a second install is refused, and Play,
+    Co-Op and the benchmark wait (finishing an install writes the lists and
+    `plugins.txt`). An update of the launcher waits too.
+  - **Stop** ends the step at the next piece, file or entry, kills an outside unpacker,
+    removes the temporary folder (the wizard and Manual keep theirs for another try)
+    and what was copied into the mods folder, and puts back a mod of that name it was
+    replacing (it went to `recycle` first). When something cannot be removed or put
+    back, the message names it. An outside tool's listing is not stopped; it is short.
+  - Closing the window asks first, like a running copy into Downloads; the
+    launcher's own closes (update, roll back) wait the same way. Quit anyway stops the
+    install and closes once it has: an unpack waits at most 3 s, a copy until its undo
+    is done. A partly unpacked copy can stay in the system's temporary folder.
+  - A copy is made in `mods/.nvf-installing/` and renamed into place, so a crash or a
+    kill never leaves a half-made mod folder. A mod being replaced moves into `recycle`
+    only once the new copy is complete, after a journal is written; a launcher start puts
+    it back if the swap was cut off, and removes dead copies
+    ([mod-folders.md](mod-folders.md), "Folders that are never mods").
 
 The page is `mods_page` in `src/app.rs`; the tabs, the split and the log's line count are
 its constants there.

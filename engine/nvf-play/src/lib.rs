@@ -91,7 +91,9 @@ pub mod script_camera;
 pub mod camera_path;
 pub mod photo_lights;
 pub mod photo_path;
+pub mod photo_path_tab;
 pub mod photo_mode;
+pub mod live_tool;
 pub mod shake;
 pub mod sprint;
 pub mod game_start;
@@ -151,6 +153,7 @@ pub mod message_menu;
 pub mod moved;
 pub mod music;
 pub mod occlusion;
+pub mod os_key_layout;
 pub mod pad;
 pub mod full_screen_key;
 pub mod pause;
@@ -175,6 +178,7 @@ pub mod reticle;
 pub mod rumble;
 pub mod safe_zone;
 pub mod save;
+pub mod seamless;
 pub mod screen_splatter;
 pub mod script;
 pub mod script_input;
@@ -386,7 +390,7 @@ pub enum RenderCell {
 /// Where the player is now: the worldspace, and the interior cell when inside one. Set
 /// from [`PlayData`] at the start; physics changes it when it applies a [`Travel`]
 /// (PlaySet::Physics), so later sets of the same frame see the destination.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
     /// The worldspace (FormID): the one being played, or, inside an interior, the one
     /// the player last walked in.
@@ -562,7 +566,7 @@ impl Plugin for PlayPlugin {
             .add_plugins(script_texture_filter::ScriptTextureFilterPlugin)
             .add_plugins((chargen::ChargenPlugin, creator::CreatorPlugin, fade::FadePlugin))
             .add_plugins((levelup::LevelUpPlugin, sneak_gauges::SneakGaugesPlugin, sound_cover::SoundCoverPlugin))
-            .add_plugins(campfire::CampfirePlugin)
+            .add_plugins((campfire::CampfirePlugin, seamless::SeamlessPlugin))
             .add_plugins(perk_marks::PerkMarksPlugin)
             .add_plugins(softlock::SoftlockPlugin)
             .add_plugins(sup_screen::SupScreenPlugin)
@@ -588,6 +592,9 @@ impl Plugin for PlayPlugin {
             .add_plugins(free_cam::FreeCamPlugin)
             .add_plugins(script_camera::ScriptCameraPlugin)
             .add_plugins(photo_mode::PhotoModePlugin)
+            // Which live in-game tool (nvforever's visual preset editor) has the screen.
+            .init_resource::<live_tool::LiveTool>()
+            .add_systems(PreUpdate, live_tool::settle)
             .add_plugins(aim_zoom::AimZoomPlugin)
             .add_plugins(save::SavePlugin)
             .add_plugins(main_menu::MainMenuPlugin)

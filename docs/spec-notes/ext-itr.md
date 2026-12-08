@@ -336,6 +336,24 @@ Neither `itr-nvse.dll` nor any C++ source code was consulted for this change.
   speech return an empty string. Missing and null callers raise the
   required-calling-reference runtime error [observed].
 
+### ITR:OnDialogueText
+
+- [documented] The GECK Wiki example takes five arguments: speaker, topic,
+  INFO, subtitle text, and voice path. The Nexus #96922 v1.1.0 changelog says
+  “Added the spoken line's duration in seconds to the ITR:OnDialogueText event (consumed by Floating Subtitles)”.
+  [GECK Wiki](https://geckwiki.com/index.php?title=ITR:OnDialogueText)
+  [Nexus changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [observed, operator report] On 2026-12-04, `SetEventHandler` returned 1.0 for OnDialogueText on Fallout: New Vegas 1.4.0.525 (0x040020D0), xNVSE 6.4.9 (0x06040090), and itr-nvse 20300 after a fresh coc GSProspectorSaloonInterior. Probe: `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [design] Keep the five arguments from the GECK Wiki example. The
+  v1.1.0 duration field is unimplemented. Pass the resolved Data-relative voice
+  path, or an empty string without a dialogue voice. Publish each active
+  response before dispatch so callbacks can read its emotion.
+- [hypothesis] Dispatch once for each response that starts, including greetings,
+  chosen topics, and local world speech such as Say and SayTo. Skipped
+  responses, co-op playback received from another peer, and radio playback
+  do not dispatch. A talking activator using another actor's voice reports
+  the speaking actor.
+
 ## 8. Combat (batch 2)
 
 | Function | NVForever |
@@ -672,3 +690,37 @@ No plugin DLL or C++ source code was consulted.
   the limb. Accept the optional integer arguments and leave their effects
   undefined in NVForever. The session record is available to a physics
   consumer. This patch does not apply it to rendered debris.
+
+## SpawnTempParticle (#5737)
+
+- [observed, operator report] The 2026-12-04 opcode query registered
+  SpawnTempParticle at 0x40DE (16606) in Fallout: New Vegas 1.4.0.525,
+  xNVSE 6.4.9 and ITR NVSE 2.3.0 (20300).
+  See `tools/capture/jip-probes/itr230.steps.json` (PR #5742).
+- [documented] The ITR author describes placing “a temporary particle NIF
+  at a world position aligned to a surface normal”.
+  [Nexus Mods changelog](https://www.nexusmods.com/newvegas/mods/96922?tab=logs)
+- [hypothesis] Pending a live call probe, the parameter list
+  `nifPath x y z nx ny nz scale duration [opt]` is a hypothesis (only opcode
+  `0x40DE` is observed in `tools/capture/jip-probes/itr230.steps.json` and the
+  Nexus changelog states only “a temporary particle NIF at a world position
+  aligned to a surface normal”). Specifically, `scale`, `duration`, and the
+  optional 10th numeric argument (and parameter order) are our own guess
+  (`[hypothesis]`) awaiting a live call probe. The calling-reference
+  requirement, parameter order, unresolved-path result (`0`), optional
+  argument's native type, and native operand encoding all await a live call
+  probe.
+- [design] Compile `ref.SpawnTempParticle nifPath x y z nx ny nz scale duration [opt]`
+  by name. Accept an optional numeric argument with no rendering effect.
+  Defer native opcode argument decoding pending capture evidence.
+- [design] Validate the caller (reporting `"SpawnTempParticle: missing or null
+  calling reference"` on missing/null/deleted callers), mesh path, and finite
+  required numbers. Return 0 for an unresolved NIF path and 1 for an accepted
+  request. Queue
+  up to 64 requests, dropping the oldest when full. Pending requests carry
+  over with the live session. The renderer spawns a temporary NIF and
+  emitters at the game-space position and uniform scale. It rotates local
+  +Z toward the normal by the shortest arc and keeps the effect upright for
+  an unnormalizable normal. An absolute game-clock deadline caps the holder
+  and emitters at 86,400 seconds. Zero or negative lifetimes end on the next
+  update. Already emitted particles keep their authored lifetimes.
