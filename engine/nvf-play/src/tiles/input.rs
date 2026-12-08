@@ -924,6 +924,14 @@ pub(super) fn hud_input_menu(game: &fnv_game::Game<'_>, tiled: bool, mods_page: 
     }
 }
 
+pub(crate) fn pause_overlay_input_root(ui: &fnv_ui::Ui, requested: bool) -> Option<fnv_ui::TileId> {
+    if requested && super::mods::pause_overlay_active(ui) {
+        ui.menu(super::mods::START_MENU)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn feed(
     mut script: ResMut<ScriptState>,
     menus: Res<super::vanilla::TileMenus>,
@@ -975,17 +983,22 @@ pub(crate) fn feed(
     // The menus that take input, back to front (see the module doc): the HUD only under
     // the test aid, or with a script's HUD cursor (ToggleHUDCursor, `fnv_game::nvse_jip9`).
     let mut taking = Vec::new();
-    // T11: the pause menu's Mods page takes the pointer and keys for the start menu's
-    // tiles (`super::mods`); the test aid's pointer is then the page's, not the HUD's.
+    // T11: the pause menu's Mods page (or an active StartMenu Pause overlay on Page::Main) takes
+    // the pointer and keys for the start menu's tiles (`super::mods`); the test aid's pointer is
+    // then the page's, not the HUD's.
+    let paused_now = paused.as_ref().is_some_and(|p| p.0);
     let mods_page = menus.start && paused.as_ref().zip(page.as_ref()).is_some_and(|(p, pg)| crate::pause::mods_open(p, pg));
-    taking.extend(hud_input_menu(&rt.game, menus.hud, mods_page, aid_at.is_some()));
+    let pause_overlay_root = pause_overlay_input_root(
+        &rt.game.ui_tree,
+        menus.start && paused_now && page.as_deref() == Some(&crate::pause::Page::Main),
+    );
+    let start_root = if mods_page { rt.game.ui_tree.menu(super::mods::START_MENU) } else { pause_overlay_root };
+    taking.extend(hud_input_menu(&rt.game, menus.hud, start_root.is_some(), aid_at.is_some()));
     // The dialogue menu, under anything over the conversation (it does not take with one up).
-    let dialog_menu = inputs.dialog.as_ref().and_then(|d| d.taking(&rt.game, paused.as_ref().is_some_and(|p| p.0)));
+    let dialog_menu = inputs.dialog.as_ref().and_then(|d| d.taking(&rt.game, paused_now));
     taking.extend(dialog_menu);
     taking.extend(inputs.taking(*menus, &rt.game, inventory.as_ref().is_some_and(|i| i.ready.is_some())));
-    if mods_page {
-        taking.extend(rt.game.ui_tree.menu(super::mods::START_MENU));
-    }
+    taking.extend(start_root);
     // MCM reads a click in two frames running (`fnv_ui::input::Pointer::click_steps`).
     rt.game.ui_pointer.click_steps = if mods_page { 2 } else { 1 };
     // T15b: a drag on the tutorial menu's marker ends with its press or that menu, whether or
@@ -1160,7 +1173,7 @@ pub(crate) fn feed(
     // While a StartMenu mod search box is capturing text input, do not route keyboard
     // letters/arrows into tile `_PCButton_*` / `xleft`/`xright` bindings (script key-down
     // handlers still receive every physical scancode via `script_input`) [design, #6376].
-    if mods_page && super::mods::text_input_active(&rt.game.ui_tree) {
+    if start_root.is_some() && super::mods::text_input_active(&rt.game.ui_tree) {
         input.keys.clear();
         input.pads.retain(|p| !matches!(p.as_str(), "xup" | "xdown" | "xleft" | "xright"));
     }
@@ -1173,9 +1186,9 @@ pub(crate) fn feed(
             input.resolved = Some(candidates);
         }
     }
-    // The Mods page is drawn by the `locus` rule (`super::layout::layout_by_locus`): the
-    // pointer is matched against the same places.
-    if let (true, [menu]) = (mods_page, taking.as_slice()) {
+    // The Mods page and StartMenu Pause overlays are drawn by the `locus` rule
+    // (`super::layout::layout_by_locus`): the pointer is matched against the same places.
+    if let (true, [menu]) = (start_root.is_some(), taking.as_slice()) {
         input.resolved = Some(fnv_ui::input::hit_candidates_by_locus(&rt.game.ui_tree, *menu, &no_measure));
     }
     // A frame's own clicks are for the screen up now; a script's kept theirs when queued.
@@ -1942,5 +1955,23 @@ End"#
                 assert_eq!(game.other.jip12.item_menus.get(&code).map(|v| v.filter), Some([1, 1]));
             }
         }
+    }
+
+    #[test]
+    fn pause_overlay_input_root_activates_only_when_start_menu_overlay_takes_over_pause() {
+        let mut ui = fnv_ui::Ui::new();
+        let src = fnv_ui::MemSource::default().with(
+            r"menus\options\start_menu.xml",
+            r#"<menu name="StartMenu"><class>&StartMenu;</class><_HelpMenu+Visible>0</_HelpMenu+Visible><rect name="NOGLOW_BRANCH"><rect name="main_container"><_enabled>1</_enabled></rect></rect></menu>"#,
+        );
+        let root = ui.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
+        ui.update();
+
+        assert_eq!(pause_overlay_input_root(&ui, true), None, "inactive overlay leaves Pause column in control");
+
+        ui.set_float("StartMenu/_HelpMenu+Visible", 1.0);
+        ui.update_values();
+        assert_eq!(pause_overlay_input_root(&ui, true), Some(root), "active Help overlay routes StartMenu pointer input on Page::Main");
+        assert_eq!(pause_overlay_input_root(&ui, false), None, "unrequested surface stays None");
     }
 }
