@@ -27,11 +27,17 @@ pub struct Request {
     pub offset: f32,
 }
 
-/// The render the tiles ask for this frame, if any: `_Render` true, with the player's
-/// position and a positive, finite frustum.
+/// The render the tiles ask for this frame, if any: `_Render` true, local map mode active
+/// (`_MapMode` absent or non-zero), updates enabled (`_ToggleUpdate` absent or non-zero),
+/// with the player's position and a positive, finite frustum [design: in world-map mode
+/// `_MapMode = 0` hides `MapRender` and updates stop writing `_PlrX`/`_PlrY`/`_PlrZ`; keeping
+/// absent traits defaulting to enabled preserves existing minimal XML and tests].
 pub fn request(ui: &Ui) -> Option<Request> {
     let get = |t: &str| ui.get_float(&format!("{ROOT}/{t}")).filter(|v| v.is_finite());
-    if get("_Render").unwrap_or(0.0) == 0.0 {
+    if get("_Render").unwrap_or(0.0) == 0.0
+        || get("_MapMode").is_some_and(|m| m == 0.0)
+        || get("_ToggleUpdate").is_some_and(|t| t == 0.0)
+    {
         return None;
     }
     let half = get("_FrustumSize").filter(|h| *h > 0.0)? as f32;
@@ -80,6 +86,29 @@ mod tests {
         assert_eq!(request(&ui("0", [1000.0, -500.0])), None);
         let r = request(&ui("1", [1000.0, -500.0])).unwrap();
         assert_eq!(r, Request { centre: [1000.0, -500.0, 300.0], half: 2048.0, offset: 10000.0 });
+    }
+
+    #[test]
+    fn world_map_mode_and_disabled_updates_do_not_request_local_render() {
+        let path = r"menus\main\hud_main_menu.xml";
+        let build = |mode: &str, toggle: &str| {
+            let file = format!(
+                r#"<menu name="HUDMainMenu"> <rect name="ModernMinimap">
+                <_MapMode> {mode} </_MapMode> <_ToggleUpdate> {toggle} </_ToggleUpdate>
+                <_PlrX> 1000 </_PlrX> <_PlrY> -500 </_PlrY> <_PlrZ> 300 </_PlrZ>
+                <_FrustumSize> 2731 </_FrustumSize> <_CameraOffset> 10000 </_CameraOffset>
+                <_Render> 1 </_Render>
+                </rect> </menu>"#
+            );
+            let src = MemSource::default().with(path, &file);
+            let mut ui = Ui::new();
+            ui.load_menu(&src, path).unwrap();
+            ui.update();
+            ui
+        };
+        assert_eq!(request(&build("0", "1")), None, "world map mode must not trigger a local camera render");
+        assert_eq!(request(&build("1", "0")), None, "disabled updates must not trigger a local camera render");
+        assert!(request(&build("1", "1")).is_some(), "local map mode with updates enabled renders");
     }
 
     #[test]
