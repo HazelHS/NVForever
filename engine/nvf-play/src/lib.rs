@@ -94,6 +94,7 @@ pub mod photo_path;
 pub mod photo_path_tab;
 pub mod photo_mode;
 pub mod live_tool;
+pub mod tool_kit;
 pub mod shake;
 pub mod sprint;
 pub mod game_start;

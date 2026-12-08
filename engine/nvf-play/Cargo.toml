@@ -51,6 +51,9 @@ png = "0.18"
 # Photo mode names its pictures by the local date and time (photo_mode.rs); the version
 # fnv-game already builds (docs/design/dependencies.md), no second copy.
 jiff = "1"
+# The tool kit for live in-game tools (src/tool_kit/): the egui version nvforever
+# already builds its tool panel with (docs/design/dependencies.md), no second copy.
+bevy_egui.workspace = true
 
 # Reuse fnv-install's known-folder lookup dependency and the engine's tempfile
 # for atomic, no-replace publication of imported saves.
