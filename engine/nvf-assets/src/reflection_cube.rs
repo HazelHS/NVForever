@@ -251,7 +251,7 @@ struct Fade {
 
 /// The RGBA16F bytes of every level as floats, in order.
 fn decode_levels(levels: &[Vec<u8>]) -> Vec<f32> {
-    levels.iter().flat_map(|b| b.chunks_exact(2).map(|h| half::f16::from_le_bytes([h[0], h[1]]).to_f32())).collect()
+    levels.iter().flat_map(|b| b.as_chunks::<2>().0.iter().map(|h| half::f16::from_le_bytes(*h).to_f32())).collect()
 }
 
 /// The levels of `shape`'s sizes holding `from` mixed toward `to` by `w` (0..1), as RGBA16F.

@@ -932,10 +932,10 @@ fn a_physical_light_reads_back_as_the_display_light() {
 /// cube is shown at once.
 #[test]
 fn refills_of_the_same_place_fade_and_a_new_place_does_not() {
-    for r in [Refill::Room, Refill::Box, Refill::Moved, Refill::Lamps, Refill::Light, Refill::Profile] {
+    for r in [Refill::Room, Refill::Box, Refill::Moved, Refill::Lamps, Refill::Light] {
         assert!(fades(Some(r)), "{}", r.name());
     }
-    for r in [None, Some(Refill::Mode), Some(Refill::Cell)] {
+    for r in [None, Some(Refill::Mode), Some(Refill::Cell), Some(Refill::Profile)] {
         assert!(!fades(r), "{r:?}");
     }
     assert!(FADE_SECONDS > CHECK_INTERVAL as f32, "walking keeps a fade going rather than stepping");

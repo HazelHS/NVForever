@@ -87,9 +87,9 @@
 //!   cube). The gather time starts after the per-frame room-marker search for the wait's
 //!   key, which runs every frame either way.
 //! - **How a refill shows** ([`fades`], #6954): a refill of the same place (the eye's step,
-//!   the lamps, the box, the light, the profile) blends in over [`FADE_SECONDS`]
+//!   the lamps, the box, the light) blends in over [`FADE_SECONDS`]
 //!   (nvf_assets `ReflectionCube::fade_to`); a first fill, a new camera or cube, indoors
-//!   against outdoors and another cell are shown at once. Shown at once, the ground lamps'
+//!   against outdoors, another cell and a new or lost dome profile are shown at once. Shown at once, the ground lamps'
 //!   and the room's refills made every authored surface's reflection jump as the eye moved
 //!   (the owner's playtest, 2026-12-08: shimmer in motion with a PBR pack) [design].
 //! - **Where** (maintainer decision 2026-11-22, #3238): the main thread only gathers the
@@ -164,10 +164,11 @@ pub const FADE_SECONDS: f32 = 0.5;
 
 /// Whether a refill for `reason` blends in (`true`) or is shown at once: a first fill, a new
 /// camera or cube (no reason), indoors against outdoors and another interior cell are a
-/// different place, shown at once; the eye's step, the lamps, the room box and the light
-/// change the same place and fade, as does a new dome profile (#6954) [design].
+/// different place, and a new or lost dome profile a different sky, shown at once; the eye's
+/// step, the lamps, the room box and the light change the same place and fade (#6954)
+/// [design].
 pub fn fades(reason: Option<Refill>) -> bool {
-    !matches!(reason, None | Some(Refill::Mode | Refill::Cell))
+    !matches!(reason, None | Some(Refill::Mode | Refill::Cell | Refill::Profile))
 }
 /// Samples of each hemisphere's profile over the sine of elevation 0..1.
 const SAMPLES: usize = 33;
