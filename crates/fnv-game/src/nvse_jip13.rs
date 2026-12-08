@@ -627,13 +627,26 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             crate::functions::refs::put_ref(g, r, cell, pos, None);
             yes(true)
         }
-        // To the reticle's point within the range (10,000 by default) [documented]; 0
-        // when it points at nothing within it (see docs/spec-notes/jip-physics-13.md §4).
+        // To the reticle's point within the range (10,000 by default) [documented]; an
+        // explicit range of 0 places the reference at the reticle ray's origin (the
+        // player camera, plus any offsets) [hypothesis]; 0 when a positive range points
+        // at nothing within it or when the range is negative or non-finite [hypothesis]
+        // (see docs/spec-notes/jip-physics-13.md §4).
         "movetoreticle" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
-            let range = num(args, 0).filter(|&x| x > 0.0).unwrap_or(10_000.0) as f32;
             let Some(ret) = g.senses.reticle else { return Some(Ok(zero)) };
-            let Some(d) = ret.hit.filter(|&d| d <= range) else { return Some(Ok(zero)) };
+            let d = match num(args, 0) {
+                Some(0.0) => 0.0,
+                Some(x) if !x.is_finite() || x < 0.0 => return Some(Ok(zero)),
+                Some(x) => {
+                    let Some(d) = ret.hit.filter(|&d| d <= x as f32) else { return Some(Ok(zero)) };
+                    d
+                }
+                None => {
+                    let Some(d) = ret.hit.filter(|&d| d <= 10_000.0) else { return Some(Ok(zero)) };
+                    d
+                }
+            };
             let p = [0, 1, 2].map(|k| ret.start[k] + ret.dir[k] * d);
             let pos = [p[0] + num(args, 1).unwrap_or(0.0) as f32, p[1] + num(args, 2).unwrap_or(0.0) as f32, p[2] + num(args, 3).unwrap_or(0.0) as f32];
             let cell = g.cell_of(FormId::PLAYER_REF);

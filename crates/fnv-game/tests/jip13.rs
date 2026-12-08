@@ -264,6 +264,17 @@ fn moves_and_rotations() {
     q(&mut g, "BoxRef.MoveToReticle 1000 0 0 10");
     assert_eq!(g.world.get(FormId(BOX_REF)).unwrap().pos, [0.0, 50.0, 110.0]);
     assert_eq!(n(&mut g, "BoxRef.MoveToReticle 10"), 0.0, "beyond the range");
+    // Explicit maxRange 0 places the reference at the reticle origin (camera) plus offsets,
+    // even when a hit lies further out or when the reticle points at open sky.
+    assert_eq!(n(&mut g, "BoxRef.MoveToReticle 0"), 1.0);
+    assert_eq!(g.world.get(FormId(BOX_REF)).unwrap().pos, [0.0, 0.0, 100.0]);
+    assert_eq!(n(&mut g, "BoxRef.MoveToReticle 0 3 -4 5"), 1.0);
+    assert_eq!(g.world.get(FormId(BOX_REF)).unwrap().pos, [3.0, -4.0, 105.0]);
+    assert_eq!(n(&mut g, "BoxRef.MoveToReticle -5"), 0.0, "negative range rejected");
+    g.senses.reticle = Some(fnv_game::functions::senses::Reticle { start: [12.0, 34.0, 56.0], dir: [0.0, 1.0, 0.0], hit: None, limb: None });
+    assert_eq!(n(&mut g, "BoxRef.MoveToReticle"), 0.0, "omitted range still requires a hit");
+    assert_eq!(n(&mut g, "BoxRef.MoveToReticle 0"), 1.0, "explicit 0 works without a reticle hit");
+    assert_eq!(g.world.get(FormId(BOX_REF)).unwrap().pos, [12.0, 34.0, 56.0]);
 }
 
 fn s_of(g: &mut Game, body: &str) -> String {

@@ -66,7 +66,7 @@ GetAngularVelocity]; mass in kilograms [documented: GetCollisionObjProperty].
 | Function | NVForever |
 |---|---|
 | MoveToNode `ref node [x y z]` | to the node's place in the target's 3D plus the offsets [documented]; 0 while the target's tree is not known yet (its first ask) [hypothesis] |
-| MoveToReticle `[range] [x y z]` | to the reticle's point within the range, 10,000 by default, plus the offsets [documented]; 0 beyond it [hypothesis] |
+| MoveToReticle `[range] [x y z]` | to the reticle's point within the range, 10,000 by default, plus the offsets [documented]; an explicit range of `0` places the reference at the reticle origin (camera) plus offsets [hypothesis]; 0 beyond a positive range or for a negative/non-finite range [hypothesis] |
 | MoveToFadeDelay `marker seconds` | MoveToMarkerWithFade after the delay [documented] |
 | PlaceAtCell `base count cellOrWorld x y z` | `count` references at the position: a worldspace's cell at that grid square, or the cell given [documented]; the last made |
 | RotateAroundPoint `x y z ax ay az` | the place and angles both turned about the point by the angles [documented]; the angles taken as the references keep theirs [hypothesis] |
