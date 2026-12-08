@@ -310,3 +310,51 @@ fn attach_lights_marks_the_light_changed_only_when_it_writes() {
         assert_eq!(&frames[1..], &[false, false], "physical={physical}: no change mark once paired");
     }
 }
+
+/// #6954: a refill handed to `fade_to` blends from the shown content to the new one
+/// (smoothstep of real time), writing a new generation each step, and ends on the new bytes
+/// exactly; `set_levels` during a fade ends it at once.
+#[test]
+fn a_refill_fades_from_the_shown_content_and_ends_exact() {
+    let mut images = Assets::<Image>::default();
+    let mut cube = ReflectionCube::new(&mut images);
+    // No content yet: shown at once.
+    cube.fade_to(specular_levels(|_, _| Vec3::splat(0.0)), 0.5);
+    assert!(!cube.fading() && cube.generation() == 1);
+    let target = specular_levels(|_, _| Vec3::splat(1.0));
+    cube.fade_to(target.clone(), 0.5);
+    assert!(cube.fading());
+    assert_eq!(cube.generation(), 1, "nothing written until the fade moves");
+    cube.advance_fade(0.25);
+    assert_eq!(cube.generation(), 2);
+    let mid = texel(&cube.levels()[0], 0, 0, 0, 0);
+    assert!((mid[0] - 0.5).abs() < 0.01, "halfway in time is halfway in smoothstep: {mid:?}");
+    assert_eq!(mid[3], 1.0, "alpha stays 1");
+    // A new refill mid-fade starts from the blend shown.
+    cube.fade_to(specular_levels(|_, _| Vec3::splat(0.0)), 0.5);
+    cube.advance_fade(0.0);
+    assert!((texel(&cube.levels()[0], 0, 0, 0, 0)[0] - 0.5).abs() < 0.01, "no jump back to the old fill");
+    cube.advance_fade(1.0);
+    assert!(!cube.fading());
+    assert_eq!(cube.levels()[0], specular_levels(|_, _| Vec3::splat(0.0))[0], "ends on the new bytes");
+    // set_levels ends a fade.
+    cube.fade_to(target.clone(), 0.5);
+    cube.set_levels(target.clone());
+    assert!(!cube.fading());
+    assert_eq!(cube.levels(), &target[..]);
+}
+
+/// #6954: `on_gpu` holds from the first written fill through later fills not yet written
+/// (the texture shows the previous one), while `ready` waits for the last.
+#[test]
+fn on_gpu_holds_through_a_refill_while_ready_waits() {
+    let mut images = Assets::<Image>::default();
+    let mut cube = ReflectionCube::new(&mut images);
+    assert!(!cube.on_gpu());
+    cube.fill(|_, _| Vec3::splat(0.3));
+    assert!(!cube.on_gpu() && !cube.ready());
+    cube.uploaded.store(cube.generation(), Ordering::Release);
+    assert!(cube.on_gpu() && cube.ready());
+    cube.fill(|_, _| Vec3::splat(0.6));
+    assert!(cube.on_gpu() && !cube.ready());
+}

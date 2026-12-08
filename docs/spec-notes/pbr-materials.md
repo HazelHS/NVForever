@@ -994,6 +994,17 @@ reflection); computed on the CPU from what the renderer already lights the room 
   1/128 or its place or radius past 8. Indoors against outdoors, another interior cell,
   another room marker and a new sky dome profile refill at once, without the quarter-second
   wait. A room fill takes 6,144 level-0 texels x the lamps plus the filter.
+- **How a refill shows** [design, #6954]. A refill of the same place (the eye's 64-unit
+  step, the lamps, the box, the light) blends in from what the cube shows over half a
+  second of real time (smoothstep), the blend written each frame; a first fill, a new
+  camera or cube, indoors against outdoors, another interior cell and a new or lost dome
+  profile are shown at once. A view that pairs the cube under Physical lighting keeps it while a
+  refill is written (the texture shows the previous fill until then). Before, each refill
+  was shown in one frame and the pairing dropped for that frame, so authored surfaces'
+  reflections jumped and flashed the sky's specular as the eye moved [observed: the
+  owner's playtest 2026-12-08, a PBR maps pack, DLSS Performance, Physical lighting:
+  shimmer in motion, gone with Reflections on authored materials off; 25 fills in 90 s,
+  17 for the eye's step and 7 for the lamps].
 - **Where the fill runs** [design, owner 2026-11-22, #3238: the maintainer asked for the
   fill off the main thread, since on the main thread it took up to 4.89 ms (9 lamps, Doc
   Mitchell's house) up to four times a second while walking indoors]. The main thread

@@ -1334,12 +1334,15 @@ fn select_specular_map<'a>(
 }
 
 /// The view's reflection cube when its specular is paired onto the view's light
-/// ([`select_specular_map`]): ready, with the reflection pairing installed.
+/// ([`select_specular_map`]): some fill on the GPU, with the reflection pairing installed.
+/// Not the last fill's `ready`: the texture shows the previous fill until the next is
+/// written, and dropping the pair for that frame flashed the sky's specular on authored
+/// surfaces at every refill (#6954; nvf_assets reflection_cube.rs, "On the GPU").
 fn paired_cube(
     cube: Option<&nvf_assets::reflection_cube::ReflectionCube>,
     gate_installed: bool,
 ) -> Option<&nvf_assets::reflection_cube::ReflectionCube> {
-    cube.filter(|c| gate_installed && c.ready())
+    cube.filter(|c| gate_installed && c.on_gpu())
 }
 
 /// The intensity of a view's environment map light, and whether it is exact (the
@@ -2010,6 +2013,26 @@ mod tests {
         cube.fill(|_, _| Vec3::splat(0.5));
         assert!(!cube.ready());
         assert_eq!(select_specular_map(&phys_spec, Some(&cube), true), &phys_spec);
+    }
+
+    /// #6954: once a fill is on the GPU the view keeps the cube through a refill (the texture
+    /// shows the previous fill until the next is written) and through a fade's every step, so
+    /// authored surfaces never flash the sky's specular for a frame.
+    #[test]
+    fn a_refill_keeps_the_reflection_cube_paired() {
+        let mut images = Assets::<Image>::default();
+        let phys_spec = images.add(Image::default());
+        let mut cube = nvf_assets::reflection_cube::ReflectionCube::new(&mut images);
+        cube.fill(|_, _| Vec3::splat(0.5));
+        nvf_assets::reflection_cube::test_support::mark_uploaded(&cube);
+        assert_eq!(select_specular_map(&phys_spec, Some(&cube), true), &cube.specular);
+        cube.fill(|_, _| Vec3::splat(0.2));
+        assert!(!cube.ready(), "the refill is not written yet");
+        assert_eq!(select_specular_map(&phys_spec, Some(&cube), true), &cube.specular, "still paired");
+        cube.fade_to(nvf_assets::reflection_cube::specular_levels(|_, _| Vec3::splat(0.8)), 0.5);
+        cube.advance_fade(0.1);
+        assert_eq!(select_specular_map(&phys_spec, Some(&cube), true), &cube.specular, "paired while it fades");
+        assert_eq!(select_specular_map(&phys_spec, Some(&cube), false), &phys_spec, "never without the pairing");
     }
 
     /// Review of #6124: a view whose reflection cube is paired keeps the cube's unit intensity
