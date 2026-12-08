@@ -270,11 +270,13 @@ fn queue_enable(commands: &mut Commands, id: String, approved: Option<String>) {
         let result = world
             .resource_mut::<Launch>()
             .set_enabled(&id, approved.as_deref());
-        report(
-            world,
-            result,
-            "Code mod selection applies on the next game load or new game.",
-        );
+        let applied = result.is_ok() && codemods::sync_live_session(world);
+        let message = if applied {
+            "Code mod selection applied."
+        } else {
+            "Code mod selection applies on the next game load or new game."
+        };
+        report(world, result, message);
     });
 }
 

@@ -583,6 +583,44 @@ pub(crate) fn change_config(
     Ok(())
 }
 
+/// Immediately sync the running game's code-mod `Session` to match the updated
+/// [`Launch`] enabled set without requiring a save reload [design, #6714].
+///
+/// Shuts down the previous session first so retired mods cleanly tear down
+/// shaders, weather/PBR layers, HUD overlays, audio, and vehicles, while
+/// preserving persistent mod storage records across the swap. Returns `true`
+/// if an active in-game runtime was updated, or `false` if called before a
+/// game is loaded (e.g. from the main menu).
+pub(crate) fn sync_live_session(world: &mut World) -> bool {
+    if !world.contains_resource::<crate::sim::SimState>() || !world.contains_resource::<Launch>() {
+        return false;
+    }
+    let mut applied = false;
+    world.resource_scope(|world, launch: Mut<Launch>| {
+        world.resource_scope(|world, mut sim: Mut<crate::sim::SimState>| {
+            if let Some(rt) = world
+                .get_resource_mut::<crate::script::ScriptState>()
+                .and_then(|state| state.into_inner().rt.as_mut())
+            {
+                crate::script::with_world(rt, &mut sim, |rt| {
+                    let saved = rt.codemods.as_ref().map_or_else(Saved::default, |old| Saved {
+                        records: old.snapshot(),
+                        ..Saved::default()
+                    });
+                    rt.codemods = None;
+                    rt.game.set_code_mod_runtime(None);
+                    rt.codemods = Session::start(Some(&launch), saved, &mut rt.game);
+                    if let Some(session) = &rt.codemods {
+                        session.game_loaded(&mut rt.game);
+                    }
+                    applied = true;
+                });
+            }
+        });
+    });
+    applied
+}
+
 /// The current play session's host, for the engine's render stage.
 pub fn visual_host(script: &crate::script::ScriptState) -> Option<Arc<Mutex<Host>>> {
     script.rt.as_ref()?.codemods.as_deref()?.host.clone()
