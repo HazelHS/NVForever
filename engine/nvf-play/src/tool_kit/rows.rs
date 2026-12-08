@@ -59,10 +59,19 @@ pub struct RowInfo {
     pub enabled: bool,
     /// Its click targets, left to right or top to bottom: a choice's `<`, value and `>`
     /// (then, while its list is open, one per option), a bar's buttons, one per list item,
-    /// the tabs. A list item scrolled out of view is `Rect::NOTHING` (not a target).
+    /// the tabs. A list item scrolled out of view is `Rect::NOTHING`, which is no target
+    /// and whose centre is NaN: callers skip parts that are not `is_positive()` (slice 2's
+    /// focus will), or use [`RowInfo::target`].
     pub parts: Vec<Rect>,
     /// Drawn highlighted: under the pointer or focused.
     pub lit: bool,
+}
+
+impl RowInfo {
+    /// Part `k` when it is a target now (in view), else none.
+    pub fn target(&self, k: usize) -> Option<Rect> {
+        self.parts.get(k).copied().filter(|r| r.is_positive())
+    }
 }
 
 /// A window's rows of this frame and its focus, kept in egui's memory under the window's id.
@@ -93,9 +102,11 @@ impl Nav {
     /// Starts the window's frame in egui pass `pass`: the rows cleared, the focus kept, the
     /// measures and kept sizes forgotten when the window was not drawn in the pass before
     /// (it has opened again).
-    pub(super) fn start(&mut self, pass: u64) {
+    /// Whether it had opened again.
+    pub(super) fn start(&mut self, pass: u64) -> bool {
         self.rows.clear();
-        if pass != self.seen.wrapping_add(1) {
+        let opened = pass != self.seen.wrapping_add(1);
+        if opened {
             self.label_ws.clear();
             self.label_w = 0.0;
             self.wanted_w = 0.0;
@@ -103,6 +114,7 @@ impl Nav {
             self.after.clear();
         }
         self.seen = pass;
+        opened
     }
 
     /// A slider label's width, measured once while the window is open.
@@ -588,6 +600,7 @@ mod tests {
         assert_eq!(parts.len(), 3, "one part per item");
         assert!(parts[0].is_positive() && parts[1].is_positive());
         assert_eq!(parts[2], Rect::NOTHING, "the third item is below the box: not a target");
+        assert_eq!(row(&h.settle(&mut draw), "names").target(2), None);
         // Scroll the box to its end with the wheel over it.
         let over = parts[0].center();
         let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -400.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
@@ -595,11 +608,11 @@ mod tests {
         for _ in 0..3 {
             h.settle(&mut draw);
         }
-        let parts = row(&h.settle(&mut draw), "names").parts.clone();
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0], Rect::NOTHING, "scrolled out at the top");
-        assert!(parts[2].is_positive(), "scrolled in");
-        assert_eq!(h.click(parts[2].center(), &mut draw).inner.list, Some(2), "part 2 is still item 2");
+        let list = row(&h.settle(&mut draw), "names").clone();
+        assert_eq!(list.parts.len(), 3);
+        assert_eq!(list.target(0), None, "scrolled out at the top");
+        let third = list.target(2).expect("scrolled in");
+        assert_eq!(h.click(third.center(), &mut draw).inner.list, Some(2), "part 2 is still item 2");
     }
 
     #[test]
@@ -655,7 +668,8 @@ mod tests {
         h.click(value.center(), &mut draw);
         let parts = row(&h.settle(&mut draw), "Curve").parts.clone();
         assert_eq!(parts.len(), 3 + 3, "the open list's items follow < value >");
-        assert_eq!(h.click(parts[5].center(), &mut draw).inner.choice, Some(2));
+        let last = row(&h.settle(&mut draw), "Curve").target(5).expect("the last option in view");
+        assert_eq!(h.click(last.center(), &mut draw).inner.choice, Some(2));
         assert_eq!(row(&h.settle(&mut draw), "Curve").parts.len(), 3, "a click closes the list");
     }
 

@@ -15,16 +15,22 @@
 //!   not make it jump [observed: photo_mode.rs keeps its longest tab's height]; a body
 //!   taller than the view scrolls.
 //! - **A body's room** [design]: the view below the window's anchored top, less what came
-//!   after that body in the last frame (its buttons and notices, measured). A notice line
-//!   that appears or goes is therefore counted late on a view too short for the whole
-//!   window: in its first frame the window keeps last frame's size and the new line is cut
-//!   off below the view; in the next egui keeps the grown window on screen by moving it up
+//!   after that body in the last frame (its buttons and notices, measured), so a notice
+//!   line that appears or goes is counted a frame late; accepted rather than reserving
+//!   room for lines that may never come. On a view too short for the whole window, what
+//!   that looks like is egui's doing and [hypothesis] (no test or picture checks it): in
+//!   the line's first frame the window keeps last frame's size and the new line is cut off
+//!   below the view; in the next egui keeps the grown window on screen by moving it up
 //!   while the body has already shrunk, leaving a one-frame gap at the bottom; from the
-//!   frame after that it is settled at its anchor. Accepted rather than reserving room for
-//!   lines that may never come.
+//!   frame after that it is settled at its anchor.
 //! - **Kept while open** [design]: the widest tabs, the tallest body and what follows each
 //!   body live in the window's [`Nav`] and are forgotten when the window opens again (it
-//!   was not drawn in the egui pass before).
+//!   was not drawn in the egui pass before). On that pass the window asks egui to discard
+//!   it and lay out once more within the frame (`Context::request_discard`: at most one
+//!   extra pass, as egui's `max_passes` is 2, and no repaint is asked for [documented: egui
+//!   0.36.2 `context.rs`]), so the first frame shown already has the measured width and
+//!   room. bevy_egui runs each frame through `Context::run_ui`, which honours it
+//!   [documented: bevy_egui 0.43.1 `lib.rs`, `run_egui_context_pass_loop_system`].
 
 use super::look::*;
 use super::rows::{Nav, RowInfo, RowKind, Rows};
@@ -94,7 +100,11 @@ impl<'a> ToolWindow<'a> {
     /// Draws the window; `add` fills it through the [`Shell`].
     pub fn show<R>(self, ctx: &egui::Context, add: impl FnOnce(&mut Shell) -> R) -> Shown<R> {
         let id = self.id;
-        let mut nav = take_nav(ctx, id);
+        let (mut nav, opened) = take_nav(ctx, id);
+        if opened {
+            // Its kept sizes are gone: measure them in this pass, show the next.
+            ctx.request_discard("a tool window opened: its tabs and footer are measured first");
+        }
         let width = self.width.max(nav.wanted_w);
         let rgb = interface::hud_rgb();
         let shown = egui::Area::new(id)
@@ -141,7 +151,7 @@ impl<'a> ToolWindow<'a> {
 /// content as rows. Its rows are kept apart from any window's.
 pub fn modal<R>(ctx: &egui::Context, id: impl egui::AsId, add: impl FnOnce(&mut Rows) -> R) -> Shown<R> {
     let id = Id::new(id);
-    let mut nav = take_nav(ctx, id);
+    let (mut nav, _) = take_nav(ctx, id);
     let rgb = interface::hud_rgb();
     let shown = egui::Modal::new(id).frame(Frame::NONE.inner_margin(PAD as i8)).backdrop_color(Color32::from_black_alpha(MODAL_SHADE)).show(ctx, |ui| {
         let sheet = ui.painter().add(Shape::Noop);
@@ -166,10 +176,10 @@ fn sheet_shape(content: Rect) -> Shape {
 }
 
 /// The window's focus state from egui's memory, its rows cleared for this frame.
-fn take_nav(ctx: &egui::Context, id: Id) -> Nav {
+fn take_nav(ctx: &egui::Context, id: Id) -> (Nav, bool) {
     let mut nav = ctx.data_mut(|d| d.remove_temp::<Nav>(id)).unwrap_or_default();
-    nav.start(ctx.cumulative_pass_nr());
-    nav
+    let opened = nav.start(ctx.cumulative_pass_nr());
+    (nav, opened)
 }
 
 fn put_nav(ctx: &egui::Context, id: Id, nav: Nav) {
@@ -356,6 +366,23 @@ mod tests {
         h.pass(Vec::new(), |_| ());
         let short = h.settle(|ctx| draw(ctx, &mut v, 2));
         assert!(short.rect.height() < tall.rect.height() - 300.0, "reopened, the window hugs its body: {:?} after {:?}", short.rect, tall.rect);
+    }
+
+    #[test]
+    fn the_first_frame_after_a_reopen_is_already_settled() {
+        let h = Headless::new();
+        let long = ["A rather long first tab", "And a second tab, longer", "Third"];
+        let draw = |ctx: &egui::Context| {
+            ToolWindow::new("reopen-tabs", "Tool").show(ctx, |s| {
+                s.tabs(&long, 0);
+            })
+        };
+        let settled = h.settle(draw);
+        assert!(settled.rect.width() > PANEL_W + 50.0);
+        // Closed for a frame, then the first frame shown (egui's kept pass) of the reopen.
+        h.pass(Vec::new(), |_| ());
+        let first = h.pass(Vec::new(), draw);
+        assert!((first.rect.width() - settled.rect.width()).abs() < 0.5, "no frame at the narrow width: {:?} then {:?}", first.rect, settled.rect);
     }
 
     #[test]

@@ -36,18 +36,20 @@ impl Headless {
         h
     }
 
-    /// One frame with `events`; `ui` draws it. egui may run more than one pass in a frame
-    /// (a new window's sizing pass): the input reaches the first, so its result is returned.
+    /// One frame with `events`; `ui` draws it. egui may run a second pass in a frame when
+    /// the first asks to be discarded (a tool window that opened): the result returned is
+    /// the first pass's that is kept, the one egui would show. The input reaches the first
+    /// pass only.
     pub fn pass<R>(&self, events: Vec<Event>, mut ui: impl FnMut(&egui::Context) -> R) -> R {
         let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, VIEW)), events, ..Default::default() };
-        let mut first = None;
+        let mut kept = None;
         let _ = self.ctx.run_ui(raw, |root| {
             let r = ui(root.ctx());
-            if first.is_none() {
-                first = Some(r);
+            if kept.is_none() && !root.ctx().will_discard() {
+                kept = Some(r);
             }
         });
-        first.expect("egui ran no pass")
+        kept.expect("egui kept no pass")
     }
 
     /// A few frames with no input, so windows are sized and placed; the last one's result.

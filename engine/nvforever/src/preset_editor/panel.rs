@@ -290,10 +290,11 @@ mod tests {
         assert!(b.click(value.center()).is_empty(), "the name opens the list");
         let parts = find(&b.settle(), tr("Presets")).parts.clone();
         assert_eq!(parts.len(), 3 + names.len(), "every preset in the list");
+        assert!(parts[3..].iter().all(|r| r.is_positive()), "every preset in view, none scrolled out");
         assert!(b.click(parts[3 + at].center()).is_empty(), "the chosen one: nothing to pick");
         b.click(value.center());
-        let parts = find(&b.settle(), tr("Presets")).parts.clone();
-        assert_eq!(b.click(parts[3 + other].center()), vec![Intent::Pick(names[other].clone())]);
+        let pick = find(&b.settle(), tr("Presets")).target(3 + other).expect("the other preset in view");
+        assert_eq!(b.click(pick.center()), vec![Intent::Pick(names[other].clone())]);
     }
 
     #[test]
@@ -317,7 +318,7 @@ mod tests {
         let other = (at + 1) % names.len();
         let value = find(&b.settle(), tr("Presets")).parts[1];
         b.click(value.center());
-        let item = find(&b.settle(), tr("Presets")).parts[3 + other];
+        let item = find(&b.settle(), tr("Presets")).target(3 + other).expect("the other preset in view");
         // Edits begin while the list is open (a value set some other way than a click).
         b.p.draft = Some(TonePreset { exposure: b.p.base_preset_ref().exposure + 0.5, ..b.p.base_preset_ref().clone() });
         assert_eq!(find(&b.settle(), tr("Presets")).parts.len(), 3, "the list closes");
