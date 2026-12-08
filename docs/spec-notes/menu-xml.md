@@ -364,6 +364,21 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
 - [hypothesis] `alpha` is 0–255, defaults to 255, and multiplies through ancestors as
   fractions of 255. [design] Clamp each local alpha to that range and retain fractional
   results without rounding.
+- [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+  FalloutNV.esm + BSAs, xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 528, 1280x720 windowed,
+  isolated staging copy] In `HUDMainMenu`, injecting 5 `<rect>` rows over an opaque black
+  backdrop (`0 / 45,000` non-black control pixels) — `locus=1` uncolored `alpha=255`,
+  `locus=1` uncolored `alpha=0`, `locus=1` colored (`255,0,0`) `alpha=0`, `locus=0`
+  uncolored `alpha=255`, and `locus=0` uncolored `alpha=0` — rendered every row's child
+  `<text>` (`515` yellow px, `mean_rgb [39.76, 39.76, 0.0]`) and child `<image>` (`1260`
+  yellow px, `mean_rgb [157.29, 157.29, 0.0]`) identically (`GetUIFloat` confirmed
+  `alpha=0` on the three `alpha=0` parents). A parent `<rect>`'s `alpha` is not passed to
+  its children regardless of `locus` or color traits. [design] In
+  `nvf-play/src/tiles/layout.rs`, apply this `<rect>` non-propagation in
+  `layout_hud_overlay` (`Locus::ExplicitFalse`, fixing HUD overlays such as Loot Menu for
+  FNV, Nexus `#61723`, `menus\prefabs\lootmenu\text_box.xml`, no DLL or source consulted)
+  while leaving standard `layout()` (`Locus::Additive`) and `layout_by_locus()`
+  (`Locus::Full`) menus unchanged pending separate verification.
 - [hypothesis] A false `visible` hides the entire subtree; missing means true. A true
   child cannot override a hidden parent.
 - [hypothesis] True `clips` crops children to this tile's rectangle. Nested ancestor

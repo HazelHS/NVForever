@@ -330,7 +330,21 @@ fn place(tile: &Tile, kind: &Kind, parent: Context, measure: &Measure<'_>) -> Co
 }
 
 /// What a tile's children stand in: `context` is the tile's own, `above` its parent's.
-fn children_context(tile: &Tile, mut context: Context, above: Context) -> Context {
+fn children_context(tile: &Tile, is_rect: bool, mut context: Context, above: Context) -> Context {
+    // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, GSDocMitchellHouse, pure-vanilla
+    // FalloutNV.esm + BSAs, xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 528, 1280x720
+    // windowed, isolated staging copy] A `<rect>`'s own `alpha` is not passed to its
+    // children regardless of `locus` or color traits (menu-xml.md §3.1.1).
+    // [design] Apply this `<rect>` non-propagation in `layout_hud_overlay`
+    // (`Locus::ExplicitFalse`, fixing HUD overlays such as Loot Menu for FNV, Nexus
+    // `#61723`, `menus\prefabs\lootmenu\text_box.xml`, no DLL or source consulted) here
+    // rather than in `place`, so a colored `<rect>`'s own `DrawItem.alpha` keeps its own
+    // alpha (an `alpha=0` colored `<rect>` does not paint a solid box) while its children
+    // inherit `above.alpha`. Standard `layout()` (`Locus::Additive`) and
+    // `layout_by_locus()` (`Locus::Full`) vanilla menus remain unchanged.
+    if is_rect && matches!(context.locus, Locus::ExplicitFalse) {
+        context.alpha = above.alpha;
+    }
     context.clip_above = context.clip;
     // Under `Locus::Full` (StartMenu / Mods pages), match `fnv_ui::input` (`by_locus`):
     // any `<clipwindow> 1` activates `context.window` so descendant `<clips> 1` tiles
@@ -444,7 +458,8 @@ fn ancestor_context(ui: &Ui, root: TileId, measure: &Measure<'_>, start: Context
         if !tile.live {
             return None;
         }
-        context = children_context(tile, place(tile, &kind(tile), context, measure), context);
+        let tile_kind = kind(tile);
+        context = children_context(tile, matches!(tile_kind, Kind::Rect), place(tile, &tile_kind, context, measure), context);
     }
     Some(context)
 }
@@ -471,6 +486,7 @@ fn walk_subtree(ui: &Ui, root: TileId, context: Context, measure: &Measure<'_>, 
             continue;
         }
         let kind = kind(tile);
+        let is_rect = matches!(kind, Kind::Rect);
         let context = place(tile, &kind, parent, measure);
         // Leaf non-target `<hotrect>` tiles with explicit `<alpha>`, no `<filename>`, and either
         // their own `<systemcolor>`, explicit `<red>`/`<green>`/`<blue>`, or dark
@@ -513,7 +529,7 @@ fn walk_subtree(ui: &Ui, root: TileId, context: Context, measure: &Measure<'_>, 
                 turn: turn(ui, tile),
             });
         }
-        let parent = children_context(tile, context, parent);
+        let parent = children_context(tile, is_rect, context, parent);
         let mut children = tile.children.clone();
         children.sort_by(|&a, &b| number(ui.tile(a), "depth", 0.0).total_cmp(&number(ui.tile(b), "depth", 0.0)));
         stack.extend(children.into_iter().rev().map(|id| (id, parent)));
@@ -1024,5 +1040,90 @@ mod tests {
         assert!(!names.contains(&"Focus"), "target hotrect must not paint: {names:?}");
         assert!(!names.contains(&"Row"), "parent hotrect must not paint: {names:?}");
         assert!(!names.contains(&"OmittedAlpha"), "omitted-alpha hotrect must not paint: {names:?}");
+    }
+
+    #[test]
+    fn hud_overlay_rect_alpha_does_not_propagate_to_children() {
+        let (ui, root) = tree(
+            r#"<menu name="M">
+              <rect name="UncoloredLocusOn">
+                <locus>1</locus><alpha>0</alpha>
+                <text name="UncoloredText"><string>Label</string></text>
+                <image name="UncoloredImg"><filename>icon.dds</filename></image>
+              </rect>
+              <rect name="ColoredLocusOn">
+                <locus>1</locus><red>255</red><green>0</green><blue>0</blue><alpha>0</alpha>
+                <text name="ColoredText"><string>Label</string></text>
+                <image name="ColoredImg"><filename>icon.dds</filename></image>
+              </rect>
+              <rect name="LocusOff">
+                <locus>0</locus><alpha>0</alpha>
+                <text name="LocusOffText"><string>Label</string></text>
+                <image name="LocusOffImg"><filename>icon.dds</filename></image>
+              </rect>
+              <rect name="ChildOwnAlpha">
+                <locus>1</locus><alpha>0</alpha>
+                <text name="HalfText"><alpha>128</alpha><string>Half</string></text>
+                <image name="ZeroImg"><alpha>0</alpha><filename>icon.dds</filename></image>
+              </rect>
+              <rect name="HiddenRect">
+                <locus>1</locus><alpha>0</alpha><visible>0</visible>
+                <text name="HiddenText"><string>Hidden</string></text>
+                <image name="HiddenImg"><filename>icon.dds</filename></image>
+              </rect>
+            </menu>"#,
+        );
+        let measure = |_: f64, _: &str, _: Option<f64>| (40.0, 20.0);
+        let items = layout_hud_overlay(&ui, root, &measure, false);
+        let find = |name: &str| items.iter().find(|i| ui.tile(i.tile).name == name);
+        let at = |name: &str| find(name).unwrap_or_else(|| panic!("missing {name}"));
+
+        // Uncolored rect (locus=1, alpha=0) preserves children at 255.
+        assert_eq!(at("UncoloredText").alpha, 255.0);
+        assert_eq!(at("UncoloredImg").alpha, 255.0);
+
+        // Colored rect (alpha=0) keeps its own alpha=0 (so it does not paint a solid box)
+        // while still preserving its children at 255.
+        assert_eq!(at("ColoredLocusOn").alpha, 0.0);
+        assert_eq!(at("ColoredText").alpha, 255.0);
+        assert_eq!(at("ColoredImg").alpha, 255.0);
+
+        // locus=0 rect (alpha=0) also preserves children at 255.
+        assert_eq!(at("LocusOffText").alpha, 255.0);
+        assert_eq!(at("LocusOffImg").alpha, 255.0);
+
+        // Child's own alpha still applies.
+        assert_eq!(at("HalfText").alpha, 128.0);
+        assert_eq!(at("ZeroImg").alpha, 0.0);
+
+        // visible=0 on the rect still hides its children.
+        assert!(find("HiddenRect").is_none());
+        assert!(find("HiddenText").is_none());
+        assert!(find("HiddenImg").is_none());
+
+        // Ancestor rect above the layout root also does not propagate alpha=0.
+        let child_root = ui.find_tile("M/UncoloredLocusOn/UncoloredText").unwrap();
+        let sub_items = layout_hud_overlay(&ui, child_root, &measure, false);
+        assert_eq!(sub_items.len(), 1);
+        assert_eq!(sub_items[0].alpha, 255.0);
+    }
+
+    #[test]
+    fn additive_and_full_locus_layouts_keep_rect_alpha_propagation_unchanged() {
+        let (ui, root) = tree(
+            r#"<menu name="M">
+              <rect name="Box">
+                <locus>1</locus><alpha>0</alpha>
+                <text name="ChildText"><string>Label</string></text>
+                <image name="ChildImg"><filename>icon.dds</filename></image>
+              </rect>
+            </menu>"#,
+        );
+        let measure = |_: f64, _: &str, _: Option<f64>| (40.0, 20.0);
+        for items in [layout(&ui, root, &measure, false), layout(&ui, root, &measure, true), layout_by_locus(&ui, root, &measure, false), layout_by_locus(&ui, root, &measure, true)] {
+            let at = |name: &str| items.iter().find(|i| ui.tile(i.tile).name == name).unwrap();
+            assert_eq!(at("ChildText").alpha, 0.0);
+            assert_eq!(at("ChildImg").alpha, 0.0);
+        }
     }
 }

@@ -2883,13 +2883,21 @@ mod tests {
         assert_eq!(drawn[1].colour[..3], hud);
         assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right });
         assert_eq!(drawn[2].rect, TileRect { left: 75.0, top: 56.0, width: 30.0, height: 20.0 });
-        assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 128.0 / 255.0]);
-        // The HUD hidden hides them; a zero alpha too.
+        // A parent `<rect>`'s `alpha` is not passed to its children in `HUDMainMenu`
+        // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Mod` uses 128/255.
+        assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 1.0]);
+        // The HUD hidden hides them; a zero alpha on `Mod` hides only `Mod`'s own box, while
+        // `visible = 0` on `Mod` hides the whole subtree.
         let hidden = ui.find_tile("HUDMainMenu").unwrap();
         ui.set_trait(hidden, "visible", Value::Num(0.0));
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
         ui.set_trait(hidden, "visible", Value::Num(1.0));
         ui.set_float("HUDMainMenu/Piece/Mod/alpha", 0.0);
+        let (after_alpha0, _) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
+        let after_names: Vec<_> = after_alpha0.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
+        assert_eq!(after_names, ["Pic", "Words"]);
+        let mod_tile = ui.find_tile("HUDMainMenu/Piece/Mod").unwrap();
+        ui.set_trait(mod_tile, "visible", Value::Num(0.0));
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
     }
 
