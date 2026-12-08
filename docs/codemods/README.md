@@ -34,3 +34,8 @@ and execution model. The [WIT schema](../../schemas/codemod/wit/world.wit)
 defines the component interface. The SDK and WIT are MIT OR Apache-2.0.
 The `LICENSE` and `LEGAL.md` linking-exception text awaits owner approval
 under [§17 item 1](../design/code-mods.md#17-owner-decisions-items-1-7-ruled-2026-11-02-item-8-open).
+
+## Fork Roadmaps
+
+- [Code Mods 0.3.1 — Audio Control, Live Acoustics & Raycast-Batch Plan](./roadmap-0.3.1-audio.md)
+- [Code Mods 0.4 — Frontier Systems Roadmap](./roadmap-0.4.md)
