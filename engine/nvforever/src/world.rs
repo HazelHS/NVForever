@@ -3297,6 +3297,7 @@ pub(crate) mod tests {
             .init_resource::<crate::readahead::ReadAhead>()
             .init_resource::<crate::stream_pace::StreamPace>()
             .init_resource::<crate::pipeline_gate::PipelineGate>()
+            .init_resource::<nvf_play::seamless::RenderWait>()
             .init_resource::<Time>();
 
         let w = app.world_mut();
