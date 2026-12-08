@@ -50,7 +50,8 @@ pub struct ToolPanel {
     pub open: bool,
     /// The camera carrying the egui context while open.
     on: Option<Entity>,
-    /// Passes drawn since it opened (the first only installs the font and the look).
+    /// egui passes drawn since it opened, not frames: a frame can have two when a pass is
+    /// discarded (a tool window opening). The first only installs the font and the look.
     passes: u32,
     /// The tool kit's look last put on the context, until it opens again.
     look: Option<nvf_play::tool_kit::Look>,

@@ -102,6 +102,7 @@ impl Nav {
     /// Starts the window's frame in egui pass `pass`: the rows cleared, the focus kept, the
     /// measures and kept sizes forgotten when the window was not drawn in the pass before
     /// (it has opened again).
+    ///
     /// Whether it had opened again.
     pub(super) fn start(&mut self, pass: u64) -> bool {
         self.rows.clear();

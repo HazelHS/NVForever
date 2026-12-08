@@ -4,7 +4,9 @@
 //! - **An egui `Area`, not an egui `Window`** [design]: no title bar, frame, resize or
 //!   collapse to strip; anchored at the view's top right as Photo Mode's panel (70 units
 //!   from the right, 210 from the top unless the tool asks for another top) and not
-//!   movable.
+//!   movable. It is placed from the width known before it is laid out (egui's own anchor
+//!   places an area from its last pass's size, a pass late when the width changes
+//!   [documented: egui 0.36.2 `containers/area.rs`]).
 //! - **The sheet is one blurred rectangle** [design]: drawn behind the content through a
 //!   placeholder shape set once the content is laid out, so it fits this frame's content;
 //!   no texture to make, upload or free. egui's blur is a straight ramp and at most the
@@ -107,8 +109,9 @@ impl<'a> ToolWindow<'a> {
         }
         let width = self.width.max(nav.wanted_w);
         let rgb = interface::hud_rgb();
+        let view = ctx.content_rect();
         let shown = egui::Area::new(id)
-            .anchor(Align2::RIGHT_TOP, [-PANEL_RIGHT, self.top])
+            .fixed_pos(egui::pos2(view.right() - PANEL_RIGHT - width, view.top() + self.top))
             .movable(false)
             .constrain(true)
             .order(Order::Middle)
@@ -215,6 +218,11 @@ impl Shell<'_> {
         let total: f32 = widths.iter().sum();
         let gaps = labels.len().saturating_sub(1) as f32;
         self.nav.wanted_w = total + gaps * TAB_GAP + 2.0 * PAD;
+        if self.nav.wanted_w > self.width + 2.0 * PAD + 0.5 {
+            // The tabs want a wider window than this pass has (new or longer labels): lay
+            // out again at that width rather than show tabs running past the edge.
+            self.ui.ctx().request_discard("a tool window's tabs widened it");
+        }
         let gap = if gaps > 0.0 { ((self.width - total) / gaps).max(TAB_GAP) } else { 0.0 };
         let enabled = self.ui.is_enabled();
         let (i, _) = self.nav.begin(RowKind::Tabs, &labels.join(" "), enabled);
@@ -382,7 +390,27 @@ mod tests {
         // Closed for a frame, then the first frame shown (egui's kept pass) of the reopen.
         h.pass(Vec::new(), |_| ());
         let first = h.pass(Vec::new(), draw);
-        assert!((first.rect.width() - settled.rect.width()).abs() < 0.5, "no frame at the narrow width: {:?} then {:?}", first.rect, settled.rect);
+        assert_eq!(first.rect, settled.rect, "no frame at the narrow width or out of place");
+    }
+
+    #[test]
+    fn tabs_widening_while_open_never_overshoot_the_right_edge() {
+        let h = Headless::new();
+        let draw = |ctx: &egui::Context, labels: &[&str]| {
+            ToolWindow::new("widen", "Tool").show(ctx, |s| {
+                s.tabs(labels, 0);
+            })
+        };
+        let narrow = h.settle(|ctx| draw(ctx, &["One", "Two"]));
+        let long = ["A rather long first tab", "And a second tab, longer", "Third"];
+        let first = h.pass(Vec::new(), |ctx| draw(ctx, &long));
+        let right = crate::tool_kit::headless::VIEW.x - PANEL_RIGHT;
+        assert!((narrow.rect.right() - right).abs() < 0.5);
+        assert!((first.rect.right() - right).abs() < 0.5, "the first wide frame keeps the right edge: {:?}", first.rect);
+        assert!(first.rect.width() > PANEL_W + 50.0, "and is already wide: {:?}", first.rect);
+        let tabs = &first.rows[0];
+        assert!(tabs.parts.iter().all(|p| p.right() <= first.rect.right() - PAD + 0.5), "no tab past the edge: {:?}", tabs.parts);
+        assert_eq!(h.settle(|ctx| draw(ctx, &long)).rect, first.rect, "and nothing moves after");
     }
 
     #[test]
