@@ -2032,6 +2032,9 @@ impl MenuModel {
                         && world.resolve_item(r.item).is_none_or(|i| i.kind != ItemKind::Key)
                         && !t.is_hidden(r.item, side)
                         && !(side == Side::Player && hide_equipped && r.equipped)
+                        // A merchant with no merchant container trades from its own
+                        // inventory: what it wears or holds is not for sale (#6941).
+                        && !(side == Side::Container && r.equipped)
                         && !(side == Side::Player && hotkeyed.contains(&r.item))
                 })
                 .filter(|r| {
