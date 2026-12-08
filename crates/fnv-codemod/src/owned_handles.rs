@@ -72,10 +72,11 @@ pub enum HandleKind {
     HudRtt,
     SkinnedRig,
     UiPanel,
+    SimAgent,
 }
 
 impl HandleKind {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::Light,
         Self::Beam,
         Self::Rope,
@@ -114,6 +115,7 @@ impl HandleKind {
         Self::HudRtt,
         Self::SkinnedRig,
         Self::UiPanel,
+        Self::SimAgent,
     ];
 
     /// WIT spelling.
@@ -157,6 +159,7 @@ impl HandleKind {
             Self::HudRtt => "hud-rtt",
             Self::SkinnedRig => "skinned-rig",
             Self::UiPanel => "ui-panel",
+            Self::SimAgent => "sim-agent",
         }
     }
 
@@ -191,6 +194,7 @@ impl HandleKind {
             Self::InteriorCell | Self::DoorPortal | Self::NavmeshRegion => {
                 CleanupDomain::WorldBuilder
             }
+            Self::SimAgent => CleanupDomain::Gameplay,
         }
     }
 }
@@ -217,6 +221,7 @@ pub enum CleanupDomain {
     Combat,
     CoopNet,
     WorldBuilder,
+    Gameplay,
 }
 
 /// A backend registration behind a token. `backend` is private to the
@@ -765,7 +770,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_cleanup_domain_and_round_trips_its_name() {
-        assert_eq!(HandleKind::ALL.len(), 38);
+        assert_eq!(HandleKind::ALL.len(), 39);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
             assert_eq!(OwnedResource::new(kind, 0).domain, kind.domain());

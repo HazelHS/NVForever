@@ -190,10 +190,13 @@ pub enum EventKindV03 {
     PortalTraversed,
     InteropTopic,
     UiMenu,
+    SimAgentTick,
+    SimAgentMaterialized,
+    SimAgentDematerialized,
 }
 
 impl EventKindV03 {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::NetMessage,
         Self::ReplicatedStateChanged,
         Self::ReplicatedEntityUpdated,
@@ -202,6 +205,9 @@ impl EventKindV03 {
         Self::PortalTraversed,
         Self::InteropTopic,
         Self::UiMenu,
+        Self::SimAgentTick,
+        Self::SimAgentMaterialized,
+        Self::SimAgentDematerialized,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -214,6 +220,9 @@ impl EventKindV03 {
             Self::PortalTraversed => "portal-traversed",
             Self::InteropTopic => "interop-topic",
             Self::UiMenu => "ui-menu",
+            Self::SimAgentTick => "sim-agent-tick",
+            Self::SimAgentMaterialized => "sim-agent-materialized",
+            Self::SimAgentDematerialized => "sim-agent-dematerialized",
         }
     }
 
@@ -231,6 +240,9 @@ impl EventKindV03 {
             Self::PortalTraversed => 1 << 5,
             Self::InteropTopic => 1 << 6,
             Self::UiMenu => 1 << 7,
+            Self::SimAgentTick => 1 << 8,
+            Self::SimAgentMaterialized => 1 << 9,
+            Self::SimAgentDematerialized => 1 << 10,
         }
     }
 }
@@ -277,6 +289,9 @@ pub enum EventV03 {
         payload: Vec<u8>,
     },
     UiMenu(crate::phase3f::UiMenuEvent),
+    SimAgentTick(crate::phase3h::SimAgentEvent),
+    SimAgentMaterialized(crate::phase3h::SimAgentEvent),
+    SimAgentDematerialized(crate::phase3h::SimAgentEvent),
 }
 
 impl EventV03 {
@@ -290,6 +305,9 @@ impl EventV03 {
             Self::PortalTraversed { .. } => EventKindV03::PortalTraversed,
             Self::InteropTopic { .. } => EventKindV03::InteropTopic,
             Self::UiMenu(_) => EventKindV03::UiMenu,
+            Self::SimAgentTick(_) => EventKindV03::SimAgentTick,
+            Self::SimAgentMaterialized(_) => EventKindV03::SimAgentMaterialized,
+            Self::SimAgentDematerialized(_) => EventKindV03::SimAgentDematerialized,
         }
     }
 
@@ -305,6 +323,9 @@ impl EventV03 {
             } => Some(subscriber_mod_id.as_str()),
             Self::PortalTraversed { target_mod_id, .. } => target_mod_id.as_deref(),
             Self::UiMenu(ev) => Some(ev.target_mod_id.as_str()),
+            Self::SimAgentTick(ev)
+            | Self::SimAgentMaterialized(ev)
+            | Self::SimAgentDematerialized(ev) => Some(ev.target_mod_id.as_str()),
             Self::PeerJoined { .. } | Self::PeerLeft { .. } => None,
         }
     }

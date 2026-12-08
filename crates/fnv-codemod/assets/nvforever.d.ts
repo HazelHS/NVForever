@@ -784,7 +784,10 @@ declare namespace NVForever {
     | "peer-left"
     | "portal-traversed"
     | "interop-topic"
-    | "ui-menu";
+    | "ui-menu"
+    | "sim-agent-tick"
+    | "sim-agent-materialized"
+    | "sim-agent-dematerialized";
 
   export interface PeerInfo {
     peerId: number;
@@ -1173,6 +1176,98 @@ declare namespace NVForever {
     destroyPanel(panel: UiMenuOwnedHandle): void;
   }
 
+  // API 0.3 Pillar 8 (world.sim): Off-Screen A-Life Simulation & Spatial Acoustic Reverb Zones
+  export interface WorldSimOwnedHandle {
+    readonly __brand: "WorldSimOwnedHandle";
+  }
+
+  export type SimAgentKind = "caravan" | "squad" | "creature" | "vehicle" | "economy-node";
+  export type SimAgentState = "virtual-offscreen" | "materialized-online";
+  export type ReverbZoneShape = "box" | "sphere";
+  export type ReverbPreset =
+    | "none"
+    | "cave"
+    | "canyon"
+    | "metal-vault"
+    | "stone-corridor"
+    | "sewer-pipe"
+    | "auditorium"
+    | "hangar"
+    | "underwater"
+    | "mountains"
+    | "city"
+    | "small-room"
+    | "large-room";
+
+  export interface SimAgentSpec {
+    agentKey: string;
+    kind: SimAgentKind;
+    worldId?: number;
+    pos: Vec3;
+    route?: Vec3[];
+    speed?: number;
+    streamInRadius?: number;
+    streamOutRadius?: number;
+    tickIntervalSecs?: number;
+    factionId?: number | null;
+    actorForm?: number | null;
+    payload?: Uint8Array | string;
+  }
+
+  export interface SimAgentPatch {
+    pos?: Vec3;
+    route?: Vec3[];
+    speed?: number;
+    payload?: Uint8Array | string;
+  }
+
+  export interface SimAgentSnapshot {
+    handle: WorldSimOwnedHandle;
+    agentKey: string;
+    kind: SimAgentKind;
+    state: SimAgentState;
+    worldId: number;
+    pos: Vec3;
+    yaw: number;
+    waypointIndex: number;
+    materializedRef: number | null;
+    payload: Uint8Array;
+  }
+
+  export interface ReverbZoneSpec {
+    worldId?: number;
+    cellId?: number | null;
+    center: Vec3;
+    halfExtents: Vec3;
+    shape?: ReverbZoneShape;
+    preset: ReverbPreset;
+    wetScale?: number;
+    occlusionBoost?: number;
+    priority?: number;
+    fadeDistance?: number;
+  }
+
+  export interface ActiveReverbInfo {
+    modId: string;
+    layer: string;
+    preset: ReverbPreset;
+    wetScale: number;
+    occlusionBoost: number;
+    blendFactor: number;
+  }
+
+  export interface WorldSimApi {
+    registerSimAgent(spec: SimAgentSpec): WorldSimOwnedHandle;
+    updateSimAgent(handle: WorldSimOwnedHandle, patch: SimAgentPatch): void;
+    getSimAgent(handle: WorldSimOwnedHandle): SimAgentSnapshot | null;
+    listSimAgents(): SimAgentSnapshot[];
+    unregisterSimAgent(handle: WorldSimOwnedHandle): void;
+    setReverbZone(layer: string, spec: ReverbZoneSpec): void;
+    clearReverbZone(layer: string): void;
+    clearAllReverbZones(): void;
+    getActiveReverbZone(): ActiveReverbInfo | null;
+  }
+
   export interface Api {
     readonly coopNet?: CoopNetApi;
     readonly worldBuilder?: WorldBuilderApi;
@@ -1180,6 +1275,7 @@ declare namespace NVForever {
     readonly modInterop?: ModInteropApi;
     readonly animIk?: AnimIkApi;
     readonly uiMenus?: UiMenusApi;
+    readonly worldSim?: WorldSimApi;
     readonly eventsV03?: EventsV03Api;
   }
 }

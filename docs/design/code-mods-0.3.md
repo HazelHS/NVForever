@@ -179,3 +179,27 @@ Code Mods `0.3` (`api = "0.3"`) extends NVForever's sandboxed WebAssembly Compon
 - **Safe Modal Cursor & Input Capture:** `CodemodUiMenusState::has_modal_open()` syncs lock-free into `Phase3fBridge::has_modal_open()`, unlocking cursor grab and blocking gameplay movement/look in `player.rs` while a modal panel is visible, and 100% restoring cursor grab and controls on close, hide, destroy, or `OwnerRetired`.
 - **Isolated `preview-3d` Viewports:** each active 3D preview allocates a dedicated unused `RenderLayers` layer (`5`, `6`, `24`, `27`) with off-world turntable stage, bounding-box auto-framing, dedicated preview studio lights, and an `Rgba8UnormSrgb` `ImageRenderTarget` displayed via `ImageNode` (full entity/camera/light/image cleanup on remove/destroy/`OwnerRetired`).
 - **Showcase:** `examples/codemods/cyberware-loadout-ui/` (`assets/cyberware_core.glb` metallic titanium/cyan/amber neuro-core turntable, `Loadout | Implants | Diagnostics` tabs, live slider, toggle, text input, scrollable implant list, and `4x2` drag-and-drop inventory grid).
+
+## 8. Pillar 8 (`3H`): Off-Screen World Simulation (`A-Life`) & Spatial Acoustic Reverb (`world-sim`)
+
+### Capability & Handle Isolation
+- **Permission token:** `world.sim` (requires `api = "0.3"`).
+  - Approval label: `"Run off-screen A-Life simulation agents and spatial audio reverb/occlusion zones"`.
+  - Unlocks `nvforever:api/world-sim@0.3.0`.
+- **Owned handle kind (`OwnedHandleRegistry`, `CleanupDomain::Gameplay`):**
+  - `HandleKind::SimAgent` (`<= 64`/mod, `<= 256` global), strict owner isolation, unique ASCII `agent-key` per mod (same-tick unregister + re-register safe), `drain_finished_handles()`, trap rollback, and full `OwnerRetired` / `RetireReason::Restore` cleanup.
+- **Prefix-scoped Reverb Zones (`REVERB_LAYER_TARGET_PREFIX = "world_sim.reverb"`):**
+  - `<= 32` zones/mod, `<= 64` global (idempotent layer updates do not double-count), staged in `ScopeState` with trap rollback and automatic vanilla restoration on clear or `OwnerRetired`.
+- Frozen `0.1` and `0.2` WIT contracts remain untouched; `world_sim` / `nvforever.worldSim` never leak to `api = "0.1"` or `api = "0.2"` guests.
+
+### Off-Screen A-Life Simulation Scheduler (`codemod_p3h.rs` + `codemod_world_sim.rs`)
+- **WIT surface:** `register-sim-agent`, `update-sim-agent`, `get-sim-agent`, `list-sim-agents`, `unregister-sim-agent` (`caravan | squad | creature | vehicle | economy-node`; `virtual-offscreen | materialized-online`).
+- **Deterministic Off-Screen Stepping:** advances agents along waypoint routes (`<= 32` finite `vec3`s, `speed` `0..=2000`, `dt.min(0.25)` clamped) even in unloaded exterior cells miles from the player, emitting `events-v03::sim-agent-tick` on `tick-interval-secs` (`0.1..=60.0`) under per-mod (`<= 16`/frame) and global (`<= 64`/frame) event budgets.
+- **Streaming Hysteresis:** requires `stream-out-radius >= stream-in-radius + 128.0`. Entering `stream-in-radius` in the matching worldspace transitions `virtual-offscreen -> materialized-online`, spawns a grounded in-world visual entity, and emits `events-v03::sim-agent-materialized`; leaving `stream-out-radius` (or entering an interior) cleanly despawns the visual entity, preserves exact position/waypoint/payload state, and emits `events-v03::sim-agent-dematerialized`.
+- **Events (`events-v03`):** `sim-agent-tick`, `sim-agent-materialized`, `sim-agent-dematerialized` are routed strictly to the owning `mod_id` when `api == "0.3"` + `events` + `world.sim` + `events_v03_mask` bit set.
+
+### Spatial Acoustic Reverb & Occlusion Zones (`reverb.rs` + `sound_cover.rs`)
+- **WIT surface:** `set-reverb-zone`, `clear-reverb-zone`, `clear-all-reverb-zones`, `get-active-reverb-zone` (`box | sphere`; 13 I3DL2 presets mapped directly onto `nvf_play::reverb::PRESETS`).
+- **Real Engine Audio Integration:** evaluates listener eye position each frame across box/sphere zones with smooth `fade-distance` (`0..=1024`) blending and deterministic `(priority DESC, mod_id ASC, layer ASC)` tie-breaking, applying the winning I3DL2 `Preset` + `wet_scale * blend_factor` gain scaling to `RoomReverb` / `Sfx` (in both interiors and exteriors) and blending `occlusion_boost * blend_factor` into `SoundCover`.
+- **Exact Vanilla Restoration:** leaving all zones, clearing zones, or retiring the owning mod restores the exact vanilla `XCAS` `RoomReverb` preset, `room_reverb_wet_scale = 1.0`, and `SoundCover::mod_occlusion_boost = 0.0` (zero change when no mod reverb zones exist).
+- **Showcase:** `examples/codemods/mojave-alife-caravan/` (3 live A-Life agents with an auto-materializing Merchant Convoy on the starting road, off-screen Ridge Scout Patrol & Supply Runner Convoy, live `canyon_basin` I3DL2 reverb zone, and real-time HUD telemetry).

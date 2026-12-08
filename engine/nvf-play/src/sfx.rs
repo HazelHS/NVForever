@@ -958,6 +958,8 @@ pub struct Sfx {
     /// The listener's reverb environment now ([`crate::reverb::RoomReverb`] keeps it),
     /// and how many sounds were played through one.
     pub room_reverb: Option<&'static Preset>,
+    /// Wet-send multiplier (`1.0` in vanilla; scaled by active Code Mods 0.3 reverb zones).
+    pub room_reverb_wet_scale: f32,
     pub reverbed: u32,
     /// Sounds kept out of the room's reverb by their Reverb Attenuation Control (100),
     /// and the sum of the sends of those played through one (`crate::reverb::send_of`).
@@ -1050,6 +1052,7 @@ impl Sfx {
             silent: 0,
             failed: 0,
             room_reverb: None,
+            room_reverb_wet_scale: 1.0,
             reverbed: 0,
             reverb_kept_out: 0,
             reverb_send_sum: 0.0,
@@ -2401,7 +2404,10 @@ fn one_shot_ready(out: &mut Out, sfx: &mut Sfx, r: &Resolved, handle: Handle<Pcm
     log_key("starts");
     let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(gain)).with_speed(speed);
     let category = SoundCategory::of_effect(s.edid.as_deref());
-    let reverb = crate::reverb::for_sound(sfx.room_reverb, settings, s);
+    let reverb = crate::reverb::scale_room_send(
+        crate::reverb::for_sound(sfx.room_reverb, settings, s),
+        sfx.room_reverb_wet_scale,
+    );
     if reverb.is_none() && sfx.room_reverb.is_some() && settings.reverb && crate::reverb::send_of(s.reverb_attenuation_percent) <= 0.0 {
         sfx.reverb_kept_out += 1;
     }

@@ -53,6 +53,8 @@ pub struct SoundCover {
     one_shots: Vec<(f32, Instant)>,
     /// Loops and lines, by key ([`SoundCover::key`]): gain at the listener, heard until.
     loops: HashMap<u64, (f32, Instant)>,
+    /// Extra acoustic occlusion cover (`0.0..=1.0`) from an active Code Mods 0.3 spatial reverb zone.
+    pub mod_occlusion_boost: f32,
     /// Notes taken, those left out as the player's own, the most cover measured.
     notes: u64,
     own: u64,
@@ -63,7 +65,7 @@ pub struct SoundCover {
 
 impl Default for SoundCover {
     fn default() -> SoundCover {
-        SoundCover { on: true, one_shots: Vec::new(), loops: HashMap::new(), notes: 0, own: 0, most: 0.0, measured: 0, covered: 0 }
+        SoundCover { on: true, one_shots: Vec::new(), loops: HashMap::new(), mod_occlusion_boost: 0.0, notes: 0, own: 0, most: 0.0, measured: 0, covered: 0 }
     }
 }
 
@@ -117,7 +119,22 @@ impl SoundCover {
     /// The cover at `now`, in the noise's units (0 with the switch off), and the
     /// player's `noise` measured against it for the summary.
     pub fn cover(&mut self, now: Instant, noise: f64) -> f32 {
-        let c = if self.on { self.loudest(now).min(1.0) * COVER_FULL } else { 0.0 };
+        let c = if self.on {
+            let base = self.loudest(now).min(1.0);
+            let boost = if self.mod_occlusion_boost.is_finite() {
+                self.mod_occlusion_boost.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let effective = if boost > 0.0 {
+                (base + (1.0 - base) * boost).min(1.0)
+            } else {
+                base
+            };
+            effective * COVER_FULL
+        } else {
+            0.0
+        };
         self.measured += 1;
         self.covered += u64::from(fnv_game::detection::masked(noise, f64::from(c)));
         self.most = self.most.max(c);

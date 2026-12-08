@@ -294,8 +294,21 @@ impl RoomSend {
     pub fn reverb(&self, rate: u32) -> Reverb {
         let r = Reverb::new(self.preset, rate);
         let tail = if self.cut_at_end { 0 } else { r.tail };
-        Reverb { send: self.send.clamp(0.0, 1.0), tail, ..r }
+        Reverb { send: self.send.clamp(0.0, 2.0), tail, ..r }
     }
+}
+
+/// Scale a [`RoomSend`] by a mod reverb zone's `wet_scale * blend_factor` (`0.0..=2.0`).
+/// Leaves vanilla sends (`wet_scale == 1.0`) unchanged.
+pub fn scale_room_send(send: Option<RoomSend>, wet_scale: f32) -> Option<RoomSend> {
+    if !wet_scale.is_finite() || wet_scale <= 0.0 {
+        return None;
+    }
+    let mut r = send?;
+    if (wet_scale - 1.0).abs() > 1e-6 {
+        r.send = (r.send * wet_scale).clamp(0.0, 2.0);
+    }
+    Some(r)
 }
 
 /// `fDialogReverbAttenuation` of the [Audio] section of the install's
@@ -434,12 +447,40 @@ pub struct RoomReverb {
     /// The acoustic space (ASPC) and its preset.
     pub space: Option<u32>,
     pub preset: Option<&'static Preset>,
+    /// Exact vanilla `XCAS` preset for the current cell, preserved across mod reverb overrides.
+    pub vanilla_preset: Option<&'static Preset>,
+    /// Active Code Mods 0.3 Pillar 8 spatial reverb zone override `(preset, wet_scale)`.
+    pub mod_override: Option<(Option<&'static Preset>, f32)>,
     outside: bool,
     /// CELL `XCAS` by cell.
     spaces: HashMap<u32, Option<u32>>,
     pub changes: u32,
     /// The environments the listener has been in, by name.
     pub heard: std::collections::BTreeSet<&'static str>,
+}
+
+impl RoomReverb {
+    /// Apply a Code Mods 0.3 spatial reverb zone override on top of the vanilla `XCAS` environment.
+    /// Works in both interiors and exteriors; [`Self::clear_mod_override`] restores exact vanilla state.
+    pub fn set_mod_override(&mut self, sfx: &mut Sfx, preset: Option<&'static Preset>, wet_scale: f32) {
+        let scale = if wet_scale.is_finite() { wet_scale.clamp(0.0, 2.0) } else { 1.0 };
+        self.mod_override = Some((preset, scale));
+        self.preset = preset;
+        sfx.room_reverb = preset;
+        sfx.room_reverb_wet_scale = scale;
+        if let Some(p) = preset {
+            self.heard.insert(p.name);
+        }
+    }
+
+    /// Clear any active Code Mods 0.3 spatial reverb override and restore exact vanilla `XCAS` reverb.
+    pub fn clear_mod_override(&mut self, sfx: &mut Sfx) {
+        if self.mod_override.take().is_some() {
+            self.preset = self.vanilla_preset;
+            sfx.room_reverb = self.vanilla_preset;
+            sfx.room_reverb_wet_scale = 1.0;
+        }
+    }
 }
 
 fn follow(mut room: ResMut<RoomReverb>, d: Res<PlayWorld>, loc: Res<Location>, places: Option<Res<AudioPlaces>>, player: Option<Res<Player>>, sfx: Option<ResMut<Sfx>>) {
@@ -459,8 +500,12 @@ fn follow(mut room: ResMut<RoomReverb>, d: Res<PlayWorld>, loc: Res<Location>, p
     let preset = named.filter(|p| !outside || p.outdoor());
     room.space = space;
     room.outside = outside;
-    room.preset = preset;
-    sfx.room_reverb = preset;
+    room.vanilla_preset = preset;
+    if room.mod_override.is_none() {
+        room.preset = preset;
+        sfx.room_reverb = preset;
+        sfx.room_reverb_wet_scale = 1.0;
+    }
     room.changes += 1;
     if let Some(p) = preset {
         room.heard.insert(p.name);

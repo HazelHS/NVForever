@@ -74,6 +74,7 @@ mod bindings {
             "nvforever:api/mod-interop@0.3.0": nvforever_codemod::v03::mod_interop,
             "nvforever:api/anim-ik@0.3.0": nvforever_codemod::v03::anim_ik,
             "nvforever:api/ui-menus@0.3.0": nvforever_codemod::v03::ui_menus,
+            "nvforever:api/world-sim@0.3.0": nvforever_codemod::v03::world_sim,
             "nvforever:api/events-v03@0.3.0": nvforever_codemod::v03::events_v03,
         },
     });

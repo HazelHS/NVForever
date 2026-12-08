@@ -62,7 +62,7 @@ pub mod bindings {
 }
 
 pub use bindings::nvforever::api0_3_0::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder, world_sim,
 };
 pub use coop_net::{
     LobbyStatus, ModSyncEntry, ModSyncStatus, NetHandleKind, OwnedHandle as NetOwnedHandle,
@@ -91,6 +91,11 @@ pub use ui_menus::{
     UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem, UiMenuEvent, UiMenuEventKind,
     UiPanelSpec, UiPreview3dSpec, UiPreviewAngles, UiScrollListSpec, UiSliderSpec, UiTabsSpec,
     UiTextInputSpec, UiToggleSpec, UiWidgetKind, UiWidgetSpec, UiWidgetValue,
+};
+pub use world_sim::{
+    ActiveReverbInfo, OwnedHandle as WorldSimOwnedHandle, ReverbPreset, ReverbZoneShape,
+    ReverbZoneSpec, SimAgentEvent, SimAgentKind, SimAgentSnapshot, SimAgentSpec, SimAgentState,
+    WorldSimHandleKind,
 };
 
 use crate::v02::{DamageDecision, DialogueChoiceEvent, DialogueResponse, EventV02, PreDamageEvent};

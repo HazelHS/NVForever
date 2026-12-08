@@ -6,17 +6,19 @@ use crate::api::{error_code_str, throw_coded_error};
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba, TextAlign};
 use nvforever_codemod::v03::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder,
-    ActiveRagdollSpec, AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo,
-    HudRttSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo,
-    LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad,
-    NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup,
-    RenderCameraSpec, RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec,
-    ReplicatedEntityState, SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
-    UiButtonSpec, UiGridSlot, UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem,
-    UiMenuEventKind, UiMenuOwnedHandle, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles,
-    UiScrollListSpec, UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind,
-    UiWidgetSpec, UiWidgetValue, WorldOwnedHandle,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder, world_sim,
+    ActiveRagdollSpec, ActiveReverbInfo, AnimIkOwnedHandle, DoorPortalSpec, EventKindV03,
+    EventV03, ExportedFnInfo, HudRttSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec,
+    InteriorCellSpec, LoadedModInfo, LobbyStatus, MaterialOverrideSpec, MaterialTarget,
+    ModSyncEntry, NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec,
+    RagdollBoneGroup, RenderCameraSpec, RenderFxOwnedHandle, ReplicatedEntityKind,
+    ReplicatedEntitySpec, ReplicatedEntityState, ReverbPreset, ReverbZoneShape, ReverbZoneSpec,
+    SimAgentEvent, SimAgentKind, SimAgentSnapshot, SimAgentSpec, SimAgentState, SkinnedRigSpec,
+    SpawnPoint, TerrainBrushKind, TerrainSculptSpec, UiButtonSpec, UiGridSlot,
+    UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem, UiMenuEventKind,
+    UiMenuOwnedHandle, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles, UiScrollListSpec,
+    UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind, UiWidgetSpec,
+    UiWidgetValue, WorldOwnedHandle, WorldSimOwnedHandle,
 };
 use rquickjs::{
     class::Trace, function::Opt, Array, Class, Ctx, Exception, Function, JsLifetime, Object,
@@ -56,6 +58,181 @@ pub struct JsAnimIkOwnedHandle {
 pub struct JsUiMenuOwnedHandle {
     #[qjs(skip_trace)]
     inner: UiMenuOwnedHandle,
+}
+
+#[derive(Clone, Copy, Trace, JsLifetime)]
+#[rquickjs::class(rename = "WorldSimOwnedHandle")]
+pub struct JsWorldSimOwnedHandle {
+    #[qjs(skip_trace)]
+    inner: WorldSimOwnedHandle,
+}
+
+fn extract_world_sim_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<WorldSimOwnedHandle> {
+    let cls = Class::<JsWorldSimOwnedHandle>::from_value(&value)
+        .map_err(|_| Exception::throw_type(ctx, "expected a worldSim agent handle"))?;
+    let inner = cls.borrow().inner;
+    Ok(inner)
+}
+
+fn wrap_world_sim_handle<'js>(
+    ctx: Ctx<'js>,
+    inner: WorldSimOwnedHandle,
+) -> Result<Class<'js, JsWorldSimOwnedHandle>> {
+    Class::instance(ctx, JsWorldSimOwnedHandle { inner })
+}
+
+fn parse_sim_agent_kind(ctx: &Ctx<'_>, name: &str) -> Result<SimAgentKind> {
+    match name {
+        "caravan" => Ok(SimAgentKind::Caravan),
+        "squad" => Ok(SimAgentKind::Squad),
+        "creature" => Ok(SimAgentKind::Creature),
+        "vehicle" => Ok(SimAgentKind::Vehicle),
+        "economy-node" => Ok(SimAgentKind::EconomyNode),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown sim agent kind {name:?}"),
+        )),
+    }
+}
+
+fn sim_agent_kind_str(kind: SimAgentKind) -> &'static str {
+    match kind {
+        SimAgentKind::Caravan => "caravan",
+        SimAgentKind::Squad => "squad",
+        SimAgentKind::Creature => "creature",
+        SimAgentKind::Vehicle => "vehicle",
+        SimAgentKind::EconomyNode => "economy-node",
+    }
+}
+
+fn sim_agent_state_str(state: SimAgentState) -> &'static str {
+    match state {
+        SimAgentState::VirtualOffscreen => "virtual-offscreen",
+        SimAgentState::MaterializedOnline => "materialized-online",
+    }
+}
+
+fn parse_reverb_zone_shape(ctx: &Ctx<'_>, name: &str) -> Result<ReverbZoneShape> {
+    match name {
+        "box" => Ok(ReverbZoneShape::Box),
+        "sphere" => Ok(ReverbZoneShape::Sphere),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown reverb zone shape {name:?}"),
+        )),
+    }
+}
+
+fn parse_reverb_preset(ctx: &Ctx<'_>, name: &str) -> Result<ReverbPreset> {
+    match name {
+        "none" => Ok(ReverbPreset::None),
+        "cave" => Ok(ReverbPreset::Cave),
+        "canyon" => Ok(ReverbPreset::Canyon),
+        "metal-vault" => Ok(ReverbPreset::MetalVault),
+        "stone-corridor" => Ok(ReverbPreset::StoneCorridor),
+        "sewer-pipe" => Ok(ReverbPreset::SewerPipe),
+        "auditorium" => Ok(ReverbPreset::Auditorium),
+        "hangar" => Ok(ReverbPreset::Hangar),
+        "underwater" => Ok(ReverbPreset::Underwater),
+        "mountains" => Ok(ReverbPreset::Mountains),
+        "city" => Ok(ReverbPreset::City),
+        "small-room" => Ok(ReverbPreset::SmallRoom),
+        "large-room" => Ok(ReverbPreset::LargeRoom),
+        _ => Err(Exception::throw_range(
+            ctx,
+            &format!("unknown reverb preset {name:?}"),
+        )),
+    }
+}
+
+fn reverb_preset_str(preset: ReverbPreset) -> &'static str {
+    match preset {
+        ReverbPreset::None => "none",
+        ReverbPreset::Cave => "cave",
+        ReverbPreset::Canyon => "canyon",
+        ReverbPreset::MetalVault => "metal-vault",
+        ReverbPreset::StoneCorridor => "stone-corridor",
+        ReverbPreset::SewerPipe => "sewer-pipe",
+        ReverbPreset::Auditorium => "auditorium",
+        ReverbPreset::Hangar => "hangar",
+        ReverbPreset::Underwater => "underwater",
+        ReverbPreset::Mountains => "mountains",
+        ReverbPreset::City => "city",
+        ReverbPreset::SmallRoom => "small-room",
+        ReverbPreset::LargeRoom => "large-room",
+    }
+}
+
+fn parse_vec3_list(ctx: &Ctx<'_>, v: &Value<'_>, field: &str) -> Result<Vec<Vec3>> {
+    if v.is_undefined() || v.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = v.as_array() else {
+        return Err(Exception::throw_type(
+            ctx,
+            &format!("expected array for {field}"),
+        ));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for i in 0..arr.len() {
+        let elem: Value<'_> = arr.get(i)?;
+        out.push(parse_vec3(ctx, &elem, field)?);
+    }
+    Ok(out)
+}
+
+fn sim_agent_snapshot_obj<'js>(
+    ctx: &Ctx<'js>,
+    s: &SimAgentSnapshot,
+) -> Result<Object<'js>> {
+    let o = Object::new(ctx.clone())?;
+    o.set("handle", wrap_world_sim_handle(ctx.clone(), s.handle)?)?;
+    o.set("agentKey", s.agent_key.as_str())?;
+    o.set("kind", sim_agent_kind_str(s.kind))?;
+    o.set("state", sim_agent_state_str(s.state))?;
+    o.set("worldId", f64::from(s.world_id))?;
+    o.set("pos", vec3_obj(ctx, s.pos)?)?;
+    o.set("yaw", f64::from(s.yaw))?;
+    o.set("waypointIndex", f64::from(s.waypoint_index))?;
+    match s.materialized_ref {
+        Some(r) => o.set("materializedRef", f64::from(r))?,
+        None => o.set("materializedRef", Value::new_null(ctx.clone()))?,
+    }
+    o.set("payload", bytes_to_js(ctx, &s.payload)?)?;
+    Ok(o)
+}
+
+fn fill_sim_agent_event_obj<'js>(
+    ctx: &Ctx<'js>,
+    o: &Object<'js>,
+    kind: &str,
+    info: &SimAgentEvent,
+) -> Result<()> {
+    o.set("kind", kind)?;
+    o.set("handle", wrap_world_sim_handle(ctx.clone(), info.handle)?)?;
+    o.set("agentKey", info.agent_key.as_str())?;
+    o.set("agentKind", sim_agent_kind_str(info.kind))?;
+    o.set("state", sim_agent_state_str(info.state))?;
+    o.set("pos", vec3_obj(ctx, info.pos)?)?;
+    o.set("yaw", f64::from(info.yaw))?;
+    o.set("waypointIndex", f64::from(info.waypoint_index))?;
+    match info.materialized_ref {
+        Some(r) => o.set("materializedRef", f64::from(r))?,
+        None => o.set("materializedRef", Value::new_null(ctx.clone()))?,
+    }
+    o.set("payload", bytes_to_js(ctx, &info.payload)?)?;
+    Ok(())
+}
+
+fn active_reverb_obj<'js>(ctx: &Ctx<'js>, info: &ActiveReverbInfo) -> Result<Object<'js>> {
+    let o = Object::new(ctx.clone())?;
+    o.set("modId", info.mod_id.as_str())?;
+    o.set("layer", info.layer.as_str())?;
+    o.set("preset", reverb_preset_str(info.preset))?;
+    o.set("wetScale", f64::from(info.wet_scale))?;
+    o.set("occlusionBoost", f64::from(info.occlusion_boost))?;
+    o.set("blendFactor", f64::from(info.blend_factor))?;
+    Ok(o)
 }
 
 fn extract_ui_menu_handle(ctx: &Ctx<'_>, value: Value<'_>) -> Result<UiMenuOwnedHandle> {
@@ -542,6 +719,9 @@ fn parse_event_kind_v03(ctx: &Ctx<'_>, name: &str) -> Result<EventKindV03> {
         "portal-traversed" => Ok(EventKindV03::PortalTraversed),
         "interop-topic" => Ok(EventKindV03::InteropTopic),
         "ui-menu" => Ok(EventKindV03::UiMenu),
+        "sim-agent-tick" => Ok(EventKindV03::SimAgentTick),
+        "sim-agent-materialized" => Ok(EventKindV03::SimAgentMaterialized),
+        "sim-agent-dematerialized" => Ok(EventKindV03::SimAgentDematerialized),
         _ => Err(Exception::throw_range(
             ctx,
             &format!("unknown eventsV03 kind {name:?}"),
@@ -611,6 +791,15 @@ pub fn event_v03_args<'js>(ctx: &Ctx<'js>, event: EventV03) -> Result<Vec<Value<
             o.set("textValue", info.text_value)?;
             o.set("fromSlot", f64::from(info.from_slot))?;
             o.set("toSlot", f64::from(info.to_slot))?;
+        }
+        EventV03::SimAgentTick(info) => {
+            fill_sim_agent_event_obj(ctx, &o, "sim-agent-tick", &info)?;
+        }
+        EventV03::SimAgentMaterialized(info) => {
+            fill_sim_agent_event_obj(ctx, &o, "sim-agent-materialized", &info)?;
+        }
+        EventV03::SimAgentDematerialized(info) => {
+            fill_sim_agent_event_obj(ctx, &o, "sim-agent-dematerialized", &info)?;
         }
     }
     Ok(vec![o.into_value()])
@@ -2134,12 +2323,265 @@ pub fn install<'js>(ctx: &Ctx<'js>, nv: &Object<'js>) -> Result<()> {
         })?,
     )?;
 
+    let wsim = Object::new(ctx.clone())?;
+    wsim.set(
+        "registerSimAgent",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, spec: Object<'js>| {
+            let agent_key = req_string(&ctx, &spec, "agentKey")?;
+            let kind = parse_sim_agent_kind(&ctx, &req_string(&ctx, &spec, "kind")?)?;
+            let world_v: Value<'js> = spec.get("worldId")?;
+            let world_id = if world_v.is_undefined() || world_v.is_null() {
+                0
+            } else {
+                checked_u32(&ctx, &world_v, "worldId")?
+            };
+            let pos = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("pos")?, "pos")?;
+            let route = parse_vec3_list(&ctx, &spec.get::<_, Value<'js>>("route")?, "route")?;
+            let speed_v: Value<'js> = spec.get("speed")?;
+            let speed = if speed_v.is_undefined() || speed_v.is_null() {
+                0.0
+            } else {
+                checked_f32(&ctx, &speed_v, "speed")?
+            };
+            let sin_v: Value<'js> = spec.get("streamInRadius")?;
+            let stream_in_radius = if sin_v.is_undefined() || sin_v.is_null() {
+                2048.0
+            } else {
+                checked_f32(&ctx, &sin_v, "streamInRadius")?
+            };
+            let sout_v: Value<'js> = spec.get("streamOutRadius")?;
+            let stream_out_radius = if sout_v.is_undefined() || sout_v.is_null() {
+                stream_in_radius + 512.0
+            } else {
+                checked_f32(&ctx, &sout_v, "streamOutRadius")?
+            };
+            let tick_v: Value<'js> = spec.get("tickIntervalSecs")?;
+            let tick_interval_secs = if tick_v.is_undefined() || tick_v.is_null() {
+                1.0
+            } else {
+                checked_f32(&ctx, &tick_v, "tickIntervalSecs")?
+            };
+            let fac_v: Value<'js> = spec.get("factionId")?;
+            let faction_id = if fac_v.is_undefined() || fac_v.is_null() {
+                None
+            } else {
+                Some(checked_u32(&ctx, &fac_v, "factionId")?)
+            };
+            let act_v: Value<'js> = spec.get("actorForm")?;
+            let actor_form = if act_v.is_undefined() || act_v.is_null() {
+                None
+            } else {
+                Some(checked_u32(&ctx, &act_v, "actorForm")?)
+            };
+            let pl_v: Value<'js> = spec.get("payload")?;
+            let payload = if pl_v.is_undefined() || pl_v.is_null() {
+                Vec::new()
+            } else {
+                parse_interop_bytes(&ctx, &pl_v, "payload")?
+            };
+            let h = world_sim::register_sim_agent(&SimAgentSpec {
+                agent_key,
+                kind,
+                world_id,
+                pos,
+                route,
+                speed,
+                stream_in_radius,
+                stream_out_radius,
+                tick_interval_secs,
+                faction_id,
+                actor_form,
+                payload,
+            })
+            .map_err(|e| host_err(&ctx, e))?;
+            wrap_world_sim_handle(ctx, h)
+        })?,
+    )?;
+
+    wsim.set(
+        "updateSimAgent",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, handle: Value<'js>, patch: Object<'js>| {
+                let h = extract_world_sim_handle(&ctx, handle)?;
+                let pos_v: Value<'js> = patch.get("pos")?;
+                let pos = if pos_v.is_undefined() || pos_v.is_null() {
+                    None
+                } else {
+                    Some(parse_vec3(&ctx, &pos_v, "pos")?)
+                };
+                let route_v: Value<'js> = patch.get("route")?;
+                let route = if route_v.is_undefined() || route_v.is_null() {
+                    None
+                } else {
+                    Some(parse_vec3_list(&ctx, &route_v, "route")?)
+                };
+                let speed_v: Value<'js> = patch.get("speed")?;
+                let speed = if speed_v.is_undefined() || speed_v.is_null() {
+                    None
+                } else {
+                    Some(checked_f32(&ctx, &speed_v, "speed")?)
+                };
+                let pl_v: Value<'js> = patch.get("payload")?;
+                let payload = if pl_v.is_undefined() || pl_v.is_null() {
+                    None
+                } else {
+                    Some(parse_interop_bytes(&ctx, &pl_v, "payload")?)
+                };
+                world_sim::update_sim_agent(
+                    h,
+                    pos,
+                    route.as_deref(),
+                    speed,
+                    payload.as_deref(),
+                )
+                .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    wsim.set(
+        "getSimAgent",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, handle: Value<'js>| -> Result<Value<'js>> {
+                let h = extract_world_sim_handle(&ctx, handle)?;
+                match world_sim::get_sim_agent(h) {
+                    Some(snap) => Ok(sim_agent_snapshot_obj(&ctx, &snap)?.into_value()),
+                    None => Ok(Value::new_null(ctx)),
+                }
+            },
+        )?,
+    )?;
+
+    wsim.set(
+        "listSimAgents",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| -> Result<Array<'js>> {
+            let arr = Array::new(ctx.clone())?;
+            for (i, snap) in world_sim::list_sim_agents().iter().enumerate() {
+                arr.set(i, sim_agent_snapshot_obj(&ctx, snap)?)?;
+            }
+            Ok(arr)
+        })?,
+    )?;
+
+    wsim.set(
+        "unregisterSimAgent",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, handle: Value<'js>| {
+            let h = extract_world_sim_handle(&ctx, handle)?;
+            world_sim::unregister_sim_agent(h).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    wsim.set(
+        "setReverbZone",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, layer: String, spec: Object<'js>| {
+                let world_v: Value<'js> = spec.get("worldId")?;
+                let world_id = if world_v.is_undefined() || world_v.is_null() {
+                    0
+                } else {
+                    checked_u32(&ctx, &world_v, "worldId")?
+                };
+                let cell_v: Value<'js> = spec.get("cellId")?;
+                let cell_id = if cell_v.is_undefined() || cell_v.is_null() {
+                    None
+                } else {
+                    Some(checked_u32(&ctx, &cell_v, "cellId")?)
+                };
+                let center = parse_vec3(&ctx, &spec.get::<_, Value<'js>>("center")?, "center")?;
+                let half_extents = parse_vec3(
+                    &ctx,
+                    &spec.get::<_, Value<'js>>("halfExtents")?,
+                    "halfExtents",
+                )?;
+                let shape_v: Value<'js> = spec.get("shape")?;
+                let shape = if shape_v.is_undefined() || shape_v.is_null() {
+                    ReverbZoneShape::Box
+                } else {
+                    let s = shape_v
+                        .as_string()
+                        .ok_or_else(|| Exception::throw_type(&ctx, "expected string for shape"))?
+                        .to_string()?;
+                    parse_reverb_zone_shape(&ctx, &s)?
+                };
+                let preset = parse_reverb_preset(&ctx, &req_string(&ctx, &spec, "preset")?)?;
+                let wet_v: Value<'js> = spec.get("wetScale")?;
+                let wet_scale = if wet_v.is_undefined() || wet_v.is_null() {
+                    1.0
+                } else {
+                    checked_f32(&ctx, &wet_v, "wetScale")?
+                };
+                let occ_v: Value<'js> = spec.get("occlusionBoost")?;
+                let occlusion_boost = if occ_v.is_undefined() || occ_v.is_null() {
+                    0.0
+                } else {
+                    checked_f32(&ctx, &occ_v, "occlusionBoost")?
+                };
+                let prio_v: Value<'js> = spec.get("priority")?;
+                let priority = if prio_v.is_undefined() || prio_v.is_null() {
+                    0
+                } else {
+                    checked_i32(&ctx, &prio_v, "priority")?
+                };
+                let fade_v: Value<'js> = spec.get("fadeDistance")?;
+                let fade_distance = if fade_v.is_undefined() || fade_v.is_null() {
+                    128.0
+                } else {
+                    checked_f32(&ctx, &fade_v, "fadeDistance")?
+                };
+                world_sim::set_reverb_zone(
+                    &layer,
+                    ReverbZoneSpec {
+                        world_id,
+                        cell_id,
+                        center,
+                        half_extents,
+                        shape,
+                        preset,
+                        wet_scale,
+                        occlusion_boost,
+                        priority,
+                        fade_distance,
+                    },
+                )
+                .map_err(|e| host_err(&ctx, e))
+            },
+        )?,
+    )?;
+
+    wsim.set(
+        "clearReverbZone",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, layer: String| {
+            world_sim::clear_reverb_zone(&layer).map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    wsim.set(
+        "clearAllReverbZones",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            world_sim::clear_all_reverb_zones().map_err(|e| host_err(&ctx, e))
+        })?,
+    )?;
+
+    wsim.set(
+        "getActiveReverbZone",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| -> Result<Value<'js>> {
+            match world_sim::get_active_reverb_zone() {
+                Some(info) => Ok(active_reverb_obj(&ctx, &info)?.into_value()),
+                None => Ok(Value::new_null(ctx)),
+            }
+        })?,
+    )?;
+
     nv.set("coopNet", coop)?;
     nv.set("worldBuilder", wb)?;
     nv.set("renderFx", rfx)?;
     nv.set("modInterop", interop)?;
     nv.set("animIk", aik)?;
     nv.set("uiMenus", uim)?;
+    nv.set("worldSim", wsim)?;
     nv.set("eventsV03", ev)?;
     Ok(())
 }

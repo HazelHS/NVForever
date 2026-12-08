@@ -235,7 +235,10 @@ fn start_loop(commands: &mut Commands, amb: &mut Ambient, sfx: &mut Sfx, setting
     let entity = match &pan {
         Some(pan) => {
             // A placed loop sounds in the room it is heard in (crate::reverb).
-            let reverb = crate::reverb::for_sound(sfx.room_reverb, settings, &s);
+            let reverb = crate::reverb::scale_room_send(
+                crate::reverb::for_sound(sfx.room_reverb, settings, &s),
+                sfx.room_reverb_wet_scale,
+            );
             sfx.reverbed += reverb.is_some() as u32;
             sfx.reverb_send_sum += reverb.map_or(0.0, |r| r.send);
             commands.spawn((AudioPlayer::<Panned<LayeredMusic>>(assets.1.add(Panned { inner: music, pan: pan.clone(), reverb, voice_filter: false, intercom_eq: false })), playback, AmbientSound)).id()

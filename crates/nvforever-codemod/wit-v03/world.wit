@@ -557,10 +557,140 @@ interface ui-menus {
     destroy-panel: func(panel: owned-handle) -> result<_, error>;
 }
 
+// Gated by `world.sim` (api = "0.3").
+interface world-sim {
+    use nvforever:api/types@0.1.0.{error, ref-id, vec3};
+
+    type world-ref = ref-id;
+
+    enum world-sim-handle-kind {
+        sim-agent,
+    }
+
+    record owned-handle {
+        token: u64,
+        kind: world-sim-handle-kind,
+    }
+
+    enum sim-agent-kind {
+        caravan,
+        squad,
+        creature,
+        vehicle,
+        economy-node,
+    }
+
+    enum sim-agent-state {
+        virtual-offscreen,
+        materialized-online,
+    }
+
+    record sim-agent-spec {
+        agent-key: string,
+        kind: sim-agent-kind,
+        world-id: u32,
+        pos: vec3,
+        route: list<vec3>,
+        speed: f32,
+        stream-in-radius: f32,
+        stream-out-radius: f32,
+        tick-interval-secs: f32,
+        faction-id: option<u32>,
+        actor-form: option<u32>,
+        payload: list<u8>,
+    }
+
+    record sim-agent-snapshot {
+        handle: owned-handle,
+        agent-key: string,
+        kind: sim-agent-kind,
+        state: sim-agent-state,
+        world-id: u32,
+        pos: vec3,
+        yaw: f32,
+        waypoint-index: u32,
+        materialized-ref: option<world-ref>,
+        payload: list<u8>,
+    }
+
+    record sim-agent-event {
+        handle: owned-handle,
+        agent-key: string,
+        kind: sim-agent-kind,
+        state: sim-agent-state,
+        pos: vec3,
+        yaw: f32,
+        waypoint-index: u32,
+        materialized-ref: option<world-ref>,
+        payload: list<u8>,
+    }
+
+    enum reverb-zone-shape {
+        box,
+        sphere,
+    }
+
+    enum reverb-preset {
+        none,
+        cave,
+        canyon,
+        metal-vault,
+        stone-corridor,
+        sewer-pipe,
+        auditorium,
+        hangar,
+        underwater,
+        mountains,
+        city,
+        small-room,
+        large-room,
+    }
+
+    record reverb-zone-spec {
+        world-id: u32,
+        cell-id: option<u32>,
+        center: vec3,
+        half-extents: vec3,
+        shape: reverb-zone-shape,
+        preset: reverb-preset,
+        wet-scale: f32,
+        occlusion-boost: f32,
+        priority: s32,
+        fade-distance: f32,
+    }
+
+    record active-reverb-info {
+        mod-id: string,
+        layer: string,
+        preset: reverb-preset,
+        wet-scale: f32,
+        occlusion-boost: f32,
+        blend-factor: f32,
+    }
+
+    register-sim-agent: func(spec: sim-agent-spec) -> result<owned-handle, error>;
+    update-sim-agent: func(
+        handle: owned-handle,
+        pos: option<vec3>,
+        route: option<list<vec3>>,
+        speed: option<f32>,
+        payload: option<list<u8>>,
+    ) -> result<_, error>;
+    get-sim-agent: func(handle: owned-handle) -> option<sim-agent-snapshot>;
+    list-sim-agents: func() -> list<sim-agent-snapshot>;
+    unregister-sim-agent: func(handle: owned-handle) -> result<_, error>;
+
+    set-reverb-zone: func(layer: string, spec: reverb-zone-spec) -> result<_, error>;
+    clear-reverb-zone: func(layer: string) -> result<_, error>;
+    clear-all-reverb-zones: func() -> result<_, error>;
+    get-active-reverb-zone: func() -> option<active-reverb-info>;
+}
+
 // Gated by `events` (api = "0.3").
 interface events-v03 {
     use coop-net.{peer-info, replicated-entity-state};
     use ui-menus.{ui-menu-event};
+    use world-sim.{sim-agent-event};
 
     enum event-kind-v03 {
         net-message,
@@ -571,6 +701,9 @@ interface events-v03 {
         portal-traversed,
         interop-topic,
         ui-menu,
+        sim-agent-tick,
+        sim-agent-materialized,
+        sim-agent-dematerialized,
     }
 
     record net-message-info {
@@ -621,6 +754,9 @@ interface events-v03 {
         portal-traversed(portal-traversed-info),
         interop-topic(interop-topic-event),
         ui-menu(ui-menu-event),
+        sim-agent-tick(sim-agent-event),
+        sim-agent-materialized(sim-agent-event),
+        sim-agent-dematerialized(sim-agent-event),
     }
 
     subscribe-v03: func(kind: event-kind-v03);
@@ -636,6 +772,7 @@ world code-mod-host-v03 {
     import mod-interop;
     import anim-ik;
     import ui-menus;
+    import world-sim;
     import events-v03;
 }
 
@@ -647,6 +784,7 @@ world code-mod-v03 {
     import mod-interop;
     import anim-ik;
     import ui-menus;
+    import world-sim;
     import events-v03;
     use nvforever:api/types@0.1.0.{error};
     use events-v03.{event-v03};

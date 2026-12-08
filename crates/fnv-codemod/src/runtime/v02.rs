@@ -127,7 +127,8 @@ impl From<owned_handles::HandleKind> for modifier_types::HandleKind {
             | H::RenderCamera
             | H::HudRtt
             | H::SkinnedRig
-            | H::UiPanel => {
+            | H::UiPanel
+            | H::SimAgent => {
                 unreachable!("API 0.3 handle is not part of API 0.2 modifier-types")
             }
         }

@@ -9,17 +9,19 @@ use mlua::{AnyUserData, Error, Lua, LuaString, MultiValue, Result, Table, UserDa
 use nvforever_codemod::types::{Error as HostError, ErrorCode, Vec3};
 use nvforever_codemod::v02::{Quat, Rgba, TextAlign};
 use nvforever_codemod::v03::{
-    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder,
-    ActiveRagdollSpec, AnimIkOwnedHandle, DoorPortalSpec, EventKindV03, EventV03, ExportedFnInfo,
-    HudRttSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec, InteriorCellSpec, LoadedModInfo,
-    LobbyStatus, MaterialOverrideSpec, MaterialTarget, ModSyncEntry, NavmeshQuad,
-    NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec, RagdollBoneGroup,
-    RenderCameraSpec, RenderFxOwnedHandle, ReplicatedEntityKind, ReplicatedEntitySpec,
-    ReplicatedEntityState, SkinnedRigSpec, SpawnPoint, TerrainBrushKind, TerrainSculptSpec,
-    UiButtonSpec, UiGridSlot, UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem,
-    UiMenuEventKind, UiMenuOwnedHandle, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles,
-    UiScrollListSpec, UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind,
-    UiWidgetSpec, UiWidgetValue, WorldOwnedHandle,
+    anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder, world_sim,
+    ActiveRagdollSpec, ActiveReverbInfo, AnimIkOwnedHandle, DoorPortalSpec, EventKindV03,
+    EventV03, ExportedFnInfo, HudRttSpec, IkLimb, IkSolver, IkSubject, IkTargetSpec,
+    InteriorCellSpec, LoadedModInfo, LobbyStatus, MaterialOverrideSpec, MaterialTarget,
+    ModSyncEntry, NavmeshQuad, NavmeshRegionSpec, NetOwnedHandle, PeerInfo, PostShaderSpec,
+    RagdollBoneGroup, RenderCameraSpec, RenderFxOwnedHandle, ReplicatedEntityKind,
+    ReplicatedEntitySpec, ReplicatedEntityState, ReverbPreset, ReverbZoneShape, ReverbZoneSpec,
+    SimAgentEvent, SimAgentKind, SimAgentSnapshot, SimAgentSpec, SimAgentState, SkinnedRigSpec,
+    SpawnPoint, TerrainBrushKind, TerrainSculptSpec, UiButtonSpec, UiGridSlot,
+    UiInventoryGridSpec, UiLabelSpec, UiLayoutMode, UiListItem, UiMenuEventKind,
+    UiMenuOwnedHandle, UiPanelSpec, UiPreview3dSpec, UiPreviewAngles, UiScrollListSpec,
+    UiSliderSpec, UiTabsSpec, UiTextInputSpec, UiToggleSpec, UiWidgetKind, UiWidgetSpec,
+    UiWidgetValue, WorldOwnedHandle, WorldSimOwnedHandle,
 };
 
 #[derive(Clone, Copy)]
@@ -46,6 +48,161 @@ impl UserData for AnimIkHandle {}
 struct UiMenuHandle(UiMenuOwnedHandle);
 
 impl UserData for UiMenuHandle {}
+
+#[derive(Clone, Copy)]
+struct WorldSimHandle(WorldSimOwnedHandle);
+
+impl UserData for WorldSimHandle {}
+
+fn wrap_world_sim_handle(lua: &Lua, h: WorldSimOwnedHandle) -> Result<MultiValue> {
+    let ud: AnyUserData = lua.create_userdata(WorldSimHandle(h))?;
+    Ok(MultiValue::from_iter([Value::UserData(ud)]))
+}
+
+fn extract_world_sim_handle(value: &Value) -> Result<WorldSimOwnedHandle> {
+    match value {
+        Value::UserData(ud) => ud
+            .borrow::<WorldSimHandle>()
+            .map(|h| h.0)
+            .map_err(|_| Error::runtime("expected a world_sim agent handle")),
+        _ => Err(Error::runtime("expected a world_sim agent handle")),
+    }
+}
+
+fn parse_sim_agent_kind(name: &str) -> Result<SimAgentKind> {
+    match name {
+        "caravan" => Ok(SimAgentKind::Caravan),
+        "squad" => Ok(SimAgentKind::Squad),
+        "creature" => Ok(SimAgentKind::Creature),
+        "vehicle" => Ok(SimAgentKind::Vehicle),
+        "economy-node" => Ok(SimAgentKind::EconomyNode),
+        _ => Err(Error::runtime(format!("unknown sim agent kind {name:?}"))),
+    }
+}
+
+fn sim_agent_kind_str(kind: SimAgentKind) -> &'static str {
+    match kind {
+        SimAgentKind::Caravan => "caravan",
+        SimAgentKind::Squad => "squad",
+        SimAgentKind::Creature => "creature",
+        SimAgentKind::Vehicle => "vehicle",
+        SimAgentKind::EconomyNode => "economy-node",
+    }
+}
+
+fn sim_agent_state_str(state: SimAgentState) -> &'static str {
+    match state {
+        SimAgentState::VirtualOffscreen => "virtual-offscreen",
+        SimAgentState::MaterializedOnline => "materialized-online",
+    }
+}
+
+fn parse_reverb_zone_shape(name: &str) -> Result<ReverbZoneShape> {
+    match name {
+        "box" => Ok(ReverbZoneShape::Box),
+        "sphere" => Ok(ReverbZoneShape::Sphere),
+        _ => Err(Error::runtime(format!("unknown reverb zone shape {name:?}"))),
+    }
+}
+
+fn parse_reverb_preset(name: &str) -> Result<ReverbPreset> {
+    match name {
+        "none" => Ok(ReverbPreset::None),
+        "cave" => Ok(ReverbPreset::Cave),
+        "canyon" => Ok(ReverbPreset::Canyon),
+        "metal-vault" => Ok(ReverbPreset::MetalVault),
+        "stone-corridor" => Ok(ReverbPreset::StoneCorridor),
+        "sewer-pipe" => Ok(ReverbPreset::SewerPipe),
+        "auditorium" => Ok(ReverbPreset::Auditorium),
+        "hangar" => Ok(ReverbPreset::Hangar),
+        "underwater" => Ok(ReverbPreset::Underwater),
+        "mountains" => Ok(ReverbPreset::Mountains),
+        "city" => Ok(ReverbPreset::City),
+        "small-room" => Ok(ReverbPreset::SmallRoom),
+        "large-room" => Ok(ReverbPreset::LargeRoom),
+        _ => Err(Error::runtime(format!("unknown reverb preset {name:?}"))),
+    }
+}
+
+fn reverb_preset_str(preset: ReverbPreset) -> &'static str {
+    match preset {
+        ReverbPreset::None => "none",
+        ReverbPreset::Cave => "cave",
+        ReverbPreset::Canyon => "canyon",
+        ReverbPreset::MetalVault => "metal-vault",
+        ReverbPreset::StoneCorridor => "stone-corridor",
+        ReverbPreset::SewerPipe => "sewer-pipe",
+        ReverbPreset::Auditorium => "auditorium",
+        ReverbPreset::Hangar => "hangar",
+        ReverbPreset::Underwater => "underwater",
+        ReverbPreset::Mountains => "mountains",
+        ReverbPreset::City => "city",
+        ReverbPreset::SmallRoom => "small-room",
+        ReverbPreset::LargeRoom => "large-room",
+    }
+}
+
+fn parse_vec3_list(v: &Value, field: &str) -> Result<Vec<Vec3>> {
+    match v {
+        Value::Nil => Ok(Vec::new()),
+        Value::Table(t) => {
+            let mut out = Vec::new();
+            for item in t.clone().sequence_values::<Value>() {
+                out.push(parse_vec3(&item?, field)?);
+            }
+            Ok(out)
+        }
+        _ => Err(Error::runtime(format!("expected array table for {field}"))),
+    }
+}
+
+fn sim_agent_snapshot_table(lua: &Lua, s: &SimAgentSnapshot) -> Result<Table> {
+    let t = lua.create_table()?;
+    let ud: AnyUserData = lua.create_userdata(WorldSimHandle(s.handle))?;
+    t.set("handle", Value::UserData(ud))?;
+    t.set("agent_key", s.agent_key.as_str())?;
+    t.set("kind", sim_agent_kind_str(s.kind))?;
+    t.set("state", sim_agent_state_str(s.state))?;
+    t.set("world_id", s.world_id)?;
+    t.set("pos", vec3_table(lua, s.pos)?)?;
+    t.set("yaw", s.yaw)?;
+    t.set("waypoint_index", s.waypoint_index)?;
+    match s.materialized_ref {
+        Some(r) => t.set("materialized_ref", r)?,
+        None => t.set("materialized_ref", Value::Nil)?,
+    }
+    t.set("payload", lua.create_string(&s.payload)?)?;
+    Ok(t)
+}
+
+fn fill_sim_agent_event_table(lua: &Lua, t: &Table, kind: &str, info: &SimAgentEvent) -> Result<()> {
+    t.set("kind", kind)?;
+    let ud: AnyUserData = lua.create_userdata(WorldSimHandle(info.handle))?;
+    t.set("handle", Value::UserData(ud))?;
+    t.set("agent_key", info.agent_key.as_str())?;
+    t.set("agent_kind", sim_agent_kind_str(info.kind))?;
+    t.set("state", sim_agent_state_str(info.state))?;
+    t.set("pos", vec3_table(lua, info.pos)?)?;
+    t.set("yaw", info.yaw)?;
+    t.set("waypoint_index", info.waypoint_index)?;
+    match info.materialized_ref {
+        Some(r) => t.set("materialized_ref", r)?,
+        None => t.set("materialized_ref", Value::Nil)?,
+    }
+    t.set("payload", lua.create_string(&info.payload)?)?;
+    Ok(())
+}
+
+fn active_reverb_table(lua: &Lua, info: &ActiveReverbInfo) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("mod_id", info.mod_id.as_str())?;
+    t.set("layer", info.layer.as_str())?;
+    t.set("preset", reverb_preset_str(info.preset))?;
+    t.set("wet_scale", info.wet_scale)?;
+    t.set("occlusion_boost", info.occlusion_boost)?;
+    t.set("blend_factor", info.blend_factor)?;
+    Ok(t)
+}
 
 fn wrap_ui_menu_handle(lua: &Lua, h: UiMenuOwnedHandle) -> Result<MultiValue> {
     let ud: AnyUserData = lua.create_userdata(UiMenuHandle(h))?;
@@ -494,6 +651,9 @@ fn parse_event_kind_v03(name: &str) -> Result<EventKindV03> {
         "portal-traversed" => Ok(EventKindV03::PortalTraversed),
         "interop-topic" => Ok(EventKindV03::InteropTopic),
         "ui-menu" => Ok(EventKindV03::UiMenu),
+        "sim-agent-tick" => Ok(EventKindV03::SimAgentTick),
+        "sim-agent-materialized" => Ok(EventKindV03::SimAgentMaterialized),
+        "sim-agent-dematerialized" => Ok(EventKindV03::SimAgentDematerialized),
         _ => Err(Error::runtime(format!("unknown events_v03 kind {name:?}"))),
     }
 }
@@ -561,6 +721,15 @@ pub fn event_v03_args(lua: &Lua, event: EventV03) -> Result<MultiValue> {
             t.set("text_value", info.text_value)?;
             t.set("from_slot", info.from_slot)?;
             t.set("to_slot", info.to_slot)?;
+        }
+        EventV03::SimAgentTick(info) => {
+            fill_sim_agent_event_table(lua, &t, "sim-agent-tick", &info)?;
+        }
+        EventV03::SimAgentMaterialized(info) => {
+            fill_sim_agent_event_table(lua, &t, "sim-agent-materialized", &info)?;
+        }
+        EventV03::SimAgentDematerialized(info) => {
+            fill_sim_agent_event_table(lua, &t, "sim-agent-dematerialized", &info)?;
         }
     }
     Ok(MultiValue::from_iter([Value::Table(t)]))
@@ -1898,6 +2067,216 @@ pub fn install(lua: &Lua) -> Result<()> {
         })?,
     )?;
 
+    let wsim = lua.create_table()?;
+    wsim.set(
+        "register_sim_agent",
+        lua.create_function(|lua, spec: Table| {
+            let agent_key = req_string(&spec, "agent_key")?;
+            let kind = parse_sim_agent_kind(&req_string(&spec, "kind")?)?;
+            let world_id = match spec.get::<Value>("world_id")? {
+                Value::Nil => 0,
+                v => checked_u32(&v, "world_id")?,
+            };
+            let pos = parse_vec3(&spec.get::<Value>("pos")?, "pos")?;
+            let route = parse_vec3_list(&spec.get::<Value>("route")?, "route")?;
+            let speed = match spec.get::<Value>("speed")? {
+                Value::Nil => 0.0,
+                v => checked_f32(&v, "speed")?,
+            };
+            let stream_in_radius = match spec.get::<Value>("stream_in_radius")? {
+                Value::Nil => 2048.0,
+                v => checked_f32(&v, "stream_in_radius")?,
+            };
+            let stream_out_radius = match spec.get::<Value>("stream_out_radius")? {
+                Value::Nil => stream_in_radius + 512.0,
+                v => checked_f32(&v, "stream_out_radius")?,
+            };
+            let tick_interval_secs = match spec.get::<Value>("tick_interval_secs")? {
+                Value::Nil => 1.0,
+                v => checked_f32(&v, "tick_interval_secs")?,
+            };
+            let faction_id = match spec.get::<Value>("faction_id")? {
+                Value::Nil => None,
+                v => Some(checked_u32(&v, "faction_id")?),
+            };
+            let actor_form = match spec.get::<Value>("actor_form")? {
+                Value::Nil => None,
+                v => Some(checked_u32(&v, "actor_form")?),
+            };
+            let payload = match spec.get::<Value>("payload")? {
+                Value::Nil => Vec::new(),
+                Value::String(s) => s.as_bytes().to_vec(),
+                _ => return Err(Error::runtime("expected string bytes for payload")),
+            };
+            match world_sim::register_sim_agent(&SimAgentSpec {
+                agent_key,
+                kind,
+                world_id,
+                pos,
+                route,
+                speed,
+                stream_in_radius,
+                stream_out_radius,
+                tick_interval_secs,
+                faction_id,
+                actor_form,
+                payload,
+            }) {
+                Ok(h) => wrap_world_sim_handle(lua, h),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    wsim.set(
+        "update_sim_agent",
+        lua.create_function(|lua, (handle, patch): (Value, Table)| {
+            let h = extract_world_sim_handle(&handle)?;
+            let pos = match patch.get::<Value>("pos")? {
+                Value::Nil => None,
+                v => Some(parse_vec3(&v, "pos")?),
+            };
+            let route = match patch.get::<Value>("route")? {
+                Value::Nil => None,
+                v => Some(parse_vec3_list(&v, "route")?),
+            };
+            let speed = match patch.get::<Value>("speed")? {
+                Value::Nil => None,
+                v => Some(checked_f32(&v, "speed")?),
+            };
+            let payload = match patch.get::<Value>("payload")? {
+                Value::Nil => None,
+                Value::String(s) => Some(s.as_bytes().to_vec()),
+                _ => return Err(Error::runtime("expected string bytes for payload")),
+            };
+            match world_sim::update_sim_agent(
+                h,
+                pos,
+                route.as_deref(),
+                speed,
+                payload.as_deref(),
+            ) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    wsim.set(
+        "get_sim_agent",
+        lua.create_function(|lua, handle: Value| {
+            let h = extract_world_sim_handle(&handle)?;
+            match world_sim::get_sim_agent(h) {
+                Some(snap) => Ok(Value::Table(sim_agent_snapshot_table(lua, &snap)?)),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
+    wsim.set(
+        "list_sim_agents",
+        lua.create_function(|lua, ()| {
+            let out = lua.create_table()?;
+            for (i, snap) in world_sim::list_sim_agents().iter().enumerate() {
+                out.set(i + 1, sim_agent_snapshot_table(lua, snap)?)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    wsim.set(
+        "unregister_sim_agent",
+        lua.create_function(|lua, handle: Value| {
+            let h = extract_world_sim_handle(&handle)?;
+            match world_sim::unregister_sim_agent(h) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    wsim.set(
+        "set_reverb_zone",
+        lua.create_function(|lua, (layer, spec): (LuaString, Table)| {
+            let world_id = match spec.get::<Value>("world_id")? {
+                Value::Nil => 0,
+                v => checked_u32(&v, "world_id")?,
+            };
+            let cell_id = match spec.get::<Value>("cell_id")? {
+                Value::Nil => None,
+                v => Some(checked_u32(&v, "cell_id")?),
+            };
+            let center = parse_vec3(&spec.get::<Value>("center")?, "center")?;
+            let half_extents = parse_vec3(&spec.get::<Value>("half_extents")?, "half_extents")?;
+            let shape = match spec.get::<Value>("shape")? {
+                Value::Nil => ReverbZoneShape::Box,
+                Value::String(s) => parse_reverb_zone_shape(&s.to_str()?)?,
+                _ => return Err(Error::runtime("expected string for shape")),
+            };
+            let preset = parse_reverb_preset(&req_string(&spec, "preset")?)?;
+            let wet_scale = match spec.get::<Value>("wet_scale")? {
+                Value::Nil => 1.0,
+                v => checked_f32(&v, "wet_scale")?,
+            };
+            let occlusion_boost = match spec.get::<Value>("occlusion_boost")? {
+                Value::Nil => 0.0,
+                v => checked_f32(&v, "occlusion_boost")?,
+            };
+            let priority = match spec.get::<Value>("priority")? {
+                Value::Nil => 0,
+                v => checked_i32(&v, "priority")?,
+            };
+            let fade_distance = match spec.get::<Value>("fade_distance")? {
+                Value::Nil => 128.0,
+                v => checked_f32(&v, "fade_distance")?,
+            };
+            match world_sim::set_reverb_zone(
+                &layer.to_str()?,
+                ReverbZoneSpec {
+                    world_id,
+                    cell_id,
+                    center,
+                    half_extents,
+                    shape,
+                    preset,
+                    wet_scale,
+                    occlusion_boost,
+                    priority,
+                    fade_distance,
+                },
+            ) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    wsim.set(
+        "clear_reverb_zone",
+        lua.create_function(|lua, layer: LuaString| {
+            match world_sim::clear_reverb_zone(&layer.to_str()?) {
+                Ok(()) => multi_ok_unit(),
+                Err(e) => multi_err(lua, e),
+            }
+        })?,
+    )?;
+
+    wsim.set(
+        "clear_all_reverb_zones",
+        lua.create_function(|lua, ()| match world_sim::clear_all_reverb_zones() {
+            Ok(()) => multi_ok_unit(),
+            Err(e) => multi_err(lua, e),
+        })?,
+    )?;
+
+    wsim.set(
+        "get_active_reverb_zone",
+        lua.create_function(|lua, ()| match world_sim::get_active_reverb_zone() {
+            Some(info) => Ok(Value::Table(active_reverb_table(lua, &info)?)),
+            None => Ok(Value::Nil),
+        })?,
+    )?;
+
     let globals = lua.globals();
     globals.set("coop_net", coop)?;
     globals.set("world_builder", wb)?;
@@ -1905,6 +2284,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     globals.set("mod_interop", interop)?;
     globals.set("anim_ik", aik)?;
     globals.set("ui_menus", uim)?;
+    globals.set("world_sim", wsim)?;
     globals.set("events_v03", ev)?;
     Ok(())
 }

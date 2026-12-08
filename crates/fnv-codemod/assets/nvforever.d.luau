@@ -703,6 +703,9 @@ type EventKindV03 =
     | "portal-traversed"
     | "interop-topic"
     | "ui-menu"
+    | "sim-agent-tick"
+    | "sim-agent-materialized"
+    | "sim-agent-dematerialized"
 
 type PeerInfo = {
     peer_id: number,
@@ -1081,4 +1084,93 @@ declare ui_menus: {
     remove_widget: (panel: UiMenuOwnedHandle, widget_id: string) -> (boolean?, HostError?),
     set_widget_value: (panel: UiMenuOwnedHandle, widget_id: string, value: UiWidgetValue) -> (boolean?, HostError?),
     destroy_panel: (panel: UiMenuOwnedHandle) -> (boolean?, HostError?),
+}
+
+-- API 0.3 Pillar 8 (world.sim): Off-Screen A-Life Simulation & Spatial Acoustic Reverb Zones
+type WorldSimOwnedHandle = { _brand: "WorldSimOwnedHandle" }
+type SimAgentKind = "caravan" | "squad" | "creature" | "vehicle" | "economy-node"
+type SimAgentState = "virtual-offscreen" | "materialized-online"
+type ReverbZoneShape = "box" | "sphere"
+type ReverbPreset =
+    | "none"
+    | "cave"
+    | "canyon"
+    | "metal-vault"
+    | "stone-corridor"
+    | "sewer-pipe"
+    | "auditorium"
+    | "hangar"
+    | "underwater"
+    | "mountains"
+    | "city"
+    | "small-room"
+    | "large-room"
+
+type SimAgentSpec = {
+    agent_key: string,
+    kind: SimAgentKind,
+    world_id: number?,
+    pos: Vec3,
+    route: { Vec3 }?,
+    speed: number?,
+    stream_in_radius: number?,
+    stream_out_radius: number?,
+    tick_interval_secs: number?,
+    faction_id: number?,
+    actor_form: number?,
+    payload: string?,
+}
+
+type SimAgentPatch = {
+    pos: Vec3?,
+    route: { Vec3 }?,
+    speed: number?,
+    payload: string?,
+}
+
+type SimAgentSnapshot = {
+    handle: WorldSimOwnedHandle,
+    agent_key: string,
+    kind: SimAgentKind,
+    state: SimAgentState,
+    world_id: number,
+    pos: Vec3,
+    yaw: number,
+    waypoint_index: number,
+    materialized_ref: number?,
+    payload: string,
+}
+
+type ReverbZoneSpec = {
+    world_id: number?,
+    cell_id: number?,
+    center: Vec3,
+    half_extents: Vec3,
+    shape: ReverbZoneShape?,
+    preset: ReverbPreset,
+    wet_scale: number?,
+    occlusion_boost: number?,
+    priority: number?,
+    fade_distance: number?,
+}
+
+type ActiveReverbInfo = {
+    mod_id: string,
+    layer: string,
+    preset: ReverbPreset,
+    wet_scale: number,
+    occlusion_boost: number,
+    blend_factor: number,
+}
+
+declare world_sim: {
+    register_sim_agent: (spec: SimAgentSpec) -> (WorldSimOwnedHandle?, HostError?),
+    update_sim_agent: (handle: WorldSimOwnedHandle, patch: SimAgentPatch) -> (boolean?, HostError?),
+    get_sim_agent: (handle: WorldSimOwnedHandle) -> SimAgentSnapshot?,
+    list_sim_agents: () -> { SimAgentSnapshot },
+    unregister_sim_agent: (handle: WorldSimOwnedHandle) -> (boolean?, HostError?),
+    set_reverb_zone: (layer: string, spec: ReverbZoneSpec) -> (boolean?, HostError?),
+    clear_reverb_zone: (layer: string) -> (boolean?, HostError?),
+    clear_all_reverb_zones: () -> (boolean?, HostError?),
+    get_active_reverb_zone: () -> ActiveReverbInfo?,
 }

@@ -757,6 +757,38 @@ impl Host {
         }
     }
 
+    /// Install the API 0.3 Pillar 8 (Phase 3H) engine bridge (`world-sim`).
+    pub fn set_phase3h_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase3h::Phase3hHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 3H host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase3h(adapter);
+        Ok(())
+    }
+
+    /// Drain queued Phase 3H `sim-agent-*` events and deliver each to its owning API 0.3 mod.
+    pub fn drain_phase3h_events(&mut self, mut game: Option<&mut Game<'_>>) {
+        let events = ownership::lock(&self.scope).drain_phase3h_events();
+        for ev in events {
+            let wrapped = match ev.event_kind {
+                crate::phase3h::SimAgentEventKind::Tick => {
+                    crate::phase3a::EventV03::SimAgentTick(ev)
+                }
+                crate::phase3h::SimAgentEventKind::Materialized => {
+                    crate::phase3a::EventV03::SimAgentMaterialized(ev)
+                }
+                crate::phase3h::SimAgentEventKind::Dematerialized => {
+                    crate::phase3a::EventV03::SimAgentDematerialized(ev)
+                }
+            };
+            self.dispatch_event_v03(game.as_deref_mut(), wrapped);
+        }
+    }
+
     /// Install the render adapter before loading any guest instances.
     pub fn set_visual_host(&mut self, adapter: Arc<dyn VisualHost>) -> Result<()> {
         ensure!(
@@ -1523,10 +1555,19 @@ impl Host {
                 continue;
             }
             let is_ui_menu = matches!(event, crate::phase3a::EventV03::UiMenu(_));
+            let is_world_sim = matches!(
+                event,
+                crate::phase3a::EventV03::SimAgentTick(_)
+                    | crate::phase3a::EventV03::SimAgentMaterialized(_)
+                    | crate::phase3a::EventV03::SimAgentDematerialized(_)
+            );
             if is_interop_topic && !data.permissions.contains("interop.call") {
                 continue;
             }
             if is_ui_menu && !data.permissions.contains("ui.menus") {
+                continue;
+            }
+            if is_world_sim && !data.permissions.contains("world.sim") {
                 continue;
             }
             if let Some(ref owner_mod) = target_mod_id {
@@ -2393,6 +2434,8 @@ mod phase3d_tests;
 mod phase3e_tests;
 #[cfg(test)]
 mod phase3f_tests;
+#[cfg(test)]
+mod phase3h_tests;
 
 #[cfg(test)]
 mod tests;
