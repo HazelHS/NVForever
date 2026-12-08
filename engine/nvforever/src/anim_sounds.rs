@@ -148,6 +148,8 @@ struct Counts {
     /// Armour's footfalls beside the ground's step ([`ArmourStep`]).
     armour_steps: u32,
     reload_keys: u32,
+    /// `SoundPath:` keys played (of the reload and other keys).
+    path_keys: u32,
     other_keys: u32,
     door_sounds: u32,
     door_record_sounds: u32,
@@ -207,6 +209,10 @@ pub struct AnimSounds {
     last_pos: HashMap<Entity, Vec3>,
     /// The player on the ground last frame, and seconds in the air then.
     air: Option<(bool, f32)>,
+    /// `SoundPath:` keys' files (lower case) and the stand-in SOUN made for each
+    /// ([`AnimSounds::path_sound`]); those not yet given to the sound system.
+    paths: HashMap<String, FormId>,
+    new_paths: Vec<(FormId, String)>,
 }
 
 impl Default for AnimSounds {
@@ -232,11 +238,56 @@ impl Default for AnimSounds {
             out_cold: HashSet::new(),
             last_pos: HashMap::new(),
             air: None,
+            paths: HashMap::new(),
+            new_paths: Vec::new(),
         }
     }
 }
 
+/// The first FormId of the stand-in SOUNs `SoundPath:` keys play through: high in the
+/// created-forms range, which no plugin's records take [design, quick patch].
+const PATH_SOUND_BASE: u32 = 0xFFF0_0000;
+
+/// A stand-in SOUN for a `SoundPath:` key's file: the distances, attenuation and flags of
+/// a stock reload sound [observed: WPNPistol9mmRReload1 in FalloutNV.esm, min 61 and max 9
+/// as stored (305 and 900 units), 6.61 dB, Mute When Submerged] [design, quick patch].
+fn path_sound(path: &str) -> fnv_combat::fx::Sound {
+    fnv_combat::fx::Sound {
+        edid: Some(format!("SoundPath:{path}")),
+        file: Some(path.to_string()),
+        flags: vec!["Mute When Submerged".to_string()],
+        min_distance: 305.0,
+        max_distance: 900.0,
+        static_attenuation_db: 6.61,
+        ..Default::default()
+    }
+}
+
+/// Gives the sound system the stand-in SOUNs of `SoundPath:` keys heard this frame, before
+/// it plays them ([`AnimSounds::path_sound`]).
+fn register_path_sounds(mut s: ResMut<AnimSounds>, sfx: Option<ResMut<Sfx>>) {
+    if s.new_paths.is_empty() {
+        return;
+    }
+    let Some(mut sfx) = sfx else { return };
+    for (id, path) in std::mem::take(&mut s.new_paths) {
+        info!(r"anim sounds: SoundPath key plays sound\{path}");
+        sfx.forms.sounds.insert(id, path_sound(&path));
+    }
+}
+
 impl AnimSounds {
+    /// The stand-in SOUN of a `SoundPath:` key's file, made the first time it is heard.
+    fn path_sound(&mut self, path: &str) -> FormId {
+        let key = path.trim().replace('/', "\\").to_ascii_lowercase();
+        if let Some(id) = self.paths.get(&key) {
+            return *id;
+        }
+        let id = FormId(PATH_SOUND_BASE + self.paths.len() as u32);
+        self.paths.insert(key.clone(), id);
+        self.new_paths.push((id, key));
+        id
+    }
     /// Whether a footfall, a rustle or a creature sound (`channel`: [`FOOT`], [`RUSTLE`]
     /// or the creature sound type) of `who` may sound now; marks it if so.
     fn step_due(&mut self, who: Who, channel: u32) -> bool {
@@ -399,6 +450,17 @@ fn sound_heard(
                 play_key(out, actor, sound, at);
                 s.told.push((sound, source, true));
             }
+        }
+        KeySound::Path(path) => {
+            if h.clip.name.to_ascii_lowercase().starts_with("reload") {
+                s.counts.reload_keys += 1;
+            } else {
+                s.counts.other_keys += 1;
+            }
+            s.counts.path_keys += 1;
+            let sound = s.path_sound(path);
+            play_key(out, actor, sound, at);
+            s.told.push((sound, source, true));
         }
         KeySound::Foot(side) => {
             if !s.step_due(h.who, FOOT) {
@@ -1035,7 +1097,7 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<AnimSounds>) {
     let mut unknown: Vec<&String> = s.unknown.iter().collect();
     unknown.sort();
     info!(
-        "anim sounds summary: {} footsteps ({} by the player, {} by actors; ground: {}), {} armour rustles, {} reload keys, {} other sound keys, {} door sounds ({} from door records), {} object group sounds, {} keys without a SOUN{}; creatures: {} sounds ({}), {} hits, {} deaths, {} keys of a type not listed; the player jumped {} and landed {} times; actors jumped {} and landed {} times; {} armour footfalls",
+        "anim sounds summary: {} footsteps ({} by the player, {} by actors; ground: {}), {} armour rustles, {} reload keys, {} other sound keys ({} by SoundPath, {} files), {} door sounds ({} from door records), {} object group sounds, {} keys without a SOUN{}; creatures: {} sounds ({}), {} hits, {} deaths, {} keys of a type not listed; the player jumped {} and landed {} times; actors jumped {} and landed {} times; {} armour footfalls",
         c.footsteps_player + c.footsteps_actors,
         c.footsteps_player,
         c.footsteps_actors,
@@ -1043,6 +1105,8 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<AnimSounds>) {
         c.rustles,
         c.reload_keys,
         c.other_keys,
+        c.path_keys,
+        s.paths.len(),
         c.door_sounds + c.door_record_sounds,
         c.door_record_sounds,
         c.object_sounds,
@@ -1070,7 +1134,7 @@ impl Plugin for AnimSoundsPlugin {
             .add_message::<PlayerFootstep>()
             .add_systems(
                 Update,
-                (player_keys.after(BodySet), actor_keys.after(crate::locomotion::drive), run_script_lines.after(BodySet).after(crate::locomotion::drive), actor_jumps, door_sounds.after(nvf_play::doors::DoorSystems), creature_hits, tell_game).chain().before(nvf_play::sfx::SfxSet),
+                (player_keys.after(BodySet), actor_keys.after(crate::locomotion::drive), run_script_lines.after(BodySet).after(crate::locomotion::drive), actor_jumps, door_sounds.after(nvf_play::doors::DoorSystems), creature_hits, tell_game, register_path_sounds).chain().before(nvf_play::sfx::SfxSet),
             )
             .add_systems(
                 Update,
