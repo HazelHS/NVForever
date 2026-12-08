@@ -56,12 +56,13 @@ fn ui(ctx: &egui::Context, e: &mut PresetEditor, presets: &TonePresets, linear: 
     let tab = TABS.iter().position(|t| *t == e.tab).unwrap_or(0);
     let shown = ToolWindow::new("nvf-preset-editor", tr("Visual Preset Editor")).width(WIDTH).top(TOP).density(Density::Compact).show(ctx, |s| {
         s.rows(|r| {
-            r.heading(tr("Presets"));
-            let clicked = r.enabled(!dirty, Some(tr("Save or revert first.")), |r| r.list("presets", &names, chosen, 4));
-            if let Some(k) = clicked.filter(|k| Some(*k) != chosen) {
+            // One row: < and > step through the presets, the name opens the whole list. An
+            // active preset whose name is gone shows none chosen.
+            let options: Vec<&str> = names.iter().map(String::as_str).collect();
+            let picked = r.enabled(!dirty, Some(tr("Save or revert first.")), |r| r.choice(tr("Presets"), &options, chosen.unwrap_or(usize::MAX)));
+            if let Some(k) = picked {
                 out.push(Intent::Pick(names[k].clone()));
             }
-            r.rule();
         });
         if let Some(t) = s.tabs(&tabs, tab) {
             out.push(Intent::Tab(TABS[t]));
@@ -266,19 +267,46 @@ mod tests {
     }
 
     #[test]
-    fn dirty_list_is_disabled() {
+    fn presets_step_with_the_arrows() {
         let mut b = Bench::new();
-        let rows = b.settle();
-        let list = find(&rows, "presets");
-        assert!(list.enabled);
         let names = b.p.names();
-        let other = (0..names.len().min(4)).find(|k| !names[*k].eq_ignore_ascii_case(MOJAVE_FILMIC_NAME)).expect("another preset in view");
-        let at = list.parts[other].center();
-        assert_eq!(b.click(at), vec![Intent::Pick(names[other].clone())], "clean: the click picks");
+        let n = names.len();
+        let at = names.iter().position(|x| x == MOJAVE_FILMIC_NAME).unwrap();
+        let row = find(&b.settle(), tr("Presets")).clone();
+        assert_eq!(row.kind, RowKind::Choice);
+        assert!(row.enabled);
+        assert_eq!(b.click(row.parts[2].center()), vec![Intent::Pick(names[(at + 1) % n].clone())]);
+        b.settle();
+        assert_eq!(b.click(row.parts[0].center()), vec![Intent::Pick(names[(at + n - 1) % n].clone())]);
+    }
+
+    #[test]
+    fn presets_list_picks_by_name() {
+        let mut b = Bench::new();
+        let names = b.p.names();
+        let at = names.iter().position(|x| x == MOJAVE_FILMIC_NAME).unwrap();
+        let other = (at + 1) % names.len();
+        let value = find(&b.settle(), tr("Presets")).parts[1];
+        assert!(b.click(value.center()).is_empty(), "the name opens the list");
+        let parts = find(&b.settle(), tr("Presets")).parts.clone();
+        assert_eq!(parts.len(), 3 + names.len(), "every preset in the list");
+        assert!(b.click(parts[3 + at].center()).is_empty(), "the chosen one: nothing to pick");
+        b.click(value.center());
+        let parts = find(&b.settle(), tr("Presets")).parts.clone();
+        assert_eq!(b.click(parts[3 + other].center()), vec![Intent::Pick(names[other].clone())]);
+    }
+
+    #[test]
+    fn presets_wait_while_dirty() {
+        let mut b = Bench::new();
         b.p.draft = Some(TonePreset { exposure: b.p.base_preset_ref().exposure + 0.5, ..b.p.base_preset_ref().clone() });
-        let rows = b.settle();
-        assert!(!find(&rows, "presets").enabled);
-        assert!(b.click(at).is_empty(), "dirty: the list waits");
+        let row = find(&b.settle(), tr("Presets")).clone();
+        assert!(!row.enabled);
+        for part in &row.parts {
+            assert!(b.click(part.center()).is_empty(), "dirty: the presets wait");
+            b.settle();
+        }
+        assert_eq!(find(&b.settle(), tr("Presets")).parts.len(), 3, "and the list does not open");
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //!   [`TonePresets::draft`], which every lookup returns in the active preset's place, so
 //!   each consumer (grading, bloom, post) shows them as it shows a preset. Revert drops the
 //!   draft and the look is the saved one again, to the bit. Picking a preset drops it too;
-//!   the editor's list waits while there are unsaved edits.
+//!   the editor's presets row waits while there are unsaved edits.
 //! - **Save** writes the active preset's own file in place (`draft::save`); built-in
 //!   presets, a file with keys this build does not read and a file changed on disk since it
 //!   was read are refused (Duplicate keeps them). **Duplicate** writes a new file in the
