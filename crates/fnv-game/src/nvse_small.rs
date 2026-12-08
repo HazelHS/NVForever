@@ -919,12 +919,19 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
         }
         // ---- Project Nevada (`pn_nvse`) clean-room shims ----
-        // The six command names (`PN_GetProjectileExplosion`, `PN_GetExplosionDamage`,
-        // `PN_GetExplosionForce`, `PN_SetExplosionForce`, `PN_ListClear`,
-        // `PN_SetConditionDamagePenalty`) and their argument counts/order are [observed:
-        // call sites in Project Nevada 2.5 Core/Rebalance compiled plugin scripts (no
-        // script text copied; pn_nvse.dll and plugin source were NOT consulted)]. No
-        // public GECK Wiki page exists for `pn_nvse`; mapping them onto NVForever's
+        // The six command names and their call-site argument counts/order are [observed:
+        // read from `SCTX` (script source text) via a Python ESM/ESP record parser in
+        // Project Nevada v2.5 (Nexus Mods `#40040`,
+        // <https://www.nexusmods.com/newvegas/mods/40040>):
+        // - `Project Nevada - Core.esm` `SCPT` `PNxCExplosiveEntryMainScript`
+        //   (`0x0100BBF9`) `SCTX`: `PN_GetProjectileExplosion`, `PN_GetExplosionDamage`,
+        //   `PN_GetExplosionForce`, `PN_SetExplosionForce`, `PN_ListClear` (`PN_ListClear`
+        //   also in `PNxCZoomMainScript` `0x01000DC7` and `PNxCVisonModeMainScript`
+        //   `0x0100BB87`).
+        // - `Project Nevada - Rebalance.esp` `SCPT` `PNxRControllerScript`
+        //   (`0x0300C3C4`) `SCTX`: `PN_SetConditionDamagePenalty`.
+        // No script lines were copied; `pn_nvse.dll` and its source were not consulted].
+        // No public documentation exists for `pn_nvse`; mapping them onto NVForever's
         // canonical `PROJ`/`EXPL`/`FLST`/condition-damage state (`field_overrides`,
         // `edited_list`, `condition_penalty`) and return values (leaving vanilla defaults
         // unchanged when uncalled and `GetCommandOpcode` at 0 until live probe) is
