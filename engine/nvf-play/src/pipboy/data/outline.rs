@@ -38,6 +38,88 @@ pub const INTERIOR_SCALE: f32 = 8.0;
 /// indoors and out].
 pub const INTERIOR_STEP: f32 = 28.0;
 pub const EXTERIOR_STEP: f32 = 96.0;
+/// VFS-relative path for High Res Local Maps' configuration INI (resolved case-insensitively
+/// through `fnv_vfs::Vfs`) [documented: High Res Local Maps v1.2
+/// (`https://www.nexusmods.com/newvegas/mods/77963`), shipped
+/// `Data\NVSE\Plugins\HighResLocalMaps.ini`; no DLL or source code consulted].
+pub const HIGH_RES_LOCAL_MAPS_INI_PATH: &str = "NVSE\\Plugins\\HighResLocalMaps.ini";
+/// Default Local Map outline sample-density multiplier when `HighResLocalMaps.ini` is present
+/// and `[Main] iResScale` is omitted or out of range [documented: High Res Local Maps v1.2
+/// (`https://www.nexusmods.com/newvegas/mods/77963`), shipped `HighResLocalMaps.ini` comments:
+/// `; Set the resolution`, `; 0 = 256`, `; 1 = 512 (Default)`, `; 2 = 1024`,
+/// `; Other values will fall back to default`; no DLL or source code consulted; design: maps
+/// `512 / 256 = 2x` onto NVForever's raycast outline sample-density multiplier].
+pub const DEFAULT_HIGH_RES_SCALE: u32 = 2;
+/// Upper clamp on the Local Map outline sample-density multiplier [design: corresponds to
+/// `1024 / 256 = 4x` and keeps local-map raycast cost and RGBA texture memory bounded while
+/// supporting `1x..=4x` multipliers].
+pub const MAX_RES_SCALE: u32 = 4;
+
+/// Parsed `Data\NVSE\Plugins\HighResLocalMaps.ini` configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighResLocalMapsConfig {
+    /// Outline sample-density multiplier derived from `[Main] iResScale` (`0 => 1`, `1 => 2`,
+    /// `2 => 4`, missing/other => `2`) [documented: High Res Local Maps v1.2
+    /// (`https://www.nexusmods.com/newvegas/mods/77963`), shipped `HighResLocalMaps.ini`
+    /// comments (`; 0 = 256`, `; 1 = 512 (Default)`, `; 2 = 1024`,
+    /// `; Other values will fall back to default`); no DLL or source code consulted; design:
+    /// maps those tiers to `1x`/`2x`/`4x` outline sample-density multipliers, while absent INI
+    /// defaults to `1x` so unmodded vanilla stays unchanged].
+    pub res_scale: u32,
+}
+
+impl Default for HighResLocalMapsConfig {
+    fn default() -> Self {
+        Self { res_scale: DEFAULT_HIGH_RES_SCALE }
+    }
+}
+
+impl HighResLocalMapsConfig {
+    /// Load `Data\NVSE\Plugins\HighResLocalMaps.ini` from `vfs` (case-insensitive). Returns
+    /// `None` when absent or unreadable so unmodded vanilla local maps stay bit-for-bit
+    /// unchanged [design].
+    pub fn load_from_vfs(vfs: &fnv_vfs::Vfs) -> Option<Self> {
+        let bytes = vfs.read(HIGH_RES_LOCAL_MAPS_INI_PATH)?.ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        Some(Self::parse(&text))
+    }
+
+    /// Parse `HighResLocalMaps.ini` text. Strips an optional UTF-8 BOM, ignores `;`/`#`
+    /// comments and unknown sections/keys, matches `[Main]` and `iResScale`
+    /// case-insensitively, and maps `0 => 1x`, `1 => 2x`, `2 => 4x` (other/missing => `2x`
+    /// default) [documented: High Res Local Maps v1.2 shipped INI comments; design: outline
+    /// sample-density multiplier mapping].
+    pub fn parse(text: &str) -> Self {
+        let mut raw_setting: Option<i64> = None;
+        let mut in_main = false;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        for raw_line in text.lines() {
+            let line = raw_line.split([';', '#']).next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                in_main = sec.trim().eq_ignore_ascii_case("main");
+                continue;
+            }
+            if !in_main {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("iResScale") {
+                    raw_setting = v.trim().parse::<i64>().ok();
+                }
+            }
+        }
+        let res_scale = match raw_setting {
+            Some(0) => 1,
+            Some(1) => 2,
+            Some(2) => 4,
+            _ => DEFAULT_HIGH_RES_SCALE,
+        };
+        Self { res_scale }
+    }
+}
 /// The grid covers the map's window at a magnification of 1 and this much more each way
 /// [design].
 const MARGIN: f32 = 1.15;
@@ -106,7 +188,13 @@ impl Outline {
     /// round `centre` (game x, y), anchored to a lattice a quarter of its size so a little
     /// panning keeps it.
     pub fn new(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32) -> Outline {
-        let o = Outline::sized(interior, world, centre, feet, window, scale);
+        Self::new_scaled(interior, world, centre, feet, window, scale, 1)
+    }
+
+    /// As [`Outline::new`], applying a `HighResLocalMaps.ini` outline sample-density multiplier
+    /// [design].
+    pub fn new_scaled(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32) -> Outline {
+        let o = Outline::sized_scaled(interior, world, centre, feet, window, scale, res_scale);
         Outline { heights: Vec::with_capacity(o.size[0] * o.size[1]), ..o }
     }
 
@@ -128,8 +216,15 @@ impl Outline {
     }
 
     /// [`Outline::new`]'s grid with no room made for its samples.
+    #[cfg(test)]
     pub(super) fn sized(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32) -> Outline {
-        let grid = OutlineGrid::legacy(interior, world, centre, feet, window, scale);
+        Self::sized_scaled(interior, world, centre, feet, window, scale, 1)
+    }
+
+    /// As [`Outline::sized`], applying a `HighResLocalMaps.ini` outline sample-density multiplier
+    /// [design].
+    pub(super) fn sized_scaled(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32) -> Outline {
+        let grid = OutlineGrid::legacy_scaled(interior, world, centre, feet, window, scale, res_scale);
         Outline {
             key: grid.key(),
             origin: grid.origin(),
@@ -146,7 +241,13 @@ impl Outline {
     /// [`Outline::new`] would make for these, without making it: the Local Map's frame before
     /// its outline is begun (`super::view::LocalProjection`).
     pub fn frame_for(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32) -> ([f32; 2], Vec2) {
-        let o = Outline::sized(interior, world, centre, feet, window, scale);
+        Self::frame_for_scaled(interior, world, centre, feet, window, scale, 1)
+    }
+
+    /// As [`Outline::frame_for`], applying a `HighResLocalMaps.ini` outline sample-density
+    /// multiplier [design].
+    pub fn frame_for_scaled(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32) -> ([f32; 2], Vec2) {
+        let o = Outline::sized_scaled(interior, world, centre, feet, window, scale, res_scale);
         (o.origin, Vec2::new(o.size[0] as f32, o.size[1] as f32) * o.step)
     }
 
@@ -308,5 +409,65 @@ mod tests {
         assert_ne!(a[3], EDGE_ALPHA);
         assert_eq!(a[4], EDGE_ALPHA);
         assert!(a[1] as f32 >= GROUND_ALPHA.0 && (a[1] as f32) <= GROUND_ALPHA.1);
+    }
+
+    #[test]
+    fn high_res_local_maps_ini_parses_documented_tiers_and_falls_back_to_default() {
+        assert_eq!(HighResLocalMapsConfig::parse("").res_scale, DEFAULT_HIGH_RES_SCALE);
+        assert_eq!(HighResLocalMapsConfig::parse("[Main]\niResScale=0\n").res_scale, 1);
+        assert_eq!(HighResLocalMapsConfig::parse("[Main]\niResScale= 1\n").res_scale, 2);
+        assert_eq!(HighResLocalMapsConfig::parse("\u{feff}; comment\n[MAIN]\n  iresscale = 2 ; inline\n").res_scale, MAX_RES_SCALE);
+        assert_eq!(HighResLocalMapsConfig::parse("[Other]\niResScale=0\n").res_scale, DEFAULT_HIGH_RES_SCALE);
+        assert_eq!(HighResLocalMapsConfig::parse("[Main]\niResScale=-5\n").res_scale, DEFAULT_HIGH_RES_SCALE);
+        assert_eq!(HighResLocalMapsConfig::parse("[Main]\niResScale=99\n").res_scale, DEFAULT_HIGH_RES_SCALE);
+        assert_eq!(HighResLocalMapsConfig::parse("[Main]\niResScale=not_a_number\n").res_scale, DEFAULT_HIGH_RES_SCALE);
+    }
+
+    #[test]
+    fn high_res_local_maps_ini_loads_from_vfs_and_defaults_none_when_absent() {
+        let dir = std::env::temp_dir().join(format!("nvf-hrlm-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vfs_absent = fnv_vfs::Vfs::open(&dir, &[]).unwrap();
+        assert!(HighResLocalMapsConfig::load_from_vfs(&vfs_absent).is_none());
+
+        let ini_dir = dir.join("NVSE").join("Plugins");
+        std::fs::create_dir_all(&ini_dir).unwrap();
+        std::fs::write(ini_dir.join("HighResLocalMaps.ini"), "[Main]\niResScale = 2\n").unwrap();
+        let vfs_present = fnv_vfs::Vfs::open(&dir, &[]).unwrap();
+        assert_eq!(HighResLocalMapsConfig::load_from_vfs(&vfs_present), Some(HighResLocalMapsConfig { res_scale: 4 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scaled_outline_raises_resolution_while_preserving_world_alignment() {
+        let w = Vec2::new(640.0, 480.0);
+        for (interior, scale) in [(Some(0x0010_3DF9), INTERIOR_SCALE), (None, 28.0)] {
+            let base = Outline::sized(interior, 0x000D_A726, [2350.0, 1600.0], 7360.0, w, scale);
+            let same = Outline::sized_scaled(interior, 0x000D_A726, [2350.0, 1600.0], 7360.0, w, scale, 1);
+            assert_eq!(same.key, base.key);
+            assert_eq!(same.origin, base.origin);
+            assert_eq!(same.step, base.step);
+            assert_eq!(same.size, base.size);
+
+            for factor in [2u32, 4u32] {
+                let hi = Outline::sized_scaled(interior, 0x000D_A726, [2350.0, 1600.0], 7360.0, w, scale, factor);
+                assert_eq!(hi.key, base.key);
+                assert!((hi.step - base.step / factor as f32).abs() < 1e-6);
+                let f = factor as usize;
+                assert!(hi.size[0] >= base.size[0] * f - (f - 1) && hi.size[0] <= base.size[0] * f);
+                assert!(hi.size[1] >= base.size[1] * f - (f - 1) && hi.size[1] <= base.size[1] * f);
+
+                // World-space span and center stay aligned within one base step.
+                let base_span = Vec2::new(base.size[0] as f32, base.size[1] as f32) * base.step;
+                let hi_span = Vec2::new(hi.size[0] as f32, hi.size[1] as f32) * hi.step;
+                assert!((hi_span.x - base_span.x).abs() <= base.step);
+                assert!((hi_span.y - base_span.y).abs() <= base.step);
+                let base_mid = [base.origin[0] + base_span.x / 2.0, base.origin[1] - base_span.y / 2.0];
+                let hi_mid = [hi.origin[0] + hi_span.x / 2.0, hi.origin[1] - hi_span.y / 2.0];
+                assert!((hi_mid[0] - base_mid[0]).abs() < 1e-3);
+                assert!((hi_mid[1] - base_mid[1]).abs() < 1e-3);
+            }
+        }
     }
 }

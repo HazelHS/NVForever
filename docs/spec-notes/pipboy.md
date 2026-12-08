@@ -2420,3 +2420,27 @@ still need runtime checks after this review revision.
   `scrollbar_vert_marker` as `<hotrect>` containers stay on the tile tree without
   falling back to hand-drawn pages.
 
+### High Res Local Maps INI (`HighResLocalMaps.ini`)
+
+- **INI location, key, and shipped defaults** [documented: High Res Local Maps v1.2
+  (`https://www.nexusmods.com/newvegas/mods/77963`), shipped
+  `Data\NVSE\Plugins\HighResLocalMaps.ini`; no DLL or source code consulted]:
+  - Path: `Data\NVSE\Plugins\HighResLocalMaps.ini` (resolved case-insensitively through
+    the VFS).
+  - Section and key: `[Main]` `iResScale`.
+  - Shipped INI comments: `"; Set the resolution"`, `"; 0 = 256"`, `"; 1 = 512 (Default)"`,
+    `"; 2 = 1024"`, `"; Other values will fall back to default"`.
+- **NVForever outline mapping and budget scaling** [design: NVForever's own behaviour on
+  its raycast Local Map outline, not the plugin's]:
+  - **Vanilla unchanged when absent**: when `Data\NVSE\Plugins\HighResLocalMaps.ini` is
+    absent or unreadable, `HighResLocalMapsConfig::load_from_vfs` returns `None` and
+    outline generation stays at `1x` so unmodded vanilla behaviour is unchanged.
+  - **Tier-to-multiplier mapping**: when the INI is present, `[Main] iResScale` maps to
+    NVForever's Local Map outline sample-density multiplier as `0 => 1x`, `1 => 2x`,
+    `2 => 4x`, and missing or other values => `2x` default, clamped to `1..=4`
+    (`MAX_RES_SCALE`), preserving world-space extent, anchor, and marker alignment.
+  - **Cold outline raycast budget**: `pipboy::data::outline_budget` leaves vanilla
+    (`res_scale == 1`) and warm refreshes (`!cold`) at `OUTLINE_BUDGET` (`6 ms`), and
+    while cold (no previous outline image on screen yet) with `res_scale > 1` scales the
+    per-frame budget by `res_scale^2` clamped to `6x` (`1..=6`).
+
