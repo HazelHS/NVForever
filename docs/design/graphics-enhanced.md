@@ -2432,7 +2432,7 @@ one 1.25 times nearer, `near_set`) in the near one, the rest in the far one, eac
 static cache of its own (the patched bevy_pbr's `HoldLightShadowMaps::far_slots`, a third
 cube binding, 50, in the mesh views (45 at first; 45 and 46 went to the volumetric light, 47 to 49 are for the bounce light of #4442); a light's slot there is 128 + its slot, read in
 `shadow_sampling.wesl` `nvf_point_far`). Sides (`cube_sides`): Performance 512 for all
-(1024 with Shadow resolution 4096), no far texture; Quality 1024 and 512. A light that has to change texture does so in sight of
+(also with Shadow resolution 4096, #6218), no far texture; Quality 1024 and 512. A light that has to change texture does so in sight of
 the camera, two a frame at most, and draws all its faces with every caster in that frame
 (`LampState::reslot`), so its shadow does not leave the picture; its caches follow. Memory
 (logged): the player's living room, 9 lights, 453 MB on Quality (604 MB with all at 1024). Checked: a teleport every 2 s round the Prospector Saloon (24 lights)
@@ -5582,8 +5582,13 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   "Advanced Techniques for Realistic Real-Time Skin Rendering", GPU Gems 3 ch. 14; the
   variances 0.0064 to 7.41 mm² and their RGB weights]. The curvature is per vertex, from
   the mesh (`skin_curvature.rs`). Shadow edges take a warm penumbra, red scattering
-  farthest. Light through thin parts (ears, nostrils) comes from the shadow map's
-  thickness.
+  farthest. Under Physical lighting the sun's diffuse light takes the plain shadow with
+  only that penumbra's warmth over it, faded out inside the shadow
+  (`nvf_skin_shadow_physical`, #6466): the penumbra term sharpens the filtered shadow, and
+  taken whole it left red alone in the dark half of a filtered shadow, so a hat brim's or
+  an arm's shadow on skin drew a dark maroon where the plain shadow is a dim neutral. The
+  display-value path keeps the term whole. Light through thin parts (ears, nostrils) comes
+  from the shadow map's thickness.
 - **Skin, screen-space** (with Physical PBR and no multisampling; `NVF_SSSS=0` keeps the
   pre-integration): every diffuse light on the skin, the sky's and the ambient included,
   is blurred across the skin after the opaque pass by the same profile, in two
@@ -5662,6 +5667,7 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | `MM_PER_UNIT` (skin_curvature.rs, sss/screen.rs, sss_screen.wesl) | 14.3 mm | [hypothesis] 70 units per metre, as combat-rules.md |
 | `REACH_MM`, `TAPS`, `MAX_STEP_PX` (sss/screen.rs) | 8 mm, 17, 96 px | 8 mm: three σ of the widest Gaussian, under 1 % of red past it [checked: tests]; the rest [design] |
 | `NVF_SKIN_PENUMBRA_SIGMA` (sss.wesl) | (0.34, 0.11, 0.05) penumbra widths, warm side only | [hypothesis] red widest, blue narrowest, in the profile's order (2026-11-26; was 0.20, 0.10, 0.06, symmetric) |
+| physical penumbra fade (sss.wesl `nvf_skin_shadow_physical`) | smoothstep(0, 0.25) of the shadow | [engineering choice] 0.25 is where the term's sharpened ramp starts; below shadow 0.1 red is at most 11 % over the plain shadow (pre-integration alone), 0.1 % under the split [checked: tests, #6466] |
 | facial red lobe (sss.wesl `nvf_preintegrated_skin`) | w2.r 0.64, s2.r 1.95 | [hypothesis] facial blood volume (was the forearm fit, 0.549 and 1.55, [checked: tests] against the profile) |
 | `NVF_SKIN_NORMAL_SMOOTH` | (0.80, 0.50, 0.20) | [hypothesis] after Penner and Borshukov 2011 §2.4 (was 0.08, 0.04, 0) |
 | `NVF_SKIN_SPLIT_SHARE` | 0.55 | [hypothesis] |

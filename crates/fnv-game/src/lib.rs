@@ -158,6 +158,7 @@ mod itr_cover;
 pub mod nvse_itr2;
 pub mod nav_ask;
 pub mod nvse_jippp;
+pub mod nvse_pp_devkit;
 pub mod nvse_knvse;
 pub mod nvse_small;
 pub mod script_runner;

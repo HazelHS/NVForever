@@ -59,6 +59,7 @@ mod effect_updates;
 mod itr_effect_events;
 mod experience;
 mod explosion_overrides;
+mod drivables_rides;
 mod extra_camera;
 mod player_source_commands;
 mod pipboy_mode;
