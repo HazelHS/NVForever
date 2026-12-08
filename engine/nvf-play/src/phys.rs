@@ -1592,6 +1592,23 @@ impl PhysState {
         self.insert(ctx, p);
     }
 
+    /// Prepare the centre and neighboring arrival cells concurrently [design].
+    /// Travel has reset the old cells and pending requests before calling this.
+    fn load_arrival(&mut self, ctx: &LoadCtx, feet: [f32; 3]) {
+        let centre = self.cell_at(feet);
+        let PhysCell::Exterior(cx, cy) = centre else {
+            self.load(ctx, centre);
+            return;
+        };
+        let start = Instant::now();
+        let work = cells::wanted((cx, cy)).into_iter().map(|(x, y)| self.work(ctx, PhysCell::Exterior(x, y))).collect();
+        let ready = prepare::arrival(work);
+        for cell in ready {
+            self.insert(ctx, cell);
+        }
+        debug!("physics: prepared and installed arrival collision in {:.1} ms", ms_since(start));
+    }
+
     /// Put a prepared cell into the world: water, terrain, then its references in the
     /// job's (FormID) order, those not in the world now left out.
     fn insert(&mut self, ctx: &LoadCtx, p: Prepared) {
@@ -2952,14 +2969,7 @@ fn travel(
     // The memory before the cells come in (#5687: a game ran out of memory a second after a
     // travel; `crate::mem_status`).
     info!("travel: memory before it: {}", crate::mem_status::MemNow::read());
-    let centre = phys.cell_at(t.feet);
-    let around: Vec<PhysCell> = match centre {
-        PhysCell::Exterior(cx, cy) => cells::wanted((cx, cy)).into_iter().map(|(x, y)| PhysCell::Exterior(x, y)).collect(),
-        c => vec![c],
-    };
-    for cell in around {
-        phys.load(&ctx, cell);
-    }
+    phys.load_arrival(&ctx, t.feet);
     if let Some(ref bridge3b) = p3b {
         bridge3b.on_travel(to);
         if let Some(int_id) = to.interior {
