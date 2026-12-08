@@ -406,12 +406,18 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
   distinct kinds; producing a layout item does not implement model or radial drawing.
   [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, `GSDocMitchellHouse`, `1280x720`
   windowed, `xNVSE 6.4.9`, `JIP LN 57.30`, `JohnnyGuitar 5.28`, no mods besides the
-  script extenders, isolated staging copy of `hud_main_menu.xml` with made-up tile names]
+  script extenders; committed probe `tools/capture/hotrect_fill_probe.py`: extracted
+  `menus/main/hud_main_menu.xml` from `Fallout - Misc.bsa` with `fnvtool bsa extract`
+  into a separate staging copy never treated as the real install, appended the three
+  made-up sibling probe tiles (`P6791_HotLeaf` `<hotrect>`, `P6791_ImgCtrl` `<image>`,
+  `P6791_RectCtrl` `<rect>`) via `hotrect_fill_probe.py stage`, captured the `1280x720`
+  windowed frame, and counted exact magenta `(255, 0, 255)` non-black pixels over each
+  tile's bounding box via `hotrect_fill_probe.py measure`]
   A leaf non-target `<hotrect>` with explicit `<red>255</red><green>0</green><blue>255</blue><alpha>255</alpha>`
-  and no `<filename>` draws a solid magenta quad: pixel counts over its bounding box
-  measured `4256/4256` non-black magenta `(255,0,255)` pixels, matching the sibling
-  `<image>` control (`4256/4256`), whereas the sibling `<rect>` control drew `0/4294`
-  non-black pixels. [observed: `fnvtool bsa extract` scan of all 121 vanilla
+  and no `<filename>` draws a solid magenta quad: `hotrect_fill_probe.py measure`
+  reported `P6791_HotLeaf: non_black=4256/4256 magenta=3996/4256`, matching the sibling
+  `<image>` control (`P6791_ImgCtrl: non_black=4256/4256 magenta=3996/4256`), whereas the
+  sibling `<rect>` control drew `P6791_RectCtrl: non_black=0/4294 magenta=0/4294`. [observed: `fnvtool bsa extract` scan of all 121 vanilla
   `menus/**/*.xml` files (253 `<hotrect>` tiles) in `Fallout - Misc.bsa`] Only one
   vanilla leaf non-target `<hotrect>` (`menus/options/main_menu.xml`, `noblend1`, with
   `alpha` 0) matches the explicit-fill condition (explicit `<alpha>`, no `<filename>`,

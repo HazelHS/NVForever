@@ -2251,16 +2251,18 @@ mod tests {
             let dt = oracle.world.params.dt;
             let mut oracle_falls = crate::falls::Falls::default();
             let mut app = App::new();
-            app.insert_resource(fixture(n)).init_resource::<crate::falls::Falls>().add_message::<crate::falls::Fell>();
+            app.insert_resource(fixture(n)).init_resource::<crate::falls::Falls>().add_message::<crate::falls::Fell>()
+                .add_message::<jump_event::JumpStarted>();
             let movement = app.world_mut().register_system(move |
                 mut phys: ResMut<crate::phys::PhysState>, mut falls: ResMut<crate::falls::Falls>,
                 mut fell: MessageWriter<crate::falls::Fell>, mut frame: Local<usize>,
+                mut jump_events: jump_event::JumpEvents,
             | {
                 let crate::phys::PhysState { world, npcs, .. } = &mut *phys;
                 for (i, body) in npcs.values_mut().enumerate() {
                     body.jump = *frame == 75 && i.is_multiple_of(2);
                 }
-                move_npcs(world, npcs, (0..n).map(|i| velocity(i, *frame)).collect(), Some(&mut falls), &mut fell, dt);
+                move_npcs(world, npcs, (0..n).map(|i| velocity(i, *frame)).collect(), Some(&mut falls), &mut fell, dt, &mut jump_events);
                 world.step();
                 *frame += 1;
             });
@@ -2282,7 +2284,7 @@ mod tests {
                     let (to, from) = (body.ch.feet, body.prev_feet);
                     body.lift.step(to[2] - from[2], (to[0] - from[0]).hypot(to[1] - from[1]),
                         footing && crate::phys::step_lift::footing(&body.ch), dt);
-                    if let Some(height) = oracle_falls.step(id, from[2], &step) {
+                    if let Some(height) = oracle_falls.step(id, from[2], &step, dt) {
                         expected_falls.push((FormId(id), height, step.feet));
                     }
                 }
@@ -2290,7 +2292,7 @@ mod tests {
 
                 app.world_mut().run_system(movement).unwrap();
                 let actual_falls: Vec<_> = app.world_mut().resource_mut::<Messages<crate::falls::Fell>>()
-                    .drain().map(|e| (e.actor, e.height, e.feet)).collect();
+                    .drain().map(|e| (e.actor, (e.height, e.air_time), e.feet)).collect();
                 assert_eq!(actual_falls, expected_falls);
                 fall_count += actual_falls.len();
                 let actual = app.world().resource::<crate::phys::PhysState>();

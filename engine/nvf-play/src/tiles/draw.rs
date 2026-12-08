@@ -1018,9 +1018,10 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     // A faint fill reads as the hand-built highlights' does, whose alpha is put through
     // the same curve (`crate::menu::look`, `crate::message_menu`) [design: not compared
     // with a shot of the original, none shows a highlight yet]. Explicit-alpha leaf
-    // background hotrects keep linear alpha so their fill matches adjacent `<image>` fade
-    // strips seamlessly [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md;
-    // design, #6785].
+    // `<hotrect>` fill emission is [observed: FalloutNV.exe 1.4.0.525, 2026-12-08,
+    // tools/capture/hotrect_fill_probe.py, menu-xml.md]; keeping linear alpha for
+    // translucent values (< 255) instead of `powf(2.2)` so background hotrects match
+    // adjacent `<image>` fade strips is NVForever's own choice [design, #6785].
     if matches!(item.kind, Kind::Hotrect) && tile.get(layout::HOTRECT_FILL).is_some_and(Value::truthy) {
         alpha = alpha.powf(2.2);
     }
