@@ -592,7 +592,7 @@ fn menu_search_bar_tiles_publish_builtin_and_script_offset_copy() {
     let ver = g
         .run_query("Begin Function { }\nSetFunctionValue (GetPluginVersion \"lStewieAl's Tweaks\")\nEnd\n", RunCtx::default())
         .unwrap();
-    assert_eq!(ver, XVal::Num(970.0));
+    assert_eq!(ver, XVal::Num(975.0));
 
     // Persistent Pip-Boy search-bar tiles are published at load and script-addressable.
     for path in ["InventoryMenu\\IM_SearchBar", "StatsMenu\\SM_SearchBar", "MapMenu\\MM_SearchBar"] {

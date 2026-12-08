@@ -470,6 +470,9 @@ pub struct PhysWorld {
     /// bodies is (`crate::ragdoll`).
     pub(crate) ragdolls: BTreeMap<u32, crate::ragdoll::RagdollBodies>,
     pub(crate) ragdoll_of: HashMap<RigidBodyHandle, (u32, u16)>,
+    /// The cut joints of ragdolls set aside to be built again
+    /// ([`PhysWorld::set_ragdoll_aside`]), by actor reference FormID.
+    pub(crate) kept_cuts: HashMap<u32, Vec<usize>>,
     /// References whose bodies pass through one actor's ragdoll, by reference FormID:
     /// that actor's ([`PhysWorld::set_ref_passes_ragdoll`]).
     pub(crate) passes_ragdoll: HashMap<u32, u32>,
@@ -568,6 +571,7 @@ impl PhysWorld {
             actors: BTreeMap::new(),
             ragdolls: BTreeMap::new(),
             ragdoll_of: HashMap::new(),
+            kept_cuts: HashMap::new(),
             passes_ragdoll: HashMap::new(),
             gore: BTreeMap::new(),
             materials: HashMap::new(),
@@ -1552,6 +1556,7 @@ impl PhysWorld {
             actors: self.actors.clone(),
             ragdolls: self.ragdolls.clone(),
             ragdoll_of: self.ragdoll_of.clone(),
+            kept_cuts: self.kept_cuts.clone(),
             passes_ragdoll: self.passes_ragdoll.clone(),
             gore: self.gore.clone(),
             materials: self.materials.clone(),

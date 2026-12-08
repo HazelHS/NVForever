@@ -303,7 +303,10 @@ impl PolygonalFeatureMap for Hull {
 
 impl RayCast for Hull {
     fn cast_local_ray_and_get_normal(&self, ray: &Ray, max_time_of_impact: Real, solid: bool) -> Option<RayIntersection> {
-        self.polyhedron().cast_local_ray_and_get_normal(ray, max_time_of_impact, solid)
+        match &self.geometry {
+            HullGeometry::Tapered(shape) => shape.cast_local_ray_and_get_normal(ray, max_time_of_impact, solid),
+            HullGeometry::Polyhedron { poly, .. } => poly.cast_local_ray_and_get_normal(ray, max_time_of_impact, solid),
+        }
     }
 }
 

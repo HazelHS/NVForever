@@ -80,6 +80,14 @@ scenario `death-item-radroach`.
   entry of the player's perks whose conditions pass, tab 1 being the victim (the usual
   entry point rules, perk-entry-points.md §1).
 
+## 3b. Co-op guests
+
+- A guest's game does not run the kill: the host says the actor died. The guest marks it
+  dead and adds the death item as a kill would (`Game::die_as_in_host_game`), so an
+  animal's body holds its parts and hides for the guest too [design: loot stays
+  per-player; each game rolls its own items from the same level]. The perk lists of a
+  kill (§3) are the killer's game's, so the guest adds none.
+
 ## 4. Not built
 
 - JIP GetDeathItem/SetDeathItem.

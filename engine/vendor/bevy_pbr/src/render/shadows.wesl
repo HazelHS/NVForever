@@ -55,14 +55,19 @@ fn fetch_point_shadow(
 }
 
 // NVForever held light shadow maps: the same, not held to 0 (`nvf_weigh_shadow`).
+// #6218: short-circuit to lit (1.0) when weight is 0 so faded-out lamps skip shadow fetches.
 fn nvf_fetch_point_shadow_weighed(
     light_id: u32,
     frag_position: vec4<f32>,
     surface_normal: vec3<f32>,
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
+    let weight = nvf_shadow_weight(light_id);
+    if (weight <= 0.0) {
+        return 1.0;
+    }
     let shadow = nvf_fetch_point_shadow_unfaded(light_id, frag_position, surface_normal, frag_coord_xy);
-    return nvf_weigh_shadow(light_id, shadow);
+    return 1.0 - weight * (1.0 - shadow);
 }
 
 // NVForever held light shadow maps: Bevy's spot shadow, by its weight, 0..1.
@@ -77,6 +82,7 @@ fn fetch_spot_shadow(
 }
 
 // NVForever held light shadow maps: the same, not held to 0 (`nvf_weigh_shadow`).
+// #6218: short-circuit to lit (1.0) when weight is 0 so faded-out lamps skip shadow fetches.
 fn nvf_fetch_spot_shadow_weighed(
     light_id: u32,
     frag_position: vec4<f32>,
@@ -84,8 +90,12 @@ fn nvf_fetch_spot_shadow_weighed(
     near_z: f32,
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
+    let weight = nvf_shadow_weight(light_id);
+    if (weight <= 0.0) {
+        return 1.0;
+    }
     let shadow = nvf_fetch_spot_shadow_unfaded(light_id, frag_position, surface_normal, near_z, frag_coord_xy);
-    return nvf_weigh_shadow(light_id, shadow);
+    return 1.0 - weight * (1.0 - shadow);
 }
 
 // NVForever held light shadow maps: Bevy's `fetch_point_shadow`, renamed.

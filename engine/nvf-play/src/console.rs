@@ -61,17 +61,18 @@ use crate::phys::PhysState;
 use crate::script::{Runtime, ScriptState};
 use crate::sim::SimState;
 use crate::{space, PlayData, PlaySet, PlayState, PlayWorld, PlayerCamera, Travel};
-use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::text::{TextBackgroundColor, TextLayoutInfo};
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use crate::ui_pointer::PointerState;
-use bevy::window::PrimaryWindow;
+use bevy::window::{PrimaryWindow, WindowEvent, WindowFocused};
 use fnv_game::functions::console::{ConsoleCtx, ConsoleRequest};
 use fnv_phys::{layers, Filter, Owner};
 use fnv_script::vm::Value;
 use fnv_sim::FormId;
+use std::collections::VecDeque;
 
 /// Lines kept in the scrollback.
 const SCROLLBACK: usize = 2000;
@@ -101,6 +102,65 @@ const HELP_FUNCTIONS: usize = 25;
 /// Most records `help` lists; the rest are counted.
 const HELP_RECORDS: usize = 200;
 
+const TAB_MODIFIERS: [KeyCode; 8] = {
+    use KeyCode::*;
+    [ControlLeft, ControlRight, AltLeft, AltRight, SuperLeft, SuperRight, ShiftLeft, ShiftRight]
+};
+
+type ModifierState = [bool; TAB_MODIFIERS.len()];
+
+#[derive(Resource)]
+pub(crate) struct ReadFocusModifiers(fn() -> ModifierState);
+
+impl Default for ReadFocusModifiers {
+    fn default() -> Self {
+        Self(focus_modifiers)
+    }
+}
+
+#[cfg(windows)]
+fn focus_modifiers() -> ModifierState {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+        VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    };
+
+    TAB_MODIFIERS.map(|code| {
+        let vk = match code {
+            KeyCode::ControlLeft => VK_LCONTROL,
+            KeyCode::ControlRight => VK_RCONTROL,
+            KeyCode::AltLeft => VK_LMENU,
+            KeyCode::AltRight => VK_RMENU,
+            KeyCode::SuperLeft => VK_LWIN,
+            KeyCode::SuperRight => VK_RWIN,
+            KeyCode::ShiftLeft => VK_LSHIFT,
+            KeyCode::ShiftRight => VK_RSHIFT,
+            _ => unreachable!("Tab modifier"),
+        };
+        // SAFETY: GetAsyncKeyState takes a virtual key by value. Its sign bit
+        // reports whether that key is physically down, including across focus changes.
+        (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0
+    })
+}
+
+#[cfg(not(windows))]
+fn focus_modifiers() -> ModifierState {
+    ModifierState::default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandOrigin {
+    Typed,
+    Batch,
+    Programmatic,
+}
+
+impl CommandOrigin {
+    fn submitted(self) -> bool {
+        matches!(self, Self::Typed | Self::Batch)
+    }
+}
+
 /// A line for the script frame to run (`crate::script::run_scripts`).
 #[derive(Debug, Clone)]
 pub struct ConsoleCall {
@@ -109,9 +169,16 @@ pub struct ConsoleCall {
     pub selected: Option<u32>,
     /// The Pip-Boy's active quest (`sqt`, `movetoqt`).
     pub active_quest: Option<u32>,
+    origin: CommandOrigin,
     /// When true (`REPL>` mode), prefer compiled OBScript/NVSE evaluation over vanilla
     /// word-splitting dispatch while still honoring `eval` and console-only print commands [design].
     pub repl_mode: bool,
+}
+
+impl ConsoleCall {
+    pub(crate) fn programmatic(line: String, selected: Option<u32>) -> Self {
+        Self { line, selected, active_quest: None, origin: CommandOrigin::Programmatic, repl_mode: false }
+    }
 }
 
 /// What the script frame answers to a [`ConsoleCall`].
@@ -339,6 +406,20 @@ impl ClipboardIo for SystemClipboard {
 #[derive(Resource, Default)]
 pub struct Console {
     pub open: bool,
+    /// Tab is available to the prompt only if the console already owned it when
+    /// script input was published, before this frame's toggle.
+    tab_owned: bool,
+    /// Physical keys that sent Tab while the console was open, through focus changes.
+    tab_keys: Vec<KeyCode>,
+    /// Holds recovered on focus return until Bevy receives a real key edge.
+    refocus_modifiers: ModifierState,
+    /// Modifier state at the end of the previous frame (before this frame's events).
+    prev_modifiers: ModifierState,
+    /// The modifier holds at the start of this frame before any keyboard edges.
+    tab_start_modifiers: ModifierState,
+    /// Modifier-state resets at keyboard-event boundaries within the current frame
+    /// (`Some(restored)` on focus gain, `None` on focus loss).
+    tab_focus_resets: Vec<(usize, Option<ModifierState>)>,
     /// The pause menu's Console entry asked for it (the player's Replace Help With Console
     /// tweak): it opens as soon as the world is played again.
     pub open_asked: bool,
@@ -363,7 +444,10 @@ pub struct Console {
     resize_hovered: bool,
     /// Whether OBScript REPL mode (`REPL>` prompt; toggled via `repl` or `Ctrl+Space`) is active [design].
     pub repl_mode: bool,
+    completion: Option<Completion>,
     history: Vec<String>,
+    runs: VecDeque<(String, CommandOrigin)>,
+    batches: usize,
     /// The history line being shown (Up/Down), counted from the newest.
     recall: Option<usize>,
     lines: Vec<String>,
@@ -723,13 +807,16 @@ impl Console {
 
     fn type_keys(
         &mut self,
-        events: &[KeyboardInput],
+        events: &[&KeyboardInput],
+        switching: Option<&crate::pad::SwitchingInput>,
         keys: &ButtonInput<KeyCode>,
-        submit: &mut Vec<String>,
+        table: Option<&fnv_script::FunctionTable>,
+        submit: &mut Vec<(String, CommandOrigin)>,
     ) {
-        self.type_keys_with_clipboard(events, keys, submit, &mut SystemClipboard);
+        self.type_keys_inner(events, switching, keys, table, submit, &mut SystemClipboard);
     }
 
+    #[cfg(test)]
     fn type_keys_with_clipboard(
         &mut self,
         events: &[KeyboardInput],
@@ -737,25 +824,87 @@ impl Console {
         submit: &mut Vec<String>,
         clipboard: &mut dyn ClipboardIo,
     ) {
-        use KeyCode::*;
-        let ctrl_l = keys.pressed(ControlLeft);
-        let ctrl_r = keys.pressed(ControlRight);
-        let alt_l = keys.pressed(AltLeft);
-        let alt_r = keys.pressed(AltRight);
-        let super_l = keys.pressed(SuperLeft);
-        let super_r = keys.pressed(SuperRight);
-        let shift_l = keys.pressed(ShiftLeft);
-        let shift_r = keys.pressed(ShiftRight);
-        let ctrl = ctrl_l || ctrl_r;
-        let shift = shift_l || shift_r;
-        let alt_or_super = alt_l || alt_r || super_l || super_r;
-        // Windows AltGr reports ControlLeft + AltRight alongside printable text (e.g. `[`, `]`, `{`, `}`).
-        let alt_gr = ctrl_l && alt_r && !ctrl_r && !alt_l && !super_l && !super_r;
+        let refs: Vec<&KeyboardInput> = events.iter().collect();
+        let mut tagged = Vec::new();
+        self.type_keys_inner(&refs, None, keys, None, &mut tagged, clipboard);
+        submit.extend(tagged.into_iter().map(|(line, _)| line));
+    }
 
-        for event in events {
-            if !event.state.is_pressed() || event.key_code == Backquote {
+    fn type_keys_inner(
+        &mut self,
+        events: &[&KeyboardInput],
+        switching: Option<&crate::pad::SwitchingInput>,
+        keys: &ButtonInput<KeyCode>,
+        table: Option<&fnv_script::FunctionTable>,
+        submit: &mut Vec<(String, CommandOrigin)>,
+        clipboard: &mut dyn ClipboardIo,
+    ) {
+        use KeyCode::*;
+        // Bevy has already applied the whole frame to ButtonInput. Recover each
+        // modifier's initial state from its first edge before any focus change in
+        // this frame, then replay the raw edges and focus-change resets in order
+        // so restored physical modifiers apply only at/after focus return [design].
+        let first_reset = self.tab_focus_resets.first().map_or(events.len(), |&(at, _)| at.min(events.len()));
+        let pre_focus = &events[..first_reset];
+        let mut held: ModifierState = std::array::from_fn(|index| {
+            let code = TAB_MODIFIERS[index];
+            pre_focus.iter().find(|event| event.key_code == code).map_or_else(
+                || {
+                    self.tab_start_modifiers[index]
+                        || (self.tab_focus_resets.is_empty()
+                            && (keys.pressed(code) || switching.is_some_and(|s| s.physical_key_pressed(code))))
+                },
+                |event| !event.state.is_pressed() || event.repeat,
+            )
+        });
+        let mut reset_cursor = 0usize;
+        for (event_index, event) in events.iter().enumerate() {
+            while let Some(&(at, reset)) = self.tab_focus_resets.get(reset_cursor) {
+                if at > event_index {
+                    break;
+                }
+                held = match reset {
+                    None => ModifierState::default(),
+                    Some(restored) => {
+                        let next_reset = self
+                            .tab_focus_resets
+                            .get(reset_cursor + 1)
+                            .map_or(events.len(), |&(next_at, _)| next_at.min(events.len()));
+                        let segment = &events[at.min(events.len())..next_reset];
+                        std::array::from_fn(|index| {
+                            let code = TAB_MODIFIERS[index];
+                            segment.iter().find(|event| event.key_code == code).map_or(
+                                restored[index],
+                                |event| !event.state.is_pressed() || event.repeat,
+                            )
+                        })
+                    }
+                };
+                reset_cursor += 1;
+            }
+            let pressed = event.state.is_pressed();
+            if let Some(index) = TAB_MODIFIERS.iter().position(|&code| code == event.key_code) {
+                held[index] = pressed;
+            }
+            if !pressed || switching.is_some_and(|s| !s.allows(event)) || event.key_code == Backquote {
                 continue;
             }
+            let [ctrl_l, ctrl_r, alt_l, alt_r, super_l, super_r, shift_l, shift_r] = held;
+            let ctrl = ctrl_l || ctrl_r;
+            let shift = shift_l || shift_r;
+            let alt_or_super = alt_l || alt_r || super_l || super_r;
+            // Windows AltGr reports ControlLeft + AltRight alongside printable text (e.g. `[`, `]`, `{`, `}`).
+            let alt_gr = ctrl_l && alt_r && !ctrl_r && !alt_l && !super_l && !super_r;
+
+            if event.key_code == Tab || event.logical_key == Key::Tab {
+                if self.tab_owned && !event.repeat && !(ctrl || alt_or_super) {
+                    if let Some(table) = table {
+                        self.complete(table, shift);
+                    }
+                }
+                continue;
+            }
+
             if ctrl && !alt_or_super {
                 match event.key_code {
                     KeyA => {
@@ -785,6 +934,7 @@ impl Console {
                     KeyX => {
                         if let Some(sel) = self.selected_input_text().map(str::to_owned) {
                             clipboard.write(&sel);
+                            self.completion = None;
                             self.delete_input_selection();
                         }
                         continue;
@@ -795,6 +945,7 @@ impl Console {
                             if crate::clipboard::paste_at(&mut self.input, &mut cur, &mut self.anchor, &clip) {
                                 self.cursor = Some(cur);
                                 self.recall = None;
+                                self.completion = None;
                                 self.output_sel = None;
                                 self.output_focused = false;
                             }
@@ -808,14 +959,94 @@ impl Console {
                     _ => {}
                 }
             }
-            submit.extend(self.edit_key_with_mods(
-                &event.logical_key,
-                event.text.as_deref(),
-                ctrl && !alt_gr,
-                shift,
-                alt_or_super && !alt_gr,
-            ));
+            submit.extend(
+                self.edit_key_with_mods(
+                    &event.logical_key,
+                    event.text.as_deref(),
+                    ctrl && !alt_gr,
+                    shift,
+                    alt_or_super && !alt_gr,
+                )
+                .map(|line| (line, CommandOrigin::Typed)),
+            );
         }
+    }
+
+    /// [design] Complete while the trailing statement (after any unquoted `;`) ends in its
+    /// first word, including an optional `reference.` prefix. Bare commands also include
+    /// console-only built-ins handled directly by this module.
+    fn complete(&mut self, table: &fnv_script::FunctionTable, reverse: bool) {
+        const CONSOLE_BUILTINS: &[&str] = &[
+            "AdvancePCLevel", "AdvLevel", "back", "bat", "CenterOnWorld",
+            "clear", "cls", "clr", "coc", "cow", "delhome", "editor",
+            "help", "home", "load", "poker", "prid", "rbat", "repl", "save",
+            "saves", "scof", "SetConsoleOuputFile", "sethome", "tcg",
+            "tgm", "ToggleCollisionGeometry",
+        ];
+        let cycle = if let Some(cycle) = &mut self.completion {
+            let len = cycle.names.len();
+            cycle.index = if reverse { (cycle.index + len - 1) % len } else { (cycle.index + 1) % len };
+            cycle
+        } else {
+            let mut in_quotes = false;
+            let mut stmt_start = 0usize;
+            for (i, ch) in self.input.char_indices() {
+                if ch == '"' {
+                    in_quotes = !in_quotes;
+                } else if ch == ';' && !in_quotes {
+                    stmt_start = i + 1;
+                }
+            }
+            if in_quotes {
+                return;
+            }
+            let word = self.input[stmt_start..].trim_start();
+            if word.is_empty() || !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.') {
+                return;
+            }
+            // Execution splits on the last dot. Keep the spelling of the reference.
+            let (has_target, prefix) = match word.rsplit_once('.') {
+                Some((target, command)) if !target.is_empty() => (true, command),
+                Some(_) => return,
+                None => (false, word),
+            };
+            if prefix.is_empty() || word.parse::<f64>().is_ok() {
+                return;
+            }
+            let numbered = table.functions.values().flat_map(|function| {
+                std::iter::once(function.name.as_str()).chain(function.aliases.iter().map(String::as_str))
+            });
+            // Commands such as GetNVSEVersion are dispatched by name without an opcode.
+            // For their aliases the catalogue stores only the folded spelling.
+            let unnumbered = table.unnumbered.iter().map(|(key, function)| {
+                if key.eq_ignore_ascii_case(&function.name) { function.name.as_str() } else { key.as_str() }
+            });
+            let builtins = (!has_target).then_some(CONSOLE_BUILTINS.iter().copied()).into_iter().flatten();
+            let mut names = std::collections::BTreeMap::new();
+            for name in numbered.chain(unnumbered).chain(builtins) {
+                if name.get(..prefix.len()).is_some_and(|part| part.eq_ignore_ascii_case(prefix)) {
+                    names.entry(name.to_ascii_lowercase()).or_insert(name);
+                }
+            }
+            if names.is_empty() {
+                return;
+            }
+            let index = if reverse { names.len() - 1 } else { 0 };
+            self.completion.insert(Completion {
+                start: self.input.len() - prefix.len(),
+                names: names.into_values().map(str::to_owned).collect(),
+                index,
+            })
+        };
+        self.input.truncate(cycle.start);
+        self.input.push_str(&cycle.names[cycle.index]);
+        self.cursor = Some(self.input.len());
+        self.anchor = None;
+    }
+
+    #[cfg(test)]
+    fn edit_key(&mut self, key: &Key, text: Option<&str>) -> Option<String> {
+        self.edit_key_with_mods(key, text, false, false, false)
     }
 
     fn edit_key_with_mods(
@@ -828,6 +1059,7 @@ impl Console {
     ) -> Option<String> {
         match key {
             Key::Enter => {
+                self.completion = None;
                 self.anchor = None;
                 self.cursor = Some(0);
                 self.output_sel = None;
@@ -835,6 +1067,7 @@ impl Console {
                 return Some(std::mem::take(&mut self.input));
             }
             Key::ArrowLeft => {
+                self.completion = None;
                 let cur = self.cursor_pos();
                 if shift {
                     let target = if ctrl {
@@ -854,6 +1087,7 @@ impl Console {
                 }
             }
             Key::ArrowRight => {
+                self.completion = None;
                 let cur = self.cursor_pos();
                 if shift {
                     let target = if ctrl {
@@ -873,14 +1107,17 @@ impl Console {
                 }
             }
             Key::Home => {
+                self.completion = None;
                 self.move_cursor(0, shift);
             }
             Key::End => {
+                self.completion = None;
                 let end = self.input.len();
                 self.move_cursor(end, shift);
             }
             Key::Backspace => {
                 self.recall = None;
+                self.completion = None;
                 self.output_sel = None;
                 self.output_focused = false;
                 if !self.delete_input_selection() {
@@ -898,6 +1135,7 @@ impl Console {
             }
             Key::Delete => {
                 self.recall = None;
+                self.completion = None;
                 self.output_sel = None;
                 self.output_focused = false;
                 if !self.delete_input_selection() {
@@ -914,6 +1152,7 @@ impl Console {
                 }
             }
             Key::ArrowUp | Key::ArrowDown => {
+                self.completion = None;
                 self.anchor = None;
                 self.output_sel = None;
                 self.output_focused = false;
@@ -942,6 +1181,7 @@ impl Console {
             _ if !ctrl && !alt_or_super => {
                 if let Some(t) = text.filter(|t| !t.is_empty() && t.chars().all(|ch| !ch.is_control() && ch != '`') && fnv_util::text::encodable(t)) {
                     self.recall = None;
+                    self.completion = None;
                     self.output_sel = None;
                     self.output_focused = false;
                     self.delete_input_selection();
@@ -958,6 +1198,12 @@ impl Console {
         }
         None
     }
+}
+
+struct Completion {
+    start: usize,
+    names: Vec<String>,
+    index: usize,
 }
 
 /// When the console's clock starts: the first line printed (the game's start, near
@@ -1275,12 +1521,139 @@ impl Plugin for ConsolePlugin {
             Err(_) => Vec::new(),
         };
         app.init_resource::<Console>()
+            .init_resource::<ReadFocusModifiers>()
+            .add_message::<WindowFocused>()
+            .add_message::<WindowEvent>()
             .insert_resource(ConsoleAid(aid))
             .init_resource::<SearchIndex>()
             .init_resource::<RenderToggles>()
             .init_resource::<ShowFirstPerson>()
+            .add_systems(PreUpdate, capture_tab
+                .after(bevy::input::InputSystems)
+                .after(crate::pad::PlatformInputSystems::Remember)
+                .before(crate::script_input::ScriptInputSet))
             .add_systems(Update, (toggle, typing, search_ready, replies, script_lines, panel_pointer, click, draw, outline).chain().in_set(PlaySet::Ui).in_set(ConsoleSet))
             .add_systems(OnExit(PlayState::Menu), close_on_exit);
+    }
+}
+
+fn push_focus_reset(
+    resets: &mut Vec<(usize, Option<ModifierState>)>,
+    at: usize,
+    modifiers: Option<ModifierState>,
+) {
+    if let Some(last) = resets.last_mut().filter(|(index, _)| *index == at) {
+        last.1 = modifiers;
+    } else {
+        resets.push((at, modifiers));
+    }
+}
+
+pub(crate) fn capture_tab(
+    mut c: ResMut<Console>,
+    mut keyboard: MessageReader<KeyboardInput>,
+    mut focus: MessageReader<KeyboardFocusLost>,
+    keys: Res<ButtonInput<KeyCode>>,
+    switching: Option<Res<crate::pad::SwitchingInput>>,
+    mut window_events: Option<MessageReader<WindowEvent>>,
+    (mut window_focus, primary, read_modifiers): (
+        MessageReader<WindowFocused>, Query<(), With<PrimaryWindow>>, Res<ReadFocusModifiers>,
+    ),
+) {
+    c.tab_owned = c.open;
+    let focus_lost = !focus.is_empty();
+    focus.clear();
+    c.tab_start_modifiers = c.prev_modifiers;
+    c.tab_focus_resets.clear();
+
+    let mut saw_window_stream = false;
+    let mut kbd_idx = 0usize;
+    if let Some(reader) = window_events.as_mut() {
+        for event in reader.read() {
+            match event {
+                WindowEvent::WindowFocused(event) if primary.contains(event.window) => {
+                    saw_window_stream = true;
+                    // Winit reports modifier groups on Windows. Bevy cannot restore a held
+                    // key from a group with unknown sides, and drops winit's synthetic keydowns.
+                    let restored = if event.focused { (read_modifiers.0)() } else { ModifierState::default() };
+                    c.refocus_modifiers = restored;
+                    push_focus_reset(&mut c.tab_focus_resets, kbd_idx, event.focused.then_some(restored));
+                }
+                WindowEvent::KeyboardFocusLost(_) => {
+                    saw_window_stream = true;
+                    c.refocus_modifiers = ModifierState::default();
+                    push_focus_reset(&mut c.tab_focus_resets, kbd_idx, None);
+                }
+                WindowEvent::KeyboardInput(event) => {
+                    saw_window_stream = true;
+                    if let Some(index) = TAB_MODIFIERS.iter().position(|&modifier| modifier == event.key_code) {
+                        c.refocus_modifiers[index] = false;
+                    }
+                    kbd_idx += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let primary_focus = window_focus.read().filter(|event| primary.contains(event.window)).last();
+    if !saw_window_stream {
+        if let Some(event) = primary_focus {
+            let restored = if event.focused { (read_modifiers.0)() } else { ModifierState::default() };
+            c.refocus_modifiers = restored;
+            push_focus_reset(&mut c.tab_focus_resets, 0, event.focused.then_some(restored));
+        } else if focus_lost {
+            c.refocus_modifiers = ModifierState::default();
+            push_focus_reset(&mut c.tab_focus_resets, 0, None);
+        }
+    }
+
+    let mut end_modifiers = c.tab_focus_resets.last().map(|&(_, reset)| reset.unwrap_or_default());
+    let last_reset_at = c.tab_focus_resets.last().map_or(0, |&(at, _)| at);
+    for (index_in_frame, event) in keyboard.read().enumerate() {
+        let code = event.key_code;
+        let pressed = event.state.is_pressed();
+        if let Some(index) = TAB_MODIFIERS.iter().position(|&modifier| modifier == code) {
+            if !saw_window_stream || index_in_frame >= kbd_idx {
+                c.refocus_modifiers[index] = false;
+            }
+            if index_in_frame >= last_reset_at {
+                if let Some(end) = end_modifiers.as_mut() {
+                    end[index] = pressed;
+                }
+            }
+        }
+        if c.tab_owned && pressed && (code == KeyCode::Tab || event.logical_key == Key::Tab) {
+            if !c.tab_keys.contains(&code) {
+                c.tab_keys.push(code);
+            }
+        } else if !focus_lost && (!pressed || !event.repeat) {
+            // Focus loss can synthesize releases for still-held keys. A subsequent
+            // repeat is the same hold, but a fresh press can follow a release that
+            // happened in another window.
+            c.tab_keys.retain(|&held| held != code);
+        }
+    }
+    if c.tab_owned {
+        let code = KeyCode::Tab;
+        let pressed = switching.as_ref().map_or_else(|| keys.pressed(code), |s| s.physical_key_pressed(code));
+        if pressed && !c.tab_keys.contains(&code) {
+            c.tab_keys.push(code);
+        }
+    }
+    c.prev_modifiers = end_modifiers.unwrap_or_else(|| {
+        std::array::from_fn(|index| {
+            let code = TAB_MODIFIERS[index];
+            c.refocus_modifiers[index]
+                || keys.pressed(code)
+                || switching.as_ref().is_some_and(|s| s.physical_key_pressed(code))
+        })
+    });
+}
+
+impl Console {
+    pub(crate) fn captures_key(&self, key: KeyCode) -> bool {
+        (self.tab_owned && key == KeyCode::Tab) || self.tab_keys.contains(&key)
     }
 }
 
@@ -1308,6 +1681,7 @@ fn toggle(
     mut commands: Commands,
     roots: Query<Entity, With<ConsoleRoot>>,
     free_cam: Res<crate::free_cam::FreeCam>,
+    (mut script, mut sim): (Option<ResMut<ScriptState>>, Option<ResMut<SimState>>),
     (tweaks, bindings, mouse): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::bindings::Bindings>>, crate::pad::ActionButtons<MouseButton>),
     (capture, live_tool): (Option<Res<crate::bindings::KeyboardCapture>>, Option<Res<crate::live_tool::LiveTool>>),
 ) {
@@ -1324,7 +1698,7 @@ fn toggle(
         let world = *state.get() == PlayState::Playing || (free_cam.holds_world() && *state.get() == PlayState::Menu);
         let free = world && active.0.is_none() && !loading.active();
         if free && (pressed || by_aid || c.open_asked) {
-            c.open = true;
+            set_console_open(&mut c, true, script.as_deref_mut(), sim.as_deref_mut());
             c.open_asked = false;
             // Already `Menu` under the free camera: no change of state, which would close it.
             NextState::set_if_different(&mut *next, PlayState::Menu);
@@ -1334,12 +1708,28 @@ fn toggle(
         return;
     }
     if pressed || keys.just_pressed(KeyCode::Escape) {
-        close(&mut c, &mut next, &mut commands, &roots);
+        close(&mut c, &mut next, &mut commands, &roots, (script.as_deref_mut(), sim.as_deref_mut()));
     }
 }
 
-fn close(c: &mut Console, next: &mut NextState<PlayState>, commands: &mut Commands, roots: &Query<Entity, With<ConsoleRoot>>) {
-    c.open = false;
+fn set_console_open(c: &mut Console, open: bool, script: Option<&mut ScriptState>, sim: Option<&mut SimState>) {
+    if c.open == open {
+        return;
+    }
+    c.open = open;
+    if !open {
+        c.completion = None;
+        c.runs.clear();
+        c.batches = 0;
+    }
+    let (key, event) = if open { ("itr:onconsoleopen", "ITR:OnConsoleOpen") } else { ("itr:onconsoleclose", "ITR:OnConsoleClose") };
+    if let (Some(rt), Some(sim)) = (script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.handled(key)), sim) {
+        crate::script::with_world(rt, sim, |rt| rt.game.dispatch_event(event, Vec::new(), None));
+    }
+}
+
+fn close(c: &mut Console, next: &mut NextState<PlayState>, commands: &mut Commands, roots: &Query<Entity, With<ConsoleRoot>>, (script, sim): (Option<&mut ScriptState>, Option<&mut SimState>)) {
+    set_console_open(c, false, script, sim);
     c.input.clear();
     c.cursor = None;
     c.anchor = None;
@@ -1366,9 +1756,9 @@ fn script_lines(mut c: ResMut<Console>, mut script: Option<ResMut<crate::script:
     }
 }
 
-fn close_on_exit(mut c: ResMut<Console>, mut commands: Commands, roots: Query<Entity, With<ConsoleRoot>>) {
+fn close_on_exit(mut c: ResMut<Console>, mut commands: Commands, roots: Query<Entity, With<ConsoleRoot>>, mut script: Option<ResMut<ScriptState>>, mut sim: Option<ResMut<SimState>>) {
     if c.open {
-        c.open = false;
+        set_console_open(&mut c, false, script.as_deref_mut(), sim.as_deref_mut());
         c.anchor = None;
         c.output_sel = None;
         c.output_focused = false;
@@ -1389,7 +1779,7 @@ fn typing(
     mut aid: ResMut<ConsoleAid>,
     mut c: ResMut<Console>,
     mut script: Option<ResMut<ScriptState>>,
-    sim: Res<SimState>,
+    mut sim: ResMut<SimState>,
     mut travel: MessageWriter<crate::loading::TravelRequest>,
     mut next: ResMut<NextState<PlayState>>,
     mut commands: Commands,
@@ -1400,7 +1790,7 @@ fn typing(
     (pipboy, data, player): (Option<Res<crate::pipboy::data::DataState>>, Option<Res<nvf_assets::GameData>>, Option<Res<crate::player::Player>>),
     (mut view, mut editor): (ResMut<crate::collision_view::CollisionView>, ResMut<crate::editor::Editor>),
 ) {
-    let typed: Vec<KeyboardInput> = typed.read().filter(|e| switching.as_ref().is_none_or(|s| s.allows(e))).cloned().collect();
+    let typed: Vec<_> = typed.read().collect();
     if !c.open {
         return;
     }
@@ -1408,7 +1798,7 @@ fn typing(
     for l in std::mem::take(&mut save_log.0) {
         c.print(l);
     }
-    let mut submit: Vec<String> = Vec::new();
+    let mut submit = Vec::new();
     let mut wheel_steps = 0i32;
     // A world aid (`crate::pause::WorldAidClock`): with NVF_PLAY_AIDS_FROM_SCRIPTS it
     // waits for the scripts, which most lines need.
@@ -1417,7 +1807,7 @@ fn typing(
     // selected its reference when that frame was slow).
     let now = time.world_secs();
     let answering = script.as_deref().is_some_and(|st| !st.console.is_empty() || !st.console_out.is_empty());
-    if !answering && aid.0.first().is_some_and(|(t, _)| now.is_some_and(|now| *t <= now)) {
+    if !answering && c.runs.is_empty() && aid.0.first().is_some_and(|(t, _)| now.is_some_and(|now| *t <= now)) {
         let (t, line) = aid.0.remove(0);
         let late = now.map_or(0.0, |now| now - t);
         if late > 0.1 {
@@ -1425,12 +1815,12 @@ fn typing(
         } else {
             info!("test aid NVF_PLAY_TEST_CONSOLE: {line}");
         }
-        submit.push(line);
+        submit.push((line, CommandOrigin::Programmatic));
     }
-    c.type_keys(&typed, &keys, &mut submit);
+    let table = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.data.table);
+    c.type_keys(&typed, switching.as_deref(), &keys, table, &mut submit);
     // Each line once in the history, then its statements one by one.
-    let mut runs: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    for line in submit {
+    for (line, origin) in submit {
         let line = line.trim().to_string();
         if line.is_empty() {
             continue;
@@ -1446,10 +1836,14 @@ fn typing(
         if parts.len() > 1 {
             info!("console: {} statements on the line", parts.len());
         }
-        runs.extend(parts);
+        c.runs.extend(parts.into_iter().map(|part| (part, origin)));
     }
-    let mut batches = 0;
-    while let Some(line) = runs.pop_front() {
+    // A script reply can change the selected reference, close the console, or print
+    // to it. Let the script frame and replies finish before starting the next line.
+    if answering {
+        return;
+    }
+    while let Some((line, origin)) = c.runs.pop_front() {
         let prompt = c.prompt_text();
         c.print(format!("{prompt}{line}"));
         let (head, rest) = line.split_once(char::is_whitespace).map_or((line.as_str(), ""), |(h, r)| (h, r.trim()));
@@ -1465,6 +1859,15 @@ fn typing(
             _ => None,
         };
         let name = if rest.is_empty() { "home".to_string() } else { rest.to_ascii_lowercase() };
+        // Script-frame lines dispatch in run_call, immediately before execution.
+        // Dispatch here only for the words handled by the overlay itself.
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut())
+            .filter(|rt| origin.submitted() && rt.game.handled("itr:onconsolecommand") && overlay_command(&lower, c.homes_on))
+        {
+            crate::script::with_world(rt, &mut sim, |rt| {
+                fnv_game::functions::console::itr_console_command(&mut rt.game, &line, c.selected.map(FormId), false);
+            });
+        }
         match lower.as_str() {
             "cls" | "clear" | "clr" => {
                 c.lines.clear();
@@ -1606,7 +2009,7 @@ fn typing(
                 }
             }
             "close" => {
-                close(&mut c, &mut next, &mut commands, &roots);
+                close(&mut c, &mut next, &mut commands, &roots, (script.as_deref_mut(), Some(&mut sim)));
                 return;
             }
             // `editor save [<name>]`: the moved references into a plugin (the target when
@@ -1639,21 +2042,17 @@ fn typing(
             "editor" => {
                 editor.asked = true;
                 c.print(if editor.on { "Leaving editor mode" } else { "Editor mode: type editor in the console again to leave" });
-                close(&mut c, &mut next, &mut commands, &roots);
+                close(&mut c, &mut next, &mut commands, &roots, (script.as_deref_mut(), Some(&mut sim)));
                 return;
             }
             // `bat <file>`: the file's lines run next, in order, as if typed.
             "bat" => {
-                batches += 1;
-                let found = if batches > MAX_BATCHES { Err(format!("bat: more than {MAX_BATCHES} batch files on one line")) } else { batch_lines(rest, &batch_roots(data.as_deref())) };
+                c.batches += 1;
+                let found = if c.batches > MAX_BATCHES { Err(format!("bat: more than {MAX_BATCHES} batch files on one line")) } else { batch_lines(rest, &batch_roots(data.as_deref())) };
                 match found {
                     Ok((path, lines)) => {
                         c.print(format!("Running {} ({} lines)", path.display(), lines.len()));
-                        for l in lines.iter().rev() {
-                            for st in statements(l).into_iter().rev() {
-                                runs.push_front(st);
-                            }
-                        }
+                        prepend_batch(&mut c.runs, &lines, origin);
                     }
                     Err(e) => c.print(e),
                 }
@@ -1719,7 +2118,7 @@ fn typing(
                 Some(casino) => {
                     c.print(format!("Opening the poker table at {}", casino.title()));
                     poker.write(crate::poker::OpenPoker { casino, table: None });
-                    close(&mut c, &mut next, &mut commands, &roots);
+                    close(&mut c, &mut next, &mut commands, &roots, (script.as_deref_mut(), Some(&mut sim)));
                     return;
                 }
                 None => c.print("poker [t|g|u|l|b]: The Tops, Gomorrah, Ultra-Luxe, Lucky 38 or a plain deck"),
@@ -1751,17 +2150,45 @@ fn typing(
             _ => match script.as_deref_mut() {
                 Some(st) if st.rt.is_some() => {
                     let active_quest = pipboy.as_ref().and_then(|p| p.active_quest(st.rt.as_ref().map(|rt| &rt.game)));
-                    st.console.push(ConsoleCall { line, selected: c.selected, active_quest, repl_mode: c.repl_mode });
+                    st.console.push(ConsoleCall { line, selected: c.selected, active_quest, origin, repl_mode: c.repl_mode });
+                    break;
                 }
                 _ => c.print("Scripts are not running: only cls, tgm and coc work"),
             },
         }
+    }
+    if c.runs.is_empty() {
+        c.batches = 0;
     }
     // Clicks asked by the aid go to [`click`] through the console's queue.
     if !clicks.is_empty() || wheel_steps != 0 {
         commands.insert_resource(AidClicks(std::mem::take(&mut *clicks), wheel_steps));
     }
 }
+
+fn overlay_command(word: &str, homes_on: bool) -> bool {
+    match word {
+        "sethome" | "delhome" | "home" | "back" => homes_on,
+        "cls" | "clear" | "clr" | "repl" | "coop.presence" | "coop.ledger" | "rbat" | "setconsoleouputfile"
+        | "scof" | "help" | "close" | "editor" | "bat" | "save" | "load" | "saves" | "tcg"
+        | "togglecollisiongeometry" | "click" | "wheel" | "poker" | "coc" | "cow" | "centeronworld"
+        | "coe" | "centeronexterior" => true,
+        _ => false,
+    }
+}
+
+fn prepend_batch(runs: &mut VecDeque<(String, CommandOrigin)>, lines: &[String], caller: CommandOrigin) {
+    let origin = if caller.submitted() { CommandOrigin::Batch } else { CommandOrigin::Programmatic };
+    for line in lines.iter().rev() {
+        for statement in statements(line).into_iter().rev() {
+            runs.push_front((statement, origin));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "console/itr_console_tests.rs"]
+mod itr_console_tests;
 
 /// Clicks the test aid asked for, as window fractions, and wheel steps (up positive).
 #[derive(Resource)]
@@ -1772,7 +2199,7 @@ struct AidClicks(Vec<Vec2>, i32);
 fn replies(
     mut c: ResMut<Console>,
     script: Option<ResMut<ScriptState>>,
-    sim: Res<SimState>,
+    mut sim: ResMut<SimState>,
     play: Res<PlayWorld>,
     (mut travel, mut saves, mut loads, save_cfg, mut exit): (
         MessageWriter<crate::loading::TravelRequest>,
@@ -1845,7 +2272,7 @@ fn replies(
                 // typed into its console].
                 ConsoleRequest::CloseMenus => {
                     if c.open {
-                        close(&mut c, &mut next, &mut commands, &roots);
+                        close(&mut c, &mut next, &mut commands, &roots, (Some(&mut st), Some(&mut sim)));
                     }
                 }
                 ConsoleRequest::Save(name) => match fnv_save::check_manual_name(&name) {
@@ -1868,7 +2295,7 @@ fn replies(
                     Some(p) => {
                         p.0 = Some(level);
                         if c.open {
-                            close(&mut c, &mut next, &mut commands, &roots);
+                            close(&mut c, &mut next, &mut commands, &roots, (Some(&mut st), Some(&mut sim)));
                         }
                     }
                     None => c.print("No lockpicking in this run"),
@@ -2857,6 +3284,9 @@ fn form(rt: &Runtime, s: &str) -> Result<FormId, String> {
 
 /// Run one console line in the script frame.
 pub(crate) fn run_call(rt: &mut Runtime, call: &ConsoleCall) -> ConsoleReply {
+    if call.origin.submitted() {
+        fnv_game::functions::console::itr_console_command(&mut rt.game, &call.line, call.selected.map(FormId), true);
+    }
     match run_line(rt, call) {
         Ok(r) => r,
         Err(e) => ConsoleReply { lines: vec![e], ..Default::default() },
@@ -2977,12 +3407,22 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
         return compiled(g, call, on);
     }
     // Decide before calling any host function so a runtime failure never retries a side effect.
-    let use_compiler = fnv_game::functions::console::call_has_expression(g, line, &func, args)
+    let explicit_compiler = fnv_game::functions::console::call_has_expression(g, line, &func, args)
         || args.iter().any(|a| g.has_console_local(a))
-        || g.data.table.unnumbered.contains_key(&func.to_ascii_lowercase())
-        || g.data.table.by_name(&func).is_none();
-    if use_compiler {
-        return compiled(g, call, on);
+        || g.data.table.unnumbered.contains_key(&func.to_ascii_lowercase());
+    let unknown_command = g.data.table.by_name(&func).is_none();
+    if explicit_compiler || unknown_command {
+        return match compiled(g, call, on) {
+            Err(err)
+                if !explicit_compiler
+                    && err
+                        .strip_prefix("unknown function: ")
+                        .is_some_and(|name| name.eq_ignore_ascii_case(first) || name.eq_ignore_ascii_case(&func)) =>
+            {
+                Err(format!("Script command \"{func}\" not found."))
+            }
+            other => other,
+        };
     }
     let asked = g.toggles.asked.len();
     let called = fnv_game::functions::console::call_words(g, on, &func, args, "console")?;
@@ -3185,11 +3625,603 @@ mod tests {
     }
 
     #[test]
+    fn console_completion_uses_catalogue_names_and_aliases() {
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        for (input, expected) in [
+            ("getnvsev", "GetNVSEVersion"),
+            ("getnvseversionf", "GetNVSEVersionFull"),
+            ("GETNVSEV", "GetNVSEVersion"),
+            ("player.getav", "player.GetAV"),
+            ("  PLAYER.getactorval", "  PLAYER.GetActorValue"),
+        ] {
+            let mut c = Console { input: input.into(), ..Default::default() };
+            c.complete(table, false);
+            assert_eq!(c.input, expected);
+        }
+    }
+
+    #[test]
+    fn console_completion_includes_builtins_trailing_statements_and_utf8_safety() {
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        for (input, expected) in [
+            ("advlev", "advlevel"),
+            ("advancepcl", "AdvancePCLevel"),
+            ("sethom", "sethome"),
+            ("togglecollisiongeo", "ToggleCollisionGeometry"),
+            ("tgm; getnvsev", "tgm; GetNVSEVersion"),
+            ("help \"a;b\"; getnvsev", "help \"a;b\"; GetNVSEVersion"),
+            // Console-only built-ins are excluded after a reference prefix, and empty/unknown/non-ASCII stay unchanged.
+            ("player.sethom", "player.sethom"),
+            ("", ""),
+            ("zzzznotacmd", "zzzznotacmd"),
+            ("caf\u{00e9}", "caf\u{00e9}"),
+            ("player.caf\u{00e9}", "player.caf\u{00e9}"),
+        ] {
+            let mut c = Console { input: input.into(), ..Default::default() };
+            c.complete(table, false);
+            assert_eq!(c.input, expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn console_tab_ignores_ctrl_alt_and_super_held_at_press_time() {
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        let tab = KeyboardInput {
+            key_code: KeyCode::Tab, logical_key: Key::Tab,
+            state: bevy::input::ButtonState::Pressed, text: None, repeat: false, window: Entity::PLACEHOLDER,
+        };
+        for (key_code, logical_key) in [
+            (KeyCode::ControlLeft, Key::Control),
+            (KeyCode::AltRight, Key::Alt),
+            (KeyCode::SuperLeft, Key::Super),
+        ] {
+            let modifier = KeyboardInput { key_code, logical_key, ..tab.clone() };
+            let release = KeyboardInput { state: bevy::input::ButtonState::Released, ..modifier.clone() };
+            let mut c = Console { tab_owned: true, input: "getnvsev".into(), ..Default::default() };
+            c.type_keys(&[&modifier, &tab, &release], None, &ButtonInput::default(), Some(table), &mut Vec::new());
+            assert_eq!(c.input, "getnvsev", "{key_code:?}");
+            assert!(c.completion.is_none());
+        }
+    }
+
+    #[test]
+    fn console_tab_recovers_physical_modifiers_with_an_empty_bevy_snapshot() {
+        use bevy::input::{ButtonState, InputPlugin};
+
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        fn held(code: KeyCode) -> ModifierState {
+            TAB_MODIFIERS.map(|modifier| modifier == code)
+        }
+        let sources: [fn() -> ModifierState; 8] = [
+            || held(KeyCode::ControlLeft), || held(KeyCode::ControlRight),
+            || held(KeyCode::AltLeft), || held(KeyCode::AltRight),
+            || held(KeyCode::SuperLeft), || held(KeyCode::SuperRight),
+            || held(KeyCode::ShiftLeft), || held(KeyCode::ShiftRight),
+        ];
+        for (index, source) in sources.into_iter().enumerate() {
+            let code = TAB_MODIFIERS[index];
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .insert_resource(ReadFocusModifiers(source))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let logical_key = match code {
+                KeyCode::ControlLeft | KeyCode::ControlRight => Key::Control,
+                KeyCode::AltLeft | KeyCode::AltRight => Key::Alt,
+                KeyCode::SuperLeft | KeyCode::SuperRight => Key::Super,
+                _ => Key::Shift,
+            };
+            let modifier = KeyboardInput { key_code: code, logical_key, ..tab.clone() };
+            app.world_mut().write_message(modifier.clone());
+            app.update();
+            assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(code));
+
+            app.world_mut().write_message(WindowFocused { window, focused: false });
+            app.world_mut().write_message(KeyboardFocusLost);
+            app.update();
+            assert_eq!(app.world().resource::<ButtonInput<KeyCode>>().get_pressed().count(), 0);
+
+            // Bevy receives the focus event but no individual modifier keydown.
+            app.world_mut().write_message(WindowFocused { window, focused: true });
+            app.update();
+            assert_eq!(app.world().resource::<ButtonInput<KeyCode>>().get_pressed().count(), 0);
+
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            reader.clear(app.world().resource::<Messages<KeyboardInput>>());
+            let mut type_frame = |app: &mut App, events: &[KeyboardInput], expected: &str| {
+                for event in events {
+                    app.world_mut().write_message(event.clone());
+                }
+                app.update();
+                app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                    let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                    c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                    assert_eq!(c.input, expected, "{code:?}");
+                });
+            };
+            let shift = matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight);
+            let while_held = if shift { "GetNVSEVersionFull" } else { "getnvsev" };
+            type_frame(&mut app, std::slice::from_ref(&tab), while_held);
+            type_frame(&mut app, &[
+                KeyboardInput { state: ButtonState::Released, ..modifier },
+                KeyboardInput { state: ButtonState::Released, ..tab.clone() },
+            ], while_held);
+            type_frame(&mut app, &[tab], "GetNVSEVersion");
+        }
+    }
+
+    #[test]
+    fn console_tab_applies_refocus_modifiers_only_at_or_after_focus_return() {
+        use bevy::input::{ButtonState, InputPlugin};
+
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        fn held(code: KeyCode) -> ModifierState {
+            TAB_MODIFIERS.map(|modifier| modifier == code)
+        }
+        let emit = |app: &mut App, events: &[WindowEvent]| {
+            for event in events {
+                match event.clone() {
+                    WindowEvent::KeyboardInput(e) => { app.world_mut().write_message(e); }
+                    WindowEvent::WindowFocused(e) => { app.world_mut().write_message(e); }
+                    WindowEvent::KeyboardFocusLost(e) => { app.world_mut().write_message(e); }
+                    _ => {}
+                }
+                app.world_mut().write_message(event.clone());
+            }
+        };
+
+        // 1. Pre-focus plain Tab + focus loss + focus return (CtrlLeft held) + post-focus Tab:
+        //    pre-focus Tab must complete forward; post-focus Tab must be ignored as Ctrl+Tab.
+        {
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .add_message::<WindowEvent>()
+                .insert_resource(ReadFocusModifiers(|| held(KeyCode::ControlLeft)))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            emit(&mut app, &[
+                WindowEvent::KeyboardInput(tab.clone()),
+                WindowEvent::WindowFocused(WindowFocused { window, focused: false }),
+                WindowEvent::KeyboardFocusLost(KeyboardFocusLost),
+                WindowEvent::WindowFocused(WindowFocused { window, focused: true }),
+                WindowEvent::KeyboardInput(tab),
+            ]);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersion");
+            });
+        }
+
+        // 2. Pre-focus plain Tab + focus return (ShiftLeft held) + post-focus Tab + Shift release + Tab:
+        //    pre-focus Tab completes forward, first post-focus Tab reverses, second post-focus Tab goes forward.
+        {
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .add_message::<WindowEvent>()
+                .insert_resource(ReadFocusModifiers(|| held(KeyCode::ShiftLeft)))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let shift_up = KeyboardInput {
+                key_code: KeyCode::ShiftLeft, logical_key: Key::Shift,
+                state: ButtonState::Released, text: None, repeat: false, window,
+            };
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            emit(&mut app, &[
+                WindowEvent::KeyboardInput(tab.clone()),
+                WindowEvent::WindowFocused(WindowFocused { window, focused: true }),
+                WindowEvent::KeyboardInput(tab.clone()),
+            ]);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersionFull");
+            });
+            emit(&mut app, &[
+                WindowEvent::KeyboardInput(shift_up),
+                WindowEvent::KeyboardInput(tab),
+            ]);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersion");
+            });
+        }
+
+        // 3. ShiftLeft held from previous frame + pre-focus Tab + focus loss/return (no modifiers) + post-focus Tab:
+        //    pre-focus Tab must keep previous-frame ShiftLeft (reverse), post-focus Tab must use cleared modifiers (forward).
+        {
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .add_message::<WindowEvent>()
+                .insert_resource(ReadFocusModifiers(ModifierState::default))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let shift_down = KeyboardInput {
+                key_code: KeyCode::ShiftLeft, logical_key: Key::Shift,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            emit(&mut app, &[WindowEvent::KeyboardInput(shift_down)]);
+            app.update();
+            reader.clear(app.world().resource::<Messages<KeyboardInput>>());
+
+            emit(&mut app, &[
+                WindowEvent::KeyboardInput(tab.clone()),
+                WindowEvent::WindowFocused(WindowFocused { window, focused: false }),
+                WindowEvent::KeyboardFocusLost(KeyboardFocusLost),
+                WindowEvent::WindowFocused(WindowFocused { window, focused: true }),
+            ]);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersionFull");
+            });
+
+            emit(&mut app, &[WindowEvent::KeyboardInput(tab)]);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersion");
+            });
+        }
+
+        // 4. [WindowFocused(true), Tab, ControlLeft/ShiftLeft Pressed] with ReadFocusModifiers reporting held:
+        //    the later Pressed edge proves the modifier was NOT held at Tab time.
+        for (code, logical_key, source) in [
+            (KeyCode::ControlLeft, Key::Control, (|| held(KeyCode::ControlLeft)) as fn() -> ModifierState),
+            (KeyCode::ShiftLeft, Key::Shift, (|| held(KeyCode::ShiftLeft)) as fn() -> ModifierState),
+        ] {
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .add_message::<WindowEvent>()
+                .insert_resource(ReadFocusModifiers(source))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let mod_down = KeyboardInput { key_code: code, logical_key, ..tab.clone() };
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            emit(&mut app, &[
+                WindowEvent::WindowFocused(WindowFocused { window, focused: true }),
+                WindowEvent::KeyboardInput(tab),
+                WindowEvent::KeyboardInput(mod_down),
+            ]);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersion", "{code:?} pressed after Tab must not apply retroactively");
+            });
+        }
+
+        // 5. [WindowFocused(true), Tab, ControlLeft/ShiftLeft Released] with ReadFocusModifiers reporting empty:
+        //    the later Released edge proves the modifier WAS held at Tab time.
+        for (code, logical_key, expected) in [
+            (KeyCode::ControlLeft, Key::Control, "getnvsev"),
+            (KeyCode::ShiftLeft, Key::Shift, "GetNVSEVersionFull"),
+        ] {
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .add_message::<WindowEvent>()
+                .insert_resource(ReadFocusModifiers(ModifierState::default))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let mod_up = KeyboardInput {
+                key_code: code, logical_key, state: ButtonState::Released, ..tab.clone()
+            };
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            emit(&mut app, &[
+                WindowEvent::WindowFocused(WindowFocused { window, focused: true }),
+                WindowEvent::KeyboardInput(tab),
+                WindowEvent::KeyboardInput(mod_up),
+            ]);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, expected, "{code:?} released after Tab must count as held at Tab time");
+            });
+        }
+    }
+
+    #[test]
+    fn console_tab_same_frame_focus_fallback_without_window_event() {
+        use bevy::input::{ButtonState, InputPlugin};
+
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        fn held(code: KeyCode) -> ModifierState {
+            TAB_MODIFIERS.map(|modifier| modifier == code)
+        }
+
+        // Same-frame WindowFocused(true) + Tab without WindowEvent applies restored modifiers.
+        {
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .insert_resource(ReadFocusModifiers(|| held(KeyCode::ShiftLeft)))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            app.world_mut().write_message(WindowFocused { window, focused: true });
+            app.world_mut().write_message(tab);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersionFull");
+            });
+        }
+
+        // Same-frame WindowFocused(false) + Tab without WindowEvent clears previous-frame modifiers.
+        {
+            let mut app = App::new();
+            app.add_plugins(InputPlugin)
+                .add_message::<WindowFocused>()
+                .insert_resource(ReadFocusModifiers(|| held(KeyCode::ShiftLeft)))
+                .insert_resource(Console { open: true, input: "getnvsev".into(), ..Default::default() })
+                .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems));
+            let window = app.world_mut().spawn(PrimaryWindow).id();
+            let shift_down = KeyboardInput {
+                key_code: KeyCode::ShiftLeft, logical_key: Key::Shift,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let tab = KeyboardInput {
+                key_code: KeyCode::Tab, logical_key: Key::Tab,
+                state: ButtonState::Pressed, text: None, repeat: false, window,
+            };
+            let mut reader = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+            app.world_mut().write_message(shift_down);
+            app.update();
+            reader.clear(app.world().resource::<Messages<KeyboardInput>>());
+
+            app.world_mut().write_message(WindowFocused { window, focused: false });
+            app.world_mut().write_message(tab);
+            app.update();
+            app.world_mut().resource_scope(|world, mut c: Mut<Console>| {
+                let events: Vec<_> = reader.read(world.resource::<Messages<KeyboardInput>>()).collect();
+                c.type_keys(&events, None, world.resource::<ButtonInput<KeyCode>>(), Some(table), &mut Vec::new());
+                assert_eq!(c.input, "GetNVSEVersion");
+            });
+        }
+    }
+
+    #[test]
+    fn console_shift_tab_uses_modifier_order_within_the_frame() {
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        let tab = KeyboardInput {
+            key_code: KeyCode::Tab, logical_key: Key::Tab,
+            state: bevy::input::ButtonState::Pressed, text: None, repeat: false, window: Entity::PLACEHOLDER,
+        };
+        let shift = KeyboardInput { key_code: KeyCode::ShiftLeft, logical_key: Key::Shift, ..tab.clone() };
+        let release = KeyboardInput { state: bevy::input::ButtonState::Released, ..shift.clone() };
+        let mut c = Console { tab_owned: true, input: "getnvse".into(), ..Default::default() };
+        let keys = ButtonInput::default(); // Shift is no longer pressed at the end of either frame.
+        c.complete(table, false);
+        let first = c.input.clone();
+        c.complete(table, false);
+        let second = c.input.clone();
+        c.type_keys(&[&shift, &tab, &release], None, &keys, Some(table), &mut Vec::new());
+        assert_eq!(c.input, first);
+        c.type_keys(&[&shift, &release, &tab], None, &keys, Some(table), &mut Vec::new());
+        assert_eq!(c.input, second);
+    }
+
+    #[test]
+    fn console_tab_repeat_after_focus_return_cannot_reach_gameplay_scripts() {
+        use bevy::input::{ButtonState, InputPlugin};
+        use bevy::window::WindowFocused;
+        use crate::script_input::{ScriptInputPlugin, ScriptInputSet};
+        use fnv_game::game::RunCtx;
+        use fnv_script::vm::XVal;
+
+        let mut app = App::new();
+        app.add_plugins((InputPlugin, bevy::state::app::StatesPlugin, ScriptInputPlugin))
+            .insert_state(PlayState::Menu)
+            .add_message::<WindowFocused>()
+            .init_resource::<ReadFocusModifiers>()
+            .init_resource::<Time>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<crate::menu::ActiveMenu>()
+            .init_resource::<crate::loading::Loading>()
+            .init_resource::<crate::free_cam::FreeCam>()
+            .insert_resource(ConsoleAid(Vec::new()))
+            .insert_resource(Console { open: true, ..Default::default() })
+            .insert_resource(ScriptState::over_no_plugins())
+            .add_systems(PreUpdate, capture_tab.after(bevy::input::InputSystems).before(ScriptInputSet))
+            .add_systems(Update, (|mut state: ResMut<ScriptState>| state.rt.as_mut().unwrap().game.tick(), toggle).chain());
+        let code = 0x0f;
+        {
+            let mut state = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut state.rt.as_mut().unwrap().game;
+            let files = fnv_ui::MemSource::default().with("keys.xml", r#"<menu name="HUDMainMenu"><_Downs>0</_Downs></menu>"#);
+            game.ui_tree.load_menu(&files, "keys.xml").unwrap();
+            let setup = format!(
+                "Begin Function {{}}\nSetFunctionValue (SetOnKeyDownEventHandler (Begin Function {{int key}}\n\
+                 SetUIFloat \"HUDMainMenu/_Downs\" ((GetUIFloat \"HUDMainMenu/_Downs\") + 1)\nEnd) 1 {code})\nEnd"
+            );
+            assert_eq!(game.run_query(&setup, RunCtx::default()).unwrap(), XVal::Num(1.0));
+        }
+        let tab = KeyboardInput {
+            key_code: KeyCode::Tab, logical_key: Key::Tab, state: ButtonState::Pressed,
+            text: None, repeat: false, window: Entity::PLACEHOLDER,
+        };
+        let check = |app: &mut App, pressed, downs| {
+            app.update();
+            let mut state = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut state.rt.as_mut().unwrap().game;
+            let value = fnv_game::nvse::call(game, &RunCtx::default(), "iskeypressed", None, &[XVal::Num(f64::from(code))]).unwrap().unwrap();
+            assert_eq!(value, XVal::Num(pressed));
+            assert_eq!(game.ui_tree.get_float("HUDMainMenu/_Downs"), Some(downs));
+        };
+
+        app.world_mut().write_message(tab.clone());
+        check(&mut app, 0.0, 0.0);
+        app.world_mut().write_message(KeyboardInput { key_code: KeyCode::Escape, logical_key: Key::Escape, ..tab.clone() });
+        check(&mut app, 0.0, 0.0);
+        assert!(!app.world().resource::<Console>().open);
+
+        let release = KeyboardInput { state: ButtonState::Released, ..tab.clone() };
+        app.world_mut().write_message(WindowFocused { window: tab.window, focused: false });
+        app.world_mut().write_message(KeyboardFocusLost);
+        // Bevy's focus-loss system can also emit an artificial key-up.
+        app.world_mut().write_message(release.clone());
+        check(&mut app, 0.0, 0.0);
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::Tab));
+
+        app.world_mut().write_message(WindowFocused { window: tab.window, focused: true });
+        for _ in 0..2 {
+            app.world_mut().write_message(KeyboardInput { repeat: true, ..tab.clone() });
+            check(&mut app, 0.0, 0.0);
+        }
+        app.world_mut().write_message(release);
+        check(&mut app, 0.0, 0.0);
+        app.world_mut().write_message(tab);
+        check(&mut app, 1.0, 1.0);
+        check(&mut app, 1.0, 1.0);
+    }
+
+    #[test]
+    fn console_completion_cycles_in_order_and_resets_after_edits() {
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        let mut c = Console { input: "getnvse".into(), history: vec!["getnvse".into()], ..Default::default() };
+        c.complete(table, false);
+        let first = c.input.clone();
+        c.complete(table, false);
+        let second = c.input.clone();
+        assert_ne!(first, second);
+        assert!(first.to_ascii_lowercase() < second.to_ascii_lowercase());
+        c.complete(table, true);
+        assert_eq!(c.input, first);
+        c.complete(table, true);
+        let last = c.input.clone();
+        assert!(last.to_ascii_lowercase() >= second.to_ascii_lowercase());
+        c.complete(table, false);
+        assert_eq!(c.input, first);
+
+        c.edit_key(&Key::Backspace, None);
+        assert!(c.completion.is_none());
+        let edited = c.input.clone();
+        let tail = &first[edited.len()..];
+        c.edit_key(&Key::Character(tail.into()), Some(tail));
+        assert_eq!(c.input, first);
+        c.complete(table, false);
+        assert_eq!(c.input, first);
+        c.edit_key(&Key::Character("x".into()), Some("x"));
+        assert!(c.completion.is_none());
+        c.edit_key(&Key::ArrowUp, None);
+        assert_eq!(c.input, "getnvse");
+        c.complete(table, false);
+        c.edit_key(&Key::ArrowDown, None);
+        assert!(c.input.is_empty());
+        assert!(c.completion.is_none());
+        assert_eq!(c.history, ["getnvse"]);
+    }
+
+    #[test]
+    fn console_completion_ignores_arguments_empty_input_and_unknown_commands() {
+        let st = ScriptState::over_no_plugins();
+        let table = &st.rt.as_ref().unwrap().game.data.table;
+        for input in ["", "   ", "getav ", "getav strength", "getav,strength", "unknown999", "player.", "2.5", "getav;other"] {
+            let mut c = Console { input: input.into(), ..Default::default() };
+            c.complete(table, false);
+            assert_eq!(c.input, input);
+            assert!(c.completion.is_none());
+        }
+    }
+
+    #[test]
+    fn console_completion_executes_only_on_enter_and_leaves_history_intact() {
+        let mut st = ScriptState::over_no_plugins();
+        let rt = st.rt.as_mut().unwrap();
+        let mut c = Console {
+            input: "getnvsev".into(),
+            history: vec!["tgm".into()],
+            selected: Some(0x14),
+            scroll: 2,
+            ..Default::default()
+        };
+        c.complete(&rt.game.data.table, false);
+        assert_eq!(c.history, ["tgm"]);
+        assert_eq!(c.selected, Some(0x14));
+        assert_eq!(c.scroll, 2);
+        let enter = KeyboardInput {
+            key_code: KeyCode::Enter, logical_key: Key::Enter, state: bevy::input::ButtonState::Pressed,
+            text: None, repeat: false, window: Entity::PLACEHOLDER,
+        };
+        let mut submit = Vec::new();
+        c.type_keys(&[&enter], None, &ButtonInput::default(), Some(&rt.game.data.table), &mut submit);
+        let [(line, origin)] = submit.try_into().expect("Enter submits exactly one line");
+        assert_eq!(origin, CommandOrigin::Typed);
+        assert_eq!(line, "GetNVSEVersion");
+        assert!(c.input.is_empty() && c.completion.is_none());
+        assert_eq!(c.history, ["tgm"]);
+        let reply = run_call(rt, &ConsoleCall { line, selected: None, active_quest: None, origin, repl_mode: false });
+        assert_eq!(reply.lines.len(), 1);
+        let (name, value) = reply.lines[0].split_once(" >> ").unwrap();
+        assert_eq!(name, "GetNVSEVersion");
+        assert_eq!(value.parse::<f64>().unwrap(), 6.0);
+    }
+
+    #[test]
     fn improved_console_persists_locals_prints_results_and_keeps_vanilla_dispatch() {
         let mut st = ScriptState::over_no_plugins();
         let rt = st.rt.as_mut().unwrap();
         let call = |rt: &mut Runtime, line: &str| {
-            run_call(rt, &ConsoleCall { line: line.into(), selected: None, active_quest: None, repl_mode: false }).lines
+            run_call(rt, &ConsoleCall::programmatic(line.into(), None)).lines
         };
 
         assert_eq!(call(rt, "int x"), ["int x >> ran"]);
@@ -3213,6 +4245,24 @@ mod tests {
         assert_eq!(call(rt, "player.GetAV Health"), ["GetActorValue on player >> 70.00"]);
         assert_eq!(call(rt, "r.GetAV Health"), ["r.GetAV Health >> 70"]);
         assert_eq!(call(rt, "player.GetAV Health + x"), ["player.GetAV Health + x >> 80"]);
+    }
+
+    #[test]
+    fn unknown_plain_console_command_reports_script_command_not_found() {
+        let mut st = ScriptState::over_no_plugins();
+        let rt = st.rt.as_mut().unwrap();
+        let call = |rt: &mut Runtime, line: &str, repl_mode: bool| {
+            run_call(rt, &ConsoleCall { line: line.into(), selected: None, active_quest: None, origin: CommandOrigin::Programmatic, repl_mode }).lines
+        };
+
+        assert_eq!(call(rt, "frobnicate 3", false), ["Script command \"frobnicate\" not found."]);
+        assert_eq!(call(rt, "player.frobnicate 3", false), ["Script command \"frobnicate\" not found."]);
+        assert_eq!(call(rt, "if 1\nfrobnicate\nendif", false), ["unknown function: frobnicate"]);
+        assert_eq!(call(rt, "int x", false), ["int x >> ran"]);
+        assert_eq!(call(rt, "set x to 10", false), ["set x to 10 >> 10"]);
+        assert_eq!(call(rt, "eval x * 2", false), ["x * 2 >> 20"]);
+        assert_eq!(call(rt, "1.5 + 2.5", false), ["1.5 + 2.5 >> 4"]);
+        assert_eq!(call(rt, "let y := 5", true), ["let y := 5 >> 5"]);
     }
 
     #[derive(Default)]
@@ -3499,6 +4549,7 @@ mod tests {
                     line: line.into(),
                     selected: Some(FormId::PLAYER_REF.0),
                     active_quest: None,
+                    origin: CommandOrigin::Programmatic,
                     repl_mode,
                 },
             )
@@ -3527,6 +4578,7 @@ mod tests {
                 line: "prid player".into(),
                 selected: None,
                 active_quest: None,
+                origin: CommandOrigin::Programmatic,
                 repl_mode: true,
             },
         );
@@ -3537,6 +4589,7 @@ mod tests {
                 line: "tai".into(),
                 selected: None,
                 active_quest: None,
+                origin: CommandOrigin::Programmatic,
                 repl_mode: true,
             },
         );

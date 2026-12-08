@@ -117,6 +117,7 @@ impl Plugin for CraftingPlugin {
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         app.init_resource::<RecipeMenu>()
+            .init_resource::<ImprovedRecipeMemory>()
             .add_message::<RecipeInput>()
             .insert_resource(RecipeAid(aid))
             .add_systems(Update, (scripts_open, (keys.in_set(NormalInput), draw).chain().run_if(in_state(PlayState::Menu))).chain().in_set(PlaySet::Ui))
@@ -132,6 +133,67 @@ struct RecipeAid(Vec<(f32, String)>);
 /// The recipe menu while it is open.
 #[derive(Resource, Default)]
 pub struct RecipeMenu(pub Option<Open>);
+
+/// Per-category `(filter, selected_recipe)` remembered across `RecipeMenu` re-opens when
+/// `EnableImprovedRecipeMenu` has been activated in the session
+/// [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu;
+/// design, #6766: no third-party DLL or source consulted].
+#[derive(Resource, Default)]
+struct ImprovedRecipeMemory(std::collections::HashMap<FormId, (usize, Option<FormId>)>);
+
+/// Whether accepting a craftable recipe opens the "How many?" prompt: vanilla always asks
+/// when `most >= 1`; with `EnableImprovedRecipeMenu` active, single-craft (`most == 1`)
+/// crafts immediately and only `most > 1` opens the quantity prompt
+/// [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu;
+/// design, #6766: no third-party DLL or source consulted].
+fn should_prompt_quantity(improved: bool, most: u32) -> bool {
+    if improved { most > 1 } else { most >= 1 }
+}
+
+/// Record the open menu's current `(filter, selected_recipe)` for `open.category`.
+fn remember_improved_selection(
+    rt: &mut crate::script::Runtime,
+    sim: &mut SimState,
+    open: &Open,
+    memory: &mut ImprovedRecipeMemory,
+) {
+    let recipe = open
+        .drawn
+        .as_ref()
+        .and_then(|d| d.rows.get(open.selected.min(d.rows.len().saturating_sub(1))))
+        .map(|r| r.recipe)
+        .or_else(|| {
+            let v = view(rt, sim, open);
+            v.rows.get(open.selected.min(v.rows.len().saturating_sub(1))).map(|r| r.recipe)
+        });
+    memory.0.insert(open.category, (open.filter, recipe));
+}
+
+/// Restore a remembered `(filter, selected_recipe)` for `open.category` when
+/// `EnableImprovedRecipeMenu` is active; returns the freshly computed `View`.
+fn open_view_with_improved_memory(
+    rt: &mut crate::script::Runtime,
+    sim: &mut SimState,
+    open: &mut Open,
+    memory: &ImprovedRecipeMemory,
+) -> View {
+    if rt.game.improved_recipe_menu() {
+        if let Some(&(saved_filter, saved_recipe)) = memory.0.get(&open.category) {
+            let probe = view(rt, sim, open);
+            open.filter = saved_filter.min(probe.filters);
+            let v = view(rt, sim, open);
+            if let Some(id) = saved_recipe {
+                if let Some(pos) = v.rows.iter().position(|r| r.recipe == id) {
+                    open.selected = pos;
+                    open.first = keep_in_view(0, pos, v.rows.len(), ROWS);
+                    return view(rt, sim, open);
+                }
+            }
+            return v;
+        }
+    }
+    view(rt, sim, open)
+}
 
 impl RecipeMenu {
     pub(crate) fn normal_same_session(&self,category:FormId,station:Option<FormId>,filter:usize,
@@ -453,6 +515,7 @@ fn scripts_open(
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
     mut menu: ResMut<RecipeMenu>,
+    memory: Res<ImprovedRecipeMemory>,
     active: Res<crate::menu::ActiveMenu>,
     mut sounds: MessageWriter<UiSound>,
 ) {
@@ -485,8 +548,8 @@ fn scripts_open(
     }
     let Some(r) = rt.game.recipe_requests.pop() else { return };
     rt.game.recipe_requests.clear();
-    let open = Open { category: r.category, station: r.station, filter: 0, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
-    let v = view(rt, &mut sim, &open);
+    let mut open = Open { category: r.category, station: r.station, filter: 0, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
+    let v = open_view_with_improved_memory(rt, &mut sim, &mut open, &memory);
     rt.game.set_recipe_menu(Some((Some(open.category), v.rows.get(v.selected).map(|r| r.recipe))));
     let name = rt.game.data.recipe_categories.get(&r.category).map_or_else(|| r.category.to_string(), |c| c.name.clone());
     let first: Vec<&str> = v.rows.iter().take(6).map(|r| r.label.as_str()).collect();
@@ -738,7 +801,7 @@ fn keys(
             let counts: Vec<(FormId, i64)> = recipe.ingredients.iter().map(|&(i, _)| (i, rt.game.world.item_count(FormId::PLAYER_REF, i).unwrap_or(0) as i64)).collect();
             times_possible(recipe, |i| counts.iter().find(|c| c.0 == i).map_or(0, |c| c.1))
         });
-        if most >= 1 {
+        if should_prompt_quantity(rt.game.improved_recipe_menu(), most) {
             info!("recipe menu: how many? 1 of {most} ({:?})", recipe.name);
             open.quantity = Some((1, most.min(i32::MAX as u32) as i32));
             sounds.write(UiSound { menu: UiMenu::Recipe, event: UiEvent::Opened });
@@ -790,15 +853,32 @@ fn dispatch_quantity_ok_click(
     )
 }
 
-/// After making `recipe` the ready recipes may have moved (they are listed first): the
-/// choice stays on it, kept in view.
+/// After making `recipe` the ready recipes may have moved (they are listed first). While
+/// the recipe can still be made the choice stays on it, kept in view. When that was the
+/// last of it, the recipe has dropped among those that cannot be made: the choice keeps
+/// its place in the list instead, so the next ready recipe is under it and the list does
+/// not jump to the bottom (#6523; our own rule [design], the original's is not observed).
 fn follow_made(rt: &mut crate::script::Runtime, sim: &mut SimState, open: &mut Open, recipe: FormId) {
     let v = view(rt, sim, open);
-    if let Some(i) = v.rows.iter().position(|r| r.recipe == recipe) {
+    let rows: Vec<(FormId, bool)> = v.rows.iter().map(|r| (r.recipe, r.ready)).collect();
+    if let Some(i) = choice_after_made(&rows, open.selected, recipe) {
         open.selected = i;
         open.pointer_pick = false;
-        open.first = keep_in_view(open.first, i, v.rows.len(), ROWS);
+        open.first = keep_in_view(open.first, i, rows.len(), ROWS);
     }
+}
+
+/// The row chosen after `recipe` was made, in the rebuilt list (`rows`: recipe and whether
+/// it can be made, the ready ones first): the recipe's own row while it is ready, else
+/// the place the choice had, held among the ready rows when there are any. `None` when
+/// the list is empty.
+fn choice_after_made(rows: &[(FormId, bool)], selected: usize, recipe: FormId) -> Option<usize> {
+    if let Some(i) = rows.iter().position(|&(id, ready)| id == recipe && ready) {
+        return Some(i);
+    }
+    let ready = rows.iter().filter(|r| r.1).count();
+    let last = if ready > 0 { ready } else { rows.len() }.checked_sub(1)?;
+    Some(selected.min(last))
 }
 
 /// Make `recipe` `times` times: the ingredients go, the outputs come, an "added" line
@@ -1097,10 +1177,19 @@ fn spawn(commands: &mut Commands, look: &RecipeLook, presentation:(&View,crate::
 }
 
 /// The recipe menu closed: the scripts' getters give nothing again.
-fn forget_closed(menu: Res<RecipeMenu>, script: Option<ResMut<ScriptState>>, mut was_open: Local<bool>) {
+fn forget_closed(
+    menu: Res<RecipeMenu>,
+    mut memory: ResMut<ImprovedRecipeMemory>,
+    script: Option<ResMut<ScriptState>>,
+    mut was_open: Local<bool>,
+) {
     let open = menu.0.is_some();
+    let rt = script.and_then(|s| s.into_inner().rt.as_mut());
+    if rt.as_ref().is_none_or(|rt| !rt.game.improved_recipe_menu()) && !memory.0.is_empty() {
+        memory.0.clear();
+    }
     if *was_open && !open {
-        if let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) {
+        if let Some(rt) = rt {
             rt.game.set_recipe_menu(None);
         }
     }
@@ -1248,14 +1337,24 @@ fn effects_of(sim: &SimState, forms: &mut crate::pipboy::stats::read::Forms, ite
     Some(changes_text(&changes))
 }
 
-fn close(mut commands: Commands, mut menu: ResMut<RecipeMenu>, roots: Query<Entity, With<RecipeRoot>>, script: Option<ResMut<ScriptState>>) {
-    if menu.0.take().is_none() {
+fn close(
+    mut commands: Commands,
+    mut menu: ResMut<RecipeMenu>,
+    mut memory: ResMut<ImprovedRecipeMemory>,
+    roots: Query<Entity, With<RecipeRoot>>,
+    script: Option<ResMut<ScriptState>>,
+    mut sim: ResMut<SimState>,
+) {
+    let Some(open) = menu.0.take() else {
         return;
-    }
+    };
     for e in &roots {
         commands.entity(e).despawn();
     }
     if let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) {
+        if rt.game.improved_recipe_menu() {
+            remember_improved_selection(rt, &mut sim, &open, &mut memory);
+        }
         if rt.game.menu == Some(RECIPE_MENU) {
             rt.game.close_menu();
         }
@@ -1572,6 +1671,24 @@ mod tests {
     }
 
     #[test]
+    fn making_the_last_of_a_recipe_keeps_the_choice_among_the_ready_ones() {
+        let (a, b, c, d) = (FormId(1), FormId(2), FormId(3), FormId(4));
+        // Still ready: the choice follows the recipe to where it sorts now.
+        assert_eq!(choice_after_made(&[(a, true), (b, true), (c, false)], 0, b), Some(1));
+        // The last of `a` was made, it dropped below the ready ones: the choice keeps its
+        // place, the next ready recipe is under it.
+        assert_eq!(choice_after_made(&[(b, true), (c, true), (a, false), (d, false)], 0, a), Some(0));
+        // It was the last ready row: the choice steps to the ready row above.
+        assert_eq!(choice_after_made(&[(a, true), (b, true), (c, false), (d, false)], 2, c), Some(1));
+        // Nothing can be made any more: the place holds, within the list.
+        assert_eq!(choice_after_made(&[(a, false), (b, false)], 0, b), Some(0));
+        assert_eq!(choice_after_made(&[(a, false), (b, false)], 5, b), Some(1));
+        // The recipe is no longer listed (a filter): the place holds too.
+        assert_eq!(choice_after_made(&[(a, true), (b, true)], 1, d), Some(1));
+        assert_eq!(choice_after_made(&[], 0, a), None);
+    }
+
+    #[test]
     fn scripts_open_consumes_same_category_reopen_while_open_and_syncs_recipe_menu() {
         fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
             let mut out = Vec::with_capacity(6 + data.len());
@@ -1625,6 +1742,7 @@ mod tests {
             .insert_resource(script)
             .insert_resource(sim)
             .init_resource::<RecipeMenu>()
+            .init_resource::<ImprovedRecipeMemory>()
             .init_resource::<crate::menu::ActiveMenu>()
             .add_message::<UiSound>()
             .add_systems(Update, scripts_open);
@@ -1771,6 +1889,7 @@ End
             .insert_resource(sim)
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<RecipeMenu>()
+            .init_resource::<ImprovedRecipeMemory>()
             .init_resource::<RecipeAid>()
             .init_resource::<crate::pause::PlayClock>()
             .init_resource::<crate::menu::ActiveMenu>()
@@ -1877,5 +1996,108 @@ End
             );
             assert_eq!(ran, 0, "OnMenuClose 1077 must unregister the QM_OKButton click handler");
         }
+    }
+
+    #[test]
+    fn improved_recipe_menu_quantity_prompt_and_selection_memory() {
+        // 1. Quantity prompt rule: vanilla asks for most >= 1; improved skips when most == 1.
+        assert!(!should_prompt_quantity(false, 0));
+        assert!(should_prompt_quantity(false, 1));
+        assert!(should_prompt_quantity(false, 3));
+        assert!(!should_prompt_quantity(true, 0));
+        assert!(!should_prompt_quantity(true, 1));
+        assert!(should_prompt_quantity(true, 2));
+
+        // 2. Per-category selection & filter memory across re-opens (vanilla off vs improved on).
+        fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        fn rec(sig: &[u8; 4], id: u32, subs: &[Vec<u8>]) -> Vec<u8> {
+            let body = subs.concat();
+            let mut out = Vec::with_capacity(24 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&[0u8; 8]);
+            out.extend_from_slice(&body);
+            out
+        }
+        fn top(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(24 + body.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((24 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&[0u8; 12]);
+            out.extend_from_slice(body);
+            out
+        }
+
+        const CAT: u32 = 0x900;
+        const SUB_FOOD: u32 = 0x901;
+        const OUT: u32 = 0x902;
+        const RCPE_A: u32 = 0x910;
+        const RCPE_B: u32 = 0x911;
+        let data_plain = [(-1i32).to_le_bytes(), 0u32.to_le_bytes(), CAT.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        let data_sub = [(-1i32).to_le_bytes(), 0u32.to_le_bytes(), CAT.to_le_bytes(), SUB_FOOD.to_le_bytes()].concat();
+        let bytes = [
+            rec(b"TES4", 0, &[sub(b"HEDR", &[0, 0, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0])]),
+            top(b"NPC_", &rec(b"NPC_", 0x7, &[sub(b"EDID", b"Player\0")])),
+            top(b"MISC", &rec(b"MISC", OUT, &[sub(b"EDID", b"OutItem\0"), sub(b"FULL", b"Out\0"), sub(b"DATA", &[1, 0, 0, 0, 0, 0, 0, 0])])),
+            top(
+                b"RCCT",
+                &[
+                    rec(b"RCCT", CAT, &[sub(b"EDID", b"CampfireCat\0"), sub(b"FULL", b"Campfire\0")]),
+                    rec(b"RCCT", SUB_FOOD, &[sub(b"EDID", b"FoodSub\0"), sub(b"FULL", b"Food\0")]),
+                ]
+                .concat(),
+            ),
+            top(
+                b"RCPE",
+                &[
+                    rec(b"RCPE", RCPE_A, &[sub(b"EDID", b"AlphaR\0"), sub(b"FULL", b"Alpha Roast\0"), sub(b"DATA", &data_plain), sub(b"RCOD", &OUT.to_le_bytes()), sub(b"RCQY", &1u32.to_le_bytes())]),
+                    rec(b"RCPE", RCPE_B, &[sub(b"EDID", b"BetaR\0"), sub(b"FULL", b"Beta Stew\0"), sub(b"DATA", &data_sub), sub(b"RCOD", &OUT.to_le_bytes()), sub(b"RCQY", &1u32.to_le_bytes())]),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let plugin = fnv_esm::Plugin::parse(&bytes, "IrmTest.esm".into()).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let rt = script.rt.as_mut().unwrap();
+        let mut sim = SimState { forms: rt.game.world.forms, refs: rt.game.world.placed, world: fnv_sim::World::new(rt.game.world.forms, rt.game.world.placed, fnv_sim::SimConfig::default()) };
+        let mut memory = ImprovedRecipeMemory::default();
+
+        // Remember selecting row 1 (Beta Stew) under filter 0, even with open.drawn == None.
+        let closed = Open { category: FormId(CAT), station: None, filter: 0, selected: 1, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
+        remember_improved_selection(rt, &mut sim, &closed, &mut memory);
+
+        // Vanilla default (improved_recipe_menu == false): re-open stays at row 0.
+        assert!(!rt.game.improved_recipe_menu());
+        let mut reopen_vanilla = Open { category: FormId(CAT), station: None, filter: 0, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
+        let v_vanilla = open_view_with_improved_memory(rt, &mut sim, &mut reopen_vanilla, &memory);
+        assert_eq!(reopen_vanilla.selected, 0);
+        assert_eq!(v_vanilla.rows[v_vanilla.selected].recipe, FormId(RCPE_A));
+
+        // With EnableImprovedRecipeMenu enabled: re-open restores Beta Stew at row 1.
+        rt.game.other.unlisted2.improved_recipe_menu = true;
+        let mut reopen_irm = Open { category: FormId(CAT), station: None, filter: 0, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
+        let v_irm = open_view_with_improved_memory(rt, &mut sim, &mut reopen_irm, &memory);
+        assert_eq!(reopen_irm.selected, 1);
+        assert_eq!(v_irm.rows[v_irm.selected].recipe, FormId(RCPE_B));
+
+        // Subcategory filter memory: remember filter=1 (Food) + Beta Stew, restore on re-open.
+        let closed_filtered = Open { category: FormId(CAT), station: None, filter: 1, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
+        remember_improved_selection(rt, &mut sim, &closed_filtered, &mut memory);
+        let mut reopen_filtered = Open { category: FormId(CAT), station: None, filter: 0, selected: 0, first: 0, drawn: None, quantity: None, pointer_pick: false, navigated: 0 };
+        let v_filtered = open_view_with_improved_memory(rt, &mut sim, &mut reopen_filtered, &memory);
+        assert_eq!(reopen_filtered.filter, 1);
+        assert_eq!(reopen_filtered.selected, 0);
+        assert_eq!(v_filtered.rows.len(), 1);
+        assert_eq!(v_filtered.rows[0].recipe, FormId(RCPE_B));
     }
 }
