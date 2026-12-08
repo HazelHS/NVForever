@@ -1001,8 +1001,8 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     // the same curve (`crate::menu::look`, `crate::message_menu`) [design: not compared
     // with a shot of the original, none shows a highlight yet]. Explicit-alpha leaf
     // background hotrects keep linear alpha so their fill matches adjacent `<image>` fade
-    // strips seamlessly [design, #6785; hypothesis: live original-game visual comparison
-    // pending].
+    // strips seamlessly [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md;
+    // design, #6785].
     if matches!(item.kind, Kind::Hotrect) && tile.get(layout::HOTRECT_FILL).is_some_and(Value::truthy) {
         alpha = alpha.powf(2.2);
     }
@@ -4057,6 +4057,10 @@ mod tests {
                     <alpha><copy src="parent" trait="alpha"/><div>2</div></alpha>
                     <brightness>0</brightness>
                 </hotrect>
+                <hotrect name="RgbProbeLeaf">
+                    <x>10</x><y>10</y><width>120</width><height>40</height>
+                    <red>255</red><green>0</green><blue>255</blue><alpha>255</alpha>
+                </hotrect>
                 <hotrect name="VanillaHighlight">
                     <x>0</x><y>0</y><width>400</width><height>300</height>
                     <alpha>255</alpha>
@@ -4076,6 +4080,9 @@ mod tests {
         assert_eq!(bg.look, Look::Box);
         assert!((bg.colour[3] - 0.5).abs() < 1e-4, "linear alpha matches adjacent borders: {}", bg.colour[3]);
         assert_eq!(bg.colour[..3], [0.0, 0.0, 0.0], "darkened by brightness 0");
+        let probe = drawn.iter().find(|p| ui.tile(p.tile).name == "RgbProbeLeaf").expect("RgbProbeLeaf fill box");
+        assert_eq!(probe.look, Look::Box);
+        assert_eq!(probe.colour, [1.0, 0.0, 1.0, 1.0], "explicit-RGB leaf hotrect paints solid magenta");
         assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "VanillaHighlight"), "unmarked vanilla hotrect stays unpainted");
         assert!(drawn.iter().all(|p| ui.tile(p.tile).name != "OmittedAlpha"), "omitted-alpha hotrect stays unpainted");
     }

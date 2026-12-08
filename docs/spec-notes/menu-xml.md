@@ -393,6 +393,20 @@ docs/handoff/ui-tile-tree-tasks.md]: `x` `y` `width` `height` `depth` `alpha` `v
 - [design] `menu` and `hotrect` contribute layout to children but emit no drawing item;
   hotrect input is T8 (§3.2). `rect`, `image`, `text`, `nif`, `radial` and `window` retain
   distinct kinds; producing a layout item does not implement model or radial drawing.
+  [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, `GSDocMitchellHouse`, `1280x720`
+  windowed, `xNVSE 6.4.9`, `JIP LN 57.30`, `JohnnyGuitar 5.28`, no mods besides the
+  script extenders, isolated staging copy of `hud_main_menu.xml` with made-up tile names]
+  A leaf non-target `<hotrect>` with explicit `<red>255</red><green>0</green><blue>255</blue><alpha>255</alpha>`
+  and no `<filename>` draws a solid magenta quad: pixel counts over its bounding box
+  measured `4256/4256` non-black magenta `(255,0,255)` pixels, matching the sibling
+  `<image>` control (`4256/4256`), whereas the sibling `<rect>` control drew `0/4294`
+  non-black pixels. [observed: `fnvtool bsa extract` scan of all 121 vanilla
+  `menus/**/*.xml` files (253 `<hotrect>` tiles) in `Fallout - Misc.bsa`] Only one
+  vanilla leaf non-target `<hotrect>` (`menus/options/main_menu.xml`, `noblend1`, with
+  `alpha` 0) matches the explicit-fill condition (explicit `<alpha>`, no `<filename>`,
+  no live children, non-target, plus `<systemcolor>`, explicit `<red>`/`<green>`/`<blue>`,
+  or `<brightness>0</brightness>`), so zero visible vanilla `<hotrect>` tiles are newly
+  painted [design, #6785].
 - [design] Image `filename` is passed through (empty if absent); `texatlas` is retained
   as a raw value for later atlas resolution using interface.rs's existing `.tai` reader.
   [hypothesis] Missing `zoom` means 100 percent. [design] Explicit `zoom`, `tile`,

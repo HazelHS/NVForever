@@ -473,15 +473,20 @@ fn walk_subtree(ui: &Ui, root: TileId, context: Context, measure: &Measure<'_>, 
         let kind = kind(tile);
         let context = place(tile, &kind, parent, measure);
         // Leaf non-target `<hotrect>` tiles with explicit `<alpha>`, no `<filename>`, and either
-        // their own `<systemcolor>` or dark `<brightness>0</brightness>` paint as filled boxes
-        // while ordinary unmarked highlight hotrects keep drawing nothing until `HOTRECT_FILL`
-        // [design, #6785; hypothesis: live original-game visual comparison pending].
+        // their own `<systemcolor>`, explicit `<red>`/`<green>`/`<blue>`, or dark
+        // `<brightness>0</brightness>` paint as filled boxes while ordinary unmarked highlight
+        // hotrects keep drawing nothing until `HOTRECT_FILL`
+        // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, menu-xml.md; design, #6785].
         let explicit_fill = matches!(kind, Kind::Hotrect)
             && tile.get("alpha").is_some()
             && tile.get("filename").is_none()
             && !tile.get("target").is_some_and(Value::truthy)
             && !tile.children.iter().any(|&c| ui.tile(c).live)
-            && (tile.get("systemcolor").is_some() || number(tile, "brightness", 255.0) == 0.0);
+            && (tile.get("systemcolor").is_some()
+                || tile.get("red").is_some()
+                || tile.get("green").is_some()
+                || tile.get("blue").is_some()
+                || number(tile, "brightness", 255.0) == 0.0);
         let fill = matches!(kind, Kind::Hotrect) && (tile.get(HOTRECT_FILL).is_some_and(Value::truthy) || explicit_fill);
         if fill || !matches!(kind, Kind::Menu | Kind::Hotrect) {
             let alpha = if explicit_fill && !tile.get(OWN_ALPHA).is_some_and(Value::truthy) {
@@ -999,6 +1004,7 @@ mod tests {
               <rect name="PanelBackground">
                 <hotrect name="DarkBackground"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>127.5</alpha><brightness>0</brightness></hotrect>
                 <hotrect name="TintedBackground"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>127.5</alpha><systemcolor>&hudmain;</systemcolor></hotrect>
+                <hotrect name="RgbProbeLeaf"><x>10</x><y>20</y><width>120</width><height>40</height><red>255</red><green>0</green><blue>255</blue><alpha>255</alpha></hotrect>
                 <hotrect name="VanillaHighlight"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>255</alpha></hotrect>
                 <hotrect name="Focus"><x>10</x><y>20</y><width>300</width><height>200</height><alpha>255</alpha><brightness>0</brightness><target>1</target></hotrect>
                 <hotrect name="Row"><x>10</x><y>20</y><width>300</width><height>30</height><alpha>255</alpha><brightness>0</brightness>
@@ -1013,6 +1019,7 @@ mod tests {
         let names: Vec<&str> = items.iter().map(|i| ui.tile(i.tile).name.as_str()).collect();
         assert!(names.contains(&"DarkBackground"), "dark explicit-alpha leaf hotrect must paint: {names:?}");
         assert!(names.contains(&"TintedBackground"), "systemcolor explicit-alpha leaf hotrect must paint: {names:?}");
+        assert!(names.contains(&"RgbProbeLeaf"), "explicit-RGB explicit-alpha leaf hotrect must paint: {names:?}");
         assert!(!names.contains(&"VanillaHighlight"), "unmarked vanilla highlight hotrect must not paint: {names:?}");
         assert!(!names.contains(&"Focus"), "target hotrect must not paint: {names:?}");
         assert!(!names.contains(&"Row"), "parent hotrect must not paint: {names:?}");
