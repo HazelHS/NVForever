@@ -3231,12 +3231,18 @@ struct LambdaCapture<'a> {
 #[derive(Default)]
 pub struct Session {
     handlers: Vec<Handler>,
+    /// JIP `SetOn*EventHandler` registrations of loaded plugin `SCPT` records
+    /// (`SetOnRagdollEventHandler` is flushed on every load [documented: GECK Wiki
+    /// SetOnRagdollEventHandler]; other non-ragdoll loaded-`SCPT` handlers carry across
+    /// same-session loads [hypothesis; design: excludes lambdas, `CompileScript` handles,
+    /// array filters, and dynamic `0xFF` ref filters]).
+    jip_handlers: Vec<crate::jip_events::JipHandler>,
     /// SetGameMainLoopCallback's callbacks of function scripts without flag 8
     /// [documented: SetGameMainLoopCallback, 8 "auto-remove on load game"; observed:
     /// save-read, runtime lambdas did not run after a load, flag 8 or not].
     main_loop: Vec<crate::jip_events::MainLoop>,
-    /// Registrar provenance for carried `main_loop` entries plus the prior `JipEvents.seq`.
-    main_loop_registrars: std::collections::HashMap<u64, std::sync::Arc<crate::jip_provenance::Registrar>>,
+    /// Registrar provenance for carried `jip_handlers` / `main_loop` entries plus the prior `JipEvents.seq`.
+    jip_registrars: std::collections::HashMap<u64, std::sync::Arc<crate::jip_provenance::Registrar>>,
     jip_seq: u64,
     restarted_seen: BTreeSet<String>,
     drivables_horses: crate::drivables::DrivablesHorses,
@@ -3285,10 +3291,21 @@ pub struct Session {
     drivables_references: BTreeMap<FormId, crate::drivables::VehicleState>,
     /// Registered Drivables lifecycle base specs (`OtherState::drivables.lifecycle_specs`), carried across world changes.
     drivables_specs: BTreeMap<FormId, crate::drivables::VehicleSpec>,
-    /// Session `SetObjectEffect` (`EITM/`) overrides on loaded base forms (0 = cleared).
-    object_effect_overrides: std::collections::HashMap<FormId, FormId>,
-    /// Session `SetWeaponCritDamage` (`CRDT/critical_damage`) overrides on loaded base forms.
-    weapon_crit_damage_overrides: std::collections::HashMap<FormId, fnv_script::vm::XVal>,
+    /// Session `field_overrides` on loaded plugin base forms [hypothesis; design:
+    /// loaded plugin base forms only, excluding `CSTY` records (preserves the
+    /// intentional typed/raw load-reset policy in `combat-style-session.md`),
+    /// transient clones, array values, and dynamic `0xFF` ref values].
+    base_field_overrides: Vec<((FormId, String), fnv_script::vm::XVal)>,
+    /// Loaded plugin base-form `ACBS/flags` overrides (`OtherState::acbs_flags`),
+    /// kept synchronized with `base_field_overrides["ACBS/flags"]`.
+    acbs_flags: std::collections::HashMap<FormId, u32>,
+    /// Loaded plugin base-form `SetIsPowerArmor` overrides (`OtherState::power_armor`),
+    /// kept synchronized with `base_field_overrides["BMDT/general_flags"]`.
+    power_armor: std::collections::HashMap<FormId, bool>,
+    /// Loaded plugin base-form `SetIsPlayable` / `LNSetIsPlayable` overrides
+    /// (`Game::playable_overrides`), kept synchronized with `World::item_overrides`
+    /// and `base_field_overrides["BMDT/general_flags"]`.
+    playable_overrides: std::collections::HashMap<FormId, bool>,
     /// Session-only JIP `InsertNode` / `AttachModel` runtime node registrations on loaded
     /// plugin forms (excluding transient `0xFF` dynamic references) so nodes inserted in
     /// startup `Begin MenuMode 4` blocks survive save loads.
@@ -5795,6 +5812,27 @@ impl<'a> Game<'a> {
             .filter(|h| h.filters.iter().all(|(_, v)| !matches!(v, fnv_script::vm::XVal::Array(_))))
             .cloned()
             .collect();
+        let jip_handlers: Vec<_> = self
+            .jip
+            .handlers
+            .iter()
+            // SetOnRagdollEventHandler is flushed on every game load [documented: GECK
+            // Wiki SetOnRagdollEventHandler]; other JIP SetOn*EventHandler registrations
+            // of loaded plugin SCPT records carry across same-session loads [hypothesis;
+            // design: excludes lambdas, CompileScript handles, array filters, and dynamic
+            // 0xFF ref filters].
+            .filter(|h| {
+                h.event != "ragdoll"
+                    && matches!(&h.func, fnv_script::vm::XVal::Ref(id) if self.data.script(FormId(*id)).is_some())
+            })
+            .filter(|h| {
+                h.filters.iter().all(|v| {
+                    !matches!(v, fnv_script::vm::XVal::Array(_))
+                        && !matches!(v, fnv_script::vm::XVal::Ref(id) if (*id >> 24) == 0xFF)
+                })
+            })
+            .cloned()
+            .collect();
         let main_loop: Vec<_> = self
             .jip
             .main_loop
@@ -5806,7 +5844,7 @@ impl<'a> Game<'a> {
                 m
             })
             .collect();
-        let (main_loop_registrars, jip_seq) = self.jip.take_main_loop_registrars(&main_loop);
+        let (jip_registrars, jip_seq) = self.jip.take_session_registrars(&jip_handlers, &main_loop);
         let pp = self.pp_take_session();
         session.drivables_horses = std::mem::take(&mut self.other.drivables.horses);
         let sr_registered = self.sr.take_registered();
@@ -5818,39 +5856,43 @@ impl<'a> Game<'a> {
             .map(|(&id, &def)| (id, def.clone()))
             .collect();
         self.package_overrides.retain(|id, _| !self.data.package_defs.contains_key(id));
-        let object_effect_overrides = self
+        // Carry loaded plugin base-form field overrides across same-session loads
+        // [hypothesis; design: loaded plugin base forms only, excluding `CSTY` records
+        // (preserves the intentional typed/raw load-reset policy in
+        // `combat-style-session.md`), array values, and dynamic 0xFF ref values].
+        let base_field_overrides: Vec<((FormId, String), fnv_script::vm::XVal)> = self
             .field_overrides
             .iter()
-            .filter_map(|((form, key), val)| {
-                if key == "EITM/" && self.data.sigs.contains_key(form) {
-                    if let fnv_script::vm::XVal::Ref(id) = *val {
-                        return Some((*form, FormId(id)));
-                    }
-                }
-                None
+            .filter(|((form, _), val)| {
+                self.data.sigs.get(form).is_some_and(|sig| sig != b"CSTY")
+                    && !matches!(val, fnv_script::vm::XVal::Array(_))
+                    && !matches!(val, fnv_script::vm::XVal::Ref(id) if (*id >> 24) == 0xFF)
             })
+            .map(|((form, key), val)| ((*form, key.clone()), val.clone()))
             .collect();
-        let weapon_crit_damage_overrides = self
-            .field_overrides
-            .iter()
-            .filter_map(|((form, key), val)| {
-                if key == "CRDT/critical_damage" && self.data.sigs.contains_key(form) {
-                    return Some((*form, val.clone()));
-                }
-                None
-            })
+        let acbs_flags: std::collections::HashMap<FormId, u32> = std::mem::take(&mut self.other.acbs_flags)
+            .into_iter()
+            .filter(|(id, _)| self.data.sigs.contains_key(id))
+            .collect();
+        let power_armor: std::collections::HashMap<FormId, bool> = std::mem::take(&mut self.other.power_armor)
+            .into_iter()
+            .filter(|(id, _)| self.data.sigs.contains_key(id))
+            .collect();
+        let playable_overrides: std::collections::HashMap<FormId, bool> = std::mem::take(&mut self.playable_overrides)
+            .into_iter()
+            .filter(|(id, _)| self.data.sigs.contains_key(id))
             .collect();
         let jippp_nodes: std::collections::HashMap<FormId, Vec<crate::nvse_jippp::RuntimeNode>> = std::mem::take(&mut self.jippp.nodes)
             .into_iter()
             .filter(|(id, _)| (id.0 >> 24) != 0xFF)
             .collect();
-        Session { handlers, main_loop, main_loop_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), object_effect_overrides, weapon_crit_damage_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, ..session }
+        Session { handlers, jip_handlers, main_loop, jip_registrars, jip_seq, restarted_seen: std::mem::take(&mut self.restarted_seen), handler_seq: self.handler_seq, pp, itr_kept: std::mem::take(&mut self.other.itr.kept), temp_particles: self.take_temp_particle_requests(), sr_registered, jip_kept: std::mem::take(&mut self.jip.kept), dialogue_edits: self.dialogue_edits.for_session(), save_files: std::mem::take(&mut self.save_files), kept_calls: self.take_kept_calls(), list_edits: std::mem::take(&mut self.list_edits), owner_ranks: std::mem::take(&mut self.other.owner_ranks), destruction: std::mem::take(&mut self.other.jip6.destruction), perk_edits: std::mem::take(&mut self.lu3.perk_edits), ref_radius: std::mem::take(&mut self.other.lutana.ref_radius), radiation: std::mem::take(&mut self.showoff.radiation), terminal_password_notes: std::mem::take(&mut self.terminals.password_notes), package_overrides, zone_changes: std::mem::take(&mut self.other.zone_changes), base_field_overrides, acbs_flags, power_armor, playable_overrides, drivables_encounters: std::mem::take(&mut self.other.drivables.encounters), drivables_references: std::mem::take(&mut self.other.drivables.references), drivables_specs: std::mem::take(&mut self.other.drivables.lifecycle_specs), jippp_nodes, ..session }
     }
 
     /// Take over what lasts for the session ([`Game::take_session`]).
     pub fn put_session(&mut self, s: Session) {
         self.handlers = s.handlers;
-        self.put_main_loop(s.main_loop, s.main_loop_registrars, s.jip_seq);
+        self.put_jip_session(s.jip_handlers, s.main_loop, s.jip_registrars, s.jip_seq);
         self.restarted_seen = s.restarted_seen;
         self.handler_seq = s.handler_seq;
         self.pp_put_session(s.pp);
@@ -5876,11 +5918,43 @@ impl<'a> Game<'a> {
         }
         self.other.zone_changes = s.zone_changes;
         self.other.drivables.restore_session(s.drivables_specs, s.drivables_references, &self.world);
-        for (form, ench) in s.object_effect_overrides {
-            self.field_overrides.insert((form, "EITM/".into()), fnv_script::vm::XVal::Ref(ench.0));
+        self.other.acbs_flags = s.acbs_flags;
+        self.other.power_armor = s.power_armor;
+        for ((form, key), val) in s.base_field_overrides {
+            match (key.as_str(), &val) {
+                ("ACBS/flags", fnv_script::vm::XVal::Num(x)) if x.is_finite() => {
+                    self.other.acbs_flags.insert(form, *x as u32);
+                    self.field_overrides.insert((form, key), val);
+                }
+                ("BMDT/general_flags", fnv_script::vm::XVal::Num(x)) if x.is_finite() && self.is_armo(form) => {
+                    self.set_armo_general_flags(form, (x.max(0.0) as u32 & 0xFF) as u8);
+                }
+                ("BMDT/biped_flags", fnv_script::vm::XVal::Num(x)) if x.is_finite() && self.is_armo(form) => {
+                    self.set_armo_slots(form, x.max(0.0) as u32);
+                }
+                _ => {
+                    if key == "DNAM/flags1" && self.data.sig(form) == Some(*b"WEAP") {
+                        if let fnv_script::vm::XVal::Num(x) = val {
+                            if x.is_finite() {
+                                let non_playable = (x as u64 & (1 << 7)) != 0;
+                                self.world.mutate_item_override(form, |ov| {
+                                    ov.non_playable = Some(non_playable);
+                                });
+                            }
+                        }
+                    }
+                    if let Some((sub, path)) = key.split_once('/') {
+                        self.sync_item_field_override(form, sub, path, &val);
+                    }
+                    self.field_overrides.insert((form, key), val);
+                }
+            }
         }
-        for (form, val) in s.weapon_crit_damage_overrides {
-            self.field_overrides.insert((form, "CRDT/critical_damage".into()), val);
+        for (form, playable) in s.playable_overrides {
+            self.playable_overrides.insert(form, playable);
+            self.world.mutate_item_override(form, |ov| {
+                ov.non_playable = Some(!playable);
+            });
         }
         self.jippp.nodes = s.jippp_nodes;
     }
