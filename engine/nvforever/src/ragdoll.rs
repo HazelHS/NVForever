@@ -586,6 +586,29 @@ type Waiting = (
     &'static mut Transform,
 );
 
+/// Scale an `ActorPush` velocity delta by active Reactive Ragdolls settings:
+/// - `None` or inactive config -> 100% vanilla no-op (`push.dv`).
+/// - `projectile_force_mult()` applies ONLY to projectile pushes (`push.projectile`).
+/// - `extra_death_force_mult()` applies ONLY to live/killing shoves (`!at_rest`), never
+///   to already-settled corpses (`at_rest == true`).
+fn scale_actor_push(
+    push: &ActorPush,
+    at_rest: bool,
+    reactive: Option<&fnv_game::reactive_ragdolls::ReactiveRagdollsConfig>,
+) -> [f32; 3] {
+    let Some(cfg) = reactive.filter(|c| c.is_active()) else {
+        return push.dv;
+    };
+    let mut mult = 1.0f32;
+    if push.projectile {
+        mult *= cfg.projectile_force_mult();
+    }
+    if !at_rest {
+        mult *= cfg.extra_death_force_mult();
+    }
+    [push.dv[0] * mult, push.dv[1] * mult, push.dv[2] * mult]
+}
+
 /// Put waiting corpses' ragdolls in the world where the ground is loaded, and pass on
 /// the frame's shoves.
 fn start(
@@ -594,7 +617,15 @@ fn start(
     mut pushes: MessageReader<ActorPush>,
     mut corpses: Query<Waiting>,
     globals: Query<&GlobalTransform>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
 ) {
+    let reactive = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .map(|rt| &rt.game.reactive_ragdolls)
+        .filter(|c| c.is_active());
+    phys.world
+        .set_actor_ragdoll_friction_override(reactive.and_then(|c| c.land_friction()));
     for (any, mut c, mut dying, limbs, vis, lo, mut t) in &mut corpses {
         // Placed actors only: the player's body (`death_cam.rs`) has no death pose here.
         let actor = any.0.is_some();
@@ -699,7 +730,8 @@ fn start(
     }
     for p in pushes.read() {
         let at_rest = phys.world.ragdoll_asleep(p.form_id);
-        if phys.world.push_ragdoll(p.form_id, p.point, p.dv) {
+        let dv = scale_actor_push(p, at_rest, reactive);
+        if phys.world.push_ragdoll(p.form_id, p.point, dv) {
             ragdolls.pushes += 1;
             ragdolls.shoved.insert(p.form_id);
             if at_rest {
@@ -1444,5 +1476,37 @@ mod tests {
         run_start(&mut world);
         assert!((up(&world, e) - Vec3::Z).length() < 1e-6);
         assert!(world.get::<Corpse>(e).unwrap().laid_out && world.get::<Dying>(e).unwrap().clip.is_none());
+    }
+
+    #[test]
+    fn reactive_ragdolls_push_scaling_is_noop_when_inactive_and_projectile_only_when_active() {
+        let proj = ActorPush { form_id: 1, point: [0.0; 3], dv: [10.0, 0.0, 0.0], projectile: true };
+        let melee = ActorPush { form_id: 1, point: [0.0; 3], dv: [10.0, 0.0, 0.0], projectile: false };
+
+        // None or inactive config -> 100% vanilla no-op.
+        let inactive = fnv_game::reactive_ragdolls::ReactiveRagdollsConfig::default();
+        assert_eq!(scale_actor_push(&proj, false, None), [10.0, 0.0, 0.0]);
+        assert_eq!(scale_actor_push(&proj, false, Some(&inactive)), [10.0, 0.0, 0.0]);
+
+        // Active config with projectile_force=2.0 and extra_death_force=true (+0.5 -> 1.5x).
+        let active = fnv_game::reactive_ragdolls::ReactiveRagdollsConfig {
+            active: true,
+            settings: fnv_game::reactive_ragdolls::RagdollSettings {
+                projectile_force: 2.0,
+                extra_death_force: true,
+                extra_death_force_amount: 0.5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // Live killing projectile shove gets both projectile_force (2.0) and extra_death_force (1.5) = 3.0x.
+        assert_eq!(scale_actor_push(&proj, false, Some(&active)), [30.0, 0.0, 0.0]);
+        // Settled corpse projectile shove gets projectile_force (2.0) only, NOT extra_death_force.
+        assert_eq!(scale_actor_push(&proj, true, Some(&active)), [20.0, 0.0, 0.0]);
+        // Live melee shove does NOT get projectile_force, only extra_death_force (1.5x).
+        assert_eq!(scale_actor_push(&melee, false, Some(&active)), [15.0, 0.0, 0.0]);
+        // Settled melee shove is completely unchanged (1.0x).
+        assert_eq!(scale_actor_push(&melee, true, Some(&active)), [10.0, 0.0, 0.0]);
     }
 }

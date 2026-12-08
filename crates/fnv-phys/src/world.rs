@@ -470,6 +470,10 @@ pub struct PhysWorld {
     /// bodies is (`crate::ragdoll`).
     pub(crate) ragdolls: BTreeMap<u32, crate::ragdoll::RagdollBodies>,
     pub(crate) ragdoll_of: HashMap<RigidBodyHandle, (u32, u16)>,
+    /// Optional Rapier-scaled friction override applied exclusively to actor (`!object`)
+    /// ragdoll colliders (e.g. Reactive Ragdolls `fLandFriction`), leaving static/object
+    /// ragdolls (swing traps, wrecks) untouched.
+    pub(crate) actor_ragdoll_friction_override: Option<f32>,
     /// References whose bodies pass through one actor's ragdoll, by reference FormID:
     /// that actor's ([`PhysWorld::set_ref_passes_ragdoll`]).
     pub(crate) passes_ragdoll: HashMap<u32, u32>,
@@ -568,6 +572,7 @@ impl PhysWorld {
             actors: BTreeMap::new(),
             ragdolls: BTreeMap::new(),
             ragdoll_of: HashMap::new(),
+            actor_ragdoll_friction_override: None,
             passes_ragdoll: HashMap::new(),
             gore: BTreeMap::new(),
             materials: HashMap::new(),
@@ -1552,6 +1557,7 @@ impl PhysWorld {
             actors: self.actors.clone(),
             ragdolls: self.ragdolls.clone(),
             ragdoll_of: self.ragdoll_of.clone(),
+            actor_ragdoll_friction_override: self.actor_ragdoll_friction_override,
             passes_ragdoll: self.passes_ragdoll.clone(),
             gore: self.gore.clone(),
             materials: self.materials.clone(),
