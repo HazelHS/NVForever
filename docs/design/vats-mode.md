@@ -384,7 +384,7 @@ not overlap.
   - Firing, first person: the player's own aim stays as it is: a scoped rifle keeps
     its scope up through the marked shots, or the player lets go and fires unaimed
     [design]. Melee and thrown weapons do not aim while firing.
-  - Firing, third person: the body follows the NPCs' 20 m rule (owner 2026-10-23: "the
+  - Firing, third person (Dead Eye): the body follows the NPCs' 20 m rule (owner 2026-10-23: "the
     player will play his aiming animation if the target is far away greater than 20
     metres but he hip fires if its close by"; docs/design/combat-ai.md §10.6): a gun
     with sights (Sight FOV above 0) aims down them for a mark beyond 1,400 units of the
@@ -394,6 +394,14 @@ not overlap.
     third-person zoom and the walk while aiming follow as for a held Block. Log:
     `vats mode: third person, mark k N units away: aims down the sights (beyond 20 m)`
     or `… fires from the hip (within 20 m)`.
+  - Firing, Classic VATS: sighted single-shot and burst guns raise the sights for the
+    aimed attack clips from frame 1 of playback at any distance and in either view
+    (unless the hip-fire tweak is on — entered not aiming, docs/design/tweaks.md),
+    without applying the 20 m hip-fire cutoff, weapon sight-FOV zoom (`aim_zoom`),
+    Spotter/Search and Mark highlights (`perk_marks`), crippled-arm sway (`arm_sway`),
+    or `GetPCUsingScope`/`GetPCUsingIronSights` script aim flags [design: #6906]. Melee,
+    thrown and unsighted guns do not raise sights. Log:
+    `vats mode: classic playback, the sights up` or `… down (no Sight FOV)`.
   - The zoom runs on real time (`aim_zoom.rs`), so the sights come up at their usual
     pace on the slowed clock; the arms' own aim clips run on the game clock and are
     slowed with the world [observed in code; with true iron sights on, the gun is put
@@ -424,17 +432,22 @@ Owner 2026-10-25: "kick the player out of vats if he activates something, gets f
 dialogued, tries to wait (basically any action besides aiming and marking or accepting
 marks) or if he dies. i dont want the player to get stuck in vats" [design].
 
-- **Actions** (`vats_mode::LEAVING`, `leaving_press`): in Drawing, Marking or Firing a
-  press of Activate, Ready Item, Sneak, Jump, the Pip-Boy, Wait, a hotkey (Ammo Swap
-  too), Quick Save, Quick Load or Grab ends the mode at once and the press then does
+- **Actions** (`vats_mode::LEAVING`, `leaving_press`): in Drawing, Marking, or Dead Eye
+  Firing a press of Activate, Ready Item, Sneak, Jump, the Pip-Boy, Wait, a hotkey (Ammo
+  Swap too), Quick Save, Quick Load or Grab ends the mode at once and the press then does
   what it does outside it. The one exception is Activate while marking with a mark
   made: that accepts (§11.5). So E with nothing marked activates what is under the
   crosshair, and Wait opens the Wait menu (or is refused as usual, the mode ended all the
-  same). The other exception is the Pip-Boy (Menu Mode), whose own action comes on the
+  same). During Classic VATS playback (`Phase::Firing`), non-menu action keys (Activate,
+  Ready Item, Sneak, Jump, hotkeys, Grab) do not cancel playback, and Menu Mode, Wait,
+  and Quick Load pass through so opening the Pip-Boy, pause/Wait menu, or loading a save
+  still ends the mode via `!playing` (Quick Save also ends Classic playback unless a kill
+  camera is playing) [design: #6908].
+  The other exception is the Pip-Boy (Menu Mode), whose own action comes on the
   release (a tap opens the Pip-Boy) or after a hold (the flashlight, `flashlight.rs`): a
-  Menu Mode press made while the mode is on (Drawing, Marking or Firing) is the mode's
-  and is used up (`flashlight::MenuKeyHold::consume`), so it only leaves, or on the
-  controller's classic screen, where B is also the screen's Return, only returns; its
+  Menu Mode press made while the mode is on (Drawing, Marking, or Dead Eye Firing) is the
+  mode's and is used up (`flashlight::MenuKeyHold::consume`), so it only leaves, or on
+  the controller's classic screen, where B is also the screen's Return, only returns; its
   release opens no Pip-Boy and its hold switches no flashlight, and the next press out
   of the mode opens the Pip-Boy as usual [design, #2311: B, a controller's back button,
   left Dead Eye and opened the Pip-Boy on its release; Tab the same]. The
@@ -581,10 +594,10 @@ a single-shot weapon's line is unchanged (`<n> AP a shot`).
   of game time, no fewer than 3 and no more than 8 shots (`BURST_MIN`, `BURST_MAX`). A
   record without a fire rate fires 3. So a burst lasts about 0.4 s of game time
   (0.8 s real at `FIRE_SCALE`) whatever the weapon.
-- **Rounds**: a burst takes `shots × Ammo Use` rounds, and only whole bursts are marked:
-  the marks stop when the rounds loaded do not cover another full burst (a carbine with
-  24 loaded takes 4 bursts of 5 and leaves 4) [design: simple and predictable; a short
-  last burst would need its own AP rule].
+- **Rounds**: a full burst takes `shots × Ammo Use` rounds; when fewer rounds remain
+  loaded than a full burst (at least `Ammo Use`), VATS still allows entering and queueing
+  a short last burst of `remaining / Ammo Use` shots at the weapon's normal attack AP
+  cost [design: #6908].
 - **AP**: one burst costs the weapon's attack cost once (the carbine's 20), not per round
   [design: the AP override is an attack's cost and a mark is one attack; with the
   observed costs a full bar of 92 AP buys 4 carbine bursts, about the magazine].
@@ -980,19 +993,26 @@ against FalloutNV.esm's own tree (`fnv-game` test `camera_paths`, with game data
 
 ### 19.2 When a kill camera plays [design]
 
-VATS mode fires its marks in one run (§9), so a kill camera follows only the run's last
-mark: from the frame every mark's attack has started until 2 game seconds after the mode
-is off (a slow projectile), the last mark's actor is watched, and if it dies the kill
-camera starts. With the masters' data a kill camera plays on every such kill: the
-original's chance of one is not in our notes (the tree's GetRandomPercent conditions
-only choose between shots).
+VATS mode fires its marks in one run (§9): from the frame a mark's attack starts (with
+pre-shot liveness recorded in `vats_mode` before `combat` runs) until 2 game seconds after
+the mode is off (a slow projectile), each started mark's actor is watched, and if it dies
+the kill camera starts (`kill_cam::update` runs after `dismember::resolve`, so same-frame
+kills and dismemberment outcomes trigger on that frame). While a VATS kill camera plays,
+VATS mode stays in `Phase::Firing` until the camera finishes (a slow projectile kill
+landing on or after the frame the mode ends still plays its camera via `WATCH_AFTER` once
+VATS is off; the `killed by the last mark` log phrasing is retained for compatibility).
+With the masters' data a kill camera plays on every such kill: the original's chance of
+one is not in our notes (the tree's GetRandomPercent conditions only choose between
+shots).
 
 Since 2026-11-10 (the fork owner's playtests, docs/design/vats-classic.md §8.1), in both
 styles:
 
 - A mark still to play whose actor has died is dropped, and with none left the mode ends
-  2 real seconds later. Such a kill, by an earlier mark, shows no kill camera.
-- The last mark's actor is watched while a classic attack's camera still plays, and the
+  2 real seconds later when no kill camera plays (or immediately once a VATS kill camera
+  finishes). An early mark that kills its target still triggers the kill camera when the
+  setting and remaining enemies allow it.
+- Started marks' actors are watched while a classic attack's camera still plays, and the
   kill camera takes over from it. A near target died inside that camera, was dead before
   it was watched, and got no kill camera.
 - A corpse has no hit volume once its ragdoll is in the world (`hitvol.rs`). The camera

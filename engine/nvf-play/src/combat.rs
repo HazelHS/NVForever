@@ -1590,6 +1590,17 @@ impl Combat {
         self.weapon = Some(weapon);
         self.cycle = Some(cycle);
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_sighted_gun(weapon: FormId, sight_fov: f32) -> Self {
+        let mut forms = CombatForms::default();
+        forms.weapons.insert(weapon, WeaponStats { sight_fov, ..Default::default() });
+        let mut c = Self::from_forms(forms);
+        c.weapon = Some(weapon);
+        c.equipped = Some(Some(weapon));
+        c.melee = false;
+        c
+    }
 }
 
 impl Combat {
@@ -2035,8 +2046,9 @@ impl Combat {
             edid,
             cost,
             style,
-            // A burst's rounds are one mark's (§16.1).
-            rounds_per_shot: if free { 1 } else { cy.ammo_use * style.shots_per_mark() },
+            // Rounds per individual shot (Ammo Use); bursts reserve up to
+            // `shots_per_mark() * rounds_per_shot` via `MarkQueue::bursts`.
+            rounds_per_shot: if free { 1 } else { cy.ammo_use },
             rounds,
             reach: if range > 0.0 { range } else { crate::vats_mode::REACH },
             melee_reach: 0.0,
@@ -2158,7 +2170,7 @@ pub struct VatsWeapon {
     pub cost: f32,
     /// How a mark is spent (vats-mode.md §16).
     pub style: fnv_combat::vats::AttackStyle,
-    /// Rounds one mark takes (a burst's all).
+    /// Rounds one shot takes from the magazine (the weapon's Ammo Use, 1 when free).
     pub rounds_per_shot: u32,
     /// Rounds in the magazine now, or the thrown weapons carried (the marks' limit).
     pub rounds: u32,
@@ -2918,14 +2930,24 @@ fn death_drops(
 /// crippling text, owner chat 2026-10-18, "the first-person weapon sways, which shows
 /// most through scopes"; design: the shape and size]. The view comes back when the arms
 /// heal or the player stops aiming.
-#[allow(clippy::type_complexity)]
-fn arm_sway(time: Res<Time>, c: Res<Combat>, limbs: Res<PlayerLimbs>, control: Res<PlayerControl>, anim: Res<WeaponAnim>, mut player: ResMut<Player>, mut sway: Local<(f32, [f32; 2], bool)>) {
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn arm_sway(
+    time: Res<Time>,
+    c: Res<Combat>,
+    limbs: Res<PlayerLimbs>,
+    control: Res<PlayerControl>,
+    anim: Res<WeaponAnim>,
+    vats: Option<Res<crate::vats_mode::VatsMode>>,
+    mut player: ResMut<Player>,
+    mut sway: Local<(f32, [f32; 2], bool)>,
+) {
     let amp = match limbs.arms() {
         (true, true) => c.tuning.arms_sway_deg,
         (false, false) => 0.0,
         _ => c.tuning.arm_sway_deg,
     };
-    let on = amp > 0.0 && control.aiming && anim.ready;
+    let classic_vats = vats.as_deref().is_some_and(crate::vats_mode::VatsMode::classic_holds_aim);
+    let on = amp > 0.0 && control.aiming && anim.ready && !control.cinematic && !classic_vats;
     let (t, last, was) = &mut *sway;
     if on != *was {
         info!("combat: the view {} (crippled arms)", if on { "sways while aiming" } else { "stops swaying" });
@@ -5689,7 +5711,8 @@ fn melee(
     // Block is enabled (`instant_power`, docs/design/tweaks.md; #3753).
     let blocking = control.aiming && !vats_tap;
     let instant_power = blocking && tweaks.as_ref().is_some_and(|t| t.power_attack_if_blocking);
-    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic.then(|| automatic_blow_interval(&w)) };
+    let own_dt = dt * vats.as_deref().map_or(1.0, |v| v.player_rate());
+    let input = MeleeInput { trigger: (control.trigger || vats_tap) && !broken_in_hand(&sim, id), dt: own_dt, forward, right, first: &first, rolls: [c.swing_rng.next_f32(), c.swing_rng.next_f32()], power_override: w.power_attack_override.as_deref(), blocking, instant_power, automatic: w.automatic.then(|| automatic_blow_interval(&w)) };
     let mut strike = None;
     for e in c.swings.tick(input, &c.tuning, SwingTiming::of(None, None, None, speed, fallback)) {
         match e {

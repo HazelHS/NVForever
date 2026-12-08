@@ -1,13 +1,16 @@
-//! Kill cameras (docs/design/vats-mode.md §19): when the last marked shot of a VATS-mode
-//! run kills its actor, the original's camera shots (CAMS) chosen by its camera paths
-//! (CPTH) play, as VATS playback's kill cameras do [documented: GECK wiki CameraShot,
+//! Kill cameras (docs/design/vats-mode.md §19): when a started marked shot of a
+//! VATS-mode run kills its actor, the original's camera shots (CAMS) chosen by its camera
+//! paths (CPTH) play, as VATS playback's kill cameras do [documented: GECK wiki CameraShot,
 //! "cameras for VATS playback"; the paths and shots are the masters' own].
 //!
-//! - **When** [design: VATS mode fires its marks in one run (§9), so a kill camera only
-//!   follows the run's last mark, not to cut the run short]: from the frame every mark's
-//!   attack has started until [`WATCH_AFTER`] game seconds after the mode is off, the last
-//!   mark's actor is watched; if it dies, the kill camera starts. An actor already dead
-//!   when watched is not.
+//! - **When** [design: VATS mode fires its marks in one run (§9)]: from the frame a mark's
+//!   attack starts (with pre-shot liveness recorded in `vats_mode` before `combat` runs)
+//!   until [`WATCH_AFTER`] game seconds after the mode is off, each started mark's actor is
+//!   watched; `update` runs after `dismember::resolve` so same-frame kills and their
+//!   dismemberment outcome start the kill camera on that frame, including early-mark kills
+//!   whose remaining marks are dropped. While a VATS kill camera plays, VATS mode stays in
+//!   `Phase::Firing` until the camera finishes. An actor already dead when its mark starts
+//!   is not watched.
 //! - **Which** (`fnv_game::camera_paths`): the masters' path tree, its conditions run on
 //!   the player with GetVATSValue answering about the last shot, known to be fatal
 //!   (`Game::kill_outcome`), and the VATS area functions on [`CameraRoom`] measured here
@@ -115,7 +118,7 @@ use nvf_assets::camera_shot::CameraModel;
 use nvf_assets::model::ModelCtx;
 use std::sync::Arc;
 
-/// Game seconds after VATS mode is off that the last mark's actor is still watched (a
+/// Game seconds after VATS mode is off that started marks' actors are still watched (a
 /// shot still in flight) [design].
 pub const WATCH_AFTER: f32 = 2.0;
 /// The least real seconds a shot plays [design].
@@ -378,8 +381,9 @@ impl TargetMoved {
     }
 }
 
-/// The last mark's actor being watched.
+/// A started mark's actor being watched.
 struct Watch {
+    serial: u64,
     shot: VatsShot,
     /// Game seconds since VATS mode went off (while it is on, 0).
     since_off: f32,
@@ -387,7 +391,10 @@ struct Watch {
 
 #[derive(Resource, Default)]
 pub struct KillCam {
-    watch: Option<Watch>,
+    watches: Vec<Watch>,
+    /// Highest `VatsMode` watch serial already registered, so a mark whose target dies on
+    /// the same frame it starts is consumed once and never re-registered.
+    watched_serial: u64,
     show: Option<Show>,
     /// Kill cameras shown, and kills that showed none (others in combat; the setting
     /// off), for the exit report.
@@ -419,7 +426,7 @@ pub enum KillCamSetting {
     /// Only for a kill that leaves no other actor in combat with the player.
     #[default]
     LastEnemy,
-    /// For every kill by the last mark.
+    /// For every VATS kill.
     EveryKill,
     /// Never.
     Off,
@@ -509,6 +516,11 @@ impl KillCam {
     }
 
     #[cfg(test)]
+    pub(crate) fn clear_test_show(&mut self) {
+        self.show = None;
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_with_attack_show() -> Self {
         Self {
             show: Some(Show {
@@ -517,6 +529,41 @@ impl KillCam {
                 shots: Vec::new(),
                 next: 0,
                 playing: None,
+                real: 0.0,
+                held: 0,
+                angle: None,
+                fallback: None,
+                seen: None,
+                focus: 0.0,
+                moved: TargetMoved::default(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_with_player_scale(kill: bool, time_global: f32, time_player: f32) -> Self {
+        let mut def = own_shot();
+        def.time_global = time_global;
+        def.time_player = time_player;
+        Self {
+            show: Some(Show {
+                kind: if kill { Kind::Kill } else { Kind::Attack(CamStage::Shoot) },
+                target: FormId(0x1234),
+                shots: Vec::new(),
+                next: 0,
+                playing: Some(Playing {
+                    def,
+                    model: None,
+                    real: 0.0,
+                    length: 1.0,
+                    out_for: 0.0,
+                    origin: Vec3::ZERO,
+                    forward: Vec3::Y,
+                    look: Vec3::Y,
+                    first_turn: Quat::IDENTITY,
+                    imod: None,
+                }),
                 real: 0.0,
                 held: 0,
                 angle: None,
@@ -651,7 +698,7 @@ fn middle(phys: &PhysState, player: &Player, actor: FormId) -> Option<Vec3> {
     phys.world.actor_aim_point(actor.0).or_else(|| phys.world.drawn_ragdoll_center(actor.0, phys.draw_alpha())).map(Vec3::from_array)
 }
 
-/// Watch the last mark, start and run the kill camera.
+/// Watch started VATS marks, start and run the kill camera.
 #[allow(clippy::too_many_arguments)]
 fn update(
     (real, virt): (Res<Time<Real>>, Res<Time<Virtual>>),
@@ -689,20 +736,33 @@ fn update(
     // no kill camera came [observed: a run of 2026-11-10, a dog killed by the last of two
     // marks 0.07 s after the shot, no `kill camera:` line].)
     let free = !matches!(cam.show.as_ref().map(|s| s.kind), Some(Kind::Kill));
-    // The last mark: watched from the frame its attack starts.
-    if let Some((shot, _)) = vats.final_shot(&player) {
-        let same = cam.watch.as_ref().is_some_and(|w| w.shot.target == shot.target);
-        if !same && free && !rt.game.is_dead(shot.target) {
-            cam.watch = Some(Watch { shot, since_off: 0.0 });
-        } else if let Some(w) = cam.watch.as_mut().filter(|_| same) {
-            w.shot = shot;
+    // Register every started mark whose target was alive before `combat` ran (so early
+    // marks whose remaining marks get dropped, and same-frame kills resolved before this
+    // system runs, both trigger deterministically).
+    if vats.phase == Phase::Marking {
+        cam.watches.clear();
+    } else {
+        for (serial, shot) in vats.watched_shots(&player) {
+            if serial > cam.watched_serial {
+                cam.watched_serial = serial;
+                if let Some(w) = cam.watches.iter_mut().find(|w| w.shot.target == shot.target) {
+                    w.serial = serial;
+                    w.shot = shot;
+                    w.since_off = 0.0;
+                } else {
+                    cam.watches.push(Watch { serial, shot, since_off: 0.0 });
+                }
+            } else if let Some(w) = cam.watches.iter_mut().find(|w| w.serial == serial) {
+                w.shot = shot;
+                w.since_off = 0.0;
+            }
         }
-    } else if let Some(w) = cam.watch.as_mut() {
         if vats.phase == Phase::Off {
-            w.since_off += virt.delta_secs();
-        }
-        if w.since_off > WATCH_AFTER || vats.phase == Phase::Marking {
-            cam.watch = None;
+            let dt = virt.delta_secs();
+            for w in &mut cam.watches {
+                w.since_off += dt;
+            }
+            cam.watches.retain(|w| w.since_off <= WATCH_AFTER);
         }
     }
     // The player's kills outside VATS mode: one may have its own kill camera under the
@@ -711,7 +771,7 @@ fn update(
     let outside: Vec<(FormId, FormId, Option<u16>)> = crate::combat::PLAYER_KILLS.lock().map(|mut k| std::mem::take(&mut *k)).unwrap_or_default();
     cam.outside_wait = (cam.outside_wait - virt.delta_secs()).max(0.0);
     let outside_shot = tweaks.as_ref().filter(|t| t.kill_cam_outside_vats).and_then(|_| {
-        if vats.phase != Phase::Off || cam.watch.is_some() || !free || cam.outside_wait > 0.0 {
+        if vats.phase != Phase::Off || !cam.watches.is_empty() || !free || cam.outside_wait > 0.0 {
             return None;
         }
         let &(target, weapon, condition) = outside.last()?;
@@ -720,13 +780,36 @@ fn update(
         Some(VatsShot { weapon, target, distance: f64::from(eye.distance(at)), condition, success: true, height: f64::from(at.z - player.feet[2]) })
     });
     if outside_shot.is_some() {
-        cam.outside_wait = rt.game.world.setting_f32("fKillCameraCooldown").unwrap_or(20.0);
+        cam.outside_wait = sim.as_deref().map_or(&rt.game.world, |s| &s.world).setting_f32("fKillCameraCooldown").unwrap_or(20.0);
         info!("kill camera: a kill outside VATS mode (tweak)");
     }
-    // A kill: whether the setting and the fight leave room for a camera.
-    let mut killed = cam.watch.as_ref().filter(|w| free && rt.game.is_dead(w.shot.target)).map(|w| w.shot).or(outside_shot);
+    // A kill: drain dead watched targets; whether the setting and the fight leave room for
+    // a camera. Any extra watched kill that dies on the same frame or while a kill camera
+    // is already playing is counted as skipped so exit summaries do not undercount.
+    let mut dead_shots: Vec<VatsShot> = Vec::new();
+    cam.watches.retain(|w| {
+        if rt.game.is_dead(w.shot.target) {
+            dead_shots.push(w.shot);
+            false
+        } else {
+            true
+        }
+    });
+    let mut killed = if free {
+        let picked = dead_shots.pop();
+        if !dead_shots.is_empty() {
+            cam.skipped += dead_shots.len() as u32;
+            info!("kill camera: skipped {} additional kill(s), another kill took the camera", dead_shots.len());
+        }
+        picked.or(outside_shot)
+    } else {
+        if !dead_shots.is_empty() {
+            cam.skipped += dead_shots.len() as u32;
+            info!("kill camera: skipped {} kill(s), a kill camera is already playing", dead_shots.len());
+        }
+        None
+    };
     if let Some(shot) = killed {
-        cam.watch = None;
         let others = enemies_in_combat(&rt.game, shot.target);
         let skip = match setting {
             KillCamSetting::Off => {
@@ -761,7 +844,7 @@ fn update(
             None => CameraRoom::default(),
         };
         let outcome = rt.game.kill_outcome(shot.target);
-        let path = rt.game.pick_camera_path(VatsShot { success: true, ..shot }, outcome, room);
+        let path = pick_camera_path(rt, sim.as_deref_mut(), VatsShot { success: true, ..shot }, outcome, room);
         let shots = path.and_then(|p| rt.game.data.camera_paths.get(&p)).map(|p| camera_paths::hit_shots(p, &rt.game.data.camera_shots)).unwrap_or_default();
         match path.filter(|_| !shots.is_empty()) {
             Some(p) => {
@@ -807,7 +890,7 @@ fn update(
                 CamStage::Shoot => ShotAction::Shoot,
                 CamStage::Hit => ShotAction::Hit,
             };
-            let path = rt.game.pick_camera_path(ask.shot, fnv_game::vats::VatsOutcome::default(), room);
+            let path = pick_camera_path(rt, sim.as_deref_mut(), ask.shot, fnv_game::vats::VatsOutcome::default(), room);
             let shots = path.and_then(|p| rt.game.data.camera_paths.get(&p)).map(|p| camera_paths::action_shots(p, &rt.game.data.camera_shots, action)).unwrap_or_default();
             // An attack is always shown as it leaves; what follows it only where the path
             // has a shot for that.
@@ -1013,6 +1096,22 @@ fn update(
     }
 }
 
+/// Choose a camera path against the simulation's live world when available (`with_world`),
+/// so world-reading CPTH conditions (`GetDistance`, `IsInInterior`, `GetVATSValue`
+/// `TargetIs`/`TargetInList` on dynamic refs) see real positions, cells and bases.
+fn pick_camera_path(
+    rt: &mut crate::script::Runtime,
+    sim: Option<&mut crate::sim::SimState>,
+    shot: VatsShot,
+    outcome: fnv_game::vats::VatsOutcome,
+    room: CameraRoom,
+) -> Option<FormId> {
+    match sim {
+        Some(sim) => crate::script::with_world(rt, sim, |rt| rt.game.pick_camera_path(shot, outcome, room)),
+        None => rt.game.pick_camera_path(shot, outcome, room),
+    }
+}
+
 fn itr_playing_target(cam: &KillCam) -> Option<FormId> {
     cam.show.as_ref().filter(|show| show.kind == Kind::Kill && show.playing.is_some()).map(|show| show.target)
 }
@@ -1116,7 +1215,8 @@ pub fn move_during() -> bool {
 /// Strike from what the frame asked of the character (the keys, held already by
 /// `bindings::ControlInput`, and the test aids that stand in for them) what a playing
 /// kill camera holds (module notes): moving, jumping, the trigger, aiming, reload and
-/// ammo swap. After `control::enforce_locks`, before anything acts on it.
+/// ammo swap. After `control::enforce_locks`, before `vats_mode::VatsReadKeys` and
+/// anything else acts on it.
 pub fn hold_input(mut cam: ResMut<KillCam>, mut intent: ResMut<MoveIntent>, mut control: ResMut<PlayerControl>) {
     let Some(show) = cam.show.as_mut() else { return };
     let (mut i, mut c) = (*intent, *control);
@@ -1143,14 +1243,46 @@ fn report(mut exit: MessageReader<AppExit>, cam: Res<KillCam>) {
     }
 }
 
+impl KillCam {
+    #[cfg(test)]
+    pub(crate) fn set_test_attack(&mut self) {
+        self.show = Some(Show {
+            kind: Kind::Attack(CamStage::Shoot),
+            target: FormId(0x1234),
+            shots: Vec::new(),
+            next: 0,
+            playing: None,
+            real: 0.0,
+            held: 0,
+            angle: None,
+            fallback: None,
+            seen: None,
+            focus: 0.0,
+            moved: TargetMoved::default(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_held(&self) -> Option<u32> {
+        self.show.as_ref().map(|s| s.held)
+    }
+}
+
 pub struct KillCamPlugin;
 
 impl Plugin for KillCamPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<KillCam>()
             .init_resource::<KillCamSetting>()
-            .add_systems(Update, update.in_set(crate::PlaySet::Activation).after(crate::vats_mode::VatsUpdate).run_if(resource_exists::<PhysState>))
-            .add_systems(Update, hold_input.after(crate::control::enforce_locks).after(crate::PlaySet::Input).before(crate::PlaySet::Physics))
+            .add_systems(
+                Update,
+                update
+                    .in_set(crate::PlaySet::Activation)
+                    .after(crate::vats_mode::VatsUpdate)
+                    .after(crate::dismember::resolve)
+                    .run_if(resource_exists::<PhysState>),
+            )
+            .add_systems(Update, hold_input.after(crate::control::enforce_locks).after(crate::PlaySet::Input).before(crate::vats_mode::VatsReadKeys).before(crate::PlaySet::Physics))
             .add_systems(PostUpdate, place.before(bevy::transform::TransformSystems::Propagate).run_if(resource_exists::<PhysState>))
             .add_systems(Last, report);
         crate::settings::add_choice_list(
@@ -1298,5 +1430,267 @@ mod tests {
         assert_eq!(shot_length(&d), SHOT_LEAST);
         d.max_time = 60.0;
         assert_eq!(shot_length(&d), SHOT_MOST);
+    }
+
+    #[test]
+    fn pick_camera_path_reads_live_sim_world() {
+        use fnv_game::camera_paths::CameraPathDef;
+        use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+        use fnv_game::vats::VatsOutcome;
+
+        const SHOT: FormId = FormId(0x800);
+        const SKY: FormId = FormId(0x700);
+        const INDOOR: FormId = FormId(0x701);
+        const INT_CELL: FormId = FormId(0x200);
+        const IS_IN_INTERIOR: u16 = 300;
+
+        let mut script = ScriptState::over_plugins_with(&[], |data| {
+            data.camera_shots.insert(SHOT, def(ShotActor::Target, ShotActor::Target, 0.0));
+            data.camera_paths.insert(
+                SKY,
+                CameraPathDef {
+                    parent: None,
+                    previous: None,
+                    zoom: 0,
+                    shots: vec![SHOT],
+                    conditions: vec![Condition { cmp: Cmp::Ne, or: false, run_on: RunOn::Subject, function: IS_IN_INTERIOR, params: Vec::new(), rhs: Operand::Value(1.0) }],
+                },
+            );
+            data.camera_paths.insert(INDOOR, CameraPathDef { parent: None, previous: Some(SKY), zoom: 0, shots: vec![SHOT], conditions: Vec::new() });
+        });
+        let rt = script.rt.as_mut().unwrap();
+        let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
+        let mut sim = crate::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+        // Put the player in an interior cell in the live simulation world while rt.game.world
+        // stays the empty stand-in (player cell None).
+        sim.world.get(FormId::PLAYER_REF).unwrap().cell = Some(INT_CELL);
+        let shot = VatsShot { weapon: FormId(0x600), target: FormId::PLAYER_REF, distance: 300.0, condition: None, success: true, height: 0.0 };
+        let fatal = VatsOutcome { fatal: true, ..Default::default() };
+        // Without sim (against the stand-in world), IsInInterior reads 0 so SKY matches.
+        assert_eq!(pick_camera_path(rt, None, shot, fatal, CameraRoom::default()), Some(SKY));
+        // With sim swapped in via with_world, IsInInterior reads 1 so SKY is skipped for INDOOR.
+        assert_eq!(pick_camera_path(rt, Some(&mut sim), shot, fatal, CameraRoom::default()), Some(INDOOR));
+        // The live world was swapped back into sim.
+        assert_eq!(sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell), Some(INT_CELL));
+        assert_eq!(rt.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell), None);
+    }
+
+    fn kill_cam_test_app(script: ScriptState, vats: VatsMode) -> (App, std::path::PathBuf) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("nvf-killcam-test-{}-{}", std::process::id(), NEXT_DIR.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = nvf_assets::GameData::new(Arc::new(fnv_vfs::Vfs::open(&dir, &[]).unwrap()), Arc::new(fnv_nif::Schema::default()));
+        let (forms, refs) = {
+            let game = &script.rt.as_ref().unwrap().game;
+            (game.world.forms, game.world.placed)
+        };
+        let mut app = App::new();
+        app.add_plugins(KillCamPlugin)
+            .configure_sets(Update, (crate::PlaySet::Input, crate::PlaySet::Physics, crate::PlaySet::Activation).chain())
+            .add_message::<AppExit>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<Time<Virtual>>()
+            .insert_resource(State::new(PlayState::Playing))
+            .insert_resource(vats)
+            .insert_resource(script)
+            .insert_resource(crate::sim::SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) })
+            .insert_resource(PhysState::default())
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .init_resource::<PlayerControl>()
+            .init_resource::<MoveIntent>()
+            .init_resource::<nvf_assets::ModelCache>()
+            .init_resource::<nvf_assets::TextureCache>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<nvf_assets::NifMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .insert_resource(data);
+        (app, dir)
+    }
+
+    #[test]
+    fn early_mark_kill_in_multi_shot_queue_triggers_kill_camera() {
+        use fnv_game::camera_paths::CameraPathDef;
+
+        const SHOT: FormId = FormId(0x800);
+        const PATH: FormId = FormId(0x700);
+        const WEAPON: FormId = FormId(0x600);
+        const TARGET: FormId = FormId(0x500);
+
+        let script = ScriptState::over_plugins_with(&[], |data| {
+            data.camera_shots.insert(SHOT, def(ShotActor::Target, ShotActor::Target, 0.0));
+            data.camera_paths.insert(PATH, CameraPathDef { parent: None, previous: None, zoom: 0, shots: vec![SHOT], conditions: Vec::new() });
+        });
+        // Two marks queued on TARGET: mark 1 started while TARGET was alive, mark 2 never
+        // starts (dropped once TARGET dies).
+        let mut vats = VatsMode::default();
+        vats.push_test_watched_mark(WEAPON, TARGET, [200.0, 0.0, 60.0], true, true);
+        vats.push_test_watched_mark(WEAPON, TARGET, [200.0, 0.0, 60.0], false, true);
+
+        let (mut app, dir) = kill_cam_test_app(script, vats);
+        // Frame 1: TARGET still alive, mark 1 is registered as watched.
+        app.update();
+        assert!(!app.world().resource::<KillCam>().kill_playing());
+        assert_eq!(app.world().resource::<KillCam>().shown, 0);
+
+        // Frame 2: TARGET dies after mark 1 (mark 2 never starts) -> kill camera triggers.
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.extra.entry(TARGET).or_default().dead = true;
+        app.update();
+        let cam = app.world().resource::<KillCam>();
+        assert!(cam.kill_playing(), "early-mark kill must trigger the kill camera");
+        assert_eq!((cam.shown, cam.skipped), (1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_frame_kill_after_vats_update_and_dismember_triggers_kill_camera() {
+        use crate::combat::Combat;
+        use crate::dismember::{self, Check, Dismembered, Dismemberment};
+        use crate::hitvol::{ActorParts, PosedParts};
+        use fnv_combat::data::{BodyPart, BodyPartData};
+        use fnv_combat::dismember::{Fate, OnHit};
+        use fnv_game::camera_paths::CameraPathDef;
+        use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+        use fnv_script::vm::ArgValue;
+
+        const SHOT: FormId = FormId(0x800);
+        const DISMEMBER_PATH: FormId = FormId(0x700);
+        const WEAPON: FormId = FormId(0x600);
+        const TARGET: FormId = FormId(0x500);
+        const ALREADY_DEAD: FormId = FormId(0x501);
+        const BPTD: FormId = FormId(0x900);
+        const GET_VATS_VALUE: u16 = 0x198;
+
+        // Path requires GetVATSValue Dismember Part == 1 so it only matches if
+        // `kill_cam::update` runs AFTER `dismember::resolve` on the kill frame.
+        let mut script = ScriptState::over_plugins_with(&[], |data| {
+            data.camera_shots.insert(SHOT, def(ShotActor::Target, ShotActor::Target, 0.0));
+            data.camera_paths.insert(
+                DISMEMBER_PATH,
+                CameraPathDef {
+                    parent: None,
+                    previous: None,
+                    zoom: 0,
+                    shots: vec![SHOT],
+                    conditions: vec![Condition {
+                        cmp: Cmp::Eq,
+                        or: false,
+                        run_on: RunOn::Subject,
+                        function: GET_VATS_VALUE,
+                        params: vec![ArgValue::Enum(13)],
+                        rhs: Operand::Value(1.0),
+                    }],
+                },
+            );
+        });
+        script.rt.as_mut().unwrap().game.extra.entry(ALREADY_DEAD).or_default().dead = true;
+
+        let (mut app, dir) = kill_cam_test_app(script, VatsMode::default());
+        let mut combat_forms = fnv_combat::CombatForms::default();
+        combat_forms.body_parts.insert(
+            BPTD,
+            BodyPartData {
+                edid: None,
+                model: None,
+                parts: vec![BodyPart { part_type: Some("Head 1".into()), flags: vec!["Severable".into()], ..BodyPart::default() }],
+                ragdoll: None,
+            },
+        );
+        let mut parts = ActorParts::default();
+        parts.by_ref.insert(TARGET.0, PosedParts { data: BPTD, segments: Vec::new(), weapon: None });
+        app.insert_resource(Combat::from_forms(combat_forms))
+            .insert_resource(Dismemberment::default())
+            .insert_resource(parts)
+            .add_message::<Dismembered>()
+            // Simulate `vats_mode::update` starting a mark on TARGET (alive) and ALREADY_DEAD (dead).
+            .add_systems(
+                Update,
+                (|mut vats: ResMut<VatsMode>, script: Res<ScriptState>| {
+                    let rt = script.rt.as_ref().unwrap();
+                    vats.push_test_watched_mark(WEAPON, ALREADY_DEAD, [150.0, 0.0, 60.0], true, !rt.game.is_dead(ALREADY_DEAD));
+                    vats.push_test_watched_mark(WEAPON, TARGET, [200.0, 0.0, 60.0], true, !rt.game.is_dead(TARGET));
+                })
+                .in_set(crate::PlaySet::Activation)
+                .in_set(crate::vats_mode::VatsUpdate),
+            )
+            // Simulate `combat::fire`/`fly` killing TARGET and queueing a dismemberment check
+            // on the exact same frame before `dismember::resolve`.
+            .add_systems(
+                Update,
+                (|mut script: ResMut<ScriptState>, mut dm: ResMut<Dismemberment>| {
+                    script.rt.as_mut().unwrap().game.extra.entry(TARGET).or_default().dead = true;
+                    dm.checks.push(Check {
+                        target: TARGET,
+                        part: 0,
+                        on_hit: OnHit::Normal,
+                        crippled: true,
+                        corpse: false,
+                        overkill: 20.0,
+                        max_health: 10.0,
+                        by: Some(FormId::PLAYER_REF),
+                        point: [200.0, 0.0, 60.0],
+                        dir: [1.0, 0.0, 0.0],
+                        scripted: Some(Fate::Sever),
+                    });
+                })
+                .in_set(crate::PlaySet::Activation)
+                .after(crate::vats_mode::VatsUpdate)
+                .before(dismember::resolve),
+            )
+            .add_systems(Update, dismember::resolve.in_set(crate::PlaySet::Activation).after(crate::vats_mode::VatsUpdate));
+
+        // Single frame: mark starts -> same-frame kill -> dismember::resolve -> kill_cam::update.
+        app.update();
+        let cam = app.world().resource::<KillCam>();
+        assert!(cam.kill_playing(), "same-frame kill must trigger the kill camera with dismemberment resolved");
+        assert_eq!(cam.show.as_ref().map(|s| s.target), Some(TARGET), "already-dead target must not trigger");
+        assert_eq!((cam.shown, cam.skipped), (1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_enemy_skips_first_kill_while_second_fights_then_shows_final_kill() {
+        use fnv_game::camera_paths::CameraPathDef;
+
+        const SHOT: FormId = FormId(0x800);
+        const PATH: FormId = FormId(0x700);
+        const WEAPON: FormId = FormId(0x600);
+        const ENEMY_A: FormId = FormId(0x500);
+        const ENEMY_B: FormId = FormId(0x501);
+
+        let mut script = ScriptState::over_plugins_with(&[], |data| {
+            data.camera_shots.insert(SHOT, def(ShotActor::Target, ShotActor::Target, 0.0));
+            data.camera_paths.insert(PATH, CameraPathDef { parent: None, previous: None, zoom: 0, shots: vec![SHOT], conditions: Vec::new() });
+        });
+        {
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.start_combat(ENEMY_A, FormId::PLAYER_REF);
+            game.start_combat(ENEMY_B, FormId::PLAYER_REF);
+        }
+
+        let mut vats = VatsMode::default();
+        vats.push_test_watched_mark(WEAPON, ENEMY_A, [200.0, 0.0, 60.0], true, true);
+        let (mut app, dir) = kill_cam_test_app(script, vats);
+
+        // Frame 1: mark 1 kills ENEMY_A while ENEMY_B is still in combat -> skipped under LastEnemy.
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.extra.entry(ENEMY_A).or_default().dead = true;
+        app.update();
+        {
+            let cam = app.world().resource::<KillCam>();
+            assert!(!cam.kill_playing());
+            assert_eq!((cam.shown, cam.skipped), (0, 1));
+        }
+
+        // Frame 2: mark 2 starts on ENEMY_B and kills it -> no other enemy in combat -> shown.
+        app.world_mut().resource_mut::<VatsMode>().push_test_watched_mark(WEAPON, ENEMY_B, [250.0, 0.0, 60.0], true, true);
+        app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.extra.entry(ENEMY_B).or_default().dead = true;
+        app.update();
+        let cam = app.world().resource::<KillCam>();
+        assert!(cam.kill_playing());
+        assert_eq!(cam.show.as_ref().map(|s| s.target), Some(ENEMY_B));
+        assert_eq!((cam.shown, cam.skipped), (1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

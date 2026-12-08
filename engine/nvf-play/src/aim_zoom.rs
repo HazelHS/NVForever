@@ -216,7 +216,7 @@ impl Plugin for AimZoomPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn zoom(
     time: Res<Time<Real>>,
     state: Res<State<PlayState>>,
@@ -224,7 +224,7 @@ pub(crate) fn zoom(
     anim: Res<WeaponAnim>,
     combat: Option<Res<Combat>>,
     script: Option<Res<crate::script::ScriptState>>,
-    (free, photo): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>),
+    (free, photo, vats): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::vats_mode::VatsMode>>),
     mut z: ResMut<AimZoom>,
     mut scope: ResMut<Scope>,
     lens: Res<Scope3d>,
@@ -244,7 +244,12 @@ pub(crate) fn zoom(
         z.base = Some(seen);
         z.applied = None;
     }
-    let playing = *state.get() == PlayState::Playing && !free.is_some_and(|f| f.on) && !photo.as_deref().is_some_and(|p| p.on);
+    let classic_vats = vats.as_deref().is_some_and(crate::vats_mode::VatsMode::classic_holds_aim);
+    let playing = *state.get() == PlayState::Playing
+        && !free.is_some_and(|f| f.on)
+        && !photo.as_deref().is_some_and(|p| p.on)
+        && !control.cinematic
+        && !classic_vats;
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     // A reload or a jam holds the sights down (`combat::sights_held_down`): the zoom and a
     // scope go, and come back after it while Block is still held.
@@ -402,5 +407,56 @@ mod tests {
     #[test]
     fn a_lower_sight_fov_zooms_further() {
         assert!(vertical_fov(40.0) < vertical_fov(60.0));
+    }
+
+    #[test]
+    fn classic_vats_playback_does_not_trigger_sight_zoom() {
+        use crate::vats_mode::{Phase, VatsMode};
+        let base = vertical_fov(75.0);
+        let combat = Combat::for_test_sighted_gun(FormId(5), 55.0);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            .insert_state(PlayState::Playing)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)))
+            .init_resource::<AimZoom>()
+            .init_resource::<Scope>()
+            .init_resource::<Scope3d>()
+            .insert_resource(combat)
+            .insert_resource(WeaponAnim { ready: true, ..default() })
+            .insert_resource(PlayerControl { weapon_out: true, aiming: true, cinematic: false, ..default() })
+            .insert_resource(VatsMode::for_test_classic(Phase::Firing, None))
+            .add_systems(Update, zoom);
+        let cam = app.world_mut().spawn((PlayerCamera, Projection::Perspective(PerspectiveProjection { fov: base, ..default() }))).id();
+
+        // Frame 1 of Classic VATS playback (before kill_cam sets control.cinematic = true):
+        // control.aiming is true for animation clips, yet sight zoom must not flash.
+        app.update();
+        app.update();
+        assert!(!app.world().resource::<AimZoom>().aimed);
+        assert_eq!(app.world().resource::<AimZoom>().blend, 0.0);
+        let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+        assert_eq!(p.fov, base);
+
+        // On the exit frame of Classic VATS playback, read_keys ran while still Firing
+        // (leaving control.aiming = true) before update called end() and kill_cam cleared
+        // cinematic: sight zoom must still not flicker for that frame.
+        *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_classic_exit();
+        app.update();
+        assert!(!app.world().resource::<AimZoom>().aimed);
+        assert_eq!(app.world().resource::<AimZoom>().blend, 0.0);
+        let Projection::Perspective(p) = app.world().get::<Projection>(cam).unwrap() else { panic!() };
+        assert_eq!(p.fov, base);
+
+        // Dead Eye first-person aim-hold still zooms when not cinematic.
+        *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_dead_eye(Phase::Firing);
+        app.update();
+        assert!(app.world().resource::<AimZoom>().aimed);
+        assert!(app.world().resource::<AimZoom>().blend > 0.0);
+
+        // Once a cinematic camera takes over, sight zoom drops off.
+        app.world_mut().resource_mut::<PlayerControl>().cinematic = true;
+        app.update();
+        assert!(!app.world().resource::<AimZoom>().aimed);
     }
 }

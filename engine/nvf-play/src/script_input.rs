@@ -458,21 +458,24 @@ fn sync_pad_state(game: &mut fnv_game::game::Game, pads: &crate::pad::ActionPads
 /// GetPCUsingScope/IronSights, IsInKillCam, IsInAir, the controller functions), and
 /// whether the sights are up (`Combat::player_sights_up`: not while blocking with a melee
 /// weapon or while a reload holds them down), for SUP's HUD bars' aiming condition.
+#[allow(clippy::too_many_arguments)]
 fn tell_player_state(
     control: Option<Res<crate::control::PlayerControl>>,
     combat: Option<Res<crate::combat::Combat>>,
     anim: Option<Res<crate::combat::WeaponAnim>>,
     kill_cam: Option<Res<crate::kill_cam::KillCam>>,
+    vats: Option<Res<crate::vats_mode::VatsMode>>,
     phys: Option<Res<crate::phys::PhysState>>,
     pads: crate::pad::ActionPads,
     mut script: Option<ResMut<crate::script::ScriptState>>,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     sync_motion_in_air(&mut rt.game, phys.as_deref());
+    let classic_vats = vats.as_deref().is_some_and(crate::vats_mode::VatsMode::classic_holds_aim);
     let told = &mut rt.game.jip2.told;
     if let Some(c) = control {
         told.auto_move = c.auto_move;
-        told.aiming = c.aiming && c.weapon_out;
+        told.aiming = c.aiming && c.weapon_out && !c.cinematic && !classic_vats;
         told.sights_up = match (combat.as_deref(), anim.as_deref()) {
             (Some(cb), Some(a)) => cb.player_sights_up(a, told.aiming),
             _ => false,
@@ -962,5 +965,34 @@ mod pad_trigger_event_tests {
         assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.input.key_layout.is_none());
         app.update();
         assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.input.key_layout.is_some());
+    }
+
+    #[test]
+    fn tell_player_state_suppresses_aiming_during_classic_playback_and_exit_frame() {
+        use crate::vats_mode::{Phase, VatsMode};
+        let mut app = App::new();
+        app.insert_resource(ScriptState::over_no_plugins())
+            .insert_resource(crate::control::PlayerControl { aiming: true, weapon_out: true, cinematic: false, ..Default::default() })
+            .insert_resource(VatsMode::for_test_classic(Phase::Firing, None))
+            .add_systems(Update, tell_player_state);
+
+        // During Classic VATS playback (even before cinematic turns on): scripts see aiming = false.
+        app.update();
+        assert!(!app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.jip2.told.aiming);
+
+        // On the Firing -> Off exit frame (`classic_exit = true`): scripts still see aiming = false.
+        *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_classic_exit();
+        app.update();
+        assert!(!app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.jip2.told.aiming);
+
+        // Once Classic has fully exited (`classic_exit = false`), normal player aiming reports true.
+        *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_classic(Phase::Off, None);
+        app.update();
+        assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.jip2.told.aiming);
+
+        // Dead Eye first-person aiming still reports true when not cinematic.
+        *app.world_mut().resource_mut::<VatsMode>() = VatsMode::for_test_dead_eye(Phase::Firing);
+        app.update();
+        assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.jip2.told.aiming);
     }
 }
