@@ -67,8 +67,11 @@ pub const HARDCORE_MODE_AT: (f64, f64) = (190.0, 803.0);
 /// Called after menu lifetime sync, before scripts [design: ui-tile-tree.md §4.1].
 pub fn write(ui: &mut Ui, shown: Shown, texts: &Texts) {
     let Some(root) = ui.find_tile("HUDMainMenu") else { return };
-    // A script's SetUIFloat lasts until the next frame's write [hypothesis:
-    // menu-xml.md §6, ui-tile-tree.md §4.2; original overwrite frequency unobserved].
+    // Most HUD traits are written each frame (`set_trait`), so a script's SetUIFloat lasts
+    // until the next frame's write [hypothesis: menu-xml.md §6, ui-tile-tree.md §4.2;
+    // original overwrite frequency unobserved]. `Info`, `InfoWrap`, and `ReticleCenter`
+    // `x`/`y` are seeded at build time and written only on change (`write_changed`,
+    // hud.md §14.3) so script relocations persist across steady frames [design].
     // Root shown 1 [observed: hud.md §14], hidden 0 [hypothesis].
     ui.set_trait(root, "visible", Value::Num(f64::from(shown.root)));
     // Leave root code values alone pending hud.md §14 "Open" captures [design].
