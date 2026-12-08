@@ -30208,6 +30208,32 @@ expect = [
 ]
 
 [[scenario]]
+name = "first-person-outfit-body-off"
+source = "#3227: stock Vault 21 jumpsuit and NCR fatigues with the optional first-person body off"
+areas = ["actors", "player-body"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvf-assets/src/actor.rs", "engine/nvforever/src/player_body.rs"]
+args = ["--play", "--plugins", "FalloutNV.esm", "--cell", "Goodsprings", "--pos=-61000,4500,8500", "--hour", "12", "--no-voice", "--no-music", "--no-messages"]
+env = { NVF_PLAY_AIDS_FROM_SCRIPTS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_EQUIP = "00104184,0000434F", NVF_PLAY_TEST_GIVE = "00004240:30", NVF_PLAY_TEST_CONTROL = "5:weapon,18:equip=0010D2CD", NVF_PLAY_TEST_LOOK = "7:180:-5,10:180:-76,14:180:-86,21:180:-5,24:180:-76,28:180:-86", NVF_PLAY_TEST_SHOTS = "8:outfit-off-jumpsuit-weapon.png,12:outfit-off-jumpsuit-down.png,16:outfit-off-jumpsuit-steep.png,22:outfit-off-fatigues-weapon.png,26:outfit-off-fatigues-down.png,30:outfit-off-fatigues-steep.png" }
+run_seconds = 34
+expect = [
+  { re = 'player First rig part 0x00104184 .*first-person arms by name \([1-9]\d* shapes\)', label = "Vault 21 jumpsuit by name (body off)" },
+  { re = 'player First rig part 0x0010D2CD .*first-person arms by partition \([1-9]\d* shapes\)', label = "NCR fatigues by partition (body off)" },
+]
+
+[[scenario]]
+name = "first-person-outfit-body-on"
+source = "#3227: stock Vault 21 jumpsuit and NCR fatigues with the optional first-person body on"
+areas = ["actors", "player-body"]
+paths = ["crates/fnv-actor/src/first_person.rs", "engine/nvf-assets/src/actor.rs", "engine/nvforever/src/player_body.rs"]
+args = ["--play", "--plugins", "FalloutNV.esm", "--cell", "Goodsprings", "--pos=-61000,4500,8500", "--hour", "12", "--no-voice", "--no-music", "--no-messages", "--first-person-body"]
+env = { NVF_PLAY_AIDS_FROM_SCRIPTS = "1", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_EQUIP = "00104184,0000434F", NVF_PLAY_TEST_GIVE = "00004240:30", NVF_PLAY_TEST_CONTROL = "5:weapon,18:equip=0010D2CD", NVF_PLAY_TEST_LOOK = "7:180:-5,10:180:-76,14:180:-86,21:180:-5,24:180:-76,28:180:-86", NVF_PLAY_TEST_SHOTS = "8:outfit-on-jumpsuit-weapon.png,12:outfit-on-jumpsuit-down.png,16:outfit-on-jumpsuit-steep.png,22:outfit-on-fatigues-weapon.png,26:outfit-on-fatigues-down.png,30:outfit-on-fatigues-steep.png" }
+run_seconds = 34
+expect = [
+  { re = 'player First rig part 0x00104184 .*first-person arms by name \([1-9]\d* shapes\)', label = "Vault 21 jumpsuit by name (body on)" },
+  { re = 'player First rig part 0x0010D2CD .*first-person arms by partition \([1-9]\d* shapes\)', label = "NCR fatigues by partition (body on)" },
+]
+
+[[scenario]]
 name = "pipboy-off-sleeve-first-person"
 source = "#2173 (docs/spec-notes/actors.md §1.2): with Use Pip-Boy off and the body shown in first person the owner saw the outfit's left forearm sleeve floating ahead of the view while aiming: only `PipBoyOn…` was a first-person shape, so the arms rig drew no forearm sleeve and the third-person body kept `PipBoyOff…` where its hidden arm was"
 note = "the player wears the Vault 21 Jumpsuit (VaultSuit21 0x00104184) in Goodsprings with --first-person-body; the Pip-Boy comes off at 3 s (the aid's frame=screen, as the Use Pip-Boy switch), the 10mm pistol (0x0000434F) is drawn at 5 s and aimed 7-9.5 s; frames at 4.5 s (lowered), 6.5 s (drawn) and 8.5 s (aimed): a blue left forearm on the arm, nothing in the air"
