@@ -162,6 +162,9 @@ impl WeaponWheel {
     pub(crate) fn cancel_input_hold(&mut self) {
         self.press = None;
         self.closed_now = self.open.take().is_some();
+        if self.closed_now {
+            info!("weapon wheel: closed: the input holds were cancelled (a device or binding change)");
+        }
     }
 
     /// Feed one frame; returns what happened.
@@ -376,10 +379,11 @@ fn run_aid(time: AidTime, mut aid: ResMut<WheelAid>, mut hotkeys: ResMut<Hotkeys
                     continue;
                 };
                 let kind = sim.forms.item(id).map(|i| i.kind);
-                let mods = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| g.1.mods)).unwrap_or(0);
+                let (mods, condition) = sim.world.inventory_mut(FormId::PLAYER_REF).ok().and_then(|inv| inv.groups().find(|g| g.0 == id).map(|g| (g.1.mods, g.1.condition))).unwrap_or((0, None));
                 let name = sim.name(id).unwrap_or("?").to_string();
-                match hotkeys.assign(n, Slot { item: id.0, mods }, kind) {
-                    Ok(_) => info!("hotkeys: slot {} holds {name} ({id})", n + 1),
+                let slot = Slot { item: id.0, mods, condition };
+                match hotkeys.assign(n, slot, kind) {
+                    Ok(_) => info!("hotkeys: slot {} holds {name} ({id}){}", n + 1, slot.condition_note()),
                     Err(e) => warn!("test aid NVF_PLAY_TEST_HOTKEYS: {name} not assigned: {e:?}"),
                 }
             }
@@ -656,7 +660,7 @@ fn sound_of(slot: Option<Slot>, outcome: &Used) -> Option<UiEvent> {
 /// Use slot `n` (a tap, or the wheel let go on it); returns what happened. `put_away`:
 /// a waiting swap whose weapon in hand has just gone away (`SwapWait`).
 #[allow(clippy::too_many_arguments)]
-fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, script: Option<&mut crate::script::ScriptState>, put_away: bool, animation_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
+fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerControl, used: &mut MessageWriter<ItemUsed>, sounds: &mut MessageWriter<UiSound>, wait: &mut SwapWait, mut script: Option<&mut crate::script::ScriptState>, put_away: bool, animation_away: bool, toggle_in_hand: bool, quiet: bool) -> String {
     // `quiet`: the player's No Hotkey Sounds tweak [design: docs/design/tweaks.md].
     if n == AMMO_SWAP {
         control.ammo_swap = true;
@@ -669,7 +673,7 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
         if let Some(s) = slot {
             let item = FormId(s.item);
             if hotkeys::carried(&mut sim.world, s).0 > 0 {
-                if let Some(rt) = script.and_then(|st| st.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
+                if let Some(rt) = script.as_deref_mut().and_then(|st| st.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
                     let worn = sim.world.inventory_mut(FormId::PLAYER_REF).is_ok_and(|i| i.is_equipped(item));
                     let allowed = crate::script::with_world(rt, sim, |rt| rt.game.pre_activate_inventory_item(FormId::PLAYER_REF, item, (n + 1) as i32, !worn));
                     if !allowed {
@@ -691,7 +695,7 @@ fn act(n: usize, hotkeys: &Hotkeys, sim: &mut SimState, control: &mut PlayerCont
         info!("hotkeys: slot {}: putting the weapon in hand away for {name}", n + 1);
         return format!("putting the weapon in hand away for {name}");
     }
-    let outcome = hotkeys::use_slot(&mut sim.world, slot);
+    let outcome = hotkeys::use_live_slot(sim, script, slot);
     if let Some(event) = sound_of(slot, &outcome).filter(|_| !quiet) {
         sounds.write(UiSound { menu: UiMenu::Inventory, event });
     }
@@ -882,7 +886,7 @@ mod tests {
 
     #[test]
     fn a_used_slot_sounds_as_the_items_page() {
-        let slot = Some(Slot { item: 0x1234, mods: 0 });
+        let slot = Some(Slot::new(0x1234, 0));
         let item = FormId(0x1234);
         assert_eq!(sound_of(slot, &Used::Equipped), Some(UiEvent::Equipped { item, on: true }));
         assert_eq!(sound_of(slot, &Used::TookOff), Some(UiEvent::Equipped { item, on: false }));

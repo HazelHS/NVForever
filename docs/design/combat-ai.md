@@ -691,7 +691,12 @@ a way that stops short.
   the "once hurt" rule would never start it). At its flee spot it only flees on, and its
   weapon stays away (`Game::wants_weapon_out`). It still turns hostile, so crime,
   faction and reputation rules are unchanged. Smoke `child-flees-never-fights`; what the
-  original does is observer check 178.
+  original does is observer check 178. **Except a scripted fight** [owner decision
+  2026-12-05, #6084]: a child fights the target a script's StartCombat gave it, while
+  that is the actor it fights and until StopCombat. Fallout 3's birthday party (`CG02`)
+  is such a fight between Butch and the young player, which Officer Gomez's lines stop.
+  A child that turned hostile in any other way (a hit, a crime, its faction, Frenzied)
+  still only flees. Smoke `child-fights-startcombat-target`.
 - Log: `npc combat: … flees from … : group threat ratio … below its confidence …`,
   `ai … flees from … away / to cover / through door …`, `reached its flee spot`,
   `is cornered`, `turns to fight … again (hurt at its flee spot …)`, `flees on`.
@@ -1174,6 +1179,26 @@ Each ACBS template flag now decides where its group is read (factions.md §7):
 | Script | the script a reference runs (`Game::ref_script`) | the placed base's |
 
 Karma (ACBS) is still the placed base's: which flag carries it is not known.
+
+### 13.5 Unaggressive creatures and guests in co-op (`fnv_game::coop`)
+
+[design] Ambient creatures (ravens, birds, brahmin) must treat a guest like the host:
+
+- **Their scripts see the nearest player.** A script on a loaded creature that is not an
+  encounter runs with `player` standing for the nearest player (host or guest), for
+  `GetDistance player`, `GetInCell` and the hit and death subjects, as encounter scripts
+  already do (coop-shared-progress.md). Before, a bird whose script flees from a nearby
+  player only ever saw the host's distance, so it sat still beside a guest.
+- **No self-started fights.** An Unaggressive creature (Aggression 0) never starts combat
+  with a player on its own, host or guest: neither the drawn AI nor the undrawn far fight
+  (`far_fight_starts`) opens a fight unless a rule of §12 and §13 gives a reason
+  (Confidence, assault, a grudge, a forced StartCombat).
+- **Why it fights, in the log.** When a creature starts combat, `hostility: 0x… … starts
+  combat with 0x…: <reason>` names the rule (`awareness::combat_reason`), so a bird that
+  attacks can be traced.
+
+No vanilla script text is used here; the flee-on-approach behavior is only what the
+creature's own script data asks for.
 
 ## 14. Crouching, blocking and closing in (owner request 2026-10-16)
 

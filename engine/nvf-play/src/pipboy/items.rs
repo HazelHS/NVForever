@@ -851,8 +851,9 @@ fn item_info(p: &mut ChildSpawnerCommands, c: &mut Ctx, icon: Option<&str>, i: &
         let (x, y, w) = (o.x + t.rect.min.x, o.y + t.rect.min.y, t.rect.width());
         frame::card(p, c, x, y, w, &t.title, &t.value);
         if let Some(fill) = t.meter {
-            let (mx, my, mh, short) = METER;
-            let mw = w - short;
+            let (_, my, mh, _) = METER;
+            // Past a title wider than the file's place (#6099).
+            let (mx, mw) = super::frame::meter_span(&c.kit.face(2).font, &t.title, w);
             p.spawn((at(x + mx, y + my, mw, mh), BackgroundColor(bright.with_alpha(0.15))));
             p.spawn((at(x + mx, y + my, mw * fill, mh), BackgroundColor(bright)));
         }
@@ -1069,6 +1070,7 @@ mod tests {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         };
         assert_eq!(row_text(&r), "Stimpak (9)");
@@ -1080,7 +1082,7 @@ mod tests {
     }
 
     fn row(kind: Option<fnv_sim::forms::ItemKind>) -> Row {
-        Row { item: FormId(1), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, ysi: None }
+        Row { item: FormId(1), at: None, name: "Thing".into(), count: 1, weight: None, value: None, kind, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: None, reference: None, live: false, source: None, ysi: None }
     }
 
     #[test]

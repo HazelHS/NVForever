@@ -87,6 +87,9 @@ use fnv_ui::expr::{Arg, Op, OpKind, Src};
 use fnv_ui::{TileId, Ui, Value};
 use std::collections::{HashMap, HashSet};
 
+mod search_input;
+pub(crate) use search_input::Search as InventorySearch;
+
 /// The menu's name [documented: inventory_menu.xml].
 pub const INVENTORY_MENU: &str = "InventoryMenu";
 /// Test aid: a tile or template of the file to take as missing, as `stats_menu::CUT_AID`:
@@ -669,6 +672,18 @@ pub struct Checked {
 /// [`Checked::tab_missed`]: the page does without its click, the keys and the knob turning the tabs
 /// [design]. The hit test is one walk of the menu however many rows there are.
 pub fn usable(ui: &Ui, menu: TileId, view: &MenuTiles, tabs: &[RowTile<usize>], tab: usize, pieces: &[Piece]) -> Result<Checked, String> {
+    // A mod overlay (such as The Weapon Mod Menu) may intentionally hide `IM_MainRect`
+    // (and `IM_Tabline`) to render its own child tiles inside `InventoryMenu`. Accept
+    // that layout as long as visible overlay pieces are being painted, while still
+    // rejecting a completely empty menu and keeping normal `IM_MainRect` checks intact
+    // when visible [design].
+    if ui.get_float(glow!("IM_MainRect/visible")) == Some(0.0) {
+        if pieces.is_empty() {
+            return Err("IM_MainRect is hidden and nothing else is shown".into());
+        }
+        let total = view.shown().map_or(view.rows[Side::Player as usize].len(), |shown| shown.lists[Side::Player as usize].rows.len());
+        return Ok(Checked { rows: total, rows_in_clip: 0, hit_tests: 0, candidates: 0, tab_missed: None });
+    }
     let is_text = |x: &&Piece| matches!(x.look, Look::Text { .. });
     let texts: HashMap<TileId, &Piece> = pieces.iter().filter(is_text).map(|x| (x.tile, x)).collect();
     let rows = &view.rows[Side::Player as usize];
@@ -792,12 +807,16 @@ pub struct InventoryTiles {
     pub modal: bool,
     /// Another menu took this frame's tile input (`super::input::feed`).
     pub others: bool,
+    /// Last `(tab, selected_index, row_tile, navigated)` synced into `ui_pointer` by non-pointer
+    /// navigation so repeated frames never steal hover/clicks from tabs, buttons, or modals
+    /// [design].
+    last_key_focus: Option<(usize, usize, TileId, u32)>,
     written: Written,
 }
 
 impl Default for InventoryTiles {
     fn default() -> Self {
-        InventoryTiles { navigation_scroll:None,ready: None, shown: None, pieces: Vec::new(), view: MenuTiles::new(&PATHS), cut: None, cut_until: None, modal: false, others: false, written: Written::default() }
+        InventoryTiles { navigation_scroll:None,ready: None, shown: None, pieces: Vec::new(), view: MenuTiles::new(&PATHS), cut: None, cut_until: None, modal: false, others: false, last_key_focus: None, written: Written::default() }
     }
 }
 impl InventoryTiles {
@@ -941,8 +960,13 @@ pub const HAND_BUILT_KEYS: [&str; 19] = ["W", "S", "A", "D", "E", "R", "X", "xup
 
 /// Whether a click a key made on the page's tiles acts: as `menus::key_click_acts`, and never for
 /// a controller's button the hand-built page answers to, which only a real press can make, stood
-/// in or not (its X drops by `items::keys`, on a controller working the controls alone).
-fn key_acts(key: &str, physical: &[&str]) -> bool {
+/// in or not (its X drops by `items::keys`, on a controller working the controls alone). When
+/// `mod_x` is true (`InventoryMenu/_PCButton_X` rebound to a custom tile), a physical `X` press
+/// flows through to the tile tree instead of being dropped as hand-built [design, #6495].
+fn key_acts(key: &str, physical: &[&str], mod_x: bool) -> bool {
+    if mod_x && key.eq_ignore_ascii_case("X") {
+        return true;
+    }
     menus::key_click_acts(INVENTORY_MENU, key, physical) && !(key.to_ascii_lowercase().starts_with("xbutton") && menus::hand_built_takes(INVENTORY_MENU, key))
 }
 
@@ -994,6 +1018,7 @@ pub(crate) struct ItemsPage<'w, 's> {
     sim: Option<ResMut<'w, crate::sim::SimState>>,
     sources: PageSources<'w>,
     tiles: ResMut<'w, InventoryTiles>,
+    search: Option<Res<'w, search_input::Search>>,
     fonts: super::draw::FontKit<'w>,
     time: crate::pause::AidTime<'w>,
     forms: Local<'s, Option<Forms>>,
@@ -1080,10 +1105,81 @@ fn pass(p: &mut ItemsPage<'_, '_>, late: bool) -> Option<Result<TileId, String>>
         let game = &script.rt.as_ref()?.game;
         let enter = labels != crate::pad::Labels::Keys && selected.is_some_and(|row| model::enter_acts(&sim.world, row));
         let words = (hints_of(game, selected, enter, labels), fnv_game::ui_loading::game_string(game, CONDITION_TITLE));
-        Some(Shown::of(m, card, tab, device, figures, repair, words, panel))
+        let mut shown = Shown::of(m, card, tab, device, figures, repair, words, panel);
+        apply_modify_lit(&mut shown, tab, tab == 0 && crate::pipboy::item_mod::current(active, sim, combat).is_some());
+        Some(shown)
     });
     let rt = script.rt.as_mut()?;
-    Some(page(&mut rt.game.ui_tree, new, late, &mut p.tiles, &mut p.fonts))
+    let ui = &mut rt.game.ui_tree;
+    let result = page(ui, new, late, &mut p.tiles, &mut p.fonts);
+    sync_keyboard_focus(&mut rt.game, &mut p.tiles, model, tab, late, result.is_ok());
+    let ui = &mut rt.game.ui_tree;
+    if late && result.is_ok() && rt.game.tweaks.menu_search && p.search.as_ref().is_some_and(|s| s.focused) {
+        if let Some(bar) = ui.find_tile(search_input::BAR) {
+            if let Some(caret) = super::draw::inventory_search_caret(ui, bar, &mut p.fonts) {
+                let index = p.tiles.pieces.partition_point(|piece| piece.depth <= caret.depth);
+                p.tiles.pieces.insert(index, caret);
+            }
+        }
+    }
+    Some(result)
+}
+
+/// Gate `Shown::modify_lit` on the Weapons tab (`tab == 0`) by whether an active item-mod
+/// offer exists for the selected weapon; non-Weapons tabs preserve `Shown::of`'s value.
+fn apply_modify_lit(shown: &mut Shown, tab: usize, has_mod_offer: bool) {
+    if tab == 0 {
+        shown.modify_lit = has_mod_offer;
+    }
+}
+
+/// Sync `ui_pointer` focus onto the selected inventory row when keyboard or script navigation
+/// moves selection, without stealing active pointer hover on repeated frames [design: ensures
+/// `GetActiveUIComponentID`, `mouseoverchange`, and `SetOnKBCTrlUIDeltaHandler` see keyboard
+/// row navigation identically to pointer hover].
+fn sync_keyboard_focus(
+    game: &mut fnv_game::Game<'_>,
+    tiles: &mut InventoryTiles,
+    model: Option<&crate::menu::model::MenuModel>,
+    tab: usize,
+    late: bool,
+    page_ok: bool,
+) -> bool {
+    if late {
+        return false;
+    }
+    match model {
+        Some(m) if !m.pointer_pick && page_ok && !tiles.modal && !tiles.others && m.quantity.is_none() => {
+            if m.selected_row(Side::Player).is_some() {
+                let sel = m.selected[Side::Player as usize];
+                if let Some(row) = tiles.view.rows[Side::Player as usize].get(sel) {
+                    let target = row.tile;
+                    let key = (tab, sel, target, m.navigated);
+                    if tiles.last_key_focus != Some(key) {
+                        let nav_changed = tiles.last_key_focus.is_some_and(|(_, _, _, prev_nav)| prev_nav != m.navigated);
+                        let has_hover = game.ui_pointer.active(&game.ui_tree).is_some();
+                        let focused = if nav_changed || !has_hover {
+                            fnv_game::ui_input::focus_tile(game, target, nav_changed)
+                        } else {
+                            false
+                        };
+                        tiles.last_key_focus = Some(key);
+                        return focused;
+                    }
+                }
+            }
+            false
+        }
+        Some(m) if m.pointer_pick => {
+            tiles.last_key_focus = None;
+            false
+        }
+        None => {
+            tiles.last_key_focus = None;
+            false
+        }
+        _ => false,
+    }
 }
 
 /// The trait writes so far, while `NVF_PLAY_TEST_TILE_COUNTS` asks for them.
@@ -1414,7 +1510,8 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             // `IM_CancelButton` is hidden so `Back` / `Backspace` leaves the folder.
             let folder_e = matches!(m.folder, Some(crate::menu::model::Folder::Keys | crate::menu::model::Folder::Cards))
                 && k.eq_ignore_ascii_case("E");
-            if !folder_e && !key_acts(k, &physical) {
+            let mod_x = k.eq_ignore_ascii_case("X") && crate::pipboy::item_mod::has_mod_pc_button_x(ui);
+            if !folder_e && !key_acts(k, &physical, mod_x) {
                 continue;
             }
         }
@@ -1533,6 +1630,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
 
 /// The resource, with the test aid read.
 pub(crate) fn setup(app: &mut App) {
+    search_input::install(app);
     let (cut, cut_until) = std::env::var(CUT_AID).ok().map_or((None, None), |v| {
         let (name, until) = stats_menu::parse_cut(&v);
         (Some(name), until)
@@ -2250,14 +2348,16 @@ mod tests {
     fn a_physical_key_is_the_hand_built_pages_a_scripts_tap_the_files() {
         // A key the page acts on itself, pressed: not through the file.
         for key in ["R", "X", "E"] {
-            assert!(!key_acts(key, &[key]), "{key}");
-            assert!(key_acts(key, &[]), "a script's tap of {key}");
+            assert!(!key_acts(key, &[key], false), "{key}");
+            assert!(key_acts(key, &[], false), "a script's tap of {key}");
         }
+        // When InventoryMenu rebinds _PCButton_X to a custom tile, physical X flows through.
+        assert!(key_acts("X", &["X"], true));
         // The controller's X has no key stood in for it and drops by `items::keys`: never twice.
-        assert!(!key_acts("xbuttonx", &[]));
-        assert!(!key_acts("xbuttony", &["xbuttony"]));
+        assert!(!key_acts("xbuttonx", &[], false));
+        assert!(!key_acts("xbuttony", &["xbuttony"], false));
         // A key the page does not take is the file's.
-        assert!(key_acts("Q", &["Q"]));
+        assert!(key_acts("Q", &["Q"], false));
     }
 
     #[test]
@@ -2333,6 +2433,10 @@ mod tests {
             .add_systems(Update,(feed,pipboy::apply_input,pipboy::items::keys,apply).chain()).add_systems(Last,project);
         app.update();
         NativeInventoryFixture {app,row:Vec2::new(row_point.0 as f32,row_point.1 as f32),tab:Vec2::new(tab_point.0 as f32,tab_point.1 as f32)}
+    }
+
+    pub(super) fn native_inventory_app() -> App {
+        native_inventory_fixture().app
     }
     #[test]
     fn actual_mobile_inventory_swipe_scrolls_without_using_or_assigning_and_native_tab_tap_dispatches_once(){
@@ -2892,5 +2996,331 @@ mod tests {
         assert_eq!(check(Some(Folder::Cards), 3), (0.0, 1.0, 1.0));
         // Tab root: Repair shown, Cancel/_KeyringOpen hidden.
         assert_eq!(check(None, 0), (1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn physical_key_x_reaches_custom_pc_button_x_tile_without_opening_item_mod() {
+        let run_key_x = |rebind_custom: bool| -> (bool, bool, Option<f64>) {
+            let mut app = App::new();
+            let mut state = ScriptState::over_no_plugins();
+            let game = &mut state.rt.as_mut().unwrap().game;
+            game.ui_files = Some(Box::new(MemSource::default()));
+            game.ui_tree = tree_changed(|xml| {
+                if rebind_custom {
+                    xml.replace(
+                        r#"<menu name="InventoryMenu">"#,
+                        r#"<menu name="InventoryMenu"><_PCButton_X>IM_CustomModBtn</_PCButton_X><hotrect name="IM_CustomModBtn"><target>&true;</target><clicked>0</clicked></hotrect>"#,
+                    )
+                } else {
+                    xml.replace(
+                        r#"<menu name="InventoryMenu">"#,
+                        r#"<menu name="InventoryMenu"><_PCButton_X>IM_ModButton</_PCButton_X>"#,
+                    )
+                    .replace(
+                        r#"<image name="IM_ModButton">"#,
+                        r#"<image name="IM_ModButton"><target>&true;</target><clicked>0</clicked>"#,
+                    )
+                }
+            });
+            let s = shown(2, 0);
+            let mut t = InventoryTiles::default();
+            let menu = run(&mut game.ui_tree, Some(s), &mut t).unwrap();
+            t.ready = Some(menu);
+            t.shown = Some(menu);
+
+            let model = MenuModel::empty_inventory();
+            let mut pip = PipBoy::default();
+            pip.page = Page::Items;
+            pip.phase = crate::pipboy::Phase::Up;
+            let mut keys = ButtonInput::<KeyCode>::default();
+            keys.press(KeyCode::KeyX);
+
+            app.insert_resource(state)
+                .insert_resource(TileMenus { inventory: true, ..Default::default() })
+                .insert_resource(pip)
+                .insert_resource(PipBoyScreen { image: Handle::default(), camera: Entity::PLACEHOLDER, on_model: true, pointer: None, scale: 1.0 })
+                .insert_resource(PipBoyAid::default())
+                .insert_resource(ActiveMenu(Some(model)))
+                .insert_resource(t)
+                .init_resource::<crate::pipboy::item_mod::PipItemMod>()
+                .init_resource::<crate::pipboy::repair::PipRepair>()
+                .insert_resource(crate::sim::SimState::over_placed([]))
+                .init_resource::<crate::menu::PromptKeys>()
+                .init_resource::<HotkeyHold>()
+                .init_resource::<Hotkeys>()
+                .init_resource::<crate::pipboy::KeysTaken>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .insert_resource(keys)
+                .add_message::<crate::ui_sounds::UiSound>()
+                .add_message::<PipBoyInput>()
+                .add_message::<TabHovered>()
+                .add_message::<MenuInput>()
+                .add_message::<RepairInput>()
+                .add_message::<ModInput>()
+                .add_systems(Update, (crate::pipboy::item_mod::keys, feed).chain());
+
+            app.update();
+            let taken = app.world().resource::<crate::pipboy::KeysTaken>().taken();
+            let mod_open = app.world().resource::<crate::pipboy::item_mod::PipItemMod>().is_open();
+            let target_path = if rebind_custom {
+                "InventoryMenu/IM_CustomModBtn/clicked"
+            } else {
+                "InventoryMenu/GLOW_BRANCH/IM_MainRect/IM_ButtonRect/IM_ModButton/clicked"
+            };
+            let clicked = app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.ui_tree.get_float(target_path);
+            (taken, mod_open, clicked)
+        };
+
+        // Custom _PCButton_X: item_mod::keys yields KeyX (does not take or open) and feed clicks IM_CustomModBtn.
+        let (taken, mod_open, clicked) = run_key_x(true);
+        assert!(!taken, "custom _PCButton_X must not be taken by item_mod::keys");
+        assert!(!mod_open, "custom _PCButton_X must not open built-in item-mod menu");
+        assert_eq!(clicked, Some(1.0), "physical KeyX must deliver click to custom _PCButton_X tile");
+
+        // Vanilla control (_PCButton_X = IM_ModButton): item_mod::keys takes KeyX and feed does not click tile.
+        let (taken_v, _, clicked_v) = run_key_x(false);
+        assert!(taken_v, "vanilla IM_ModButton keeps KeyX hand-built in item_mod::keys");
+        assert_ne!(clicked_v, Some(1.0), "vanilla physical KeyX must not click IM_ModButton through feed");
+    }
+
+    #[test]
+    fn hidden_main_rect_overlay_usability_checks() {
+        let mut ui = tree_changed(|xml| {
+            xml.replace(
+                r#"<rect name="IM_MainRect">"#,
+                r#"<rect name="IM_MainRect"><visible>1</visible>"#,
+            )
+        });
+        let mut t = InventoryTiles::default();
+        let menu = run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
+        let pieces = TestFonts.set_out(&ui, menu);
+        assert!(!pieces.is_empty());
+
+        // 1. IM_MainRect/visible == 0 with visible overlay pieces passes usable().
+        assert!(ui.set_float(glow!("IM_MainRect/visible"), 0.0));
+        let ok = usable(&ui, menu, &t.view, &t.written.tabs, 0, &pieces).expect("hidden IM_MainRect with overlay pieces must stay on tiles");
+        assert_eq!(ok.rows, 2);
+        assert_eq!(ok.rows_in_clip, 0);
+
+        // 2. IM_MainRect/visible == 0 with zero visible pieces still fails usable().
+        let err = usable(&ui, menu, &t.view, &t.written.tabs, 0, &[]).expect_err("hidden IM_MainRect with no pieces must fall back");
+        assert!(err.contains("nothing else is shown"), "unexpected err: {err}");
+
+        // 3. IM_MainRect/visible != 0 with no visible rows still returns "no row shows whole".
+        assert!(ui.set_float(glow!("IM_MainRect/visible"), 1.0));
+        let err = usable(&ui, menu, &t.view, &t.written.tabs, 0, &[]).expect_err("visible IM_MainRect with no visible rows must fail");
+        assert_eq!(err, "no row shows whole");
+    }
+
+    #[test]
+    fn modify_lit_gates_weapons_tab_on_active_item_mod_and_preserves_other_tabs() {
+        let (mut ui, mut t) = (tree(), InventoryTiles::default());
+        let mod_button = button_path("IM_ModButton");
+
+        // Weapons tab (tab == 0): lit only when an active item-mod offer exists.
+        let mut moddable = shown(2, 0);
+        moddable.modify = true;
+        apply_modify_lit(&mut moddable, 0, true);
+        assert!(moddable.modify_lit);
+        run(&mut ui, Some(moddable), &mut t).unwrap();
+        assert_eq!(at(&ui, &mod_button, "target"), 1.0);
+
+        let mut unmoddable = shown(2, 0);
+        unmoddable.modify = true;
+        assert!(unmoddable.modify_lit, "precondition: selected row starts lit before gating");
+        apply_modify_lit(&mut unmoddable, 0, false);
+        assert!(!unmoddable.modify_lit);
+        run(&mut ui, Some(unmoddable), &mut t).unwrap();
+        assert_eq!(at(&ui, &mod_button, "target"), 0.0);
+
+        // Non-Weapons tabs preserve Shown::of's existing modify_lit value.
+        let mut apparel_selected = shown(2, 0);
+        apparel_selected.modify_lit = true;
+        apply_modify_lit(&mut apparel_selected, 1, false);
+        assert!(apparel_selected.modify_lit);
+
+        let mut aid_empty = shown(0, 0);
+        aid_empty.modify_lit = false;
+        apply_modify_lit(&mut aid_empty, 2, true);
+        assert!(!aid_empty.modify_lit);
+    }
+
+    #[test]
+    fn keyboard_focus_sync_respects_navigation_hover_and_gates() {
+        let make_row = |id: u32, name: &str| Row {
+            item: FormId(id),
+            at: None,
+            name: name.into(),
+            count: 1,
+            weight: Some(1.0),
+            value: Some(10),
+            kind: None,
+            equipped: false,
+            quest: false,
+            condition: None,
+            icon: None,
+            price: None,
+            bartered: false,
+            loaded: false,
+            dim: false,
+            mods: 0,
+            mods_value: 0,
+            folder: None,
+            reference: None,
+            live: false,
+            source: None,
+            ysi: None,
+        };
+
+        let mut state = ScriptState::over_no_plugins();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        game.ui_tree = tree();
+        let mut tiles = InventoryTiles::default();
+        run(&mut game.ui_tree, Some(shown(2, 0)), &mut tiles).unwrap();
+        let row_a = rows(&tiles)[0].tile;
+        let row_b = rows(&tiles)[1].tile;
+        let drop_btn = resolve_tile(&game.ui_tree, &button_path("IM_DropButton")).unwrap();
+
+        let mut model = MenuModel::empty_inventory();
+        model.lists[Side::Player as usize].rows = vec![make_row(0x1001, "Row A"), make_row(0x1002, "Row B")];
+        model.selected[Side::Player as usize] = 0;
+
+        // 1) Late pass never syncs focus.
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, true, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+
+        // 2) Modal / others / quantity / pointer_pick gates skip focus sync.
+        tiles.modal = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+        tiles.modal = false;
+
+        tiles.others = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+        tiles.others = false;
+
+        model.pointer_pick = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), None);
+        model.pointer_pick = false;
+
+        // 3) Empty hover on a non-late, non-modal pass syncs Row A.
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_a));
+
+        // 4) Pointer moves onto a button; repeated frame with unchanged `navigated` must NOT steal hover.
+        assert!(fnv_game::ui_input::focus_tile(game, drop_btn, false));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(drop_btn));
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(drop_btn));
+
+        // Even if selection index changes without `navigated` advancing (e.g. tab/list rebuild),
+        // active pointer hover is preserved.
+        model.selected[Side::Player as usize] = 1;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(drop_btn));
+
+        // 5) Explicit keyboard navigation (`navigated` increments) moves focus onto Row B.
+        model.navigated = 1;
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_b));
+
+        // 6) `pointer_pick` resets `last_key_focus`; once hover clears, next sync re-applies focus.
+        model.pointer_pick = true;
+        assert!(!sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(tiles.last_key_focus, None);
+    }
+
+    #[test]
+    fn opening_inventory_without_key_press_does_not_fire_keyboard_selection_event() {
+        let make_row = |id: u32, name: &str| Row {
+            item: FormId(id),
+            at: None,
+            name: name.into(),
+            count: 1,
+            weight: Some(1.0),
+            value: Some(10),
+            kind: None,
+            equipped: false,
+            quest: false,
+            condition: None,
+            icon: None,
+            price: None,
+            bartered: false,
+            loaded: false,
+            dim: false,
+            mods: 0,
+            mods_value: 0,
+            folder: None,
+            reference: None,
+            live: false,
+            source: None,
+            ysi: None,
+        };
+
+        let mut state = ScriptState::over_no_plugins();
+        let game = &mut state.rt.as_mut().unwrap().game;
+        game.ui_tree = tree_changed(|xml| {
+            xml.replace(
+                r#"<menu name="InventoryMenu">"#,
+                r#"<menu name="InventoryMenu"><class>&InventoryMenu;</class><_overs>0</_overs><_kb>0</_kb><_kbMenu>0</_kbMenu>"#,
+            )
+        });
+        let mut tiles = InventoryTiles::default();
+        run(&mut game.ui_tree, Some(shown(2, 0)), &mut tiles).unwrap();
+        let row_a = rows(&tiles)[0].tile;
+        let row_b = rows(&tiles)[1].tile;
+
+        game.run_query(
+            r#"Begin Function { }
+SetOnMouseoverChangeEventHandler (Begin Function {int m}
+ModUIFloat "InventoryMenu/_overs" 1
+End) 1 1002
+SetOnKBCTrlUIDeltaHandler 1 (Begin Function {int m}
+ModUIFloat "InventoryMenu/_kb" 1
+SetUIFloat "InventoryMenu/_kbMenu" m
+End) 0 1002
+End
+"#,
+            fnv_game::game::RunCtx::default(),
+        )
+        .unwrap();
+
+        let ui_num = |g: &fnv_game::Game<'_>, name: &str| {
+            let root = g.ui_tree.find_tile("InventoryMenu").unwrap();
+            g.ui_tree.tile(root).get(name).map(fnv_ui::Value::num).unwrap_or(0.0)
+        };
+
+        let mut model = MenuModel::empty_inventory();
+        model.lists[Side::Player as usize].rows = vec![make_row(0x1001, "Row A"), make_row(0x1002, "Row B")];
+        model.selected[Side::Player as usize] = 0;
+
+        // Menu open with NO key pressed: initial highlight moves to Row A (mouseoverchange fires),
+        // but SetOnKBCTrlUIDeltaHandler / jg8_keyboard_selection must NOT fire.
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_a));
+        assert_eq!(ui_num(game, "_overs"), 1.0);
+        assert_eq!(ui_num(game, "_kb"), 0.0);
+
+        // Real keyboard step (`navigated` advances): focus moves to Row B and fires both handlers.
+        model.selected[Side::Player as usize] = 1;
+        model.navigated = 1;
+        assert!(sync_keyboard_focus(game, &mut tiles, Some(&model), 0, false, true));
+        assert_eq!(game.ui_pointer.active(&game.ui_tree), Some(row_b));
+        assert_eq!(ui_num(game, "_overs"), 2.0);
+        assert_eq!(ui_num(game, "_kb"), 1.0);
+        assert_eq!(ui_num(game, "_kbMenu"), 1002.0);
+    }
+
+    #[test]
+    fn inventory_list_rows_receive_builtin_tile_id_29_when_template_omits_id() {
+        let mut ui = tree();
+        let mut t = InventoryTiles::default();
+        run(&mut ui, Some(shown(2, 0)), &mut t).unwrap();
+        let row0 = t.view.rows[Side::Player as usize].first().expect("row 0");
+        let row1 = t.view.rows[Side::Player as usize].get(1).expect("row 1");
+        assert_eq!(ui.tile(row0.tile).get("id").map(Value::num), Some(29.0));
+        assert_eq!(ui.tile(row1.tile).get("id").map(Value::num), Some(29.0));
     }
 }

@@ -42,6 +42,10 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialGate, MaterialPipeline, MaterialPipelineKey};
 use bevy::shader::ShaderRef;
 
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub use nvf_assets::nif_surface_blend::{GRID, HeightLayout, DEFAULT_RESOLUTION, RESOLUTIONS};
 /// Texels across the 3x3-cell colour atlas.
 pub fn atlas_width(resolution: u32) -> u32 { 3 * resolution }
@@ -695,7 +699,7 @@ impl SurfaceCache {
         self.ready = None;
         self.published = None;
         self.unsettled_frames = 0;
-        *self.submitted.lock().unwrap() = None;
+        *lock_or_recover(&self.submitted) = None;
     }
 }
 
@@ -759,13 +763,17 @@ pub fn ground_square(layout: HeightLayout, local: Vec2) -> (UVec2, Vec2, usize) 
     let f = fine - square.as_vec2();
     (square, f, usize::from(f.y > f.x))
 }
+fn checked_slot(origin: (i32, i32), point: Vec2) -> Option<((i32, i32), (i32, i32))> {
+    if !point.is_finite() { return None; }
+    let cell = fnv_world::cell_of(point.x, point.y);
+    let slot = (cell.0.checked_sub(origin.0)?, cell.1.checked_sub(origin.1)?);
+    ((0..3).contains(&slot.0) && (0..3).contains(&slot.1)).then_some((cell, slot))
+}
 /// [design] The shader's ground under game-space `point` (`mesh_terrain_lookup`): the
 /// fraction within the ground square and its triangle's plane coefficients `a`, `dx`, `dy`;
 /// `None` outside the atlas or without heights there.
 fn ground_plane(layout: HeightLayout, data: &[u8], origin: (i32, i32), point: Vec2) -> Option<(Vec2, [f32; 3])> {
-    let cell = fnv_world::cell_of(point.x, point.y);
-    let slot = (cell.0 - origin.0, cell.1 - origin.1);
-    if !(0..3).contains(&slot.0) || !(0..3).contains(&slot.1) { return None; }
+    let (cell, slot) = checked_slot(origin, point)?;
     let local = point / fnv_world::land::SPACING - Vec2::new(cell.0 as f32, cell.1 as f32) * GRID as f32;
     let (square, f, triangle) = ground_square(layout, local);
     let coefficient = |c| {
@@ -801,9 +809,7 @@ pub fn lookup_covered_status(layout: HeightLayout, data: &[u8], origin: (i32, i3
 /// quadrant; neighbouring taps that are not covered and captured get no weight. The cell's
 /// own live coverage is part of the height check before it.
 pub fn lookup_level_status(layout: HeightLayout, data: &[u8], origin: (i32, i32), point: Vec2, resolution: u32, coverage: u32, lod: f32) -> LookupStatus {
-    let cell = fnv_world::cell_of(point.x, point.y);
-    let slot = (cell.0 - origin.0, cell.1 - origin.1);
-    if !(0..3).contains(&slot.0) || !(0..3).contains(&slot.1) { return LookupStatus::OutOfRange; }
+    let Some((cell, slot)) = checked_slot(origin, point) else { return LookupStatus::OutOfRange };
     let local = point / 4096.0 - Vec2::new(cell.0 as f32, cell.1 as f32);
     let square = (local * layout.grid() as f32).floor().as_uvec2().min(UVec2::splat(layout.grid() as u32 - 1));
     let at = height_index(layout, slot, (square.x as usize, square.y as usize), 0, 0);
@@ -915,16 +921,22 @@ pub fn probe_normal(layout: HeightLayout, data: &[u8], origin: (i32, i32), point
 }
 fn publication_probe(layout: HeightLayout, data: &[u8], origin: (i32, i32), point: Vec2, resolution: u32) -> String {
     let cell = fnv_world::cell_of(point.x, point.y);
-    let slot = (cell.0 - origin.0, cell.1 - origin.1);
+    let slot = (cell.0.saturating_sub(origin.0), cell.1.saturating_sub(origin.1));
     let local = point / fnv_world::land::SPACING - Vec2::new(cell.0 as f32, cell.1 as f32) * GRID as f32;
     // The ground's square and triangle (surface squares, `layout.grid()` a side).
     let (square, _, triangle) = ground_square(layout, local);
-    let at = height_index(layout, slot, (square.x as usize, square.y as usize), triangle, 0);
+    let in_bounds = checked_slot(origin, point);
+    let height_bytes = if let Some((_, valid_slot)) = in_bounds {
+        let at = height_index(layout, valid_slot, (square.x as usize, square.y as usize), triangle, 0);
+        data.get(at..at + 4).map_or_else(|| "none".to_string(), |bytes| format!("{bytes:?}"))
+    } else {
+        "none".to_string()
+    };
     let normal = probe_normal(layout, data, origin, point).map_or("none".to_string(), |n| format!("({:.3}, {:.3}, {:.3})", n.x + 0.0, n.y + 0.0, n.z + 0.0));
     // [design] Round 10a: the probe cell's detail mask (the colour classification above is
     // the colour cache's; the layers are checked separately, as in the shader).
-    let detail = if (0..3).contains(&slot.0) && (0..3).contains(&slot.1) { detail_mask(layout, data, slot) } else { 0 };
-    format!("probe-cell={cell:?} probe-slot={slot:?} probe-game-xy={point:?} probe-square={square:?} probe-triangle={triangle} probe-height-bytes={:?} probe-status={:?} probe-normal={normal} probe-detail-mask={detail:#x}", &data[at..at + 4], lookup_status(layout, data, origin, point, resolution))
+    let detail = in_bounds.map_or(0, |(_, valid_slot)| detail_mask(layout, data, valid_slot));
+    format!("probe-cell={cell:?} probe-slot={slot:?} probe-game-xy={point:?} probe-square={square:?} probe-triangle={triangle} probe-height-bytes={height_bytes} probe-status={:?} probe-normal={normal} probe-detail-mask={detail:#x}", lookup_status(layout, data, origin, point, resolution))
 }
 /// [design] #2149/#2661: a cell's surface `heights` (`layout.side()` squared, row-major,
 /// rows south to north: `Surface::heights`) as both triangles' planes of each surface square
@@ -1263,7 +1275,7 @@ fn bake_span(world: &mut World, state: &mut bevy::ecs::system::SystemState<BakeS
 fn reset_receipts(views: Query<&BakeView>, mut cameras: ResMut<bevy::render::camera::SortedCameras>) {
     // Freeze successful generations before another view pass can clear their target.
     cameras.0.retain(|camera| !views.get(camera.entity).is_ok_and(|view| view.complete.load(Ordering::Acquire)));
-    for view in &views { view.drawn.lock().unwrap().clear(); }
+    for view in &views { lock_or_recover(&view.drawn).clear(); }
 }
 /// [design] Round 10b: the compute pipeline that filters a baked cell's lower colour levels
 /// (terrain_surface_mips.wgsl). Created when the first bake view reaches the render world
@@ -1377,7 +1389,7 @@ fn assemble_atlas(
             && plan.source.as_ref().is_none_or(|s| images.get(s).is_some())
             && plan.bake.as_ref().is_none_or(|b| images.get(b).is_some());
         view.resources_ready.store(available, Ordering::Release);
-        if !available || view.complete.load(Ordering::Acquire) || !draws_ready(&view.expected, &view.drawn.lock().unwrap()) { continue; }
+        if !available || view.complete.load(Ordering::Acquire) || !draws_ready(&view.expected, &lock_or_recover(&view.drawn)) { continue; }
         let Some(destination) = images.get(&plan.destination) else { continue };
         let filter = match (&mips, plan.baked.is_empty()) { (_, true) => None, (Some(m), false) => Some(m), (None, false) => continue };
         let mut encoder = device.create_command_encoder(&bevy::render::render_resource::CommandEncoderDescriptor { label: Some("mesh terrain atlas assembly") });
@@ -1402,7 +1414,7 @@ fn draws_ready(expected: &HashSet<Entity>, drawn: &HashSet<Entity>) -> bool { ex
 fn submit_receipts(views: Query<&BakeView>) {
     for view in &views {
         if view.resources_ready.load(Ordering::Acquire) && view.complete.load(Ordering::Acquire) {
-            *view.submitted.lock().unwrap() = Some(view.receipt);
+            *lock_or_recover(&view.submitted) = Some(view.receipt);
         }
     }
 }
@@ -1415,7 +1427,7 @@ impl<P: PhaseItem> RenderCommand<P> for BakeReceipt {
         if let Some(view) = view {
             // NoAutomaticBatching + NoIndirectDrawing: one successful indexed draw
             // represents this exact quadrant, with no indirect culling ambiguity.
-            view.drawn.lock().unwrap().insert(item.main_entity().id());
+            lock_or_recover(&view.drawn).insert(item.main_entity().id());
         }
         RenderCommandResult::Success
     }
@@ -1705,11 +1717,11 @@ pub fn update_cache(
         }
         cache.signature = None;
         cache.ready = None;
-        *cache.submitted.lock().unwrap() = None;
+        *lock_or_recover(&cache.submitted) = None;
     }
     // Consume only exact receipts for the current request and source publication.
     let publish = cache.ready.take();
-    let received = cache.submitted.lock().unwrap().take();
+    let received = lock_or_recover(&cache.submitted).take();
     cache.ready = received;
     if cache.signature.as_ref() == Some(&signature) {
         if cache.job.as_ref().is_some_and(|j| Some(j.receipt) == publish
@@ -2244,6 +2256,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn production_render_layer_reservations_are_distinct() {
+        use crate::place_layers::Slot;
         let layers = [
             ("world", 0), ("water", crate::reflection::WATER_LAYER),
             ("shadow", crate::sky::SHADOW_LAYER), ("arms", crate::sky::ARMS_LAYER),
@@ -2262,10 +2275,16 @@ pub(crate) mod tests {
             ("culled", crate::rooms::CULL_LAYER),
             ("volumetric clouds", crate::volumetric_clouds::VOLUME_LAYER),
             ("flat clouds beside the volume", crate::volumetric_clouds::FLAT_CLOUD_LAYER),
+            // A seamless doors place of slot B or C draws on its own place, water and decal
+            // layers (#5771).
+            ("slot B place", Slot::B.layers().0), ("slot B water", Slot::B.layers().1), ("slot B decal", Slot::B.layers().2),
+            ("slot C place", Slot::C.layers().0), ("slot C water", Slot::C.layers().1), ("slot C decal", Slot::C.layers().2),
         ];
         for (i, a) in layers.iter().enumerate() {
             for b in &layers[i + 1..] { assert_ne!(a.1, b.1, "{} and {}", a.0, b.0); }
         }
+        // Slot A is the world's, the water's and the decals' layers as they always were.
+        assert_eq!(Slot::A.layers(), (0, crate::reflection::WATER_LAYER, crate::decals::DECAL_LAYER));
         // RenderLayers::layer literal calls in particles.rs/effect_shaders.rs are test
         // fixtures, not further production reservations. Multi-layer views combine these.
     }
@@ -4056,5 +4075,38 @@ pub(crate) mod tests {
         let mut cameras = app.world_mut().query_filtered::<(&Tonemapping, &DebandDither, &Msaa), With<BakeView>>();
         let (tonemapping, dither, msaa) = cameras.single(app.world()).unwrap();
         assert_eq!((*tonemapping, *dither, *msaa), (Tonemapping::None, DebandDither::Disabled, Msaa::Off));
+    }
+
+    #[test]
+    fn publication_probe_handles_out_of_range_and_non_finite_points_without_panicking() {
+        let layout = HeightLayout::STORED;
+        let data = vec![0u8; layout.bytes(true)];
+        for origin in [(0, 0), (-18, -1), (18, 1)] {
+            for point in [
+                Vec2::new(-500_000.0, -500_000.0),
+                Vec2::new(500_000.0, 500_000.0),
+                Vec2::new(f32::NAN, 0.0),
+                Vec2::new(0.0, f32::INFINITY),
+                Vec2::new(f32::NEG_INFINITY, 0.0),
+            ] {
+                let line = publication_probe(layout, &data, origin, point, DEFAULT_RESOLUTION);
+                assert!(line.contains("probe-height-bytes=none"), "origin={origin:?} point={point:?}: {line}");
+                assert!(line.contains("probe-status=OutOfRange"), "origin={origin:?} point={point:?}: {line}");
+                assert!(line.contains("probe-normal=none"), "origin={origin:?} point={point:?}: {line}");
+                assert!(line.contains("probe-detail-mask=0x0"), "origin={origin:?} point={point:?}: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn lock_or_recover_returns_inner_state_after_poison() {
+        let mutex = Arc::new(Mutex::new(Some(42u32)));
+        let poisoned = Arc::clone(&mutex);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.lock().unwrap();
+            panic!("intentional poison");
+        }).join();
+        assert!(mutex.is_poisoned());
+        assert_eq!(lock_or_recover(&mutex).take(), Some(42));
     }
 }

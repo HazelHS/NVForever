@@ -20,11 +20,13 @@ mod crosshair_prompt_tests;
 mod crosshair_sleeper_tests;
 mod crosshair_water_tests;
 mod perk_choice_tests;
+mod recipe_activation_tests;
 mod reticle_limb_tests;
 mod sip_pace_tests;
 
 const STIMPAK: u32 = 0x100;
 const KEY: u32 = 0x101;
+const MAGAZINE: u32 = 0x102;
 const CHEST: u32 = 0x120;
 const DOOR: u32 = 0x130;
 const HIDDEN_DOOR: u32 = 0x131; // no FULL, as OffDoorHidden01 (#1598)
@@ -102,6 +104,9 @@ pub(crate) fn placed(id: u32, base: u32, cell: u32) -> PlacedRef {
 
 fn sim() -> SimState {
     let mut forms = FormStore::default();
+    let magazine = base(MAGAZINE, Some("Magazine"), item(ItemKind::Misc));
+    forms.sigs.insert(magazine.id, magazine.sig);
+    forms.bases.insert(magazine.id, magazine);
     let chest = || BaseData::Container(Container { respawns: false, entries: Vec::new() });
     for mut b in [
         base(STIMPAK, Some("Stimpak"), item(ItemKind::Aid)),

@@ -21,7 +21,7 @@
 //!   list 5 item 12 asked for a range by Perception (Perception × 2048 until #2348); the
 //!   fixed range follows the original instead (docs/owner-review.md).
 //! - **Discovery**: the Pip-Boy's DATA page notes the markers the player comes within the
-//!   radius of (`crate::pipboy::data`); each new one shows "Place found" over its
+//!   radius of (`crate::pipboy::data`); each new one shows "You have discovered" over its
 //!   name where quests are announced (`crate::quest_messages`), and gives the player
 //!   `iXPRewardDiscoverMapMarker` experience [observed: 10 in FalloutNV.esm, and "+10 XP"
 //!   on the owner's screenshot]. A save keeps the markers found.
@@ -278,8 +278,9 @@ static DOOR_RANGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 
 /// The doors leading elsewhere (placed references with a teleport) of the player's place:
 /// the interior's, or the worldspace's cells and its persistent cell; less those hidden
-/// from the local map. FormID and place.
-fn doors_of(refs: &fnv_sim::refs::RefTable, loc: &Location) -> Vec<(u32, [f32; 3])> {
+/// from the local map. FormID and place. Seamless doors weigh the same doors
+/// (`crate::seamless::stage`, #5771).
+pub(crate) fn doors_of(refs: &fnv_sim::refs::RefTable, loc: &Location) -> Vec<(u32, [f32; 3])> {
     let mut cells: Vec<FormId> = match loc.interior {
         Some(c) => vec![FormId(c)],
         None => refs.cell_world.iter().filter(|(_, w)| w.0 == loc.world).map(|(c, _)| *c).chain(refs.world_persistent.get(&FormId(loc.world)).copied()).collect(),

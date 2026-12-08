@@ -257,7 +257,15 @@ Day package chosen within the last 24 hours, and whose conditions pass (the acto
 the subject, the package's target as the target); with none valid the actor keeps its
 current list package (§4). `EvaluatePackage` always chooses; the periodic choice leaves
 a Must Complete / Must Reach Location package that has not met its goal, and a Continue
-If PC Near package while the player is in the actor's cell.
+If PC Near package while the player is in the actor's cell. For a type with no done state
+(Guard, Sandbox, Sleep, Eat, Wander, Follow, Accompany: its goal is never met, #2012),
+Must Complete holds for good, but Must Reach Location ends once the actor reaches the
+package's location [design, from the flag's name and the wiki's "Must Complete" wording
+above; issue #6045: TrudyRef's gunfight Guard package `GSTrudyGunfightPackage`, Must Reach
+Location, held her at her post after stage 100 of VMS16 cleared `bGunFightStart`, until a
+script ran EvaluatePackage. FalloutNV.esm has 276 such packages: Guard 34, Sandbox 60,
+Sleep 70, Eat 100, Follow 11, Wander 1, observed with `fnvtool ai packages` by the issue's
+analysis].
 
 **Locations** ("Standard Location"): near editor location (default), near current
 location, in cell (radius ignored), near reference; the radius is editable.
@@ -357,7 +365,12 @@ location, in cell (radius ignored), near reference; the radius is editable.
   and forth) and start at the nearest point; non-repeatable ones start at the first point
   and are done at the last; data on the points (Idle Markers, XMarkerHeading: idle time,
   topic, result script, facing). In New Vegas a patrolling actor never re-evaluates its
-  package list.
+  package list. A point that is furniture is used for its idle time; a non-repeatable
+  patrol that ends at furniture with no idle time uses it and stays (Pvt. Morales's
+  patrol to her linked VBench01 0x000FC46F at Camp McCarran, #5912) [observed: capture
+  o36d_morales_5912, 2026-12-06, `coc CampMCTermInt01` at 11:00: her package
+  DefaultPatrolWeaponDrawn 0x00023619 within 10 s, `GetSitting` 2 then 3 from 20 s on and
+  for the whole minute after, 53.7 units from the bench's reference point].
 - **Sleep**: find a bed within the location radius and sleep for the duration.
 - **Eat**: travel to the eat location and eat (sitting if furniture is free), search for
   food if allowed, else wander there.
@@ -1354,6 +1367,14 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   at once per trip, after the cells around the player have loaded; those put somewhere
   join the AI and are drawn under the loading screen, so the screen waits for their
   bodies.
+- **Behind a seamless door** (the Seamless doors row, #5771) [design]: the far side of the
+  door near the player is loaded ahead, out of sight, and gets this arrival once it has
+  loaded, not at the crossing: its residents and those of the interiors behind its doors
+  that the player did not see in the last game hour are put at their package's place by
+  the same rules, except that a walk ending in the place the player is in is walked, not
+  skipped, so nobody appears in sight (`fnv_ai::Ai::arrive_unseen`, engine `residents.rs`
+  `Core::arrive_staged`). The crossing moves nobody; meanwhile the place's residents go on
+  in the high process (observer check 5771-npc-followed-through-a-door).
 - **Open** (docs/handoff/observer-checks.md, check 68): whether the original puts the
   actor exactly at the walk's end or somewhere part-way / within the package's radius;
   whether a short fast travel inside the loaded area moves anybody (ours: nobody,

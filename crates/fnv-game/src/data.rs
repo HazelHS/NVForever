@@ -248,14 +248,14 @@ impl InfoDef {
         self.flags & flag != 0
     }
 
-    /// Indices into [`InfoDef::responses`] in the order they are said: by response
-    /// number, record order among equal numbers [documented: xEdit "Response number";
-    /// hypothesis that the number, not the record order, decides where the two differ,
-    /// dialogue.md §2].
+    /// Indices into [`InfoDef::responses`] in the order they are said: the order the
+    /// TRDT subrecords are stored in the record, whatever their response numbers
+    /// [observed: issue #6461, INFO 0x00129324 stores numbers 1, 4, 2, 3 and its texts
+    /// read in that stored order; spec-notes/dialogue.md §2]. The response number names
+    /// the voice and lip files only (`fnv_voice`, spec-notes/voice.md §2.3), which go by
+    /// the record index and so by each response's own number.
     pub fn response_order(&self) -> Vec<usize> {
-        let mut ix: Vec<usize> = (0..self.responses.len()).collect();
-        ix.sort_by_key(|&i| self.responses[i].number);
-        ix
+        (0..self.responses.len()).collect()
     }
 }
 
@@ -976,6 +976,8 @@ pub use crate::package::PackageDef;
 pub struct GameData {
     pub table: FunctionTable,
     pub param_types: ParamTypes,
+    pub(crate) itr_cover_source: crate::itr_cover::CoverMeshSource,
+    pub(crate) itr_cover_meshes: std::sync::OnceLock<crate::itr_cover::CoverMeshes>,
     pub load_order: Vec<String>,
     /// The plugins (load-order indices) that hold each form more than one plugin
     /// defines or overrides, in load order (LU's GetFormMods, [`GameData::form_plugins`]).
@@ -1125,6 +1127,9 @@ pub struct GameData {
     /// [documented: xEdit wbDefinitionsFNV.pas RACE "Older", "Younger"].
     pub race_older: HashMap<FormId, FormId>,
     pub race_younger: HashMap<FormId, FormId>,
+    /// Precomputed winning & load-order-merged `RACE` `HNAM`/`ENAM` lists and playable
+    /// `HAIR`/`EYES` pools (`fnv_sim::race_merge`), shared with `fnv-actor`.
+    pub race_hair_eye: fnv_sim::race_merge::RaceHairEyeData,
     /// FACT XNAM: (other faction, group combat reaction 0 neutral, 1 enemy, 2 ally,
     /// 3 friend).
     pub faction_reactions: HashMap<FormId, Vec<(FormId, i64)>>,
@@ -1229,6 +1234,7 @@ pub struct GameData {
     /// The radiation markers (placed references with XRAD) by the space they are in: a
     /// worldspace, or an interior cell (`crate::radiation`).
     pub radiation_markers: HashMap<FormId, Vec<crate::radiation::RadMarker>>,
+    pub(crate) placed_actors_by_cell: HashMap<FormId, Vec<FormId>>,
     /// CLAS DATA "Buys/Sells and Services" flags by class (`crate::services`)
     /// [documented: xEdit wbDefinitionsFNV.pas CLAS DATA, after the four tag skills and
     /// the class flags].
@@ -1241,6 +1247,8 @@ pub struct GameData {
     pub source_units: Vec<crate::source_compile::SourceUnit>,
     /// [`GameData::scripts_use_nif_blocks`], found the first time it is asked.
     nif_block_scripts: OnceLock<bool>,
+    /// [`GameData::story_reads`], found the first time it is asked.
+    story_reads: OnceLock<crate::coop::StoryReads>,
 }
 
 /// An idle animation (IDLE) as far as playing it goes: the file it names and how often
@@ -2058,10 +2066,19 @@ impl GameData {
             .collect();
         clock.lap("form flags, record field handles");
         let radiation_markers = crate::radiation::markers(refs);
+        let mut placed_actors_by_cell: HashMap<FormId, Vec<FormId>> = HashMap::new();
+        for actor in refs.refs.values().filter(|r| matches!(&r.sig, b"ACHR" | b"ACRE")) {
+            if let Some(cell) = actor.cell {
+                placed_actors_by_cell.entry(cell).or_default().push(actor.id);
+            }
+        }
         clock.lap("radiation markers");
+        let race_hair_eye = fnv_sim::race_merge::RaceHairEyeData::build(lo, schema);
         let mut d = GameData {
             table,
             param_types: param_types.clone(),
+            itr_cover_source: crate::itr_cover::CoverMeshSource::default(),
+            itr_cover_meshes: std::sync::OnceLock::new(),
             load_order: lo.plugins.iter().map(|p| p.name.clone()).collect(),
             form_overrides: lo.index.iter().filter(|(_, d)| d.len() > 1).map(|(&id, d)| (FormId(id), d.iter().map(|x| x.plugin).collect())).collect(),
             plugin_versions: lo.plugins.iter().map(|p| p.header.version).collect(),
@@ -2125,6 +2142,7 @@ impl GameData {
             child_races: HashSet::new(),
             race_older: HashMap::new(),
             race_younger: HashMap::new(),
+            race_hair_eye,
             faction_reactions: HashMap::new(),
             faction_modifiers: HashMap::new(),
             faction_flags: HashMap::new(),
@@ -2160,11 +2178,13 @@ impl GameData {
             default_objects: Vec::new(),
             water_damage: HashMap::new(),
             radiation_markers,
+            placed_actors_by_cell,
             class_services: HashMap::new(),
             issues: Issues::default(),
             read_issues: ReadIssues::default(),
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
+            story_reads: OnceLock::new(),
         };
         // Decode every unit once.
         let mut all_units: Vec<ScriptUnit> = Vec::new();
@@ -2520,7 +2540,11 @@ impl GameData {
         }
         d.idle_children = idle_children(&d.idles);
         clock.lap("need stages, idle children");
-        let (mut lines, order, first_plugin) = topic_lines(lo);
+        let (mut lines, order, first_plugin, cover_navms) = topic_lines(lo);
+        d.itr_cover_source = crate::itr_cover::CoverMeshSource::new(
+            (0..lo.plugins.len()).map(|pi| lo.master_map(pi).to_vec()).collect(),
+            cover_navms,
+        );
         clock.lap("dialogue lines listed");
         for list in lines.values_mut() {
             d.lines_moved_by_previous += follow_previous(list, &first_plugin, &d.infos);
@@ -2582,6 +2606,13 @@ impl GameData {
             let finder = crate::nif_blocks::NifCallFinder::new(&self.table);
             self.units.par_iter().any(|c| finder.program(&c.program))
         })
+    }
+
+    /// The placed references' variables scripts read by name and the bases they ask
+    /// GetDeadCount of (`crate::coop::StoryReads`, a co-op host's story): found once, the
+    /// first time it is asked.
+    pub fn story_reads(&self) -> &crate::coop::StoryReads {
+        self.story_reads.get_or_init(|| crate::coop::story_reads(self))
     }
 
     /// The SCPT a base form or quest runs, if it is a compiled script.
@@ -2753,8 +2784,8 @@ impl GameData {
 
     /// The lines an actor can say for `topic`, in the order they are tried: its own lines
     /// and the lines it shares from other topics (INFC / INFX, [`GameData::shared_lines`])
-    /// [observed: Red Lucy's choice "What's this place?" (VMS38VMS38RedLucyTopic047) has
-    /// no line of its own and shares the answer of the topic of the same name; of the 257
+    /// [observed: Red Lucy's choice VMS38VMS38RedLucyTopic047 has no line of its own and
+    /// shares the answer of the topic with the same prompt (VMS38VMS38RedLucyTopic004); of the 257
     /// player lines whose choices all lack lines of their own, 250 get a choice with
     /// lines this way, dialogue.md §1.2], sorted as [`GameData::lines_by_priority`].
     pub fn lines_tried(&self, topic: FormId) -> Vec<FormId> {
@@ -2897,7 +2928,12 @@ fn linked_from(defs: &HashMap<FormId, TopicDef>, infos: &HashMap<FormId, InfoDef
 /// Every topic's dialogue lines in file order (first-defining plugin, then place in that
 /// file), where each topic (DIAL) is first defined (plugin, record ordinal), and the
 /// plugin that first defines each line.
-type TopicLines = (HashMap<FormId, Vec<FormId>>, HashMap<FormId, (usize, usize)>, HashMap<FormId, usize>);
+type TopicLines = (
+    HashMap<FormId, Vec<FormId>>,
+    HashMap<FormId, (usize, usize)>,
+    HashMap<FormId, usize>,
+    Vec<crate::itr_cover::RawCoverMesh>,
+);
 
 /// Puts the lines a later plugin adds to a topic where their Previous INFO (PNAM) says:
 /// walking the file order, a line goes straight behind the line its winning PNAM names
@@ -2939,10 +2975,22 @@ fn topic_lines(lo: &LoadOrder) -> TopicLines {
     // Line -> (topic, plugin, ordinal) of its first definition.
     let mut first: HashMap<u32, (u32, usize, usize)> = HashMap::new();
     let mut dial: HashMap<FormId, (usize, usize)> = HashMap::new();
+    let mut cover_navms: Vec<crate::itr_cover::RawCoverMesh> = Vec::new();
     for (pi, p) in lo.plugins.iter().enumerate() {
         let mut ord = 0usize;
         visit_records(p.nodes.get(1..).unwrap_or_default(), &mut |r, groups| {
             ord += 1;
+            if &r.header.sig == b"NAVM" {
+                if let Some(form) = lo.to_global(pi, r.header.form_id).filter(|&id| {
+                    lo.winner(id).is_some_and(|(_, winner)| std::ptr::eq(r, winner))
+                }) {
+                    let cell = fnv_nav::load::navm_containing_cell(lo, pi, groups).map(FormId);
+                    if let Some(entry) = crate::itr_cover::CoverMeshSource::raw_entry(FormId(form), pi, cell, r) {
+                        cover_navms.push(entry);
+                    }
+                }
+                return;
+            }
             if &r.header.sig == b"DIAL" {
                 if let Some(t) = lo.to_global(pi, r.header.form_id) {
                     dial.entry(FormId(t)).or_insert((pi, ord));
@@ -2969,7 +3017,7 @@ fn topic_lines(lo: &LoadOrder) -> TopicLines {
             (t, v.into_iter().map(|x| x.2).collect())
         })
         .collect();
-    (lines, dial, first_plugin)
+    (lines, dial, first_plugin, cover_navms)
 }
 
 fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usize, r: &Record) -> Read {

@@ -31,7 +31,7 @@ one is broken. Read §1–§4 for how the page works.
    detail and distance). No Graphics row or preset touches a Display row.
 3. **NVF Features** holds only what the owner named (`NVF_FEATURES_KEYS`: Advanced Movement,
    Grass Fires, Quick Loot, Light Campfires: owner 2026-11-28, #4885; Poker tables and Pip-Boy glance:
-   owner 2026-11-27). A bigger gameplay
+   owner 2026-11-27; Third-person body motion: owner 2026-12-07, #6536). A bigger gameplay
    change is *offered* to the owner for that tab; never put a row there without the
    owner's word (`settings_layout::check` refuses another key).
 4. **Within a category**: the main switch first; a row that only matters with another right
@@ -54,6 +54,10 @@ one is broken. Read §1–§4 for how the page works.
    rows hidden so far, where the owner asked: the upscaler's own rows (Upscaling Mode, DLSS
    Model, FSR Library, Anti-Aliasing), Generated Frames, the colour channels unless Custom,
    the controller rows, and Advanced Movement's categories while its Global Toggle is off.
+   The host's co-op choices (friendly fire, extra co-op games, killing NPCs in conversation,
+   asking before players join, sharing quest progress) are not rows of this page or of the launcher:
+   they are rows of the Lobby menu (`lobby_settings.rs`: a table, three tabs, a file of its own,
+   `coop-lobby.ini`), opened by the pause menu's Lobby entry (between Co-op and Photo Mode, with Co-op on).
 7. **Words**: write the label in sentence case; the page shows it in Title Case in English,
    and so in another language until its file has a line for it (`pause::on_page`: the short words a, an, the, and, but, or, nor, for, so, yet, as,
    at, by, in, of, off, on, per, to, via stay lower case inside a label). A word written with
@@ -159,11 +163,11 @@ Audio and Controls, observed in the original's pause menu, 2026-11-09].
 | Display | Screen | `resolution`, `borderless`, `monitor`, `display-sync`, `frame-cap`, `physics-rate`, `ui-scale`, `menu-scale` |
 | Display | Interface | `hud-colour`, `hud-red`, `hud-green`, `hud-blue`, `pipboy-colour`, `pipboy-red`, `pipboy-green`, `pipboy-blue`, `language`, `dynamic-crosshair`, `crosshair-style`, `sneak-gauges`, `location-load-screens` (#3844) |
 | Display | Performance | `fps-counter`, `fps-counter-fps`, `fps-counter-low`, `fps-counter-graph`, `fps-counter-split`, `fps-counter-cpu`, `fps-counter-gpu`, `fps-counter-vram`, `fps-counter-ram`, `fps-counter-loaded`, `fps-counter-upscaling` |
-| Audio | (none) | `volume-master`, `volume-music`, `volume-footstep`, `volume-voice`, `volume-effects`, `volume-radio`, `music`, `voice`, `reverb`, `voice-reverb` |
+| Audio | (none) | `volume-master`, `volume-music`, `volume-footstep`, `volume-voice`, `volume-effects`, `volume-radio`, `music`, `voice`, `reverb`, `voice-reverb`, `sound-occlusion` |
 | Controls | (none) | the Controls tab's own rows (§4), then `button-style`, `aim-assist`, `aim-slowdown`, `aim-lock` |
 | NVF Features | Advanced Movement | `advanced-movement` (the Global Toggle), `movement-weight` (a dropdown, 25-100 %) |
 | NVF Features | Gameplay (after an empty line) | `movement-inertia`, `weapon-handling`, `advanced-recoil`, `sprint` (#3000; not greyed under the Global Toggle, as its neighbours; its binding at the end of Controls › Movement, unbound by default and greyed while off; Run keeps Left Shift, the maintainer's decision on #3002), `poker-tables`, `PipBoyGlance` (the owner's word, 2026-11-27) |
-| NVF Features | Visual Only (after an empty line) | `weapon-inertia`, `animation-smoothing`, `camera-motion` (player-body.md §1.4a.3) |
+| NVF Features | Visual Only (after an empty line) | `weapon-inertia`, `animation-smoothing`, `camera-motion` (player-body.md §1.4a.3), then Third-person body motion (owner 2026-12-07, #6536, off by default): `third-person-motion` (its main switch), `third-person-head-look` (a list Off, Always, While moving), `third-person-diagonal`, `third-person-lean`, `third-person-lag`, `third-person-turn-sway`, `third-person-head-bob`, `third-person-interior-drop` (each greyed while the main switch is off) |
 | Graphics | Quality | `quality` (#1966; only when the install has its preset files: docs/spec-notes/quality-presets.md) |
 | Graphics | Picture | `enhanced` (#1966; removed by the overhaul), `grade`, `sun-shadows`, `upscaler`, `upscaler-quality`, `dlss-model`, `fsr-library`, `frame-generation`, `frame-generation-frames`, `anti-aliasing`, `latency-reduction`, `shadow-filter`, `ambient-occlusion`, `fine-shadows`, `cloud-shadows` (#2670), `terrain-shadows` (#2671), `light-shadows`, `bloom`, `glow`, `eye-adaptation`, `neon-glow`, `sharpen`, `anisotropic`, `terrain-height-blend` (#2550), `terrain-anti-tiling` (#2551), `terrain-parallax` (#3322; under Detail and Distance after `terrain-anti-tiling`, greyed while `authored-materials` is off), `light-shafts`, `heat-haze`, `desert-haze` (#2675; under Lighting and Effects since the overhaul), `aerial-perspective` (#2993, after `desert-haze`), `night-sky-detail` (#2995, after `aerial-perspective`), `water-reflections`, `water-mirror`, `smooth-terrain` (#2149) |
 | Graphics | Distance | `distant-lod`, `full-detail` (#2701; a list Off, 7 x 7, 9 x 9, after `distant-lod` in Detail and Distance; 7 x 7 in `enhanced`), `distant-objects` (#3014; a list, after `full-detail`), `grass`, `authored-materials` (#2981), `authored-reflections` (#2981 reflections; right after `authored-materials`, greyed while it is off), `scene-reflections` (#6035; right after `authored-reflections`, greyed while it is off; off in both looks), `object-distance`, `actor-distance`, `item-distance`, `shadow-distance`, `grass-distance`, `tree-distance` (#3016), `distant-lights` (#3013; the last row of Detail and Distance) |
@@ -662,8 +666,8 @@ unavailable and game-GPU wording uses `lang/*.toml`.
 
 | Existing setting | Systems and scope [design: `perf_overlay/usage.rs`] |
 |---|---|
-| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time. Other systems show Not available. |
-| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. Unsupported telemetry shows Not available. |
+| `fps-counter-cpu` | Windows PDH machine use and process time; Linux `/proc/stat` machine use and `/proc/self/stat` process time; macOS `host_statistics(HOST_CPU_LOAD_INFO)` machine use and `getrusage` process time. Other systems show Not available. |
+| `fps-counter-gpu` | Windows PDH busiest engine over all programs. Linux tries runtime NVML, readable amdgpu `gpu_busy_percent`, then DRM client nanosecond counters. macOS reads the first `IOAccelerator`'s `PerformanceStatistics` → `Device Utilization %`, the whole GPU over all programs [observed: Apple M5 Pro, macOS 27.2, `ioreg -r -c IOAccelerator`]. Unsupported telemetry shows Not available. |
 
 [design, #2249] `usage::linux::GPU_SOURCE_ORDER` prefers NVML then amdgpu to keep
 whole-device use where available; DRM is the fallback and shows **game 71%**, for

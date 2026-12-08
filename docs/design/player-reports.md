@@ -117,7 +117,16 @@ Three kinds. Kinds 1 and 2 are automatic once opted in; kind 3 is only by hand.
 
 [design] Written by the game to `<home>\reports\pending\session-<UTC time>-<pid>.json`
 as it runs (rewritten every 60 s and at exit, so a crash leaves the latest copy), and
-sent at the **next** start. One JSON document, `schema: "nvf-session/1"`, capped at 64 KiB:
+sent at the **next** start. One JSON document, `schema: "nvf-session/1"`, capped at 64 KiB (its files below).
+
+An earlier session's crash report, minidump, snapshot and recorder are found in the logs
+folder by its process ID **and** time: stamped from the session's start until the next run
+with that ID started (its summary or run log), and its run log stamped at most 10 minutes
+before the session's start. Windows reuses process IDs, so a stale file of another run with
+the same ID is neither attached nor turns the session's `end` into `panic` (#5897;
+`reports::SessionFiles`).
+
+The summary's fields:
 
 | Field | What | Why |
 |---|---|---|
@@ -140,6 +149,13 @@ sent at the **next** start. One JSON document, `schema: "nvf-session/1"`, capped
 
 Not in it: save names, character name, screenshots, typed console text (console
 *commands* are recorded by name and arguments' form IDs, not free text).
+
+[design: `engine/nvforever/src/main.rs`, `tools/ios/README.md`] On iPad, reports stay off:
+the app always sets `NVFOREVER_DATA` (its `Documents/Game/Data`), which counts as a
+scripted run (§1). Should they ever run there, the iOS summary leaves out the `system`
+fields read through sysinfo (OS name and build, CPU model, core count, RAM): iOS builds do
+not link it, since its Apple CPU reader calls macOS-only symbols [observed: building
+`aarch64-apple-ios`, 2026-11-20] (`reports/mod.rs` `base_summary`).
 
 ### 3.2 Crash report (automatic when opted in)
 
@@ -176,6 +192,18 @@ collection is still attempted when writing the text fails.
   `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`, #4958: RTSS's `RTSSHooks64.dll` so
   far; more as the store shows them].
 
+  Code other programs put into the game (#6058): the handler unwinds the crashing
+  thread from the exception's context, and when none of its frames are in
+  `nvforever.exe` a further line says so and names the modules its frames were in, file
+  names only (`native crash on a thread that ran no NVForever code: its frames were in
+  bcrypt.dll, MochizukiNrRuntime.dll, …`). And from the start, every 10 s, the run log
+  names any DLL loaded from the program folder (or a folder under it) that NVForever does
+  not ship, once each, marking a file named as a Windows DLL as standing in for it
+  (`foreign modules: 3 loaded from the program folder that NVForever does not ship:
+  dxgi.dll (stands in for Windows' own), OptiScaler\libxess.dll, …`;
+  `engine/nvforever/src/foreign_modules.rs`). A report from a game with an upscaler or
+  overlay mod in its folder is told apart at once.
+
   Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
   `SIGILL`, on a `sigaltstack` of its own (so a stack overflow is covered too), writes the
@@ -183,14 +211,20 @@ collection is still attempted when writing the text fails.
   frames:
 
   ```
-  20261112-183005 ERROR nvforever::crash: native crash, signal SIGSEGV (11), fault address 0x10; at 0x7f2c1a0b2e40 /usr/lib/libc.so.6+0x2a2e0
+  20261112-183005 ERROR nvforever::crash: native crash, signal SIGSEGV (11), fault address 0x10; at 0x7f2c1a0b2e40 /usr/lib/libc.so.6+0x2a2e0; thread 48213
+  20261112-183005 ERROR nvforever::crash:   thread 48213: Render thread
   20261112-183005 ERROR nvforever::crash:   frame 1: 0x7f2c1a0b2e40 /usr/lib/libc.so.6+0x2a2e0
   ```
 
   The line is written with `write(2)` from a fixed buffer (no allocation, no lock: the
   log plugin itself may be what crashed); the module and offset come from
   `/proc/self/maps`, the frames from libgcc's `_Unwind_Backtrace` (addresses only; the
-  release's line tables symbolise them later, §5.4). The handler is armed from
+  release's line tables symbolise them later, §5.4). Each offset counts from the module's load base (its
+  file's mapping at offset 0), so for a position-independent module (the game's binary
+  and every shared library) it goes to `llvm-symbolizer --obj=<module>` as it is (#5282);
+  crash lines from builds before #5282 counted from the mapping holding the address instead. The signal line ends with the crashing thread's id; the line after it names the
+  thread (`/proc/self/task/<tid>/comm`, `(main)` for the main thread), read once the signal
+  line is written. The handler is armed from
   `.init_array`, before Rust's std installs its own SIGSEGV handler (std's per-thread
   alternate stacks are too small for the unwinder); the alternate stack this module
   installs is the main thread's, so a stack overflow there leaves the line, while one on
@@ -237,6 +271,22 @@ tells them apart is the process's exit code, which only another process can read
   run is still reported as not ended normally. `NVF_RUN_END=0` turns it off.
 - An allocation that fails writes `out of memory: an allocation of N bytes failed` into
   the run log before Rust aborts (the game's global allocator, crash.rs).
+- A main loop that stops drawing frames (#5370) [documented: `stall_watch.rs`]:
+  - A thread of the game logs `stall: the main loop has drawn no frame for 10 s` and later
+    `stall: frames again after N s`.
+  - Once a run, it asks the watcher for a minidump by writing `<run log>.hang`, which holds
+    the dump's path. The watcher writes the dump from its own process (`crash-<stamp>-<pid>.dmp`,
+    a native crash's name), because a dump written inside the frozen process can deadlock on
+    a lock the stalled thread holds.
+  - If the run then ends uncleanly, the watcher's exit line names the dump, and the next start
+    sends it as a native end's (with reports on).
+  - A player who closes the game from Windows' "not responding" prompt leaves exit code
+    `0xCFFFFFFF`, named as such [hypothesis].
+  - Checked [observed, 2026-12-04, `NVF_PLAY_TEST_STALL`]:
+    - A 14 s sleep of the main thread logged the stall at 10 s, a 729 KB dump was written, and
+      the game logged frames again after 14.0 s.
+    - A game ended mid-stall got the exit line and `run log: a dump of the game was written
+      while its main loop drew no frames: crash-….dmp`.
 - A lost graphics device (the driver stopped answering) ends the run as one (#2934): the
   frames in flight usually panic first on the dead device, so from Bevy's loss line on a
   panic's crash report says `thread: the graphics driver`, `message: graphics device lost:
@@ -397,8 +447,13 @@ only under §2.
   `nvf::assets`, `nvf::save`, `nvf::quest`, `nvf::dialogue`, `nvf::render`, `nvf::audio`,
   `nvf::ui`), with levels settable in the INI (`[Log] script=debug`), so a player asked
   to reproduce a bug can turn one subsystem up.
-- Repeated lines are folded (`… repeated 312 times in 4 s`) so a spammed warning cannot
-  push the useful lines out of the caps.
+- Repeated lines are folded so a spammed warning cannot push the useful lines out of the
+  caps: a line that comes again is held back and counted (`… the line above repeated 312
+  more times`), and so is a cycle of up to 8 lines that comes again whole, once it has
+  been written twice running (`… the 3 lines above repeated 598 more times`, with `then
+  the first N of them once more` for a round cut short; `crash::Folding`, #6055: three
+  PlayGroup lines every frame, a guard's two patrol points in turn). The count is written
+  when a different line arrives, or before a crash's lines.
 
 ### 4.2 The flight recorder
 

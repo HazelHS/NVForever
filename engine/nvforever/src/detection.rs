@@ -134,7 +134,7 @@ use nvf_play::player::{MoveIntent, Player, EYE_HEIGHT};
 use nvf_play::script::{with_world, ScriptState};
 use nvf_play::sim::SimState;
 use nvf_play::{Location, PlayerCamera};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use nvf_play::flashlight::Flashlight;
 
 /// The game's Pip-Boy light, PipboyLight640: the light the base effect PipLight
@@ -754,8 +754,8 @@ type Watched = (&'static ActorRig, &'static GlobalTransform, &'static InheritedV
 
 /// The light sources, the camera and the worldspace's records.
 type Scene<'w, 's> = (
-    Query<'w, 's, (&'static PointLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
-    Query<'w, 's, (&'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
+    Query<'w, 's, (Entity, &'static PointLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
+    Query<'w, 's, (Entity, &'static SpotLight, &'static GlobalTransform, &'static InheritedVisibility), NotFlashlight>,
     Query<'w, 's, &'static GlobalTransform, With<PlayerCamera>>,
     Option<Res<'w, WorldData>>,
     Option<Res<'w, crate::coop::LitPuppets>>,
@@ -817,7 +817,8 @@ fn measure(
     (sfx, visuals): (Option<Res<Sfx>>, Option<Res<ShotVisuals>>),
     // Co-op puppets (coop.rs) are other players: on the host, targets as the player is
     // (their actors' AI is off, so they watch nobody); elsewhere, not measured at all.
-    actors: Query<(Watched, Has<crate::coop::Puppet>)>,
+    // The staged place's actors and lights (behind a seamless door) take no part.
+    (actors, staged): (Query<(Entity, Watched, Has<crate::coop::Puppet>)>, crate::world::StagedHold),
     (point_lights, spot_lights, camera, world, lit_puppets): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
@@ -885,7 +886,8 @@ fn measure(
     let exterior = location.as_deref().is_none_or(|l| l.interior.is_none());
     let reach = settings.max_distance(exterior) as f32;
 
-    // Who takes part: the player and the living actors of the loaded area (drawn).
+    // Who takes part: the player and the living actors of the loaded area (drawn), not the
+    // staged place's (`world::in_staged_place`).
     let motion = |id: u32, feet: [f32; 3], last: &mut HashMap<u32, ([f32; 3], f32)>| -> f32 {
         let speed = match last.get(&id) {
             Some(&(p, t)) if now > t => distance([p[0], p[1], 0.0], [feet[0], feet[1], 0.0]) / (now - t),
@@ -949,8 +951,8 @@ fn measure(
     // The drawn bodies (dying or dead), measured from the player's camera alone for
     // GetLineOfSight ([`bodies_seen`]), at the point the camera looks for.
     let mut bodies: Vec<(u32, [f32; 3])> = Vec::new();
-    for ((rig, g, vis, dying, corpse, name), puppet) in &actors {
-        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) {
+    for (e, (rig, g, vis, dying, corpse, name), puppet) in &actors {
+        if !vis.get() || (puppet && !rt.game.is_coop_actor(FormId(rig.reference))) || crate::world::in_staged_place(&staged, e) {
             continue;
         }
         if dying || corpse || rt.game.is_dead(FormId(rig.reference)) {
@@ -988,13 +990,13 @@ fn measure(
 
     // The light sources that are on: game-space centre, radius, strength.
     let mut lights = Vec::new();
-    for (l, g, v) in &point_lights {
-        if v.get() {
+    for (e, l, g, v) in &point_lights {
+        if v.get() && !crate::world::in_staged_place(&staged, e) {
             lights.push((bevy_to_game(g.translation()).to_array(), l.range, strength(l.color.to_srgba().to_f32_array_no_alpha())));
         }
     }
-    for (l, g, v) in &spot_lights {
-        if v.get() {
+    for (e, l, g, v) in &spot_lights {
+        if v.get() && !crate::world::in_staged_place(&staged, e) {
             lights.push((bevy_to_game(g.translation()).to_array(), l.range, strength(l.color.to_srgba().to_f32_array_no_alpha())));
         }
     }
@@ -1101,7 +1103,7 @@ fn measure(
     let player_shot = shots.get(&FormId::PLAYER_REF.0).copied().unwrap_or(0.0);
     let mut player_noise = 0.0;
     let mut player_cover = 0.0;
-    let (alert_changes, barks, held) = with_world(rt, sim, |rt| {
+    let (alert_changes, barks, held, companions) = with_world(rt, sim, |rt| {
         let g = &mut rt.game;
         // The player's own noise, for the sneak gauges (nvf_play::sneak_gauges).
         let me = &people[0];
@@ -1365,8 +1367,11 @@ fn measure(
         let changes = g.awareness.take_changes();
         // Why each one that went into Combat about someone fights them (#3335: a player's
         // report showed an actor going for the companion and nothing saying why).
-        let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().and_then(|o| g.hostility_text(c.actor, o))).collect();
-        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len())
+        let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().map(|o| g.combat_reason(c.actor, o))).collect();
+        // The detectors with the player (teammates, followers: `Game::with_player`), left
+        // out of the meter as the HUD's sneak word leaves them out (#1159, #6106).
+        let companions: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id).filter(|&id| g.with_player(FormId(id))).collect();
+        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len(), companions)
     });
     if let Some(g) = gauges.as_deref_mut() {
         g.noise = player_noise as f32;
@@ -1450,13 +1455,18 @@ fn measure(
         }
         st.range = Some(st.range.map_or((det.value, det.value), |(lo, hi)| (lo.min(det.value), hi.max(det.value))));
     }
-    let top = player_bands.iter().max_by(|a, b| a.1.value.total_cmp(&b.1.value));
+    // The meter, as the HUD's sneak word: the player's companions seeing the player set
+    // neither CAUTION nor DANGER (#1159; #6106: a report's log showed Boone and ED-E
+    // setting it while the player sneaked with no one else about). Their detection is
+    // still measured and logged above, for their own AI.
+    let top = player_bands.iter().filter(|(i, _)| !companions.contains(&people[*i].id)).max_by(|a, b| a.1.value.total_cmp(&b.1.value));
     let meter = top.map_or(Band::Hidden, |(_, d)| d.band);
     st.meter_secs[meter as usize] += INTERVAL;
     if state.meter != Some(meter) {
         match top {
             Some((i, d)) => info!("detection: the player is {} ({}: {:.1})", meter.meter(), people[*i].label, d.value),
-            None => info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None if player_bands.is_empty() => info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None => info!("detection: the player is {} (only the player's companions within reach)", meter.meter()),
         }
         state.meter = Some(meter);
     }

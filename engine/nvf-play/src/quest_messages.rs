@@ -1,5 +1,5 @@
 //! The quest lines at the left of the view, drawn as the original draws them
-//! (docs/spec-notes/quest-messages.md): "New quest", "Quest done" or "Quest failed"
+//! (docs/spec-notes/quest-messages.md): "Quest added", "Quest done" or "Quest failed"
 //! over the quest's name in large capitals, and the objectives a script shows or
 //! completes, each behind a box (filled when completed).
 //!
@@ -31,7 +31,7 @@ use std::collections::{HashMap, VecDeque};
 pub(crate) const TEXT_X: f32 = 45.0;
 /// The name's letters carry more glow before them: it starts this much further left.
 pub(crate) const TITLE_X: f32 = -1.5;
-/// The line "New quest" stands on, and the quest's name.
+/// The line "Quest added" stands on, and the quest's name.
 pub(crate) const LABEL_BASE: f32 = 247.0;
 pub(crate) const TITLE_BASE: f32 = 311.0;
 /// The line the first objective stands on; the next lines are the font's size and
@@ -60,7 +60,7 @@ const TITLE_FONT: &str = "textures\\fonts\\glow_futura_caps_large.fnt";
 
 // ---- NVForever's own [design, §5] -------------------------------------------------------
 
-/// The seconds "New quest" and the name stay.
+/// The seconds "Quest added" and the name stay.
 const BANNER_SECONDS: f32 = 4.0;
 /// The seconds a list of objectives stays: this for the first, and more for each other.
 const LIST_SECONDS: f32 = 4.0;
@@ -68,18 +68,20 @@ const LIST_SECONDS_MORE: f32 = 1.5;
 /// The seconds a line takes to come and, after its time, to go.
 const FADE: f32 = 0.25;
 /// The name comes in from left to right over this many seconds [hypothesis: the
-/// screenshot of "New quest" shows the name's right end fainter, §4].
+/// screenshot of "Quest added" shows the name's right end fainter, §4].
 const SWEEP: f32 = 0.6;
 const MAX_WAITING: usize = 32;
 
-/// The words over the name [design: NVForever's own words, #2984].
+/// The words over the name: "Quest added" and "You have discovered" as the original shows
+/// them [observed: docs/spec-notes/screen-strings-observed.md, #5566]; "Quest done" and "Quest failed" NVForever's own until
+/// the original's are seen on its screen [design, #2984].
 pub(crate) fn label(n: &QuestNotice) -> Option<&'static str> {
     match n {
-        QuestNotice::Added(_) => Some(tr("New quest")),
+        QuestNotice::Added(_) => Some(tr("Quest added")),
         QuestNotice::Completed(_) => Some(tr("Quest done")),
         QuestNotice::Failed(_) => Some(tr("Quest failed")),
-        // [design: our own words, #2984; the same place and fonts as "New quest"].
-        QuestNotice::Discovered(_) => Some(tr("Place found")),
+        // The same place and fonts as "Quest added".
+        QuestNotice::Discovered(_) => Some(tr("You have discovered")),
         QuestNotice::Objectives(_) => None,
     }
 }
@@ -137,11 +139,12 @@ pub(crate) fn objective_text(o: &Objective) -> String {
     }
 }
 
-/// A line for the log.
+/// A line for the log. Each objective is followed by its quest's FormID and its index
+/// ("[quest 0010A214, objective 3]"), so a check can name the objective without its text.
 pub fn describe(n: &QuestNotice) -> String {
     match n {
         QuestNotice::Added(name) | QuestNotice::Completed(name) | QuestNotice::Failed(name) | QuestNotice::Discovered(name) => format!("{}: {}", label(n).unwrap_or_default(), name.to_uppercase()),
-        QuestNotice::Objectives(list) => list.iter().map(objective_text).collect::<Vec<_>>().join(" | "),
+        QuestNotice::Objectives(list) => list.iter().map(|o| format!("{} [quest {:08X}, objective {}]", objective_text(o), o.quest, o.index)).collect::<Vec<_>>().join(" | "),
     }
 }
 
@@ -528,7 +531,7 @@ mod tests {
     }
 
     fn objectives(list: &[(&str, bool)]) -> QuestNotice {
-        QuestNotice::Objectives(list.iter().map(|(t, c)| Objective { quest: 1, text: t.to_string(), completed: *c }).collect())
+        QuestNotice::Objectives(list.iter().enumerate().map(|(i, (t, c))| Objective { quest: 1, index: i as i32, text: t.to_string(), completed: *c }).collect())
     }
 
     /// Letters 14 wide and lines of 36, about font 7; capitals 22 wide, about font 8.
@@ -539,18 +542,18 @@ mod tests {
     #[test]
     fn auto_display_holds_the_objectives_until_another_line_waits() {
         let mut q = QuestMessages { hold_objectives: true, ..default() };
-        q.push(objectives(&[("Follow Doc Mitchell", false)]));
+        q.push(objectives(&[("Follow the tinker", false)]));
         assert!(q.step(0.0));
         q.step(60.0);
         assert!(matches!(q.showing(), Some(QuestNotice::Objectives(_))));
         assert_eq!(q.strength(0.0), 1.0);
         // A banner waits: the list goes after its time.
-        q.push(QuestNotice::Added("Back in the Saddle".into()));
+        q.push(QuestNotice::Added("Dust on the Boots".into()));
         q.step(LIST_SECONDS + FADE);
         assert!(matches!(q.showing(), Some(QuestNotice::Added(_))));
         // Off: a list goes after its time as before.
         let mut q = QuestMessages::default();
-        q.push(objectives(&[("Follow Doc Mitchell", false)]));
+        q.push(objectives(&[("Follow the tinker", false)]));
         q.step(0.0);
         q.step(60.0);
         assert!(q.showing().is_none());
@@ -559,9 +562,9 @@ mod tests {
     #[test]
     fn a_banner_is_the_label_over_the_name_in_capitals() {
         let (l, t) = fonts();
-        let p = layout(&QuestNotice::Added("Come Fly With Me".into()), &l, &t);
+        let p = layout(&QuestNotice::Added("Cold Soup On Ice".into()), &l, &t);
         let Piece::Text { set, title: false, from } = &p[0] else { panic!("{p:?}") };
-        assert_eq!((set.line.glyphs.len(), set.x, set.base, *from), (8, TEXT_X, LABEL_BASE, 0.0));
+        assert_eq!((set.line.glyphs.len(), set.x, set.base, *from), (10, TEXT_X, LABEL_BASE, 0.0));
         // One piece a letter, coming from left to right.
         assert_eq!(p.len(), 1 + 13);
         let letters: Vec<(u8, f32, f32)> = p[1..]
@@ -580,7 +583,7 @@ mod tests {
     #[test]
     fn objectives_are_listed_with_their_boxes() {
         let (l, t) = fonts();
-        let p = layout(&objectives(&[("Talk to Sunny Smiles in the Prospector Saloon.", true), ("Meet Sunny.", false)]), &l, &t);
+        let p = layout(&objectives(&[("Take my Spare Wrench to the Blackwater Garage.", true), ("Meet Wanda.", false)]), &l, &t);
         // "COMPLETED: " and the text, broken at the wrap width: 40 letters fit a line.
         let pitch = 36.0 + LEADING;
         assert_eq!(p[0], Piece::Box { completed: true, rect: [TEXT_X - 16.0, LIST_BASE - 21.0, 26.0, 26.0] });
@@ -595,9 +598,9 @@ mod tests {
         assert_eq!(
             texts,
             vec![
-                ("COMPLETED:TalktoSunnySmilesinthe".to_string(), LIST_BASE),
-                ("ProspectorSaloon.".to_string(), LIST_BASE + pitch),
-                ("MeetSunny.".to_string(), LIST_BASE + 2.0 * pitch),
+                ("COMPLETED:TakemySpareWrenchtothe".to_string(), LIST_BASE),
+                ("BlackwaterGarage.".to_string(), LIST_BASE + pitch),
+                ("MeetWanda.".to_string(), LIST_BASE + 2.0 * pitch),
             ]
         );
         assert_eq!(p[3], Piece::Box { completed: false, rect: [TEXT_X - 16.0, LIST_BASE + 2.0 * pitch - 21.0, 26.0, 26.0] });
@@ -606,10 +609,10 @@ mod tests {
     #[test]
     fn kill_quest_updates_drops_the_lines_waiting() {
         let mut q = QuestMessages::default();
-        q.push(QuestNotice::Added("Growing Up Fast".into()));
+        q.push(QuestNotice::Added("Paper Kites".into()));
         q.step(0.0);
-        q.push(QuestNotice::Completed("Growing Up Fast".into()));
-        q.push(objectives(&[("Go to the party", false)]));
+        q.push(QuestNotice::Completed("Paper Kites".into()));
+        q.push(objectives(&[("Go to the picnic", false)]));
         assert_eq!(q.waiting(), 2);
         assert_eq!(q.kill_waiting(), 2);
         assert_eq!(q.waiting(), 0);
@@ -620,16 +623,16 @@ mod tests {
     #[test]
     fn lines_come_one_at_a_time_and_objectives_join_a_waiting_list() {
         let mut q = QuestMessages::default();
-        q.push(QuestNotice::Added("Back in the Saddle".into()));
-        q.push(objectives(&[("Talk to Sunny.", false)]));
-        q.push(objectives(&[("Talk to Sunny.", false), ("Follow Sunny.", false)]));
-        q.push(objectives(&[("Talk to Sunny.", true)]));
-        q.push(objectives(&[("Talk to Sunny.", false)]));
-        q.push(QuestNotice::Completed("Back in the Saddle".into()));
-        q.push(QuestNotice::Completed("Back in the Saddle".into()));
+        q.push(QuestNotice::Added("Dust on the Boots".into()));
+        q.push(objectives(&[("Talk to Wanda.", false)]));
+        q.push(objectives(&[("Talk to Wanda.", false), ("Follow Wanda.", false)]));
+        q.push(objectives(&[("Talk to Wanda.", true)]));
+        q.push(objectives(&[("Talk to Wanda.", false)]));
+        q.push(QuestNotice::Completed("Dust on the Boots".into()));
+        q.push(QuestNotice::Completed("Dust on the Boots".into()));
         assert_eq!(q.waiting(), 3);
         assert!(q.step(0.0));
-        assert_eq!(q.showing(), Some(&QuestNotice::Added("Back in the Saddle".into())));
+        assert_eq!(q.showing(), Some(&QuestNotice::Added("Dust on the Boots".into())));
         assert_eq!(q.strength(0.0), 0.0);
         assert!(!q.step(0.125));
         assert_eq!((q.strength(0.0), q.strength(0.125)), (0.5, 0.0));
@@ -637,14 +640,14 @@ mod tests {
         assert_eq!(q.strength(SWEEP), 1.0);
         assert!(q.step(FADE));
         // The two objectives in one list, which stays longer.
-        assert_eq!(q.showing(), Some(&objectives(&[("Talk to Sunny.", false), ("Follow Sunny.", false)])));
+        assert_eq!(q.showing(), Some(&objectives(&[("Talk to Wanda.", false), ("Follow Wanda.", false)])));
         assert!(!q.step(LIST_SECONDS + LIST_SECONDS_MORE));
         assert!(q.step(FADE));
-        assert_eq!(q.showing(), Some(&QuestNotice::Completed("Back in the Saddle".into())));
+        assert_eq!(q.showing(), Some(&QuestNotice::Completed("Dust on the Boots".into())));
         // Another quest's objectives wait in a list of their own.
-        let other = QuestNotice::Objectives(vec![Objective { quest: 2, text: "Find the caravan master.".into(), completed: false }]);
+        let other = QuestNotice::Objectives(vec![Objective { quest: 2, index: 0, text: "Find the stable hand.".into(), completed: false }]);
         q.push(other.clone());
-        q.push(objectives(&[("Go and meet Trudy.", false)]));
+        q.push(objectives(&[("Go and meet Orrin.", false)]));
         assert_eq!(q.waiting(), 2);
         assert!(q.step(BANNER_SECONDS + FADE));
         assert_eq!(q.showing(), Some(&other));
@@ -652,7 +655,7 @@ mod tests {
         q.push(other.clone());
         assert_eq!(q.waiting(), 2);
         assert!(q.step(LIST_SECONDS + FADE));
-        assert_eq!(q.showing(), Some(&objectives(&[("Go and meet Trudy.", false)])));
+        assert_eq!(q.showing(), Some(&objectives(&[("Go and meet Orrin.", false)])));
         assert!(q.step(LIST_SECONDS + FADE));
         assert_eq!(q.showing(), Some(&other));
         assert!(q.step(LIST_SECONDS + FADE));
@@ -661,8 +664,8 @@ mod tests {
 
     #[test]
     fn log_lines() {
-        assert_eq!(describe(&QuestNotice::Added("Ring-a-Ding-Ding!".into())), "New quest: RING-A-DING-DING!");
-        assert_eq!(describe(&objectives(&[("A.", true), ("B.", false)])), "COMPLETED: A. | B.");
+        assert_eq!(describe(&QuestNotice::Added("Hop-Skip-Jump!".into())), "Quest added: HOP-SKIP-JUMP!");
+        assert_eq!(describe(&objectives(&[("A.", true), ("B.", false)])), "COMPLETED: A. [quest 00000001, objective 0] | B. [quest 00000001, objective 1]");
     }
 
     #[test]

@@ -133,11 +133,8 @@ impl Game<'_> {
 
     /// Raise (or, negative, lower) a need of the player, never below 0.
     pub(crate) fn shift_need(&mut self, code: u16, by: f64) {
-        let p = FormId::PLAYER_REF;
-        let now = fa::actor_value(self, p, code).unwrap_or(0.0);
-        let to = (now + by).max(0.0);
-        if to != now {
-            let _ = fa::shift_base(self, p, code, to - now);
+        if by != 0.0 {
+            let _ = fa::shift_growing_or_base(self, FormId::PLAYER_REF, code, by);
         }
     }
 
@@ -235,9 +232,9 @@ impl Game<'_> {
         d
     }
 
-    /// Threshold for a player radiation or Hardcore need stage: `SetHardcoreStageThreshold`
+    /// Threshold for a radiation or Hardcore need stage: `SetHardcoreStageThreshold`
     /// override when present, else the authored stage threshold.
-    fn stage_threshold(&self, stage: FormId, authored: u32) -> u32 {
+    pub(crate) fn stage_threshold(&self, stage: FormId, authored: u32) -> u32 {
         self.jip2.stage_thresholds.get(&stage).copied().unwrap_or(authored)
     }
 

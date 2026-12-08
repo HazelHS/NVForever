@@ -252,7 +252,12 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 ### `dialogue-look`: Turn to Each Other
 
 - On the page: On: at the start of a conversation the actor turns to the player and the view
-  turns to the actor.
+  turns to the actor. Off: the actor does not turn; the close-up still aims at the speaker.
+- In full: On: at the start of a conversation the actor turns its head (and, standing, its
+  body) to the player, and the view turns to the actor's face. Off: the actor does not
+  turn, and without "Close In on the Speaker" neither does the view. With the close-up on
+  the view always turns onto the speaker's face and stays on it, whatever this setting
+  says (since 2026-11-30; before, the view narrowed wherever you happened to look).
 - Command-line switches: `--no-dialogue-look`
 - Registered in `engine/nvf-play/src/dialogue_look.rs`
 
@@ -294,8 +299,10 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 
 ### `autosave-travel`: Autosave after travel
 
-- On the page: On: the game saves to the autosave slot after each loading screen (doors,
-  coc, a script moving you); fast travel has its own row.
+- On the page: On: the game saves to the autosave slot after each loading screen or
+  seamless door (doors, coc, a script moving you); fast travel has its own row.
+- In full: a load door taken with the NVF Features row Seamless doors on counts as a
+  travel: the autosave waits until the door's fade has cleared.
 - Registered in `engine/nvf-play/src/save.rs`
 
 ### `autosave-fast-travel`: Save on fast travel
@@ -379,9 +386,14 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - Off by default; kept in `NVForever.ini` `[Settings]` [design].
 - Greyed while a lobby is open or this game is a guest in one.
 - Registered in `engine/nvf-play/src/lobby.rs`
-The name-tag rows and `kill-in-conversation` are what only a co-op game uses; each is greyed while the
+The name-tag rows are what only a co-op game uses; each is greyed while the
 Co-op switch (the main menu's Co-op entry) is off, its value kept ("Needs Co-op.", the shared `NEEDS`
 table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too).
+
+The host's choices for a lobby (friendly fire, extra co-op games, players killing NPCs in conversation, asking before
+players join, sharing quest progress) are not rows of this page or of the launcher: they are the Lobby menu's, on its
+Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-op and Photo Mode, with Co-op on), and are kept in `coop-lobby.ini` beside
+`NVForever.ini` (module notes of `engine/nvf-play/src/lobby_settings.rs`).
 
 ### `name-tags`: Player name tags
 
@@ -406,12 +418,6 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - Greyed while Player name tags is off.
 - Registered in `engine/nvf-play/src/world_marks.rs`
 
-### `kill-in-conversation`: Players can kill NPCs in conversation
-
-- On the page: On: only players can hurt and kill an NPC another player is talking to. Off: nobody can until the talk ends.
-  The host's choice counts for all.
-- Registered in `engine/nvf-play/src/coop_talk.rs`
-
 ### `coop-connection`: Co-op connection
 
 - On the page: Automatic: online codes, and through another player when needed. Direct only:
@@ -434,12 +440,6 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: On: a player in your lobby who cannot reach the host may play through your
   game (at most 2, about 15 KB/s each). Their traffic stays encrypted.
 - Greyed with LAN only.
-- Registered in `engine/nvforever/src/coop/net_settings.rs`
-
-### `coop-ask`: Ask before players join
-
-- On the page: On: when you host, a player joining by online code waits until you let them in
-  from the Co-op Lobby. Players on your network join at once.
 - Registered in `engine/nvforever/src/coop/net_settings.rs`
 
 ## Display › Screen
@@ -542,8 +542,11 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   ships none). With the files there when the game starts, every choice takes effect at once;
   files put there later are found at the next start, so DLSS chosen until then reads DLSS
   (restart) (loading a save starts the game again). Sharpening controls FSR and SGSR 2 sharpening.
-  Frame generation works with FSR 3.1 and DLSS according to its own requirements.
-- Command-line switches: `--upscaler`, `--upscaler-quality`, `--fsr`
+  Frame generation works with FSR 3.1 and DLSS according to its own requirements. MetalFX, listed
+  last, has Apple's MetalFX Temporal scaler rebuild the picture at FSR's render sizes; it needs
+  macOS and the Metal renderer and is held out of reach with that reason elsewhere. Sharpening then
+  runs as the separate pass it is without an upscaler.
+- Command-line switches: `--upscaler` (`off`, `fsr`, `dlss`, `sgsr2`, `metalfx`), `--upscaler-quality`, `--fsr`
 - More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -700,24 +703,6 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   Off: the game's messages. Not in the original.
 - Registered in `engine/nvf-play/src/caravan.rs`
 
-### `dynamic-crosshair`: Dynamic crosshair
-
-- On the page: On: with a gun or thrown weapon drawn the crosshair opens with how wide your
-  shots spread now. Off: the arrows stay together.
-- In full: On: with a gun or thrown weapon drawn the crosshair opens to show how wide your
-  shots spread now (wider running, after shots, with crippled arms; narrower aimed or
-  crouched); Crosshair style below picks how it looks. Off: the arrows stay together
-  whatever is drawn.
-- Registered in `engine/nvf-play/src/reticle.rs`
-
-### `crosshair-style`: Crosshair style
-
-- On the page: With Dynamic crosshair on. Cross: four bars that part with the spread.
-  Arrows: the plain crosshair's two arrows part instead.
-- In full: With Dynamic crosshair on and a gun or thrown weapon drawn. Cross: four bars that
-  part with the spread. Arrows: the plain crosshair's two arrows part instead.
-- Registered in `engine/nvf-play/src/reticle.rs`
-
 ### `location-load-screens`: Location-specific loading screens
 
 - On the page: On: prefer loading screens that match the destination cell or worldspace. Off: mix them with
@@ -752,6 +737,166 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice. Its choices: 50% to 100% in 10% steps.
 - Registered in `engine/nvf-play/src/menu_scale.rs`
+
+## Display › Crosshair
+
+The crosshair's own category (#6663). While one of its rows is chosen, a preview beside the
+note shows the crosshair as it is with a gun at the hip, at its size in play, opening and
+closing as a shot's spread would (at the chosen scale, limit and speed) while it parts with
+the spread. Rows that cannot apply are greyed: most need Dynamic crosshair on, and the drawn
+crosshair's own rows the Cross, Dot or Cross and dot style.
+
+### `dynamic-crosshair`: Dynamic crosshair
+
+- On the page: On: with a gun or thrown weapon drawn the crosshair opens with how wide your
+  shots spread now. Off: the arrows stay together.
+- In full: On: with a gun or thrown weapon drawn the crosshair opens to show how wide your
+  shots spread now (wider running, after shots, with crippled arms; narrower aimed or
+  crouched); Crosshair style below picks how it looks. Off: the arrows stay together
+  whatever is drawn.
+- Registered in `engine/nvf-play/src/reticle.rs`
+
+### `crosshair-style`: Crosshair style
+
+- On the page: With a gun or thrown weapon drawn; otherwise the arrows show. Cross: four bars
+  that part with the spread. Dot, Cross and dot, Circle. Arrows: the original's.
+- In full: With Dynamic crosshair on and a gun or thrown weapon drawn; holstered, unarmed or
+  with a melee weapon the arrows show whatever the style. Cross (the default): four thin bars
+  that part with the spread. Dot: a round dot in the middle. Cross and dot: both. Circle: four
+  arcs round the middle, gaps on the diagonals, that open with the spread. Arrows: the plain
+  crosshair's two arrows part instead. The engine draws the Cross, the Dot and the Circle
+  itself; Arrows is the game's picture.
+- Registered in `engine/nvf-play/src/reticle.rs`
+
+### `crosshair-size`: Size
+
+- On the page: How long the cross's bars are, and how big the Dot style's dot is.
+- In full: Small, Medium (the default) or Large: bars 8, 14 or 20 units long (960 units to
+  the screen's height) and the Dot style's dot 2, 3 or 5 across. Greyed with the Arrows
+  style.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-thickness`: Thickness
+
+- On the page: How wide the cross's bars are; also the size of the Cross and dot style's dot.
+- In full: Thin, Medium (the default) or Thick: 1, 2 or 3 units. Greyed unless the style is
+  Cross or Cross and dot.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-gap`: Gap
+
+- On the page: How far from the middle the cross's bars stand when your shots spread least.
+- In full: Tight, Normal (the default) or Wide: 2, 4 or 8 units; a wider spread opens them
+  further. Greyed unless the style is Cross or Cross and dot.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-colour`: Colour
+
+- On the page: The crosshair's colour; HUD colour follows the HUD. It still turns red over an
+  enemy.
+- In full: HUD colour (the default, the HUD colour row's), White, Green, Cyan, Yellow or
+  Pink, for every style, the arrows too. There is no red: red means a hostile is under the
+  crosshair.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-own-opacity`: Own opacity
+
+- On the page: On: the crosshair takes the Opacity row below. Off: it follows the HUD's opacity, as the rest of the HUD does.
+- In full: Off by default. NVForever has no HUD opacity setting yet (docs/spec-notes/hud.md §7), so off draws the crosshair solid; when the HUD gets one, the crosshair follows it unless this is on.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-opacity`: Opacity
+
+- On the page: How solid the crosshair is drawn, with Own opacity on.
+- In full: 25%, 40%, 55%, 70%, 85% or 100% (the default), for every style and the red over an enemy. Greyed with Own opacity off.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-first-person`: In first person
+
+- On the page: With a gun drawn in first person. Dynamic: the style opens with your spread. Fixed: it stays still. Arrows: the original's. Hidden: none.
+- In full: Dynamic by default. Fixed keeps the style at its gap whatever the spread; Arrows shows the original's arrows standing still; Hidden draws no crosshair at the hip (the box over something to use still shows, and so do the prompts).
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-third-person`: In third person
+
+- On the page: With a gun drawn in third person. Dynamic: the style opens with your spread. Fixed: it stays still. Arrows: the original's. Hidden: none.
+- In full: As In first person, for the third-person view. Dynamic by default.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-aim-first-person`: Down the sights
+
+- On the page: What shows while you aim down a gun's sights in first person. Hidden: the sights are the aim. Same as hip: the crosshair stays.
+- In full: Hidden (the default, true iron sights as before), Same as hip, Dot or Big dot. Hidden also takes the prompts away while the sights are up, as before. Applies to guns with sights to line up; Guns without sights too extends it to the others. The Tweaks tab's Crosshair when aiming keeps the hip crosshair whatever this row says.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-aim-third-person`: Aiming in third person
+
+- On the page: What shows while you aim a gun in third person. Same as hip: the crosshair as it is at the hip.
+- In full: Same as hip (the default), Dot, Big dot or Hidden.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-scoped`: Through a scope
+
+- On the page: Nothing: only the scope's own reticle. Dot or Big dot: a dot over it as well.
+- In full: Nothing by default (the crosshair and prompts go while a scope is up, as before).
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-no-gun`: Without a gun
+
+- On the page: Holstered, unarmed or with a melee weapon. Arrows: the original's. Style: the chosen style, standing still. Dot. Hidden: none.
+- In full: Arrows by default. The box over something to use and the prompts still show whatever this row says.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-shows`: Spread shows as
+
+- On the page: Gap: the bars move apart as your shots spread. Size: the bars and the dot grow instead. Gap and size: both.
+- In full: Gap by default. With Size the bars stay at their gap and grow by half the spread, the dot by a quarter; Gap and size moves them apart and grows them by half as much. Greyed with the Arrows style.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-limit`: Widest spread
+
+- On the page: How far from the middle the spread can take the crosshair.
+- In full: Narrow (80 units), Medium (160), Wide (240, the default) or Unlimited (480), 960 units to the screen's height.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-speed`: Spread speed
+
+- On the page: How quickly the crosshair follows your spread as it widens and narrows. Normal is the original HUD's pace.
+- In full: Slow, Normal (the default: an eighth of the way each 60th of a second, the HUD file's spread speed), Fast or Instant.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-spread-scale`: Spread scale
+
+- On the page: How far the crosshair opens for a given spread. 100%: where your shots can land on the screen.
+- In full: 50% to 300%; 100% (the default) puts the crosshair's edge where the cone your shots leave in meets the screen. Widest spread still holds it.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-shotguns`: Shotguns
+
+- On the page: Pellets: a shotgun's crosshair opens to the pellets' spread. Aim: only to your own aim's, the middle of the shot.
+- In full: Pellets by default. For a weapon that fires several projectiles a shot, Aim leaves the weapon's own spread out of the crosshair (`fnv_combat::spread::aim_cone_deg`).
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-shotgun-style`: Shotgun style
+
+- On the page: The crosshair's style with a shotgun drawn; Same: Crosshair style's. Circle: four arcs that open with the spread.
+- In full: Same (the default), Cross, Dot, Cross and dot, Circle or Arrows, for a weapon that
+  fires several projectiles a shot; every other gun keeps Crosshair style's.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-outline`: Outline
+
+- On the page: On: a thin dark edge round the drawn crosshair, to see it against bright
+  ground.
+- In full: Off by default. A one-unit dark edge round the Cross and Dot styles' pieces.
+  Greyed with the Arrows style.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
+
+### `crosshair-aim-no-sights`: Guns without sights too
+
+- On the page: On: Down the sights also applies to guns with no sights to line up (laser rifle, minigun). Off: their crosshair stays.
+- In full: Off by default: aiming a gun whose model has no sighting node zooms the view and keeps the crosshair, as the original.
+- Registered in `engine/nvf-play/src/reticle/look.rs`
 
 ## Display › Colours
 
@@ -850,7 +995,7 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 - On the page: Machine and game CPU use, read once a second. Game use is cores kept busy:
   1.0 is one full core.
 - In full: Machine and game CPU use, read once a second while shown. Windows uses
-  performance counters; Linux uses /proc. Missing machine readings say Not available. Game
+  performance counters; Linux uses /proc; macOS uses Mach host statistics and getrusage. Missing machine readings say Not available. Game
   use is cores kept busy: 1.0 is one full core.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
@@ -858,10 +1003,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 ### `fps-counter-gpu`: Counter: GPU use
 
 - On the page: GPU use, read once a second: on Windows the busiest engine across programs;
-  on Linux the whole device's, or the game's own where the driver tells.
+  on Linux the whole device's, or the game's own where the driver tells; on macOS the whole
+  GPU's.
 - In full: GPU use, read once a second while shown. Windows: busiest engine across programs.
   Linux: NVIDIA NVML, then amdgpu, then DRM client time. DRM reads game use and says game;
-  the other Linux sources read whole-device use. Missing readings say Not available.
+  the other Linux sources read whole-device use. macOS: the GPU driver's whole-GPU utilisation
+  (IORegistry `PerformanceStatistics`). Missing readings say Not available.
 - More: docs/design/settings-page.md (Performance usage availability)
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -880,11 +1027,12 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 ### `fps-counter-ram`: Counter: RAM
 
 - On the page: The game's RAM and the machine's RAM in use. Marked ! while under a tenth is
-  free and the game keeps fewer unused assets. Windows only.
-- In full: The game's memory in RAM (its working set, from Windows once a second while the
-  counter shows) and the share of the machine's RAM in use (read every 2 seconds). Marked !
-  while the game keeps fewer unused models and textures because the machine has under a
-  tenth of its RAM free. Windows only.
+  free and the game keeps fewer unused assets. Windows, Linux and macOS.
+- In full: The game's memory in RAM (once a second while the counter shows: its working set
+  on Windows, resident set on Linux, memory footprint on macOS) and the share of the
+  machine's RAM in use (read every 2 seconds; on macOS the kernel's available-memory level).
+  Marked ! while the game keeps fewer unused models and textures because the machine has
+  under a tenth of its RAM free.
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `fps-counter-loaded`: Counter: loaded
@@ -976,6 +1124,14 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
   world sounds. Conversations stay dry.
 - In full: What people say around you echoes in the place you are in, up to the end of each
   line, as Reverb does for world sounds. Conversations stay dry.
+- Registered in `engine/nvf-play/src/audio_out.rs`
+
+### `sound-occlusion`: Sound occlusion
+
+- On the page: Sounds behind walls, floors and closed doors are quieter and duller, as if
+  heard through them. Off: every sound is heard as if in plain view.
+- Off by default.
+- Command-line switches: `--sound-occlusion`
 - Registered in `engine/nvf-play/src/audio_out.rs`
 
 ## Controls › Input
@@ -1143,9 +1299,8 @@ below cover them all.
 
 ### `quality`: Quality preset
 
-- On the page: Sets the rows the quality presets cover to the game folder's low.ini to
-  VeryHigh.ini, and Smooth terrain (Off at Low and Medium). Steam Deck: High, no sun shadows
-  or smoothing. Custom: none match.
+- On the page: Uses the game folder's low.ini to VeryHigh.ini, plus Smooth terrain (Off at
+  Low, Medium, Deck). Steam Deck: High, no sun shadows. Custom: none match.
 - In full: Sets the rows the original's quality presets cover to the values of the game
   folder's low.ini, medium.ini, high.ini or VeryHigh.ini: Sun shadows, Shadow filtering,
   Light glow, Mirrored reflections and the object, actor, item, shadow and grass
@@ -1189,7 +1344,10 @@ below cover them all.
   vanilla) or Temporal (grainy unless Anti-aliasing is TAA).
 - In full: How the edges of the sun's shadows are softened: Fast (hardware 2x2, harder
   edges, cheapest), Smooth (as vanilla) or Temporal (soft but grainy unless Anti-aliasing is
-  TAA).
+  TAA). Under Physical lighting, Fast also keeps the sun's shadows off the softer
+  contact-hardening edges that lighting gives them otherwise.
+- Android launcher play defaults to Smooth and respects saved choices. The Battery
+  mobile preset selects Fast. Balanced and Quality select Smooth.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)
@@ -1439,9 +1597,10 @@ below cover them all.
   start: the row changes the next start's lighting. Off by default and in every preset;
   the original's display-value lighting stays the default look. The volumetric clouds and
   Volumetric light run with it, lit by the same sun and sky. With a material pack and
-  Reflections on authored materials, the pack's materials keep their reflections and every
-  surface takes flat ambient light in place of the sky's; without a pack the sky's light
-  reaches every surface.
+  Reflections on authored materials, every surface keeps the sky's light, the pack's
+  materials keep their reflections, and every other surface reflects a blurred sky (the
+  sky's diffuse light along the reflection) in place of the sky's sharp reflection; without
+  a pack the sky's light, its reflection too, reaches every surface.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
@@ -1470,16 +1629,22 @@ below cover them all.
 
 ### `tonemap-preset`: Tonemapping preset
 
-- On the page: A look on the tonemapper: exposure, contrast, highlight roll-off. Default is
-  the shipped look. Presets are files in NVForever's Tonemapping folder. Not in the
-  original.
-- In full: Default and the presets found in `<NVForever home>\Tonemapping\` at the start,
-  one TOML file each (docs/design/tonemapping-presets.md has the format). The pick takes
-  effect at once, in either lighting mode and with HDR output, and is kept by its name; a
-  name no longer on disk falls back to Default. The eye adaptation still applies on top.
-  HDR output's calibration stays the display's own.
+- On the page: Visual look preset: tonemapping, grading, bloom, post, lighting and
+  atmosphere. Default is the shipped look. Presets live in the Tonemapping folder. Not in
+  the original.
+- In full: Default, built-in opt-in looks (AgX Neutral, Mojave Filmic), and user TOML
+  presets found in `<NVForever home>\Tonemapping\` at the start
+  (docs/design/tonemapping-presets.md has the format). Applies tonemapping curve (under
+  Physical lighting), colour grading, bloom/halation scaling, post effects (sharpening,
+  warmth, vignette, film grain), time-of-day and interior/exterior lighting multipliers,
+  eye-adaptation bias/speed, atmosphere scaling, and an optional `.cube` 3D LUT live
+  without a restart. Editing an
+  active preset file on disk reloads it live; Toggle Visual Preset (Controls > Additional
+  Features) compares it against Default. Kept by name in `NVForever.ini`; a missing name
+  falls back to Default. HDR calibration stays the display's own.
 - Command-line switches: none
 - More: docs/design/tonemapping-presets.md (#4690)
+
 ### `bloom`: Bloom
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows
@@ -1858,7 +2023,12 @@ graphics preset leaves the switch off. Enhanced turns it on.
   toward the edge of that reach and into the weather's fog, give way to the real lights as their cells load,
   and fade away as the sun rises. A lamp that is switched off, or disabled by the game,
   shows none. Sprites only: nothing is lit and no shadow is cast. Off in both presets; not
-  in the original. Outdoors only.
+  in the original. Outdoors only. Under Physical lighting (`physical-pbr`) the reach is
+  24 cells and at most 600 glows are drawn, with a core peak of 1.95 in place of 1.0, added
+  to the picture as linear light so bright cores feed the bloom, and far glows (35,000 to
+  82,000 units) drawn wider and softer [design: look and budget choices of ours,
+  `distant_lights.rs` `Limits::PHYSICAL`]. Twice the reach is about four times the cells
+  read and drawn from.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.22
 - Registered in `engine/nvforever/src/settings.rs`
@@ -2001,6 +2171,78 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Off by default (the owner, 2026-11-16: every Advanced Movement part off by default but Advanced Recoil).
 - Registered in `engine/nvforever/src/settings.rs`
 
+### `third-person-motion`: Third-person body motion
+
+- On the page: On: in third person your body leans into a run, trails its movement, turns
+  into diagonals and sways on quick turns, and the camera follows softly. Off by default.
+  Visual only.
+- In full: On: in third person your body tilts toward the way you run, trails a little behind
+  as you start, stop and turn, turns its legs into a diagonal run while the upper body keeps
+  facing your aim, and sways against a quick turn of the view; the camera trails a climb or a
+  fall, bobs with your steps and comes down indoors, and the head turns to where the camera
+  looks. The rows below set each part. It changes only how the body and the camera move;
+  first person is not touched. Not in the original.
+- Command-line switches: `--third-person-motion`, `--no-third-person-motion`
+- Off by default (owner decision 2026-12-07, #6536: NVF Features › Visual Only, after Camera Motion,
+  off by default).
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-head-look`: Head follows the view
+
+- On the page: Where your head turns while your weapon is away: Off, Always (to where the
+  camera looks), or While moving (only as you move).
+- In full: A list: Off, Always, While moving; Always by default. With your weapon away the
+  head turns up and down to where the camera looks (Always), or only while you move (While
+  moving); with the weapon out the upper body follows the view's quick tilts instead.
+  Greyed while Third-person body motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-diagonal`: Diagonal body turn
+
+- On the page: On: running forward at an angle turns your legs toward where you go while
+  your upper body keeps facing your aim. Off: the body stays square to the view.
+- On by default. Greyed while Third-person body motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-lean`: Body lean
+
+- On the page: How far your body tilts into the way you run, forward and to the sides; at
+  100% about 6 degrees at a full run.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-lag`: Movement lag
+
+- On the page: How far your body trails behind as you start, stop and turn your run, and how
+  far the camera trails a climb or a fall.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-turn-sway`: Turn sway
+
+- On the page: How far your body sways against a quick turn of the view, less while aiming;
+  your head keeps facing the view.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-head-bob`: Third-person head bob
+
+- On the page: How far the third-person camera rises and falls with your steps as you move.
+- A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `third-person-interior-drop`: Lower camera indoors
+
+- On the page: How far the third-person camera comes down indoors, so rooms are seen from
+  nearer your shoulder.
+- A slider: 0 to 16 units in steps of 1; 8 units by default. Greyed while Third-person body
+  motion is off.
+- Registered in `engine/nvforever/src/settings.rs`
+
 ## NVF Features › World Interaction
 
 ### `grass-fire`: Grass fires
@@ -2023,6 +2265,26 @@ graphics preset leaves the switch off. Enhanced turns it on.
   they are. Off: the prompt and Ready Item are the original's. Not in the original
   (docs/design/campfires.md).
 - Registered in `engine/nvf-play/src/campfire.rs`
+
+### `seamless-doors`: Seamless doors
+
+- On the page: On: doors take you through with no loading screen, at once or after a short
+  black. Off: the original's loading screens.
+- In full: On: the far side of the load door you stand in front of (between the outdoors
+  and an interior, or between two interiors) is loaded while you stand there; once it is
+  in, and if you have been there before since the game started, the door takes you there
+  at once, with no fade. Otherwise the screen turns black and stays black until the far
+  side is in and drawn whole (the first time somewhere, its look is made for your graphics
+  card), then the black clears; the world waits meanwhile, as behind a loading screen. A
+  door a script sends you through goes the same way when its far side is loaded ahead. A
+  gate to another worldspace, a door to elsewhere in the same worldspace and any other door
+  a script sends you through travel behind plain black instead of the loading screen. A
+  locked door you have no key for is not loaded ahead.
+  Fast travel, a script moving you and loading a save keep their loading screens, and so
+  does every door in a co-op session. Off: every load door shows its loading screen, as in
+  the original. Not in the original (docs/design/seamless-doors.md).
+- On NVF Features, off by default (the owner, 2026-12-04, #5771; confirmed [owner 2026-12-06, #6118]).
+- Registered in `engine/nvf-play/src/seamless.rs`
 
 ## NVF Features › Quick Loot
 

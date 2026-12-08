@@ -38,16 +38,21 @@ mod android_render_diagnostics;
 mod android_render_admission;
 mod mobile_performance;
 mod gpu_occlusion;
+// Physical keyboard and mouse on iPad (UIKit through ios_input.m, built by build.rs).
+#[cfg(target_os = "ios")]
+mod ios_input;
 mod fos_start;
 mod reports;
 mod native_crash;
 mod exit_watch;
 mod log_queue;
 mod run_end;
+mod stall_watch;
 #[cfg(target_os = "linux")]
 mod native_crash_unix;
 mod camera_overlay;
 mod nif_mirror;
+mod view_hold;
 mod nif_attachments;
 mod extra_camera;
 // Authored record builders are loaded once for the engine test binary.
@@ -76,6 +81,7 @@ mod medium;
 mod medium_air;
 mod medium_air_compose;
 mod medium_air_grid;
+mod medium_air_local;
 mod mesh_asset_sync;
 mod medium_air_light;
 mod volumetric_clouds;
@@ -127,6 +133,7 @@ mod aerial;
 mod fly;
 mod foot_ik;
 mod upright;
+mod foreign_modules;
 mod anti_lag;
 mod dlss;
 mod dlss_download;
@@ -151,14 +158,22 @@ mod light_shadow_detail;
 mod light_shadows;
 mod lights;
 mod photo_lights;
+mod atmo_luts;
+mod cloud_archetypes;
+mod physical_aerial;
+mod physical_aerial_hook;
 mod physical_ibl;
+mod lut;
 mod tone_presets;
+mod tool_panel;
+mod preset_editor;
 mod limbs;
 mod lips;
 mod memory_budget;
 mod wine;
 mod gpu_poll;
 mod pilot;
+mod pilot_frame;
 mod pipeline_gate;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
@@ -166,6 +181,7 @@ mod lockpick_view;
 mod roulette_view;
 mod blackjack_view;
 mod body_weapons;
+mod body_watch;
 #[cfg(feature = "dialogue-model-capture")]
 pub mod dialogue_capture;
 mod terminal_view;
@@ -176,6 +192,10 @@ mod slots_view;
 mod caravan_pot;
 mod caravan_view;
 mod card_shape;
+mod fillet_stage;
+mod darts_arm;
+mod darts_world;
+mod pool_world;
 mod slots_seat;
 mod lod;
 mod locomotion;
@@ -234,6 +254,7 @@ mod head_bob;
 mod view_sway;
 mod weapon_lower;
 mod sprint_view;
+mod third_motion;
 mod setup;
 mod shadow_anchor;
 mod shadow_probe;
@@ -266,12 +287,15 @@ mod ffx_api;
 mod fg_ui_layer;
 mod frame_gen;
 mod fsr;
+#[cfg(target_os = "macos")]
+mod metalfx;
 mod upscaler;
 mod speech_look;
 mod stream_pace;
 mod stress_sample;
 mod profile;
 mod perf_overlay;
+mod place_layers;
 mod occlusion;
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 mod room_beam_census;
@@ -336,7 +360,7 @@ const MASTERS: [&str; 10] = [
 /// another world argument without `--play`. Without the schema options the schemas are
 /// read from `schemas/` beside the program when it is there (the release archive).
 #[derive(Parser, Clone, Resource)]
-#[command(name = "nvforever", version)]
+#[command(name = "nvforever", version, group(clap::ArgGroup::new("pilot_mode").args(["pilot", "pilot_batch", "pilot_follow"])))]
 // What --benchmark-out goes with: a benchmark or a settings sweep.
 #[command(group(clap::ArgGroup::new("benchmark_runs").args(["benchmark", "benchmark_sweep"]).multiple(true)))]
 struct Args {
@@ -394,9 +418,9 @@ struct Args {
     /// the game's uGridsToLoad=5, its default and the owner's INI value).
     #[arg(long, default_value_t = 2)]
     radius: i32,
-    /// Time of day in hours (0-24).
-    #[arg(long, default_value_t = 12.0)]
-    hour: f32,
+    /// Time of day in hours (0-24). Direct starts default to noon.
+    #[arg(long)]
+    hour: Option<f32>,
     /// Weather Editor ID or load-order FormID, kept for the whole run (default: the
     /// weather system's rolls, docs/spec-notes/world.md §6; the parity lab's frames pin it).
     #[arg(long)]
@@ -878,6 +902,12 @@ struct Args {
     /// Given several times: the chains are played one after the other in the one game.
     #[arg(long, requires = "play")]
     pilot: Vec<PathBuf>,
+    /// Play independent chains from the same save in one process (JSON manifest).
+    #[arg(long, requires = "play", conflicts_with_all = [
+        "load", "new_game", "menu", "handoff", "run_seconds",
+        "pilot_expect", "pilot_campaign", "pilot_given", "pilot_minutes", "pilot_from", "pilot_out"
+    ])]
+    pilot_batch: Option<PathBuf>,
     /// The headless trace of the chain at the same place in the list (`fnvtool script
     /// run --actions`): the pilot's labelled reads are compared with it.
     #[arg(long, requires = "pilot")]
@@ -892,17 +922,17 @@ struct Args {
     pilot_given: bool,
     /// The pilot's player can be hurt and runs out of ammunition (god mode is on for
     /// the pilot otherwise).
-    #[arg(long)]
+    #[arg(long, requires = "pilot_mode")]
     pilot_no_god: bool,
     /// Differences from the headless runs known not to be bugs (a JSON list of
     /// `{chain, label, reason}`): reported apart, not as divergences.
-    #[arg(long, requires = "pilot")]
+    #[arg(long, requires = "pilot_mode")]
     pilot_known: Option<PathBuf>,
     /// The game's state goes through a save and a load before each milestone is read.
-    #[arg(long, requires = "pilot")]
+    #[arg(long, requires = "pilot_mode")]
     pilot_save_load: bool,
-    /// The run ends after this many minutes of real time, with the report written (a
-    /// game's own `--run-seconds` does not count time in menus and dialogue).
+    /// End the run and write the report after this many minutes on the pilot clock.
+    /// This is real time by default and fixed-step time with `--pilot-speed`.
     #[arg(long)]
     pilot_minutes: Option<f64>,
     /// The first chain begins at this step (0-based), from the game's state as loaded: a
@@ -912,6 +942,15 @@ struct Args {
     /// Where the pilot writes its report (`fnv.pilot.report/1`).
     #[arg(long)]
     pilot_out: Option<PathBuf>,
+    /// Shorten spoken responses to 50 ms under the silent quest pilot.
+    #[arg(long, requires_all = ["pilot_mode", "no_voice"])]
+    pilot_fast_voice: bool,
+    /// Draw at most 15 frames per second between loading covers. Simulation stays active.
+    #[arg(long, requires = "pilot_mode", conflicts_with_all = ["screenshot", "timelapse", "frame_json"])]
+    pilot_low_render: bool,
+    /// Run bounded 60 Hz simulation ticks at the requested pilot speed (1 to 12).
+    #[arg(long, requires = "pilot_mode", value_parser = pilot_frame::parse_speed)]
+    pilot_speed: Option<f64>,
     /// With --play and --join: the quest pilot follows the co-op host's player instead of
     /// playing a chain (pilot.rs, co-op follower): through doors, fighting what attacks it,
     /// and records where it falls behind. It ends when the host leaves. Both games log
@@ -1035,6 +1074,10 @@ struct Args {
     /// settings page's Sound tab switch `reverb`, kept in the INI, wins).
     #[arg(long)]
     no_reverb: bool,
+    /// With --play: muffle placed sounds behind walls, floors and closed doors (the
+    /// settings page's Sound tab switch `sound-occlusion`, kept in the INI, wins).
+    #[arg(long)]
+    sound_occlusion: bool,
     /// With --play: dialogue voice volume, 1 = as recorded.
     #[arg(long, default_value_t = 1.0)]
     voice_volume: f32,
@@ -1083,6 +1126,17 @@ struct Args {
     /// (head_bob.rs), the default; a switch of the settings page.
     #[arg(long, requires = "play")]
     no_head_bob: bool,
+    /// Third-person body motion: in third person the body leans into its movement, trails
+    /// it, turns its hips into a diagonal run and sways on quick turns, the camera trails a
+    /// rise or a fall, bobs with the steps and sits lower indoors, and the head follows the
+    /// view (third_motion.rs); off unless given (owner 2026-12-07, #6536); a switch of the settings
+    /// page.
+    #[arg(long, requires = "play", conflicts_with = "no_third_person_motion")]
+    third_person_motion: bool,
+    /// No third-person body motion: the body plays its clips alone and the camera follows
+    /// the head (third_motion.rs), the default; a switch of the settings page.
+    #[arg(long, requires = "play")]
+    no_third_person_motion: bool,
     /// No advanced movement: none of the settings page's Advanced movement switches acts
     /// (inertia, eased crouch, smooth weapon animations, weapon sway, head bob, the breath,
     /// soft recoil, landing weight, hit jolt; nvf_play::inertia::MovementInertia::advanced),
@@ -1185,6 +1239,21 @@ impl Args {
     fn data(&self) -> &std::path::Path {
         self.data.as_deref().expect("the game folder is settled before anything reads it")
     }
+
+    fn opening_clock(&self, start_day: f32) -> Option<nvf_play::script::NewGameClock> {
+        self.new_game.then_some(nvf_play::script::NewGameClock {
+            hour: self.hour,
+            days_passed: self.day.map(|_| start_day),
+        })
+    }
+
+    fn start_clock(&self, hour: f32, days_passed: f32, rate: f64) -> residents::Clock {
+        residents::Clock {
+            hour: (!self.new_game).then_some(hour),
+            days_passed: (!self.new_game).then_some(days_passed),
+            rate,
+        }
+    }
 }
 
 #[derive(Component)]
@@ -1256,6 +1325,17 @@ fn damaged_archives(broken: &[(String, String)]) -> Option<(String, String)> {
 
 /// Which archives the game reads, lowest precedence first (mods' archives follow their
 /// plugins; loose files override them all).
+/// A weapon's mod-combination models that no archive or folder holds are forgotten, so
+/// that combination draws the weapon's plain model, held, holstered and in first person
+/// (`fnv_actor::records::Weapon::forget_missing_mod_models`, #6087); one warning each.
+/// A dropped weapon is checked where it is drawn (`nvf_play::dropped::drawn_mods`).
+fn forget_missing_mod_models(data: Res<GameData>, world: Option<ResMut<actors::ActorWorld>>) {
+    let Some(mut world) = world else { return };
+    for (id, path) in world.actors.forget_missing_mod_models(|p| data.vfs.exists(p)) {
+        warn!("weapon {id}: its mods' model {path} is in no archive or folder; that combination draws the plain model (#6087)");
+    }
+}
+
 fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
     info!("archives: {}", data.vfs.archives().collect::<Vec<_>>().join(", "));
     // Read before the log was up: said now. A broken mod's files are skipped, not fatal.
@@ -1365,6 +1445,19 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 
 /// Start the engine from the desktop command line.
 pub fn run() -> AppExit {
+    // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
+    crash::tune_allocator();
+    // [design] iOS has no desktop folder picker. The user's own game files are copied
+    // into Documents/Game; settings and saves stay outside that read-only input tree.
+    #[cfg(target_os = "ios")]
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        if std::env::var_os("NVFOREVER_DATA").is_none() {
+            std::env::set_var("NVFOREVER_DATA", home.join("Documents/Game/Data"));
+        }
+        if std::env::var_os("NVFOREVER_HOME").is_none() {
+            std::env::set_var("NVFOREVER_HOME", home.join("Library/Application Support/NVForever"));
+        }
+    }
     // Started as this run's exit watcher (exit_watch.rs): wait for the game's process, no game.
     if exit_watch::run_if_watcher() {
         return AppExit::Success;
@@ -1400,6 +1493,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(windows)]
     launch_console::init(parsed.as_ref().is_ok_and(|args| args.console));
     let mut args = parsed.unwrap_or_else(|error| error.exit());
+    let pilot_batch = match args.pilot_batch.as_deref().map(|path| pilot::batch::Manifest::read(path, args.pilot_known.as_deref())).transpose() {
+        Ok(manifest) => manifest,
+        Err(why) => {
+            eprintln!("pilot batch: {why}");
+            return AppExit::error();
+        }
+    };
+    let reuse_pilot = pilot_batch.is_some();
+    if let Some(manifest) = &pilot_batch {
+        args.load = Some(manifest.start_save.to_string_lossy().into_owned());
+    }
     if std::env::var_os("NVF_GAMECONTROLLERDB_FILE").is_none() {
         if let Some(db) = setup::user_controller_db() {
             // Before any thread starts; read by vendored gilrs (`MappingDb::add_env_mappings`).
@@ -1680,6 +1784,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             match res {
                 Ok(p) => Some(p),
                 Err(why) => {
+                    if reuse_pilot {
+                        eprintln!("pilot batch: {why}");
+                        return AppExit::error();
+                    }
                     eprintln!("load: {why}; opening the main menu");
                     load_failed = Some(why);
                     args.load = None;
@@ -1918,9 +2026,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     // A start worldspace without a usable climate (a broken mod) takes another's sky
     // (sky.rs `fallback`); travel keeps the previous sky instead (worldspace.rs).
-    let mut sky_state = match sky::SkyState::new(&world, args.weather.as_deref(), args.start_weather.as_deref(), args.hour, seed) {
+    let sky_hour = args.hour.unwrap_or(12.0);
+    let mut sky_state = match sky::SkyState::new(&world, args.weather.as_deref(), args.start_weather.as_deref(), sky_hour, seed) {
         Ok(s) => s,
-        Err(e) => match sky::SkyState::fallback(&world, args.weather.as_deref(), args.start_weather.as_deref(), args.hour, seed) {
+        Err(e) => match sky::SkyState::fallback(&world, args.weather.as_deref(), args.start_weather.as_deref(), sky_hour, seed) {
             Ok(s) => {
                 // The log is not up yet: straight to the output.
                 eprintln!("warning: sky of the start worldspace: {e}; another worldspace's climate instead");
@@ -1929,9 +2038,6 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Err(_) => return fail(e),
         },
     };
-    if let Some(saved) = pending.as_ref().and_then(|p| p.body.engine.extra.get(sky::SAVE_HOOK.key)) {
-        sky_state.restore_saved(saved);
-    }
     sky_state.load_plugin_inis(&game.vfs);
     sky_state.shadows = shadow_rate::sun_shadows_start(args.sun_shadows.is_some(), args.play, args.no_sun_shadows) && args.shadow_distance > 0.0;
     let performance_shadows = args.sun_shadows == Some(shadow_rate::SunShadowMode::Performance);
@@ -2030,7 +2136,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     pre_window.lod = t0.elapsed().as_secs_f64();
     let actors_t0 = (!args.no_actors).then(std::time::Instant::now);
     let actor_world = (!args.no_actors).then(|| {
-        let mut a = actors::ActorWorld::build(world.lo, world.schema);
+        let race_merge = if play.is_some() {
+            let stored = |key: &str| settings::stored_at_start(key).and_then(|v| nvf_play::settings::parse_switch(&v)).unwrap_or(false);
+            fnv_actor::RaceHairEyeMerge {
+                merge_overrides: stored("tweak-merge-race-hairs-and-eyes"),
+                share_playable: stored("tweak-share-playable-hairs-and-eyes"),
+            }
+        } else {
+            fnv_actor::RaceHairEyeMerge::default()
+        };
+        let mut a = actors::ActorWorld::build_with_race_merge(world.lo, world.schema, race_merge);
         a.facegen_enabled = !args.no_facegen;
         a.race_facegen = !args.no_race_facegen;
         a.show_disabled = args.show_disabled_actors;
@@ -2080,14 +2195,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(p) = play.as_mut() {
         p.packages = !npc_packages.is_empty();
     }
+    // Game hours per second: the sky's rate when it runs, else the NPCs' own.
+    let rate = if sky_state.time_scale > 0.0 { sky_state.time_scale as f64 } else { args.npc_timescale.max(0.0) as f64 / 3600.0 };
+    let resident_clock = args.start_clock(sky_state.hour, start_day, rate);
     let mut residents = if npc_packages.is_empty() {
         None
     } else {
         let t0 = std::time::Instant::now();
-        // Game hours per second: the sky's rate when it runs, else the NPCs' own.
-        let rate = if sky_state.time_scale > 0.0 { sky_state.time_scale as f64 } else { args.npc_timescale.max(0.0) as f64 / 3600.0 };
-        let clock = residents::Clock { hour: sky_state.hour, days_passed: start_day, rate };
-        let built = match residents::Residents::build(&world, &npc_packages, clock, args.npc_speed, args.play) {
+        let built = match residents::Residents::build(&world, &npc_packages, resident_clock, args.npc_speed, args.play) {
             Ok(mut r) => {
                 r.set_keep_apart(!args.actors_pass_through);
                 Some(r)
@@ -2169,7 +2284,23 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(file) = args.handoff.as_deref() {
         handoff::before_gpu(file);
     }
+    let pilot_speed = args.pilot_speed.filter(|speed| *speed > 1.0);
+    let pace_pilot = pilot_speed.is_some() || args.pilot_low_render;
+    let frame_pace = frame_pace::FramePace {
+        sync: if args.log_frame_times.is_none() && !benchmarking && !pace_pilot {
+            frame_pace::DisplaySync::Vsync
+        } else {
+            frame_pace::DisplaySync::Off
+        },
+        cap: args.frame_cap.unwrap_or(if pace_pilot { pilot_frame::FRAME_CAP } else { 0 }),
+    };
     let mut app = App::new();
+    if reuse_pilot {
+        app.insert_resource(pilot::batch::StartSky::new(sky_state.clone()));
+    }
+    if let Some(saved) = pending.as_ref().and_then(|p| p.body.engine.extra.get(sky::SAVE_HOOK.key)) {
+        sky_state.restore_saved(saved);
+    }
     // A command for an entity that is gone is logged, not fatal (stray_commands.rs).
     app.set_error_handler(stray_commands::handler);
     #[cfg(target_os = "android")]
@@ -2257,7 +2388,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         info!(
             "authored reflections: {}",
             match (reflections, authored) {
-                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube once the reflection gate is in; under Physical lighting the cube then takes the sky's image-based light's place and every surface takes flat ambient)",
+                (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
                 (true, true) if physical_pbr => "on, but no authored set in the mount reads a cube (Physical lighting: the sky's image-based light reaches every surface)",
                 (true, true) => "on (authored materials reflect the world camera's cube where the mount has authored sets)",
                 (true, false) => "off (Authored materials is off)",
@@ -2346,11 +2477,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // A handoff's wait before the GPU device, logged before the renderer opens it.
         .add_after::<bevy::log::LogPlugin>(handoff::BeforeGpuLogPlugin)
         .set(WindowPlugin {
-            // Desktop screenshots use exact pixels; Android UI follows its display density.
+            // Desktop screenshots use exact pixels; Android and iPad UI follow the display
+            // density (iPad: its native Retina scale for the full drawable).
             primary_window: Some(Window {
                 title: "NVForever".into(),
-                mode: args.window.mode(),
-                resolution: if cfg!(target_os = "android") {
+                mode: if cfg!(target_os = "ios") {
+                    bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary)
+                } else {
+                    args.window.mode()
+                },
+                resolution: if cfg!(any(target_os = "android", target_os = "ios")) {
                     bevy::window::WindowResolution::new(w, h)
                 } else {
                     bevy::window::WindowResolution::new(w, h).with_scale_factor_override(1.0)
@@ -2388,7 +2524,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
     .add_plugins(night_sky::NightSkyPlugin)
-    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
+    .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
     .add_plugins((medium_air_grid::MediumAirPlugin, medium_air_light::AirLightPlugin))
     // Its solid cores of blended shapes (most only while the light is drawn).
@@ -2397,7 +2533,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Physical lighting's image-based light from the sky (graphics-enhanced.md §3.25); idle
     // without the row.
     .add_plugins(physical_ibl::PhysicalIblPlugin)
-    .add_plugins(tone_presets::TonePresetsPlugin)
+    .add_plugins((tone_presets::TonePresetsPlugin, lut::PresetLutPlugin))
     .add_plugins(sun_visibility::SunVisibilityPlugin)
     // The ambient occlusion's shader for the lighting (imported only under its def).
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
@@ -2416,7 +2552,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(perf_overlay::PerfOverlayPlugin(args.fps, play_settings.then(|| settings::given_switches(&args, &command_line()))))
     // Vsync as Bevy's default, off while frame times are measured; no frame-rate cap unless
     // --frame-cap asks for one (a measuring run only: the page's row decides otherwise).
-    .add_plugins(frame_pace::FramePacePlugin(frame_pace::FramePace { sync: if args.log_frame_times.is_none() && !benchmarking { frame_pace::DisplaySync::Vsync } else { frame_pace::DisplaySync::Off }, cap: args.frame_cap.unwrap_or(0) }))
+    .add_plugins(frame_pace::FramePacePlugin(frame_pace))
     .add_plugins(anti_lag::AntiLagPlugin(args.latency_reduction))
     // Defaults snapshots this command-line/default choice before apply_stored reads the INI.
     .add_plugins(frame_gen::FrameGenPlugin(args.frame_generation.unwrap_or_default()))
@@ -2456,6 +2592,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(shadow_anchor::ShadowAnchorPlugin)
     // Interiors draw the rooms seen through portals only (rooms.rs).
     .add_plugins(rooms::RoomsPlugin { off: args.no_room_culling, planes_off: args.no_occlusion_planes, planes_outdoors: args.occlusion_planes_outdoors })
+    // Seamless doors' places on their layer slots, and the cameras and lights that go with the
+    // player on the current one's (place_layers.rs; nothing to do with the row off).
+    .add_plugins(place_layers::PlaceLayersPlugin)
     .insert_resource(ClearColor(Color::srgb(0.62, 0.72, 0.85)))
     .insert_resource(GlobalAmbientLight { brightness: 600.0, ..default() })
     .insert_resource(sky_state)
@@ -2554,14 +2693,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         PostUpdate,
         nvf_assets::morph::play_vertex_morphs
             .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-            .before(bevy::asset::AssetEventSystems),
+            .before(bevy::asset::AssetEventSystems)
+            .run_if(nvf_play::photo_mode::view_live),
     )
     // [design, #2685] Manager morphs follow the active rig, including restored groups.
     .add_systems(Update, nvf_assets::morph::play_sequence_morphs.after(advance_animations))
     .init_resource::<activators::ActivatorStats>()
     .add_systems(
         Update,
-        (nvf_assets::material_anim::bind_rig_materials, activators::drive, nvf_assets::material_anim::animate_rig_materials)
+        (nvf_assets::material_anim::bind_rig_materials, activators::drive, nvf_assets::material_anim::animate_rig_materials.run_if(nvf_play::photo_mode::view_live))
             .chain()
             .after(advance_animations)
             .after(nvf_play::PlaySet::Scripts),
@@ -2569,6 +2709,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Last, activators::report)
     .add_plugins(nvf_play::doors::DoorsPlugin)
     .add_plugins(destroyed::DestroyedPlugin)
+    .add_plugins(view_hold::ViewHoldPlugin)
     // The full-detail scenery ring (#2701), off unless the settings or --graphics-only turn
     // it on: draw-only cells beyond the loaded ones (full_detail.rs).
     .add_plugins(full_detail::FullDetailPlugin)
@@ -2585,7 +2726,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
     // Clips that drive actors' part materials (the Securitron screens), once posed.
-    .add_systems(Update, actor_materials::pose.after(locomotion::drive))
+    .add_systems(Update, actor_materials::pose.after(locomotion::drive).run_if(nvf_play::photo_mode::view_live))
     .init_resource::<actor_materials::PlayerRigMaterials>()
     .add_systems(Update, actor_materials::pose_player.after(nvf_play::player::BodySet))
     .add_systems(Update, timelapse.after(sky::update_sky))
@@ -2596,14 +2737,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PostUpdate, shadow_rate::share_mirror_casters.after(sky::sun_casters_over_slice).after(player_body::near_shade_casters))
     // The sun's cascades' far bounds and texel sizes, logged when they change.
     .add_systems(PostUpdate, sky::log_sun_cascades.after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades).before(shadow_anchor::anchor_cascades))
-    .add_systems(Startup, (crash::report_start, report_archives))
+    .add_systems(Startup, (crash::report_start, report_archives, forget_missing_mod_models))
     .add_systems(Startup, move || cpu_placed.report())
     .add_plugins(start_times::StartTimesPlugin);
     // Android keeps local crash logs but exposes neither player-report collection nor its form.
     if !cfg!(target_os = "android") {
         app.add_plugins(reports::ReportsPlugin { plugins: args.plugins.clone(), data: args.data().to_path_buf(), mo2: fnv_install::mo2::usvfs_loaded(), mo2_folders: report_mo2_folders(&args), handoff: args.handoff.is_some(), start_kind: if args.load.is_some() { "save_load" } else { "new_game" } });
     }
-    app.add_systems(Last, (crash::note_place, crash::test_device_lost, events_log::note_context, stray_commands::report))
+    app.add_systems(Last, (crash::note_place, crash::test_device_lost, events_log::note_context, stray_commands::report, stall_watch::frame))
     // After Bevy's window-closed exit, which writes AppExit in Last too: before it, closing
     // the window left no clean-exit line and the run was reported as a native crash (#2203).
     .add_systems(Last, crash::report_exit.after(bevy::window::ExitSystems));
@@ -2617,12 +2758,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     if args.new_game {
         app.insert_resource(nvf_play::script::NewGame);
+        if let Some(clock) = args.opening_clock(start_day) {
+            app.insert_resource(clock);
+        }
     }
     if args.no_messages {
         app.insert_resource(nvf_play::script::NoMessages);
     }
-    app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, ..Default::default() });
-    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, ..Default::default() });
+    app.insert_resource(nvf_play::voice::VoiceSettings { play: !args.no_voice, volume: args.voice_volume, fast_silent: args.pilot_fast_voice, ..Default::default() });
+    app.insert_resource(nvf_play::sfx::SfxSettings { play: !args.no_sound, reverb: !args.no_reverb, occlusion: args.sound_occlusion, ..Default::default() });
     app.insert_resource(nvf_play::combat::HitMarks { show: args.hit_markers });
     if args.god {
         nvf_play::combat::set_god_mode(true);
@@ -2633,6 +2777,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     app.insert_resource(nvf_play::dialogue_zoom::ZoomSettings { enabled: !args.no_dialogue_zoom });
     if let Some(hz) = args.physics_hz {
         app.insert_resource(nvf_play::phys_rate::ForcedRate(hz));
+    }
+    if let Some(manifest) = pilot_batch {
+        let Some(save) = pending.as_ref() else { return AppExit::error() };
+        let Some(start) = play else { return AppExit::error() };
+        if let Err(why) = pilot::batch::install(&mut app, manifest, save.clone(), start, &args, npc_packages, resident_clock) {
+            eprintln!("pilot batch: {why}");
+            return AppExit::error();
+        }
     }
     if let Some(p) = pending {
         app.insert_resource(p);
@@ -2660,6 +2812,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
+            // Seamless doors' render side: the staged place, its swap (#5771).
+            .add_plugins(world::SeamlessWorldPlugin)
             .add_plugins(pipeline_gate::PipelineGatePlugin)
             // Meshes drawn unculled under the loading screen (pipeline_prewarm.rs).
             .add_plugins(pipeline_prewarm::PipelinePrewarmPlugin)
@@ -2713,6 +2867,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Also with --no-foot-ik: the settings page can switch it on.
         app.add_plugins(foot_ik::FootIkPlugin { enabled: !args.no_foot_ik });
         app.add_plugins(upright::UprightPlugin);
+        // DLLs other programs put into the game from its folder, named in the log (#6058).
+        app.add_plugins(foreign_modules::ForeignModulesPlugin);
         // Actors jumping and falling: their jump and landing clips (actor_jumps.rs); the
         // --npc-travel walkers' too, without --play.
         app.add_plugins(actor_jumps::ActorJumpsPlugin { physics: play.is_some() });
@@ -2721,7 +2877,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creator_view::CreatorViewPlugin { light_scale: args.light_scale });
             // The Vigor Tester's machine: its camera and lights, the room behind it.
             app.add_plugins(vigor_view::VigorViewPlugin);
-            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
+            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights, third_motion: args.third_person_motion }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
             // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
@@ -2804,12 +2960,18 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creature_pace::CreaturePacePlugin);
             // How fast chosen actors walk (NVF_PLAY_TEST_WALK_PROBE; nothing without it).
             app.add_plugins(walk_probe::WalkProbePlugin);
+            // Where chosen actors' bodies hang, this place or the staged one
+            // (NVF_PLAY_TEST_BODY_WATCH; nothing without it).
+            app.add_plugins(body_watch::BodyWatchPlugin);
             // Heads held by a script's Look (script_look.rs).
             app.add_plugins(script_look::ScriptLookPlugin);
             // Actors in Combat attack their target (npc_combat.rs).
             app.add_plugins(npc_combat::NpcCombatPlugin);
             // NPCs heal with the stimpaks they carry (npc_stimpaks.rs).
             app.add_plugins(npc_stimpaks::NpcStimpaksPlugin);
+            // Co-op matches in the world: the Five Finger Fillet table, the darts' models and
+            // arm, the pool balls and cue (idle outside a match).
+            app.add_plugins((fillet_stage::FilletStagePlugin, darts_world::DartsWorldPlugin, pool_world::PoolWorldPlugin));
             // A slot machine played in the world: the body's idles and win celebration
             // (slots_seat.rs).
             app.add_plugins(slots_seat::SlotsSeatPlugin);
@@ -2869,6 +3031,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     }
     if !args.pilot.is_empty() || args.pilot_follow {
         app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
+    }
+    if reuse_pilot || !args.pilot.is_empty() || args.pilot_follow {
+        if args.pilot_low_render {
+            pilot_frame::install_low_render(&mut app);
+        }
+        if let Some(speed) = pilot_speed {
+            pilot_frame::install_speed(&mut app, speed);
+        }
     }
     if let Some(n) = nav_state {
         let follow = n.follow;
@@ -3023,14 +3193,22 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // The console's render toggles (`tll` and the like): the game's own state.
         console_toggles::register(&mut app);
     }
+    if args.play {
+        // Panels of live in-game tools (#5831); idle until a tool opens one.
+        app.add_plugins(tool_panel::ToolPanelPlugin);
+        // The visual preset editor (#5831) on that panel; closed until its binding.
+        app.add_plugins(preset_editor::PresetEditorPlugin);
+    }
     if play_settings {
         settings::register(&mut app);
         dlss_download::add(&mut app);
         quality_probe::register(&mut app);
-        app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
-        handoff::add_end_now(&mut app);
-        // A load's new run lowers the old window's cover (handoff/cover.rs).
-        app.add_systems(Last, handoff::lower_cover);
+        if !reuse_pilot {
+            app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
+            handoff::add_end_now(&mut app);
+            // A load's new run lowers the old window's cover (handoff/cover.rs).
+            app.add_systems(Last, handoff::lower_cover);
+        }
         if let Some(why) = load_failed {
             app.insert_resource(handoff::LoadFailed(why)).add_systems(Update, handoff::tell_load_failed);
         }
@@ -3090,6 +3268,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(job) = benchmark {
         benchmark::install(&mut app, job, launched);
     }
+    #[cfg(target_os = "ios")]
+    app.add_plugins(ios_input::IosInputPlugin);
     let exit = app.run();
     // The device-polling thread ended and waited for before anything else (gpu_poll.rs, #1825):
     // on Linux a thread still polling while `main` returns faults inside the GPU driver's
@@ -3235,7 +3415,7 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
     args.eye_height = 0.0;
     args.heading = pl.heading_deg;
     args.pitch = pl.pitch_deg;
-    args.hour = header.game_hour;
+    args.hour = Some(header.game_hour);
     args.sky_day = header.game_days_passed;
     if header.weather.is_some() && args.weather.is_none() {
         args.start_weather = header.weather.clone();
@@ -3263,6 +3443,7 @@ fn restart_args(args: &[String]) -> Vec<String> {
         "--preview-weather",
         "--world", "--eye-height", "--size", "--window-at", "--handoff", "--host", "--join",
     ];
+    let follower = args.iter().any(|arg| arg == "--pilot-follow");
     let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -3273,7 +3454,12 @@ fn restart_args(args: &[String]) -> Vec<String> {
             i += 1;
             continue;
         }
-        if VALUED.contains(&name) {
+        // These options require a pilot mode, which the successor no longer has.
+        if follower && matches!(name, "--pilot-fast-voice" | "--pilot-low-render" | "--pilot-no-god" | "--pilot-save-load") {
+            i += 1;
+            continue;
+        }
+        if VALUED.contains(&name) || (follower && matches!(name, "--pilot-speed" | "--pilot-known")) {
             i += if a.contains('=') { 1 } else { 2 };
             continue;
         }
@@ -3335,6 +3521,8 @@ fn setup(mut commands: Commands, start: Res<StartPose>) {
         // camera's prepass), JohnnyGuitar PreIS 3D camera overlays, and the volumetric clouds
         // (this camera alone marches them, #2991).
         bevy::camera::visibility::RenderLayers::from_layers(&[0, reflection::WATER_LAYER, sky::ARMS_LAYER, sky::BODY_LAYER, decals::DECAL_LAYER, camera_overlay::OVERLAY_PRE_IS_LAYER, volumetric_clouds::VOLUME_LAYER]),
+        // On the current seamless doors place's slot (place_layers.rs).
+        place_layers::SlotAware,
     )).id();
     if start.play {
         commands.entity(cam).insert(nvf_play::PlayerCamera);
@@ -3397,6 +3585,7 @@ fn keys(
     (tweaks, bindings): (Option<Res<nvf_play::tweaks::TweakSettings>>, Option<Res<nvf_play::bindings::Bindings>>),
     mut hidden: Option<ResMut<nvf_play::free_cam::MenusHidden>>,
     mut held: Local<Option<(u8, bool, std::path::PathBuf)>>,
+    live_tool: Option<Res<nvf_play::live_tool::LiveTool>>,
 ) {
     let input = input.snapshot();
     // A screenshot under the Shift Hides Menus tweak: the HUD goes for a few frames, the
@@ -3424,7 +3613,10 @@ fn keys(
     // guard. It went to the working folder unguarded, and the count restarted at 1 each
     // run, over the last run's shots [#1987].
     // Without the game's bindings (the viewer), F12.
-    let shot = match bindings.as_deref() {
+    // Not while a live tool holds the controls (`nvf_play::live_tool`), as the other play
+    // controls.
+    let tool = live_tool.is_some_and(|t| t.holds());
+    let shot = !tool && match bindings.as_deref() {
         Some(b) => nvf_play::bindings::binding_just_pressed(Some(b), nvf_play::bindings::Control::Screenshot, |k| input.just_pressed(k), |_| false),
         None => input.just_pressed(KeyCode::F12),
     };
@@ -3489,12 +3681,10 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
     }
 }
 
-/// Publish this bridge pass's sky observation; clock/fade scheduling stays unchanged.
+/// Publish a confirmed sky observation even when it matches the game's cold-start seed.
 fn report_script_weather(g: &mut fnv_game::Game<'_>, sky: &sky::SkyState) {
     let (shown, raining) = (fnv_sim::FormId(sky.weather.form_id), sky.raining());
-    if g.weather.shown != Some(shown) || g.weather.raining != raining {
-        g.set_shown_weather(shown, raining);
-    }
+    g.set_shown_weather(shown, raining);
     // Progress changes even while the shown form and stable-rain flag do not.
     g.set_shown_weather_sample(sky.fade, sky.weather.classification, sky.prev.is_none());
 }
@@ -3514,7 +3704,9 @@ fn sky_follows_game(mut sim: ResMut<nvf_play::sim::SimState>, mut sky: ResMut<sk
     if sky.time_scale > 0.0 || args.still_sky {
         return;
     }
-    let set_by_hand = shown.is_none_or(|h| (h - sky.hour).abs() > 1e-4);
+    // The New Game sky follows the calendar. Script startup applies any
+    // explicit launch components after the opening quest's initial script.
+    let set_by_hand = shown.map_or_else(|| !args.new_game, |h| (h - sky.hour).abs() > 1e-4);
     if set_by_hand {
         if let Some((id, _)) = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) {
             if let Err(e) = sim.world.set_global(id, sky.hour) {
@@ -3813,6 +4005,65 @@ mod tests {
     }
 
     #[test]
+    fn itr_weather_bridge_confirms_the_matching_seed_before_the_first_change() {
+        use bevy::prelude::{App, Update};
+        use fnv_game::weather::NV_DEFAULT_WEATHER;
+        use nvf_play::script::ScriptState;
+
+        // The game seeds NVDefaultWeather when the authored load order contains it.
+        let record = |sig: &[u8], flags: u32, id: u32, payload: &[u8]| {
+            [
+                sig, &(payload.len() as u32).to_le_bytes(), &flags.to_le_bytes(),
+                &id.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], payload,
+            ].concat()
+        };
+        let header = [
+            b"HEDR".as_slice(), &12u16.to_le_bytes(), &1.34f32.to_le_bytes(),
+            &0i32.to_le_bytes(), &0x800u32.to_le_bytes(),
+        ].concat();
+        let mut bytes = record(b"TES4", 1, 0, &header);
+        const NEXT: u32 = 0x0012_37D7;
+        let mut weathers = record(b"WTHR", 0, NV_DEFAULT_WEATHER.0, &[]);
+        weathers.extend(record(b"WTHR", 0, NEXT, &[]));
+        bytes.extend([
+            b"GRUP".as_slice(), &((24 + weathers.len()) as u32).to_le_bytes(), b"WTHR",
+            &0i32.to_le_bytes(), &[0; 8], &weathers,
+        ].concat());
+        let plugin = fnv_esm::Plugin::parse(&bytes, "WeatherFixture.esm".into()).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        let mut sky = crate::sky::authored_session_sky();
+        sky.weather.form_id = NV_DEFAULT_WEATHER.0;
+        sky.weather.classification = 1;
+        sky.prev = None;
+        sky.fade = 1.0;
+        assert_eq!(game.weather.shown, Some(NV_DEFAULT_WEATHER));
+        assert_eq!(game.weather.raining, sky.raining());
+        game.run_source(r#"SetEventHandler "ITR:OnWeatherChange" (Begin Function {ref oldWeather, ref newWeather}
+PrintC "%i|%i" oldWeather newWeather
+End)"#, Default::default()).unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(script)
+            .insert_resource(sky)
+            .add_systems(Update, super::script_weather);
+        app.update();
+        {
+            let mut script = app.world_mut().resource_mut::<ScriptState>();
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.tick();
+            assert!(game.console_out.is_empty());
+        }
+        app.world_mut().resource_mut::<crate::sky::SkyState>().weather.form_id = NEXT;
+        app.update();
+        app.update();
+        let mut script = app.world_mut().resource_mut::<ScriptState>();
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.tick();
+        assert_eq!(game.console_out, ["00064609|001237D7"]);
+    }
+
+    #[test]
     fn a_saves_day_starts_the_sky_and_not_the_game() {
         // A save's day, over --day for the sky, never in the game's start clock (#1607).
         assert_eq!(start_days(None, Some(25.375), Some(5.0)), (5.0, 25.0));
@@ -3842,8 +4093,10 @@ mod tests {
 
     #[test]
     fn a_restart_drops_the_co_op_follower_with_its_lobby() {
-        let a: Vec<String> = ["--play", "--join", "127.0.0.1:47990", "--pilot-follow", "--pilot-minutes", "22"].map(String::from).to_vec();
-        assert_eq!(restart_args(&a), ["--play", "--pilot-minutes", "22"]);
+        let a: Vec<String> = ["--play", "--join", "127.0.0.1:47990", "--pilot-follow", "--pilot-minutes", "22",
+            "--pilot-speed", "2", "--pilot-low-render", "--pilot-fast-voice", "--no-voice", "--pilot-known=known.json",
+            "--pilot-no-god", "--pilot-save-load"].map(String::from).to_vec();
+        assert_eq!(restart_args(&a), ["--play", "--pilot-minutes", "22", "--no-voice"]);
     }
 
     #[test]
@@ -4048,3 +4301,7 @@ mod tests {
 
 #[cfg(test)]
 mod mesh_blend_shader_tests;
+
+/// Serialize test fixtures that save and restore process-wide mod file roots.
+#[cfg(test)]
+static MOD_FILE_ROOTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

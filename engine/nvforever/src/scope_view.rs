@@ -617,6 +617,22 @@ fn spawn_scope_overlay(
     plain: &mut Assets<StandardMaterial>,
     size: UVec2,
 ) -> Overlay {
+    let half_width = mask_half_width_from_bounds(model.bounds);
+    if model.shapes.is_empty() {
+        // An empty scope NIF (0 shapes, e.g. a script-installed blank sentinel via
+        // `SetScopeModelPath`) carries no mask or reticle; skip side bars, off-screen
+        // cameras, and render targets so nothing composites, leaks VRAM, or waits to
+        // settle [design, #6757].
+        return Overlay {
+            entities: Vec::new(),
+            targets: ScopeCompositeTargets::default(),
+            counts: ScopePassCounts::default(),
+            half_width,
+            images: Vec::new(),
+            cameras: Vec::new(),
+            shapes: Vec::new(),
+        };
+    }
     let over_layer = RenderLayers::layer(SCOPE_LAYER);
     let mul_layer = RenderLayers::layer(SCOPE_MULTIPLY_LAYER);
     let add_layer = RenderLayers::layer(SCOPE_ADDITIVE_LAYER);
@@ -663,7 +679,6 @@ fn spawn_scope_overlay(
         entities.push(e);
     }
     // Black beyond the mask's sides, for screens wider than the mask's own aspect ratio.
-    let half_width = mask_half_width_from_bounds(model.bounds);
     let bar = meshes.add(Rectangle::new(4.0 * VIEW_HEIGHT, 2.0 * VIEW_HEIGHT));
     let black = plain.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() });
     for side in [-1.0f32, 1.0] {
@@ -851,7 +866,8 @@ fn draw_lens(commands: &mut Commands, model: &nvf_assets::model::PreparedModel, 
             Projection::Perspective(PerspectiveProjection { fov: 0.1, near: 5.0, far: crate::sky::OUTDOOR_FAR, aspect_ratio: 1.0, ..default() }),
             crate::sky::initial_fog(),
             bevy::core_pipeline::prepass::DepthPrepass,
-            RenderLayers::from_layers(&[0, crate::reflection::WATER_LAYER, crate::decals::DECAL_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER]),
+            // On the current seamless doors place's slot (place_layers.rs).
+            (RenderLayers::from_layers(&[0, crate::reflection::WATER_LAYER, crate::decals::DECAL_LAYER, crate::volumetric_clouds::FLAT_CLOUD_LAYER]), crate::place_layers::SlotAware),
             (crate::imagespace::ImageSpaceGrade::default(), crate::imagespace::LensGrade),
             Transform::IDENTITY,
         ))
@@ -1338,6 +1354,29 @@ mod tests {
         assert!(targets.multiply.is_none(), "base 4-shape scopes spawn no multiply camera");
         assert!(targets.add.is_some());
         assert_eq!(entities.len(), 4 + 2 + 2, "4 shapes + 2 side bars + 2 cameras");
+    }
+
+    #[test]
+    fn empty_scope_model_spawns_no_side_bars_cameras_or_targets() {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<NifMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut plain = Assets::<StandardMaterial>::default();
+        let model = PreparedModel::default();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let overlay = {
+            let mut commands = Commands::new(&mut queue, &world);
+            spawn_scope_overlay(&mut commands, &model, &mut materials, &mut meshes, &mut images, &mut plain, UVec2::new(1280, 720))
+        };
+        queue.apply(&mut world);
+
+        assert!(overlay.entities.is_empty(), "0-shape scope NIF spawns no entities");
+        assert!(overlay.cameras.is_empty(), "0-shape scope NIF spawns no off-screen cameras");
+        assert!(overlay.shapes.is_empty(), "0-shape scope NIF registers no picture shapes");
+        assert!(overlay.images.is_empty(), "0-shape scope NIF allocates no render targets");
+        assert!(overlay.targets.over.is_none() && overlay.targets.multiply.is_none() && overlay.targets.add.is_none());
+        assert_eq!(overlay.counts, ScopePassCounts::default());
     }
 
     #[test]

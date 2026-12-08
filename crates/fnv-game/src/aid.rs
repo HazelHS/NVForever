@@ -142,9 +142,8 @@ fn floored(code: u16) -> bool {
 /// Whether a base effect that restores `code` acts over and over while a permanent effect
 /// (an ability, a stage of radiation sickness) is active: a Value Modifier on Health with
 /// No Duration, without Recover, neither Hostile nor Detrimental [hypothesis; aid-items.md
-/// §3]. In the masters that is one base effect, `Regen` ("Regeneration"), whose users'
-/// own words ask for it ("you will regenerate more and more health", "slowly regenerate
-/// lost Health") [observed: FalloutNV.esm and the add-ons]. The plain "Restore Health"
+/// §3]. In the masters that is one base effect, `Regen`, whose users' own descriptions
+/// say health comes back over time [observed: FalloutNV.esm and the add-ons]. The plain "Restore Health"
 /// (no such flag) and the 10,000 damage of the fatal stages stay at once.
 pub fn regenerates(m: &MagicEffectDef, code: u16) -> bool {
     const UNWANTED: u32 = MagicEffectDef::RECOVER | MagicEffectDef::HOSTILE | MagicEffectDef::DETRIMENTAL;
@@ -220,8 +219,9 @@ pub fn addiction_chance(def: &IngestibleDef, usage: Option<f64>, threshold: f64)
     }
 }
 
-/// ETYP "Chems" [documented: xEdit EquipType; GECK wiki Equip Type].
+/// ETYP "Chems" and "Stimpak" [documented: xEdit EquipType; GECK wiki Equip Type].
 pub const EQUIP_CHEMS: i64 = 10;
+pub const EQUIP_STIMPAK: i64 = 11;
 
 /// What changes an ingestible's effects for one use (aid-items.md §4, §10).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -353,7 +353,11 @@ impl Game<'_> {
         let medicine = fa::actor_value_capped(self, actor, 37);
         let survival = fa::actor_value_capped(self, actor, 44);
         let potency = potency(def.flags, medicine, survival, |n| self.aid_setting(n));
-        let duration = if def.equip_type == EQUIP_CHEMS { self.entry_point(actor, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0).0 } else { 1.0 };
+        let duration = if matches!(def.equip_type, EQUIP_CHEMS | EQUIP_STIMPAK) {
+            self.entry_point(actor, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0).0
+        } else {
+            1.0
+        };
         let health = self.entry_point(actor, crate::perks::MODIFY_RECOVERED_HEALTH, 1.0).0;
         let mods = Mods { potency, duration, health, ..Mods::default() };
         let mut out: Vec<(u16, f64)> = Vec::new();
@@ -421,9 +425,19 @@ impl Game<'_> {
             perks.extend(by.iter().map(|a| (a.perk, point)));
             v
         };
-        // Chemist and the like lengthen chems only [hypothesis: the perk's "any chems you
-        // take"; the GECK wiki's entry point says "any ingestible"].
-        let duration = if def.equip_type == EQUIP_CHEMS { perk(self, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0) } else { 1.0 };
+        // Chemist and the like lengthen positive durations on chems and stimpaks
+        // (including Hardcore Stimpak heal-over-time; non-Hardcore instant stimpaks have
+        // duration 0 and stay unchanged) [documented: GECK wiki Entry Point,
+        // "Modify Positive Chem Duration"; observed 2026-11-25: probe
+        // w6d7p2_14_chemist_durations_fixed in
+        // tools/capture/nvse/catalogs/wave6d7_chemist_stimpak.json confirms
+        // Chems (ETYP 10) and Hardcore Stimpak (ETYP 11) double while Food/Alcohol
+        // stay unchanged].
+        let duration = if matches!(def.equip_type, EQUIP_CHEMS | EQUIP_STIMPAK) {
+            perk(self, crate::perks::MODIFY_POSITIVE_CHEM_DURATION, 1.0)
+        } else {
+            1.0
+        };
         let rads = perk(self, crate::perks::MODIFY_RADIATION_CONSUMED, 1.0);
         let health = perk(self, crate::perks::MODIFY_RECOVERED_HEALTH, 1.0);
         let mods = Mods { potency, duration, rads, health, limb, ..Mods::default() };
@@ -544,9 +558,7 @@ impl Game<'_> {
             // Health damage can kill (a burn, a poison; hit-effects.md §4).
             self.effect_health_damage(actor, -amount, caster);
         } else if grows(code) {
-            let now = fa::actor_value(self, actor, code).unwrap_or(0.0);
-            let to = (now - amount).max(0.0);
-            let _ = fa::shift_base(self, actor, code, to - now);
+            let _ = fa::shift_growing_or_base(self, actor, code, -amount);
         } else if amount >= 0.0 {
             if parts && LIMB_CONDITIONS.contains(&code) && limb.is_some() {
                 for (l, a) in parts_restore(code, amount, limb) {
@@ -582,29 +594,27 @@ impl Game<'_> {
 
     /// Put a modifier in its pool; a negative one on S.P.E.C.I.A.L. or a skill is cut so
     /// the value stays at 0 or more [documented: GECK wiki ActorValue].
-    pub(crate) fn hold_modifier(&mut self, target: FormId, c: &mut ValueChange) {
+    pub(crate) fn hold_modifier(&mut self, target: FormId, c: &mut ValueChange, id: Option<u32>) {
         let mut amount = c.amount;
         if amount < 0.0 && floored(c.code) {
             let now = fa::actor_value(self, target, c.code).unwrap_or(0.0).max(0.0);
             amount = amount.max(-now);
         }
-        if c.permanent_pool {
-            let _ = fa::add_modifier(self, target, c.code, amount);
-        } else {
-            fa::add_temporary(self, target, c.code, amount);
-        }
         c.applied = amount;
+        fa::change_effect_modifier(self, target, *c, amount, |g| {
+            if let Some(id) = id {
+                g.set_change(id, *c);
+            }
+        });
     }
 
-    fn release_modifier(&mut self, target: FormId, c: &mut ValueChange) {
-        if c.applied != 0.0 {
-            if c.permanent_pool {
-                let _ = fa::add_modifier(self, target, c.code, -c.applied);
-            } else {
-                fa::add_temporary(self, target, c.code, -c.applied);
-            }
+    fn release_modifier(&mut self, id: u32, target: FormId, mut c: ValueChange) {
+        let applied = std::mem::take(&mut c.applied);
+        if applied == 0.0 {
+            self.set_change(id, c);
+        } else {
+            fa::change_effect_modifier(self, target, c, -applied, |g| g.set_change(id, c));
         }
-        c.applied = 0.0;
     }
 
     /// An effect started: its value change takes hold.
@@ -623,7 +633,8 @@ impl Game<'_> {
                 c.permanent_pool = ability && target == FormId::PLAYER_REF && unconditional;
                 c.suspended = self.spell_type(source) == Some(SPELL_ADDICTION) && self.sated(target, source);
                 if !c.suspended {
-                    self.hold_modifier(target, &mut c);
+                    self.hold_modifier(target, &mut c, Some(id));
+                    return;
                 }
             }
             ChangeKind::Once => {
@@ -638,10 +649,9 @@ impl Game<'_> {
 
     /// An effect is about to end: a modifier leaves its pool.
     pub(crate) fn end_change(&mut self, id: u32) {
-        let Some((target, mut c)) = self.change_of(id) else { return };
+        let Some((target, c)) = self.change_of(id) else { return };
         if c.kind == ChangeKind::Modifier {
-            self.release_modifier(target, &mut c);
-            self.set_change(id, c);
+            self.release_modifier(id, target, c);
         }
     }
 
@@ -703,13 +713,12 @@ impl Game<'_> {
             if sated == c.suspended {
                 continue;
             }
-            if sated {
-                self.release_modifier(target, &mut c);
-            } else {
-                self.hold_modifier(target, &mut c);
-            }
             c.suspended = sated;
-            self.set_change(id, c);
+            if sated {
+                self.release_modifier(id, target, c);
+            } else {
+                self.hold_modifier(target, &mut c, Some(id));
+            }
         }
     }
 
@@ -730,6 +739,7 @@ impl Game<'_> {
                 if let Some(x) = self.extra.get_mut(&target) {
                     x.spells.retain(|&s| s != spell);
                 }
+                self.note_removed_base_spell(target, spell);
                 self.dispel(target, None, |e| e.source == spell);
                 self.emit(EventKind::AddictionCured { actor: target, spell });
             }

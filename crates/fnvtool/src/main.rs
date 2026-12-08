@@ -24,6 +24,7 @@ mod actor_creator;
 mod actor_weapons;
 mod actor_cmd;
 mod bsa_cmd;
+mod codemod_cmd;
 mod collide_cmd;
 mod crash_report;
 mod combat_cmd;
@@ -161,6 +162,9 @@ enum Cmd {
     /// Offline `.fos` save inspection and conversion to NVForever `.nvfsave` files.
     #[command(subcommand)]
     Save(save_cmd::SaveCmd),
+    /// WebAssembly code-mod authoring and load order.
+    #[command(subcommand)]
+    Codemod(codemod_cmd::Cmd),
 }
 
 #[derive(Subcommand)]
@@ -902,6 +906,15 @@ pub enum SimCmd {
         #[arg(long)]
         nif_schema: Option<PathBuf>,
     },
+    /// Every load door: its link (exterior/interior, worldspace gate, same worldspace) and
+    /// whether its far side can be loaded ahead with the Seamless doors row on, or the
+    /// travel goes on behind black (fnv.sim.seamless_doors/1, #5771).
+    SeamlessDoors {
+        #[command(flatten)]
+        lo: LoadOrderArgs,
+        #[arg(long)]
+        schema: PathBuf,
+    },
     /// Every activator and talking activator base (radio receivers apart): the controller
     /// sequences of its model and what their tracks drive (fnv.sim.activator_models/1).
     ActivatorModels {
@@ -1266,6 +1279,7 @@ fn main() -> ExitCode {
         Cmd::Ext(c) => ext_cmd::run(c),
         Cmd::Ui(c) => ui_cmd::run(c),
         Cmd::Save(c) => save_cmd::run(c),
+        Cmd::Codemod(c) => codemod_cmd::run(c),
     };
     match res {
         Ok(v) => {

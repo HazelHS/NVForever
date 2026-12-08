@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use fnv_esm::{LoadOrder, Record, Schema};
 use fnv_sim::extract::{self, all, first, global, has_flag, int, local_fid, num, text, Decoded, Issues};
+use fnv_sim::race_merge::{RaceHairEyeData, RaceHairEyeMerge};
 use fnv_sim::FormId;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -296,6 +297,23 @@ impl Weapon {
         }
         self.mod_first_person_models[i - 1].as_deref().or(third.filter(|_| self.first_person_model.is_none()))
     }
+
+    /// Forget the combination models `exists` does not find among the data files (it is
+    /// asked the model's `meshes\` path, [`crate::resolve::mesh_path`]), so that
+    /// combination draws the plain model instead of nothing: the Classic Pack's Weathered
+    /// 10mm Pistol names `MWD1`…`MWD7` meshes that no archive of the pack or the base game
+    /// holds (#6087) [observed: `fnvtool esm decode` of `WeapPreord10mmPistol`, `fnvtool bsa
+    /// list` of every archive; hypothesis: the original draws the plain model too]. Returns
+    /// the paths forgotten.
+    pub fn forget_missing_mod_models(&mut self, exists: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut gone = Vec::new();
+        for m in self.mod_models.iter_mut().chain(self.mod_first_person_models.iter_mut()) {
+            if let Some(p) = m.take_if(|p| !exists(&crate::resolve::mesh_path(p))) {
+                gone.push(p);
+            }
+        }
+        gone
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -350,6 +368,9 @@ pub struct ActorForms {
     /// (`fnv_world::alt_textures`, docs/spec-notes/texture-swaps.md). Only lists that
     /// have entries are kept.
     pub alt_textures: HashMap<(FormId, [u8; 4]), Vec<fnv_world::alt_textures::AltTexture>>,
+    /// Precomputed winning & load-order-merged `RACE` `HNAM`/`ENAM` lists and playable
+    /// `HAIR`/`EYES` pools (`fnv_sim::race_merge`), shared with `fnv-game` [design, #6768].
+    pub race_hair_eye: RaceHairEyeData,
 }
 
 const SIGS: &[&[u8; 4]] = &[b"NPC_", b"RACE", b"HAIR", b"EYES", b"HDPT", b"ARMO", b"ARMA", b"WEAP", b"LVLN", b"CREA", b"LVLC"];
@@ -385,6 +406,15 @@ impl ActorForms {
     }
 
     pub fn build(lo: &LoadOrder, schema: &Schema) -> ActorForms {
+        Self::build_with_race_merge(lo, schema, RaceHairEyeMerge::default())
+    }
+
+    /// [`ActorForms::build`] with opt-in multi-plugin `RACE` `HNAM`/`ENAM` union merging
+    /// and/or playable hair/eye sharing (`fnv_sim::race_merge`). When `merge` is default
+    /// (both flags off), `Race::hairs` and `Race::eyes` are identical to the winning
+    /// record's subrecords [design, #6768: opt-in tweak off by default; no third-party DLL
+    /// or source consulted].
+    pub fn build_with_race_merge(lo: &LoadOrder, schema: &Schema, merge: RaceHairEyeMerge) -> ActorForms {
         let mut out = ActorForms::default();
         let mut wanted: Vec<(FormId, usize, &Record)> = Vec::new();
         for (&g, defs) in &lo.index {
@@ -482,7 +512,35 @@ impl ActorForms {
             // The explosion its projectile sets off, for the weapon choice (actors.md §9.3).
             w.explosion_damage = w.projectile.map_or(0.0, |p| fnv_sim::forms::explosion_damage(lo, schema, p));
         }
+        out.race_hair_eye = RaceHairEyeData::build(lo, schema);
+        if merge.is_active() {
+            out.apply_race_merge(merge);
+        }
         out
+    }
+
+    /// Re-apply `merge` to every loaded `Race::hairs` and `Race::eyes` from
+    /// [`Self::race_hair_eye`]. Passing `RaceHairEyeMerge::default()` restores each
+    /// race's winning record lists.
+    pub fn apply_race_merge(&mut self, merge: RaceHairEyeMerge) {
+        for (&id, race) in &mut self.races {
+            if let Some(hairs) = self.race_hair_eye.hairs_for(id, merge) {
+                race.hairs = hairs;
+            }
+            if let Some(eyes) = self.race_hair_eye.eyes_for(id, merge) {
+                race.eyes = eyes;
+            }
+        }
+    }
+
+    /// [`Weapon::forget_missing_mod_models`] for every weapon: each (weapon, path)
+    /// forgotten, in order, once (a combination's first-person form may name the same
+    /// file as its third-person model).
+    pub fn forget_missing_mod_models(&mut self, exists: impl Fn(&str) -> bool) -> Vec<(FormId, String)> {
+        let mut gone: Vec<(FormId, String)> = self.weapons.iter_mut().flat_map(|(&id, w)| w.forget_missing_mod_models(&exists).into_iter().map(move |p| (id, p))).collect();
+        gone.sort();
+        gone.dedup();
+        gone
     }
 
     /// The alternate textures of `form`'s model in `sub` (empty when it has none).
@@ -827,6 +885,23 @@ mod tests {
         assert_eq!(w.model_for(false, 4), Some("custom.nif"));
         assert_eq!(w.model_for(false, 1), Some("ext.nif"));
         assert_eq!(w.model_for(true, 0), Some("1st.nif"));
+    }
+
+    /// #6087: the Weathered 10mm Pistol's mod models are in no archive, and it drew nothing.
+    #[test]
+    fn a_combination_whose_model_is_missing_draws_the_plain_model() {
+        let mut w = Weapon { edid: None, model: Some("plain.nif".into()), anim_type: None, damage: 0, projectile: None, explosion_damage: 0.0, skill: None, embedded: false, non_playable: false, not_for_npcs: false, first_person: None, first_person_model: Some("1st.nif".into()), mod_models: Default::default(), mod_first_person: [None; 7], mod_first_person_models: Default::default(), held_world_model: None, grip: None, hide_backpack: false, addons: Vec::new() };
+        w.mod_models[0] = Some("Ext.nif".into());
+        w.mod_models[1] = Some("Laser.nif".into());
+        w.mod_first_person_models[1] = Some("1st_laser.nif".into());
+        // Only the extended magazine's model is shipped; asked by its `meshes\` path.
+        let gone = w.forget_missing_mod_models(|p| p == r"meshes\ext.nif");
+        assert_eq!(gone, vec!["Laser.nif".to_string(), "1st_laser.nif".to_string()]);
+        assert_eq!(w.model_for(false, 1), Some("Ext.nif"));
+        assert_eq!(w.model_for(false, 2), Some("plain.nif"));
+        assert_eq!(w.model_for(true, 2), Some("1st.nif"));
+        // Asked again: nothing more is missing.
+        assert_eq!(w.forget_missing_mod_models(|p| p == r"meshes\ext.nif"), Vec::<String>::new());
     }
 
     #[test]

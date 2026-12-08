@@ -141,7 +141,7 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
         return None;
     }
     let id = FormId(form_id);
-    let base = sim.forms.get(sim.base_of(form_id)?)?;
+    let base = sim.world.activation_base(sim.base_of(form_id)?)?;
     let name = sim.name(base.id)?.to_string();
     let state = sim.world.peek(id);
     let placed = sim.refs.get(id);
@@ -243,6 +243,49 @@ pub(crate) fn reticle_target_limb(
     (loc >= 0).then_some(loc)
 }
 
+/// [design, #5771] The current place picks keep to while a seamless door holds a second
+/// place live (`crate::seamless::Staged`): the crosshair's ([`find_target`]) and the
+/// console's and editor's clicks (`crate::console::pick_under`). The staged place is drawn
+/// too, under its own root in its own coordinates (an interior about the origin), so its
+/// references' render bounds can lie across a pick's ray though nothing of it is there.
+/// Only with the row on and a place staged: with the row off every pick is as before.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct PickPlace<'w> {
+    seamless: Option<Res<'w, crate::seamless::SeamlessSettings>>,
+    staged: Option<Res<'w, crate::seamless::Staged>>,
+    location: Option<Res<'w, crate::Location>>,
+}
+
+impl PickPlace<'_> {
+    /// The place picks keep to now: `None` while no place is staged (every reference counts).
+    pub fn here(&self) -> Option<crate::Location> {
+        let staged = self.seamless.as_deref().is_some_and(|s| s.on) && self.staged.as_deref().is_some_and(|s| s.place.is_some());
+        self.location.as_deref().copied().filter(|_| staged)
+    }
+
+    /// [`PickPlace::here`], its references' cells read from `sim`.
+    pub fn get<'s>(&self, sim: &'s SimState) -> Option<InPlace<'s>> {
+        self.here().map(|here| InPlace { here, sim })
+    }
+}
+
+/// The current place a pick keeps to ([`PickPlace`]).
+#[derive(Clone, Copy)]
+pub struct InPlace<'s> {
+    here: crate::Location,
+    sim: &'s SimState,
+}
+
+impl InPlace<'_> {
+    /// Whether reference `id` stands in the current place (`pick::in_place`): by its cell in
+    /// the simulation now (a reference moved or created in play), else where it was placed.
+    pub fn holds(&self, id: u32) -> bool {
+        let (r, sim) = (FormId(id), self.sim);
+        let cell = sim.world.peek(r).map_or_else(|| sim.refs.get(r).and_then(|p| p.cell), |s| s.cell);
+        pick::in_place(&self.here, cell.map(|c| c.0), |c| sim.refs.world_of(FormId(c)).map(|w| w.0))
+    }
+}
+
 /// The collision ray under the crosshair (the player's capsule and trigger volumes
 /// ignored), or a door just behind what it hits (`pick::door_behind`), then the
 /// render-bounds fallback (`pick`), then someone to talk to behind bars
@@ -268,12 +311,13 @@ pub(crate) fn find_target(
     talk: Option<Res<crate::coop_talk::TalkGuard>>,
     parts: Option<Res<crate::hitvol::ActorParts>>,
     combat: Option<Res<crate::combat::Combat>>,
+    place: PickPlace,
 ) {
     let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
-        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref()};
+        visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),bindings:Some(&*input.bindings),here:place.here()};
     let (new, note)=picker.at(eye,dir,true);
     if let Some(touch)=touch.as_deref_mut() {
         if let Some(point)=touch.point() {
@@ -329,6 +373,9 @@ struct TargetPicker<'a,'w,'s>{
     talkers:&'a mut HashMap<u32,(bool,f64)>,parts:Option<&'a crate::hitvol::ActorParts>,
     combat:Option<&'a crate::combat::Combat>,
     talk:Option<&'a crate::coop_talk::TalkGuard>,
+    bindings: Option<&'a crate::bindings::Bindings>,
+    /// The place picks keep to ([`PickPlace::here`]).
+    here:Option<crate::Location>,
 }
 impl TargetPicker<'_,'_,'_>{
     fn at(&mut self,eye:[f32;3],dir:[f32;3],publish_crosshair:bool)->(Option<Targeted>, Option<String>){
@@ -341,6 +388,7 @@ impl TargetPicker<'_,'_,'_>{
         let parts=self.parts;
         let combat=self.combat;
         let talk=self.talk;
+        let here=self.here;
     // The same ray, far: where PlaceAtReticle puts things (`fnv_game` senses `Reticle`).
     let mut far = None;
     let mut far_ref = None;
@@ -397,7 +445,10 @@ impl TargetPicker<'_,'_,'_>{
     let behind = behind.filter(|b| b.form_id.and_then(|id| sim.base_of(id)).and_then(|base| sim.forms.get(base)).is_some_and(|f| matches!(f.data, BaseData::Door(_))));
     // Render bounds are in Bevy space; distances are game units in both.
     let (o, d) = (space::to_bevy(eye), space::to_bevy(dir));
-    let bounds = visuals.iter().filter(|(_, _, _, v)| v.get()).filter_map(|(r, aabb, gt, _)| {
+    // [design, #5771] While a seamless door holds a second place live only the current
+    // place's boxes count ([`PickPlace`]); the collision rays above meet only its world.
+    let place = here.map(|here| InPlace { here, sim: &*sim });
+    let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
         let t = gt.affine();
         let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
         let (sc, sr) = pick::bounding_sphere(&t, c, h);
@@ -418,11 +469,42 @@ impl TargetPicker<'_,'_,'_>{
         let now = hit.as_ref().and_then(|h| h.form_id).map(FormId);
         // Use the event's collision reference, even when the prompt picker below
         // promotes a different reference. Avoid formatting on steady frames.
-        let figures = now.filter(|_| now != rt.game.senses.crosshair_ref).and_then(|id| {
-            let (_, action) = describe(sim, play.index, id.0)?;
-            crate::reticle::item_figures(sim, id.0, &action)
+        let preview = now.filter(|_| now != rt.game.senses.crosshair_ref).and_then(|id| {
+            let (mut name, action) = describe(sim, play.index, id.0)?;
+            if matches!(action, Action::Talk) {
+                if let Some(shown) = sim.ref_shown_name(Some(&rt.game), id.0) {
+                    name = shown.to_string();
+                }
+            }
+            let crime = owned_by_other(Some(&rt.game), sim, id.0, &action);
+            let empty = holds_nothing(Some(&rt.game), sim, id.0, &action);
+            let targeted = Targeted {
+                form_id: id.0,
+                name,
+                action: action.clone(),
+                distance: hit.as_ref().map_or(0.0, |h| h.distance),
+                source: Source::Collision,
+                crime,
+                empty,
+                through: None,
+            };
+            let prompt = crate::reticle::Prompt::bound(&targeted, sim, self.bindings);
+            let locked = matches!(action, Action::Locked { .. } | Action::UsePassword);
+            let lock_text = match action {
+                Action::Locked { level } => format!("[Locked - {}]", outcome::lock_text(level)),
+                Action::UsePassword => "[Locked - Use Password]".into(),
+                _ => "Locked".into(),
+            };
+            let verb = if locked { "Open".into() } else { prompt.action.clone() };
+            Some(fnv_game::ui_hud::CrosshairPromptPreview {
+                name: prompt.name.clone(),
+                verb,
+                key: prompt.key_text().to_string(),
+                lock_text,
+                figures: prompt.figures,
+            })
         });
-        rt.game.set_crosshair_ref_with_item_figures(now, figures.as_ref());
+        rt.game.set_crosshair_ref_with_prompt(now, preview.as_ref());
         rt.game.senses.crosshair_far = far_ref.map(FormId);
     }
     // Beds an actor lies on among the candidates, and who (`pick::to_occupant`, #3231):
@@ -436,7 +518,7 @@ impl TargetPicker<'_,'_,'_>{
     // to an item lying in their box (the note on a radio, #3937), nothing else
     // (`pick::choose_inside`).
     let of_kind = |kind: fn(&BaseData) -> bool| -> std::collections::HashSet<u32> {
-        bounds.iter().map(|b| b.0).chain(hit.and_then(|h| h.form_id)).filter(|&id| sim.base_of(id).and_then(|b| sim.forms.get(b)).is_some_and(|f| kind(&f.data))).collect()
+        bounds.iter().map(|b| b.0).chain(hit.and_then(|h| h.form_id)).filter(|&id| sim.base_of(id).and_then(|b| sim.world.activation_base(b)).is_some_and(|f| kind(&f.data))).collect()
     };
     let containers = of_kind(|d| matches!(d, BaseData::Container(_)));
     let activators = of_kind(|d| matches!(d, BaseData::Activator));
@@ -710,6 +792,13 @@ fn terminal_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, 
 /// Whether acting on the target is a crime: an item to take, a container to open or a
 /// lock to pick (a terminal to hack among them) that someone other than the player owns
 /// (`fnv_game::crime`). A dead actor's inventory is not [hypothesis].
+///
+/// A water source to drink from (`Action::Drink`) shows as owned when its own owner, not its
+/// cell's, is someone other than the player (#5911; `Game::own_owner_in`): the case seen in
+/// the original (the Kings' valve), and the one the engine judges as a theft
+/// (`Game::player_drinks_owned_water`). Every other activator (Activate, talk, doors,
+/// furniture, terminals, bodies) is not marked, as using it is no crime in the engine;
+/// whether the original shows them red is open [hypothesis, observer check 5911].
 pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form_id: u32, action: &Action) -> bool {
     // Picking a pocket is theft: the prompt shows as a crime's does [design: the
     // original's steal prompt is red].
@@ -717,6 +806,9 @@ pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form
         return true;
     }
     let Some(g) = game else { return false };
+    if *action == Action::Drink {
+        return g.own_owner_in(&sim.world, FormId(form_id)).is_some();
+    }
     let container = sim.base_of(form_id).and_then(|b| sim.forms.get(b)).is_some_and(|b| matches!(b.data, BaseData::Container(_)));
     let judged = match action {
         Action::Take { .. } | Action::Locked { .. } => true,
@@ -824,6 +916,14 @@ impl SipPace {
     }
 }
 
+/// Starts the next hold of Activate on water: the drink crime of the hold that ended counts
+/// no more (`Game::end_drink_hold`, #5911).
+fn end_drink_hold(script: &mut Option<bevy::prelude::ResMut<crate::script::ScriptState>>) {
+    if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+        rt.game.end_drink_hold();
+    }
+}
+
 /// The kinds of target the player's Hold to Activate tweak asks E to be held on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HoldKinds {
@@ -858,6 +958,46 @@ pub(crate) type AidClocks<'w> = (Option<Res<'w, Time>>, Option<Res<'w, crate::pa
 /// the keys, the grab.
 type ActivateFrom<'w> = (Res<'w, Target>, Option<ResMut<'w, ActivateNext>>, (Option<Res<'w, crate::vats_mode::VatsMode>>, Option<Res<'w, crate::weapon_wheel::WeaponWheel>>), Option<ResMut<'w, crate::grab::GrabState>>, Option<ResMut<'w, touch::TouchActivation>>);
 
+fn recipe_request_count(script: Option<&crate::script::ScriptState>) -> usize {
+    script.and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.recipe_requests.len())
+}
+
+/// [design] Classify refused activations in run logs so recipe menu requests and
+/// pre-activation vetoes on scripted targets are reported accurately without masking
+/// genuine destroyed-reference refusals.
+fn log_refused_activation(target: &Targeted, script: Option<&mut crate::script::ScriptState>, sim: &mut SimState, recipes_before: usize) {
+    let recipe_queued = recipe_request_count(script.as_deref()) > recipes_before;
+    let id = FormId(target.form_id);
+    let (destroyed, intercepted) = script.and_then(|s| s.rt.as_mut()).map_or((false, false), |rt| {
+        crate::script::with_world(rt, sim, |rt| {
+            let game = &rt.game;
+            let destroyed = game.activation_refused(id);
+            // For a reference with an OnActivate block, the other refusal is a
+            // pre-activation veto. The callback may replay Activate on a later frame.
+            let intercepted = !destroyed && !game.parent_activate_only(id)
+                && game.ref_script(id).and_then(|s| game.data.script(s)).is_some_and(|u| u.has_block(fnv_game::game::event::ON_ACTIVATE));
+            (destroyed, intercepted)
+        })
+    });
+    if destroyed {
+        info!("activate 0x{:08X} {}: destroyed or prevented, it cannot be activated", target.form_id, target.name);
+        if recipe_queued {
+            info!("activate 0x{:08X} {}: a script also queued a recipe menu request", target.form_id, target.name);
+        }
+    } else if recipe_queued {
+        info!("activate 0x{:08X} {}: a script requested the recipe menu", target.form_id, target.name);
+    } else if intercepted {
+        info!("activate 0x{:08X} {}: a pre-activation script intercepted the default action", target.form_id, target.name);
+    } else {
+        info!("activate 0x{:08X} {}: default action refused", target.form_id, target.name);
+    }
+}
+
+/// The seamless doors' state, the place the player is in, the staged place's physics world,
+/// the crossing's clock, real time, and its hold on the controls (`crate::seamless`; absent
+/// in tests that build without them).
+type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>);
+
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn activate(
@@ -881,7 +1021,7 @@ pub(crate) fn activate(
     script: Option<ResMut<crate::script::ScriptState>>,
     locks: Option<Res<crate::control::ControlLocks>>,
     stats: Option<ResMut<crate::control::LockStats>>,
-    (mut mines, mut disarm_rolls, mut hold, mut used, mut sips): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, Local<SipPace>),
+    (mut mines, mut disarm_rolls, mut hold, mut used, (match_tables, match_extra), mut sips, (mut staged, location, staged_phys, real, crossing_hold)): (Option<ResMut<crate::mines::Mines>>, Local<u64>, Local<Option<(u32, f32, bool)>>, Option<ResMut<Messages<crate::ItemUsed>>>, (Option<Res<crate::coop_tables::Tables>>, Option<Res<crate::extra_games::ExtraGames>>), Local<SipPace>, SeamlessDoor),
 ) {
     // A reference queued by a lock just opened, or by the perks' choice list answered
     // with the default action: activated as if E were pressed on it.
@@ -900,7 +1040,7 @@ pub(crate) fn activate(
     let queued = queued.or(tapped);
     let hold_dt = time.as_ref().map_or(0.0, |t| t.delta_secs());
     let elapsed = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
-    let fired = match (auto, time) {
+    let fired = match (auto, time.as_ref()) {
         // The aids' clock goes on while a menu holds the picture (`crate::pause`); a world
         // aid, it waits for the scripts with NVF_PLAY_AIDS_FROM_SCRIPTS (`WorldAidClock`).
         (Some(mut a), Some(t)) => {
@@ -946,11 +1086,18 @@ pub(crate) fn activate(
             } else if pressed_now && !pressed {
                 info!("activate 0x{:08X} {}: Activate held, the player drinks again", t.form_id, t.name);
             }
+            // A new press, or Activate let go, ends the hold whose crime was counted.
+            if pressed || !down {
+                end_drink_hold(&mut script);
+            }
             if !down {
                 sips.release();
             }
         }
-        None => sips.release(),
+        None => {
+            end_drink_hold(&mut script);
+            sips.release();
+        }
     }
     // Quick Loot has Activate while its list shows (it takes); its Wait asks for the
     // full menu, activated here as Activate would (`crate::quick_loot`) [design,
@@ -971,11 +1118,21 @@ pub(crate) fn activate(
     if wheel.is_some_and(|w| w.holds_input()) {
         return;
     }
+    // A seamless door is moving the player (`crate::seamless`): nothing is activated
+    // until the crossing is over [design, #5771]. Before the scripts' locks: the crossing
+    // holds the movement group too (`seamless::fade::HELD`), and E then is not a script's
+    // lock turning it down, nor counted as one.
+    if staged.as_deref().is_some_and(|s| s.crossing()) {
+        info!("activate: ignored, a seamless door is moving the player");
+        return;
+    }
     // Scripts turned the player's movement off: world objects cannot be activated
-    // [documented: GECK wiki DisablePlayerControls, MovementFlag].
+    // [documented: GECK wiki DisablePlayerControls, MovementFlag]. The crossing's hold may
+    // outlast it by a frame; that is the crossing's, not a script's (#5771).
     if locks.is_some_and(|l| l.movement) {
-        info!("activate: ignored, a script has disabled the player's controls (movement)");
-        if let Some(mut s) = stats {
+        let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), crate::control::group::MOVEMENT);
+        info!("activate: ignored, {} (movement)", by.why());
+        if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::MOVEMENT] += 1;
         }
         return;
@@ -1023,6 +1180,7 @@ pub(crate) fn activate(
             return;
         }
         if t.action == Action::Name {
+            let recipes_before = recipe_request_count(script.as_deref());
             if let Some(done) = crate::script::script_activate_by_hand(script.as_deref_mut(), &mut sim, t.form_id) {
                 match done {
                     Ok(crate::script::ByHand::Script) => {
@@ -1030,15 +1188,15 @@ pub(crate) fn activate(
                         info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Refused) => {
-                        info!("activate 0x{:08X} {}: destroyed or prevented, it cannot be activated", t.form_id, t.name);
+                        log_refused_activation(t, script.as_deref_mut(), &mut sim, recipes_before);
                     }
-                    Ok(crate::script::ByHand::Talk) => {
+                    Ok(crate::script::ByHand::Talk(_)) => {
                         info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Greeted) => {
                         info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
                     }
-                    Ok(crate::script::ByHand::Woken) => {
+                    Ok(crate::script::ByHand::Woken(_)) => {
                         info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Wheel) => {
@@ -1074,6 +1232,14 @@ pub(crate) fn activate(
     }
     if t.action == Action::Inaccessible {
         info!("activate 0x{:08X} {}: nothing to do (an inaccessible door)", t.form_id, t.name);
+        return;
+    }
+    // A darts board, a Five Finger Fillet knife or a pool table in a co-op session with the
+    // extra games on: the co-op match opens on the activation (`crate::minigames`,
+    // `crate::pool`), the mod's own script is left alone. Single player never gets here.
+    if crate::coop_tables::native_on(match_tables.as_deref(), match_extra.as_deref()) && crate::minigames::claims(&sim, t.form_id) {
+        sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+        info!("activate 0x{:08X} {}: a co-op match table, played natively", t.form_id, t.name);
         return;
     }
     // The player's tweak: a Stimpak gets a knocked-out companion up [design: docs/design/tweaks.md].
@@ -1127,7 +1293,7 @@ pub(crate) fn activate(
     // conversation; no OnActivate block, perks' choices, companion wheel or waking.
     if let Some(bars) = t.through {
         match crate::script::talk_by_hand(script.map(|s| s.into_inner()), &mut sim, t.form_id) {
-            Ok(crate::script::ByHand::Talk) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
+            Ok(crate::script::ByHand::Talk(_)) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
             Ok(crate::script::ByHand::Greeted) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): it said its greeting, no conversation", t.form_id, t.name),
             Ok(_) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation", t.form_id, t.name),
             Err(e) => {
@@ -1138,7 +1304,24 @@ pub(crate) fn activate(
         return;
     }
     let mut script = script.map(|s| s.into_inner());
-    let a = match crate::script::activate_by_hand(script.as_deref_mut(), &mut sim, t.form_id) {
+    // With seamless doors on (`crate::seamless`) a load door goes through with no loading
+    // screen [design, #5771]: one whose far side can be staged with its teleport deferred
+    // (the crossing moves the player: a cut when its far side is ready, else the black held
+    // until it is), any other behind black, as is one into a place the renderer does not
+    // draw ahead (`Staged::declined`).
+    let way = match (staged.as_deref().filter(|s| s.on), location.as_deref()) {
+        (Some(s), Some(here)) => crate::seamless::stage::stageable(&sim, &play, *here, t.form_id)
+            .map(|w| w.and_then(|l| if s.declined.contains(&l.dest) { Err("the renderer does not draw its far side ahead") } else { Ok(l) })),
+        _ => None,
+    };
+    let deferred = matches!(way, Some(Ok(_)));
+    let recipes_before = recipe_request_count(script.as_deref());
+    let done = if deferred {
+        crate::script::activate_by_hand_deferred(script.as_deref_mut(), &mut sim, t.form_id)
+    } else {
+        crate::script::activate_by_hand(script.as_deref_mut(), &mut sim, t.form_id)
+    };
+    let a = match done {
         Ok(crate::script::ByHand::Default(a)) => {
             sounds.write(crate::world_sounds::Activated { reference: t.form_id });
             if t.action == Action::Drink {
@@ -1151,12 +1334,12 @@ pub(crate) fn activate(
             info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Talk) => {
+        Ok(crate::script::ByHand::Talk(_)) => {
             // The dialogue screen opens (`crate::dialogue`).
             info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
             return;
         }
-        Ok(crate::script::ByHand::Woken) => {
+        Ok(crate::script::ByHand::Woken(_)) => {
             info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
             return;
         }
@@ -1169,7 +1352,7 @@ pub(crate) fn activate(
             return;
         }
         Ok(crate::script::ByHand::Refused) => {
-            info!("activate 0x{:08X} {}: destroyed, it cannot be activated", t.form_id, t.name);
+            log_refused_activation(t, script.as_deref_mut(), &mut sim, recipes_before);
             return;
         }
         Ok(crate::script::ByHand::Greeted) => {
@@ -1189,12 +1372,12 @@ pub(crate) fn activate(
     if let (true, Outcome::PickedUp { item, .. }) = (quick, &a.outcome) {
         let armour = sim.forms.item(*item).is_some_and(|i| i.kind == ItemKind::Armor && i.armor_dt.is_some_and(|dt| dt > 0.0));
         if !armour {
-            let allowed = match script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
+            let allowed = match script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
                 Some(rt) => crate::script::with_world(rt, &mut sim, |rt| rt.game.pre_activate_inventory_item(FormId::PLAYER_REF, *item, 0, true)),
                 None => true,
             };
             if allowed {
-                let r = crate::hotkeys::use_slot(&mut sim.world, Some(crate::hotkeys::Slot { item: item.0, mods: 0 }));
+                let r = crate::hotkeys::use_live_slot(&mut sim, script, Some(crate::hotkeys::Slot::new(item.0, 0)));
                 if let crate::hotkeys::Used::UsedUp(u) = r {
                     if let Some(m) = used.as_mut() {
                         m.write(crate::ItemUsed { item: u.0, limb: None });
@@ -1235,16 +1418,48 @@ pub(crate) fn activate(
     if t.action == Action::Drink {
         outcome::drank(&mut effects);
     }
+    // Deferred through a seamless door: the crossing moves the player, so no travel and
+    // no loading screen, and the pose stays as it was until then.
+    let crossing = deferred && matches!(a.outcome, Outcome::Teleported { .. });
+    if crossing {
+        effects.retain(|e| !matches!(e, Effect::Travel { .. }));
+    }
     let travels = effects.iter().any(|e| matches!(e, Effect::Travel { .. }));
     if matches!(a.outcome, Outcome::Teleported { .. }) && !travels {
         if let (Some((cell, pos, rot)), Ok(p)) = (before, sim.world.get(FormId::PLAYER_REF)) {
             (p.cell, p.pos, p.rot) = (cell, pos, rot);
         }
     }
+    match (way, staged.as_deref_mut()) {
+        (Some(Ok(link)), Some(s)) if crossing => {
+            // A building's other door into the place staged and ready: a cut through it too
+            // when the staging holds its arrival (`Staged::pass_to`).
+            let physics = staged_phys.as_deref().and_then(|p| p.0.as_deref()).is_some_and(|p| p.ready_around(link.arrival.0));
+            s.pass_to(&link, physics);
+            match s.cross(link, real.as_ref().map_or(0.0, |clock| clock.elapsed_secs())) {
+                crate::seamless::SwapMode::Cut => info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
+                crate::seamless::SwapMode::Held => info!("seamless: door 0x{:08X} holds black into {:?} ({})", t.form_id, link.dest, s.why_held(t.form_id, link.dest)),
+            }
+        }
+        (Some(Err(why)), _) if travels => {
+            if let Some(s) = screen.as_deref_mut() {
+                s.black_next = true;
+            }
+            info!("seamless: door 0x{:08X} travels behind black ({why})", t.form_id);
+        }
+        _ => {}
+    }
     for e in effects {
         match e {
             Effect::RefChanged(form_id) => {
-                changed.write(RefChanged::new(form_id));
+                let change = match &a.outcome {
+                    Outcome::PickedUp { item, count, .. } if form_id == t.form_id => RefChanged {
+                        transfer: Some((*item, *count)),
+                        ..RefChanged::picked_up(form_id, FormId::PLAYER_REF.0)
+                    },
+                    _ => RefChanged::new(form_id),
+                };
+                changed.write(change);
             }
             Effect::Travel { world, interior, feet, heading_deg } => {
                 let to = match (interior, world) {
@@ -1280,7 +1495,7 @@ type AllVisuals<'w, 's> = Query<'w, 's, (&'static RefVisual, &'static mut Visibi
 /// hidden actor has no hit volume (`crate::hitvol`) and its corpse leaves the physics world
 /// (nvforever `ragdoll.rs`): "cull its 3D, and remove its Havok data" [documented: GECK
 /// wiki SetCriticalStage].
-pub(crate) fn drawn(sim: &SimState, script: Option<&crate::script::ScriptState>, id: u32) -> bool {
+pub fn drawn(sim: &SimState, script: Option<&crate::script::ScriptState>, id: u32) -> bool {
     sim.present(id) && !script.and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.culled(FormId(id)))
 }
 

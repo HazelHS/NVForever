@@ -1223,8 +1223,25 @@ impl PipelineCache {
             }
         }
 
+        // NVForever (macOS): under a loading screen, creates stop for this frame once
+        // `NVF_SCREEN_FRAME_BUDGET` is spent and the rest wait for the next frame, so the
+        // screen keeps drawing (`nvf_set_loading_screen`).
+        let paced = nvf_screen_paced();
+        let began = std::time::Instant::now();
+        let mut deferred = 0usize;
         for id in waiting_pipelines {
+            if paced
+                && began.elapsed() >= NVF_SCREEN_FRAME_BUDGET
+                && matches!(pipelines[id].state, CachedPipelineState::Queued)
+            {
+                self.waiting_pipelines.insert(id);
+                deferred += 1;
+                continue;
+            }
             self.process_pipeline(&mut pipelines[id], id);
+        }
+        if deferred > 0 {
+            bevy_log::debug!("pipelines paced: {deferred} left for the next frame");
         }
 
         self.pipelines = pipelines;
@@ -1726,6 +1743,32 @@ fn nvf_compile_threads(setting: Option<&str>, cores: usize) -> usize {
         None => (cores / 4).clamp(2, 8),
     }
 }
+
+/// NVForever (macOS): whether a start's or a travel's loading screen is up, set by nvforever
+/// (`nvf_set_loading_screen`). On macOS `create_pipeline_task` creates on the render thread
+/// whatever `synchronous_pipeline_compilation` says, and `process_queue` would otherwise create
+/// every queued pipeline in one frame: on a cold Metal shader cache a screen asks for 150-250
+/// at once and that frame lasted 9-13 s, the screen's spinner frozen
+/// [observed 2026-12-04, M5 Pro, save load and Goodsprings start].
+static NVF_LOADING_SCREEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// NVForever: tell the pipeline cache whether a loading screen is up. On macOS its pipeline
+/// creates are then spread over the screen's frames (`process_queue`); elsewhere it does nothing.
+pub fn nvf_set_loading_screen(up: bool) {
+    NVF_LOADING_SCREEN.store(up, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn nvf_screen_paced() -> bool {
+    cfg!(target_os = "macos") && NVF_LOADING_SCREEN.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// NVForever (macOS): the render thread's time for pipeline creates in one frame while a
+/// loading screen is up [engineering choice: about 20 frames a second for the screen's
+/// spinner; one cold pipeline can still take about 0.5-1 s alone, as it can't be split].
+/// The trade-off: on a cold Metal cache a screen can take a little longer (+0.5 s on a save
+/// load, +4.5 s on the start, as each extra frame draws the warm-up meshes and asks for more
+/// pipelines), but it keeps drawing instead of freezing for 9-13 s [observed 2026-12-04, M5 Pro].
+const NVF_SCREEN_FRAME_BUDGET: core::time::Duration = core::time::Duration::from_millis(50);
 
 /// NVForever pipeline list: the pool that builds the list's pipelines, half the compile
 /// pool's default threads (at least one), apart from it so the game's own pipelines never

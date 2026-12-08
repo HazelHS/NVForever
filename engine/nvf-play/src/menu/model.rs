@@ -142,6 +142,11 @@ pub struct Row {
     /// A live explosive planted in this pocket (`Extra::live`): a row of its own, named
     /// with [`LIVE_NOTE`], that no command takes, moves or puts up (#1640).
     pub live: bool,
+    /// Inventory container holding this row's units (for example the player, a merchant's
+    /// main stock container, or an extra `also_from` merchant container) so `GetSelectedItemRef`
+    /// resolves the true owner across multi-container merchants and staged barter offers
+    /// [design, #6788].
+    pub source: Option<FormId>,
     /// Resolved ySI sorting tag, icon texture path, and XML template when ySI is active
     /// (`None` in vanilla sessions without ySI) [design: `docs/spec-notes/ysi-filename.md`].
     pub ysi: Option<fnv_game::ui_ysi::YsiItemDisplay>,
@@ -215,7 +220,7 @@ impl Row {
             FolderRow::Open(f) => f.name().to_string(),
             FolderRow::Back => BACK.to_string(),
         };
-        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, ysi: None }
+        Row { item: FormId(0), at: None, name, count, weight: None, value: None, kind: None, equipped: false, quest: false, condition: None, icon: None, price: None, bartered: false, loaded: false, dim: false, mods: 0, mods_value: 0, folder: Some(f), reference: None, live: false, source: None, ysi: None }
     }
 
     /// A clickable ySI category or subfolder row carrying its resolved display name, member
@@ -243,6 +248,7 @@ impl Row {
             folder: Some(FolderRow::Open(Folder::Ysi(id))),
             reference: None,
             live: false,
+            source: None,
             ysi: Some(fnv_game::ui_ysi::YsiItemDisplay {
                 tag: Some(cat.tag.clone()),
                 icon: cat.row_icon.clone(),
@@ -486,6 +492,7 @@ pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimErro
             folder: None,
             reference: None,
             live: extra.live,
+            source: Some(holder),
             ysi: None,
         });
     }
@@ -531,6 +538,7 @@ fn add_dropped_beside(world: &World<'_>, holder: FormId, l: &mut Listing) {
             folder: None,
             reference: Some(r),
             live: false,
+            source: None,
             ysi: None,
         };
         l.weight += f64::from(row.weight.unwrap_or(0.0)) * f64::from(row.count);
@@ -950,6 +958,10 @@ pub struct MenuModel {
     /// Respects Companion Carry Cap tweak, set by `crate::menu` before a store): the
     /// quantity asked stops at what it can still carry.
     pub companion_carry: Option<f32>,
+    /// Items went between the two lists since the menu opened (set by `crate::menu`):
+    /// closing a container menu on a living actor then has him review his equipment
+    /// (`fnv_game::functions::review_after_trade`, #6092).
+    pub moved_items: bool,
     /// The player's menu tweaks, set by `crate::tweaks`: Take All leaves the menu open;
     /// equipped items are left out of the player's side in barter and containers;
     /// category titles in title case.
@@ -1017,6 +1029,8 @@ pub struct MenuModel {
     pub title: String,
     /// The last command's result or error, shown in the menu.
     pub status: Option<String>,
+    /// The respawn subtitle resolved when an ordinary container opens.
+    pub(super) respawn_warning: Option<String>,
     /// References created by drops (the simulation has them; nothing renders them yet).
     pub dropped: Vec<FormId>,
     /// The barter menu's trade.
@@ -1079,6 +1093,9 @@ pub struct Applied {
     /// World references the player picked up from the menu (a corpse's dropped weapon,
     /// [`Row::reference`]): gone from the world, as a pick-up there would leave them.
     pub picked: Vec<FormId>,
+    /// World references the player bought from the merchant ([`buy_owned_loose`]): gone
+    /// from the world as [`Applied::picked`], but paid for, never theft (#5913).
+    pub bought: Vec<FormId>,
 }
 
 /// Take a corpse's dropped weapon from its loot menu: the player picks the reference up,
@@ -1177,6 +1194,7 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
             folder: None,
             reference: Some(r),
             live: false,
+            source: None,
             ysi: None,
         });
         added = true;
@@ -1188,8 +1206,9 @@ fn add_owned_loose(world: &World<'_>, merchant: FormId, l: &mut Listing) {
 
 /// Buy `left` units of `item` from the merchant's owned loose items ([`owned_loose`]):
 /// each reference goes into the player's inventory (owned by no one: bought, not
-/// stolen) and leaves the world, as a pick-up there would. Returns the units moved.
-fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut left: i32, picked: &mut Vec<FormId>) -> Result<i32, SimError> {
+/// stolen) and leaves the world, as a pick-up there would ([`Applied::bought`]). Returns
+/// the units moved.
+fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut left: i32, bought: &mut Vec<FormId>) -> Result<i32, SimError> {
     let mut moved = 0;
     for r in owned_loose(world, merchant) {
         if left <= 0 {
@@ -1208,7 +1227,7 @@ fn buy_owned_loose(world: &mut World<'_>, merchant: FormId, item: FormId, mut le
         if n == have {
             world.set_deleted(r, true)?;
         }
-        picked.push(r);
+        bought.push(r);
         (moved, left) = (moved + n, left - n);
     }
     Ok(moved)
@@ -1353,7 +1372,7 @@ impl MenuModel {
     }
 
     #[cfg(test)]
-    pub(super) fn test_empty(mode: Mode) -> MenuModel {
+    pub(crate) fn test_empty(mode: Mode) -> MenuModel {
         Self::empty(mode, String::new())
     }
 
@@ -1382,6 +1401,7 @@ impl MenuModel {
             hide_misc_quest: false,
             sort: SortBy::Name,
             companion_carry: None,
+            moved_items: false,
             take_all_stays: false,
             take_all_confirm: None,
             confirming_take_all: false,
@@ -1408,6 +1428,7 @@ impl MenuModel {
             encumbrance: Err(String::new()),
             title,
             status: None,
+            respawn_warning: None,
             dropped: Vec::new(),
             trade: None,
             quantity: None,
@@ -2012,6 +2033,7 @@ impl MenuModel {
                             folder: None,
                             reference: None,
                             live: false,
+                            source: None,
                             ysi: None,
                         }),
                     }
@@ -2054,6 +2076,7 @@ impl MenuModel {
                                 folder: None,
                                 reference: None,
                                 live: false,
+                                source: None,
                                 ysi: None,
                             }),
                         }
@@ -2361,6 +2384,29 @@ impl MenuModel {
         })
     }
 
+    /// The weapon units an inventory drop is about to commit, if any.
+    pub(super) fn itr_inventory_drop(&self, world: &World<'_>, cmd: Command) -> Option<(FormId, i32, Pick)> {
+        if self.mode != Mode::Inventory {
+            return None;
+        }
+        let (row, count) = if let Some(q) = self.quantity {
+            if cmd != Command::AmountOk || q.cmd != Command::Drop {
+                return None;
+            }
+            (self.lists[q.side as usize].rows.get(q.row)?, q.amount)
+        } else {
+            if !matches!(cmd, Command::Drop | Command::DropSingle | Command::DropStack)
+                || self.asks_quantity(world, cmd).is_some()
+            {
+                return None;
+            }
+            let row = self.selected_row(self.focus)?;
+            (row, if cmd == Command::DropStack { row.count } else { 1 })
+        };
+        (row.kind == Some(ItemKind::Weapon) && !world.is_quest_item(row.item))
+            .then(|| (row.item, count, row.pick()))
+    }
+
     /// A command while the prompt is open: only the prompt's own (and Close, as Cancel).
     fn apply_quantity(&mut self, world: &mut World<'_>, cmd: Command) -> Applied {
         let Some(q) = self.quantity.as_mut() else { return Applied::default() };
@@ -2602,7 +2648,7 @@ impl MenuModel {
             // From its stock first, then from its owned loose items (`owned_loose`).
             let moved = world.transfer_at(t.stock, PLAYER, u.0, n, units_pick(u))?;
             if moved < n && u.1.is_none() && u.2 == 0 {
-                buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.picked)?;
+                buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.bought)?;
             }
         }
         let paid = t.paid();
@@ -2750,6 +2796,7 @@ pub fn report_progress_fixture(mode: Mode, step: usize) -> MenuModel {
             folder: None,
             reference: None,
             live: false,
+            source: None,
             ysi: None,
         })
         .collect();

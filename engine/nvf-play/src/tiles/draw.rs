@@ -197,6 +197,7 @@ struct GlobalsWidthMeasurement {
     wrap: f64,
     font: f64,
     width_write: Option<fnv_ui::TraitWriteSerial>,
+    height_write: Option<fnv_ui::TraitWriteSerial>,
 }
 
 impl GlobalsWidths {
@@ -495,14 +496,16 @@ impl FontKit<'_> {
         }
     }
 
-    /// Hidden Globals samples can supply font metrics to any menu's expressions.
+    /// Hidden Globals samples can supply font metrics (`width` and `height`) to any menu's expressions [design, #6703].
     pub(super) fn write_globals_widths(&mut self, ui: &mut Ui) {
         let mut widths = std::mem::take(&mut self.fonts.globals_widths);
         widths.refresh(ui, || {
             super::menus::texts(ui, ui.globals()).into_iter()
                 .filter(|&id| {
                     let tile = ui.tile(id);
-                    tile.get("width").is_none() || tile.get(fnv_game::ui_hud::MEASURED_MARK).is_some()
+                    tile.get("width").is_none()
+                        || tile.get("height").is_none()
+                        || tile.get(fnv_game::ui_hud::MEASURED_MARK).is_some()
                 })
                 .collect()
         });
@@ -510,9 +513,14 @@ impl FontKit<'_> {
             let tile = ui.tile(id);
             let previous = widths.measured.get(&id);
             let has_width = tile.get("width").is_some();
+            let has_height = tile.get("height").is_some();
             let owns_width = previous.and_then(|m| m.width_write)
                 .is_some_and(|serial| ui.trait_write_serial(id, "width") == Some(serial));
-            if has_width && !owns_width {
+            let owns_height = previous.and_then(|m| m.height_write)
+                .is_some_and(|serial| ui.trait_write_serial(id, "height") == Some(serial));
+            let can_write_width = !has_width || owns_width;
+            let can_write_height = !has_height || owns_height;
+            if !can_write_width && !can_write_height {
                 continue;
             }
             let Some(value) = tile.get("string") else { continue };
@@ -522,24 +530,34 @@ impl FontKit<'_> {
             };
             let font = tile.get("font").map_or(0.0, Value::num);
             let wrap = tile.get("wrapwidth").map_or(0.0, Value::num);
-            if has_width && previous.is_some_and(|m| m.string == string.as_ref() && m.wrap == wrap && m.font == font) {
+            let inputs_unchanged = previous.is_some_and(|m| m.string == string.as_ref() && m.wrap == wrap && m.font == font);
+            if inputs_unchanged && (!can_write_width || has_width) && (!can_write_height || has_height) {
                 continue;
             }
-            let Some(width) = self.automatic_width(font, &string, wrap) else { continue };
+            let Some((width, height)) = self.automatic_size(font, &string, wrap) else { continue };
             let string = string.into_owned();
-            ui.set_trait(id, "width", Value::Num(width));
+            if can_write_width {
+                ui.set_trait(id, "width", Value::Num(width));
+            }
+            if can_write_height {
+                ui.set_trait(id, "height", Value::Num(height));
+            }
             ui.set_trait(id, fnv_game::ui_hud::MEASURED_MARK, Value::Num(1.0));
             widths.measured.insert(id, GlobalsWidthMeasurement {
-                string, wrap, font, width_write: ui.trait_write_serial(id, "width"),
+                string,
+                wrap,
+                font,
+                width_write: can_write_width.then(|| ui.trait_write_serial(id, "width")).flatten(),
+                height_write: can_write_height.then(|| ui.trait_write_serial(id, "height")).flatten(),
             });
         }
         self.fonts.globals_widths = widths;
     }
 
-    fn automatic_width(&mut self, font: f64, string: &str, wrap: f64) -> Option<f64> {
+    fn automatic_size(&mut self, font: f64, string: &str, wrap: f64) -> Option<(f64, f64)> {
         self.load(font);
         let face = self.face(font).filter(|f| f.image.is_some())?;
-        Some(measure(&face.font, self.font_number(font), string, Some(wrap).filter(|w| *w > 0.0)).0)
+        Some(measure(&face.font, self.font_number(font), string, Some(wrap).filter(|w| *w > 0.0)))
     }
 
     /// Write the tile HUD's notice texts' widths (`super::notices::write_widths`), after
@@ -1023,6 +1041,25 @@ pub fn pieces(ui: &Ui, menu: TileId, measure: &layout::Measure<'_>, select: Sele
     pieces_with_fonts(ui, menu, measure, &font_number, select, t15)
 }
 
+/// [design, #5837] Show focus at an empty inventory search tile while its script-visible
+/// string remains the empty query.
+pub(super) fn inventory_search_caret(ui: &Ui, bar: TileId, fonts: &mut FontKit<'_>) -> Option<Piece> {
+    let tile = ui.tile(bar);
+    if tile.get("string").is_some_and(|query| !query.text().is_empty()) {
+        return None;
+    }
+    let font = tile.get("font").map_or(0.0, fnv_ui::Value::num);
+    let number = fonts.font_number(font);
+    let measure = fonts.menu_measure(&[font]);
+    let mut item = layout::layout_visible(ui, bar, &measure, true).into_iter().next()?;
+    let Kind::Text(text) = &mut item.kind else { return None };
+    text.string.push('|');
+    let (width, height) = measure(font, &text.string, text.wrapwidth);
+    item.rect.width = width;
+    item.rect.height = height;
+    piece_from_item(ui, &item, true, false, &|_| number)
+}
+
 /// [`pieces`] with an explicit font-ID resolver (`resolve_font`), used when `xfonts`
 /// extended slots may be loaded [design: fonts.md §4.1].
 pub fn pieces_with_fonts(
@@ -1476,12 +1513,30 @@ fn spawn_piece(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, pictu
     Some(outer)
 }
 
+/// [design, #6720] A positive hairline box/picture (`>= 0.1` interface units, e.g. a
+/// `960/1080 = 0.8889`-unit hairline divider on a `1.0`-scale canvas) can collapse to
+/// 0 physical pixels under Taffy's edge rounding when its origin sits on a half-pixel
+/// (`round(917.5) == round(918.389) == 918`). Keep unturned authored hairlines at least
+/// 1 pixel thick while preserving `0.0` zero-length segments.
+fn painted_extent(extent: f64, scale: f32) -> f64 {
+    if extent >= 0.1 && scale.is_finite() && scale > 0.0 {
+        extent.max(1.0 / f64::from(scale))
+    } else {
+        extent
+    }
+}
+
 fn spawn_unturned(p: &mut ChildSpawnerCommands, piece: &Piece, ctx: &Ctx<'_>, picture: Option<SizedPicture>, baked: Option<Baked>, strip: Option<StripWindow>, model: Option<model::Prepared>) -> Option<Entity> {
     let r = piece.rect;
     let (dx, dy) = piece.clip.map_or((0.0, 0.0), |c| (c.left, c.top));
     let [cr, cg, cb, ca] = piece.colour;
     let colour = Color::srgba(cr, cg, cb, ca);
-    let node = at(f(r.left - dx), f(r.top - dy), f(r.width), f(r.height));
+    let (w, h) = if piece.turn.is_none() && matches!(piece.look, Look::Box | Look::Picture { .. }) {
+        (painted_extent(r.width, ctx.scale), painted_extent(r.height, ctx.scale))
+    } else {
+        (r.width, r.height)
+    };
+    let node = at(f(r.left - dx), f(r.top - dy), f(w), f(h));
     match &piece.look {
         Look::Box => Some(p.spawn((node, BackgroundColor(colour), Ink::Fill, Pickable::IGNORE)).id()),
         Look::Picture { fit, .. } => {
@@ -3964,6 +4019,80 @@ mod tests {
         assert_eq!(face_slot_path(21, Some(&extra)), "textures\\fonts\\mapmo_hud_caps_font.fnt");
         assert_eq!(face_slot_path(42, Some(&extra)), interface::FONT_FILES[0]);
         assert_eq!(face_slot_path(21, None), interface::FONT_FILES[0]);
+    }
+
+    #[test]
+    fn start_menu_overlay_dynamic_template_entries_draw() {
+        let mut ui = Ui::new();
+        let src = MemSource::default().with(
+            r"menus\options\start_menu.xml",
+            r#"<menu name="StartMenu">
+                <_Overlay+Visible>1</_Overlay+Visible>
+                <_Overlay+Font>3</_Overlay+Font>
+                <_Overlay+Systemcolor>1</_Overlay+Systemcolor>
+                <rect name="NOGLOW_BRANCH"><systemcolor>1</systemcolor></rect>
+                <rect name="CustomOverlay">
+                    <visible><copy src="io()" trait="_Overlay+Visible"/></visible>
+                    <locus>1</locus><x>100</x><y>100</y>
+                    <hotrect name="WindowEntry">
+                        <visible>1</visible><x>5</x><y>60</y><width>260</width><height>400</height>
+                        <locus>1</locus><clipwindow>1</clipwindow>
+                    </hotrect>
+                </rect>
+                <template name="OverlayListTemplate">
+                    <rect name="OverlayListTemplate">
+                        <visible>1</visible><alpha>255</alpha><y>-9</y><locus>1</locus>
+                    </rect>
+                </template>
+                <template name="OverlayCategoryTemplate">
+                    <hotrect name="OverlayCategoryTemplate">
+                        <_index>0</_index><_entries>0</_entries><_expanded>0</_expanded><_string>Topic</_string>
+                        <_height><copy src="me()" trait="_entries"/><mul>36</mul><mul src="me()" trait="_expanded"/><add>36</add></_height>
+                        <visible>1</visible><locus>1</locus><alpha>0</alpha><clips>1</clips><target>1</target>
+                        <x>10</x>
+                        <y><copy src="sibling(Entry)" trait="y"/><add src="sibling(Entry)" trait="_height"/><max>0</max></y>
+                        <width><copy src="child(Title)" trait="x"/><add src="child(Title)" trait="width"/></width>
+                        <height>36</height>
+                        <image name="Arrow"><visible>1</visible><alpha>255</alpha><x>0</x><y>8</y><width>20</width><height>20</height><filename>Interface\Shared\Arrow.dds</filename></image>
+                        <text name="Title"><visible>1</visible><x>25</x><y>11</y><font><copy src="io()" trait="_Overlay+Font"/></font><string><copy src="parent()" trait="_string"/></string></text>
+                    </hotrect>
+                </template>
+            </menu>"#,
+        );
+        let menu = ui.load_menu(&src, r"menus\options\start_menu.xml").unwrap();
+        ui.add_from_template(&src, "StartMenu/CustomOverlay/WindowEntry", "OverlayListTemplate", Some("ListBox")).unwrap();
+        for (i, cat) in ["Gameplay", "Combat", "Controls"].iter().enumerate() {
+            ui.add_from_template(&src, "StartMenu/CustomOverlay/WindowEntry/ListBox", "OverlayCategoryTemplate", Some("Entry")).unwrap();
+            let e = ui.find_tile("StartMenu/CustomOverlay/WindowEntry/ListBox/Entry:0").unwrap();
+            ui.set_trait(e, "_index", Value::Num(i as f64));
+            ui.set_trait(e, "_string", Value::Str((*cat).to_string()));
+        }
+        ui.update();
+        let measure = |_: f64, s: &str, _: Option<f64>| (s.len() as f64 * 10.0, 20.0);
+        let resolve = |f: f64| f as u8;
+        let (pieces, _) = pieces_with_fonts(&ui, menu, &measure, &resolve, Select::Mods { vanilla: None, by_locus: true }, true);
+        let texts: Vec<&str> = pieces.iter().filter_map(|p| match &p.look {
+            Look::Text { string, .. } => Some(string.as_str()),
+            _ => None,
+        }).collect();
+        let arrows = pieces.iter().filter(|p| matches!(&p.look, Look::Picture { name, .. } if name.contains("Arrow.dds"))).count();
+        assert_eq!(texts.len(), 3, "expected 3 category titles, got {texts:?} (pieces={})", pieces.len());
+        assert_eq!(arrows, 3, "expected 3 category arrows, got {arrows}");
+    }
+
+    #[test]
+    fn hairline_pictures_preserve_at_least_one_pixel_so_half_pixel_corners_do_not_collapse() {
+        // A 0.8889-unit (`960/1080`) hairline divider at `left = 917.5` on a `1.0`-scale
+        // canvas collapses to 0 px under unguarded Taffy rounding
+        // (`round(917.5) == round(918.389) == 918`).
+        let w = painted_extent(960.0 / 1080.0, 1.0);
+        assert!((w - 1.0).abs() < 1e-9);
+        assert_eq!((917.5_f64 + w).round() - 917.5_f64.round(), 1.0);
+        // Zero-length (`0.0`) segments remain 0, and `2.0`-unit normal borders are unchanged.
+        assert_eq!(painted_extent(0.0, 1.0), 0.0);
+        assert_eq!(painted_extent(2.0, 1.0), 2.0);
+        // At 1080p desktop scale (1.125 px/unit), 960/1080 is already 1.0 px.
+        assert!((painted_extent(960.0 / 1080.0, 1.125) - (960.0 / 1080.0)).abs() < 1e-6);
     }
 
 }
