@@ -23,6 +23,7 @@ Snapshot date: **2026-12-07** | Fork HEAD: `907173754a5` ([jojokengly/NVForever]
 | [**Wild Card**](./modlists/wild_card.md) | `FNV` | 92 | 61 | 26 | 1 | 2 | 2 | **96.7%** | **97.8%** |
 | [**Mojave Express Guide / Salamand3r Visual Guide (SALVO)**](./modlists/mojave_express_salvo.md) | `FNV` | 86 | 54 | 26 | 2 | 2 | 2 | **95.2%** | **97.6%** |
 | [**Uranium Fever**](./modlists/uranium_fever.md) | `TTW` | 94 | 64 | 26 | 2 | 0 | 2 | **97.8%** | **100.0%** |
+| [**TTW VLK Expanded (Full 1,128-Mod / 255-Plugin Load Order)**](./modlists/ttw_vlk_expanded.md) | `TTW` | 1,128 | 135 (+871 live TTW) | 41 | 1 | 0 | 3 | **100% live** | **100.0%** |
 
 ## Status Definitions
 
