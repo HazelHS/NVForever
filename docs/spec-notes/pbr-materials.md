@@ -858,10 +858,10 @@ reflection); computed on the CPU from what the renderer already lights the room 
   another room marker and a new sky dome profile refill at once, without the quarter-second
   wait. A room fill takes 6,144 level-0 texels x the lamps plus the filter.
 - **How a refill shows** [design, #6954]. A refill of the same place (the eye's 64-unit
-  step, the lamps, the box, the light, a new dome profile) blends in from what the cube
-  shows over half a second of real time (smoothstep), the blend written each frame; a
-  first fill, a new camera or cube, indoors against outdoors and another interior cell are
-  shown at once. A view that pairs the cube under Physical lighting keeps it while a
+  step, the lamps, the box, the light) blends in from what the cube shows over half a
+  second of real time (smoothstep), the blend written each frame; a first fill, a new
+  camera or cube, indoors against outdoors, another interior cell and a new or lost dome
+  profile are shown at once. A view that pairs the cube under Physical lighting keeps it while a
   refill is written (the texture shows the previous fill until then). Before, each refill
   was shown in one frame and the pairing dropped for that frame, so authored surfaces'
   reflections jumped and flashed the sky's specular as the eye moved [observed: the
