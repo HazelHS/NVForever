@@ -38,12 +38,20 @@ kit's tokens (`tool_kit/look.rs`, each with where it comes from) [observed: phot
 - **The menu scale** [design]: one egui point is one interface unit. The kit sets egui's
   pixels per point to the view's height over 960 times the menu scale, the scale Photo
   Mode draws at, so a tool takes the same share of the screen at every resolution as the
-  interface does. Windows' DPI setting no longer enlarges it, as it does not the
-  interface.
-- **Applied on a change only** [design]: the style and the scale are set when the panel
-  opens (before anything is drawn) and again only when the HUD colour, the menu scale or
-  the view's height changes; the log says `tool kit: look for HUD colour <r>,<g>,<b> at
-  <ppu> px per unit`.
+  interface does.
+- **The desktop scale does not enlarge it** [design]: egui draws at a zoom over the
+  operating system's scale, which bevy_egui hands it from the camera and which may arrive
+  only after the panel's first pass or change with the monitor [documented: bevy_egui
+  0.43.1 `input.rs`, egui 0.36.2 `Context::set_pixels_per_point`]. The kit asks for its
+  pixels per point on every pass, so the zoom is worked out again whenever that scale
+  changes, and the interface, laid out in parts of the view's height, ignores it too.
+  The test `keep_applies_once_per_change` covers a 150 % scale arriving late and a move to a
+  100 % monitor; whether it holds on a real high-DPI desktop is [hypothesis] until
+  pictured.
+- **The style on a change only** [design]: the style is set when the panel opens (before
+  anything is drawn) and again only when the HUD colour, the menu scale or the view's
+  height changes; the log says `tool kit: look for HUD colour <r>,<g>,<b> at <ppu> px per
+  unit`.
 - Whether egui's colours on an HDR picture match Bevy UI's exactly is [hypothesis]: to be
   checked in pictures with the HUD in frame.
 

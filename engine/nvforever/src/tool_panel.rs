@@ -26,9 +26,10 @@
 //!   look in the HUD colour and makes one egui point one interface unit (the view's
 //!   height over 960, times the menu scale), so a tool takes the same share of the screen
 //!   at every resolution. Its fonts, style and scale are put on the context in the first
-//!   pass, before anything is drawn, and again only when the HUD colour, the menu scale or
-//!   the view's height changes (`tool_kit::keep`, logged as `tool kit: look for HUD colour
-//!   <r>,<g>,<b> at <ppu> px per unit`).
+//!   pass, before anything is drawn; the style again only when the HUD colour, the menu
+//!   scale or the view's height changes (`tool_kit::keep`, logged as `tool kit: look for
+//!   HUD colour <r>,<g>,<b> at <ppu> px per unit`), the scale on every pass (the desktop
+//!   scale under it may arrive late or change).
 //! - **Above the interface** [design]: egui draws after Bevy UI on the same camera
 //!   (`UiRenderOrder::EguiAboveBevyUi`, bevy_egui's default).
 //! - **Tools draw after it** [design]: a tool's own egui pass runs after [`draw`] and
@@ -188,11 +189,16 @@ pub(crate) fn draw(mut contexts: EguiContexts, mut panel: ResMut<ToolPanel>, cam
     // in last pass's points, which on the first pass are not yet the kit's.
     let height = panel.on.and_then(|cam| cams.get(cam).ok()).and_then(Camera::physical_viewport_size).map_or_else(|| ctx.input(|i| i.viewport_rect().height()) * ctx.pixels_per_point(), |size| size.y as f32);
     let panel = &mut *panel;
+    if panel.passes == 1 {
+        // The fonts first: the style names their bold family.
+        ctx.set_fonts(nvf_play::tool_kit::fonts());
+    }
+    // Every pass: the scale is asked for each time (the desktop scale may arrive late or
+    // change), the style only when the look changed.
     nvf_play::tool_kit::keep(ctx, height, &mut panel.look);
     if panel.passes == 1 {
         // New fonts, the style and the scale take effect at the start of the next pass;
         // nothing with text is laid out before then.
-        ctx.set_fonts(nvf_play::tool_kit::fonts());
         return Ok(());
     }
     // The placeholder only for the aid's own opening; a tool draws its own window.
