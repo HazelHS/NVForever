@@ -185,12 +185,13 @@ pub struct CharacterStep {
     /// Downward speed at touchdown, when this step landed: where the fall met the ground,
     /// not at the step's end, so the same at every physics rate.
     pub landed_speed: Option<f32>,
+    /// This step applied an upward jump impulse.
+    #[serde(skip)]
+    pub jump_started: bool,
     /// Gap kept from the support this step ([`CharacterParams::rest_gap`]).
     pub gap: f32,
     /// Swimming after the step.
     pub swimming: bool,
-    /// True when a jump started during this step (land or swim jump).
-    pub jump_started: bool,
     /// Entities touched during the step, sorted.
     pub touched: Vec<Owner>,
 }
@@ -959,7 +960,7 @@ impl PhysWorld {
         } else {
             if jumping {
                 c.vertical_speed = (2.0 * g * c.params.jump_height.max(0.0)).sqrt();
-                jump_started = c.vertical_speed > 0.0;
+                jump_started |= c.vertical_speed > 0.0;
             }
             let start = c.vertical_speed;
             let (rise, end) = gravity_step(start, g, dt, c.params.max_fall_speed);
@@ -1562,9 +1563,9 @@ impl PhysWorld {
             grounded: c.grounded,
             sliding: moved.is_sliding_down_slope,
             landed_speed,
+            jump_started,
             gap: c.gap,
             swimming: c.swimming,
-            jump_started,
             touched,
         };
         let stuck_npc = c.hold_when_stuck && sweeps >= CONTROLLER_SWEEPS && c.feet == start_feet && c.grounded && !c.swimming && !jumping;
@@ -1681,7 +1682,7 @@ impl PhysWorld {
             c.held_steps += 1;
         }
         let push = Push { kcc: c.controller(self.k), dt, ignore: c.ignore_layers, passes: c.passes_characters, collisions: Vec::new() };
-        let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, gap: c.gap, swimming: false, jump_started: false, touched };
+        let step = CharacterStep { feet: c.feet, grounded: true, sliding: false, landed_speed: None, jump_started: false, gap: c.gap, swimming: false, touched };
         Some((step, push))
     }
 

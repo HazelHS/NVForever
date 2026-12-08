@@ -8443,6 +8443,22 @@ expect = [
 order = [["note V21SarahOutMail01", "terminal: note turned to line 16", "terminal: back from the note to the list"]]
 
 [[scenario]]
+name = "terminal-image-note"
+source = "#6147: a terminal item whose note is an image note (NOTE DATA 2) shows the note's picture (its XNAM texture) on the screen, not its name; a picture that cannot be read leaves the name; Back returns to the list (docs/spec-notes/hacking.md section 6)"
+note = "Placed by the console (neither is placed in FalloutNV.esm): genericMetroProtectronTerminalSubMenu01 (000C0C7F, unlocked) as FF000000, whose 'View/Download Metro Map' opens MetroMapNote01 (000C0C7E, Image, XNAM Architecture\\Urban\\MetroMap.dds, in Fallout - Textures.bsa); LOBESecurityTerminal (0005C6C7, unlocked) as FF000001, whose Security System Login, then 'Saved Feed Still: 8:14am', opens LOBsecurityPhoto01 (0005C6DE, Image, XNAM Clutter\\LOBEcam01.dds, in no archive of the game) [observed: FalloutNV.esm TERM and NOTE records, fnvtool bsa list, 2026-12-07]"
+areas = ["terminal"]
+paths = ["engine/nvf-play/src/terminal*", "engine/nvf-play/src/terminal/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "8:player.placeatme 000C0C7F 1;8.3:player.placeatme 0005C6C7 1;8.6:close", NVF_PLAY_TEST_TERMINAL = "20:open:FF000000,22:item:0,25:back,27:exit,30:open:FF000001,32:item:0,34:item:2,36:back,38:exit", NVF_PLAY_TEST_SHOTS = "24:terminal-image-note.png" }
+args = ["--cell", "2EOMichaelAngelo", "--play", "--no-voice"]
+run_seconds = 42
+expect = [
+  { re = 'terminal: chose "View/Download Metro Map" of genericMetroProtectronTerminalSubMenu01: result .*, note MetroMapNote01', label = "the map is chosen and opens its image note" },
+  { re = 'terminal: note MetroMapNote01 shows its picture textures\\architecture\\urban\\metromap.dds', count = 1, label = "the screen shows the note's picture" },
+  { re = 'terminal: note LOBsecurityPhoto01: its picture textures\\clutter\\lobecam01.dds could not be read; its name is shown', count = 1, label = "a picture the game lacks leaves the note's name" },
+]
+order = [['shows its picture', 'terminal: back from the note to the list', 'could not be read']]
+
+[[scenario]]
 name = "terminal-scripted-activate"
 source = "#1532: Lucky38MrHouseTerminal's OnActivate (SCPT 0x001746C1) ends in a bare Activate: a script's default activation of a terminal opens its screen for the player, after Terminal01.NIF's Open sequence (keyboard, then screen); leaving plays Close"
 note = "Lucky38MrHouseTerminalREF (0014B0A7, base Lucky38MrHouseTerminal 0014B08E: Hard, locked, model Terminals/Terminal01.NIF with Idle/Open/Close) [observed: FalloutNV.esm]; Science 80 so the script's first branch (Science 75, not locked for good) runs Activate and the hacking game opens"
@@ -11784,6 +11800,26 @@ order = [[
 ]]
 
 [[scenario]]
+name = "wait-after-coyote-fight"
+source = "issue #4944 (docs/spec-notes/wait-menu.md §9): [owner decision 2026-12-07] outdoor Wait opens once outside the nearby-hostile radius (Refusal::HostilesNear) even while a distant hostile remains in Combat"
+note = "Move near the placed coyote and turn it to face the player so it attacks. Kill two coyotes and return outdoors after allied coyote 001728AA enters Combat and loses sight of the player."
+areas = ["wait", "combat"]
+paths = ["engine/nvf-play/src/wait.rs", "engine/nvf-play/src/wait/model.rs", "engine/nvf-play/src/hitvol.rs"]
+env = { NVFOREVER_HOME = "wait-after-coyote-fight-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:moveto:player:VERGSCoyote6REF:0:240:25,3.5:call:VERGSCoyote6REF:SetAngle:z:0,17:kill:0x00157B38,18:kill:0x00157B37", NVF_PLAY_TEST_GOTO = "21:-67900:1400:8500", NVF_PLAY_TEST_WAIT = "14:open,15:cancel,26:open,27:cancel" }
+args = ["--plugins", "FalloutNV.esm", "--play", "--pos=-59300,-753,9100", "--hour", "12", "--no-voice", "--no-music", "--no-messages", "--size", "800x600"]
+run_seconds = 34
+order = [[
+  { re = 'combat group: VERGSCoyote6REF .* alarms VSpawnTier1CoyoteMed 0x001728AA about the player', label = "the nearby coyote alerts coyote 001728AA" },
+  { re = 'wait menu: refused \(wait\): VERGSCoyote6REF is hostile and within', label = "Wait refuses during the nearby coyote fight" },
+  { text = 'test aid: the player killed 0x00157B37', label = "the second coyote kill" },
+  { text = "alert: VSpawnTier1CoyoteMed 001728AA Alert → Combat: detects the player", label = "coyote 001728AA detects the player and enters Combat" },
+  { re = 'detection: VSpawnTier1CoyoteMed 001728AA → the player: detected → hidden .*out of sight', label = "coyote 001728AA loses sight of the player" },
+  { text = "test aid: go to (-67900, 1400, 8500)", label = "the player returns outdoors" },
+  { re = 'wait menu: \d+ living actors drawn, 0 within 2048 units, none hostile', label = "no hostile is near after the outdoor return" },
+  { text = "wait menu: open as wait", label = "Wait opens after the outdoor return" },
+]]
+
+[[scenario]]
 name = "wait-cant-wait"
 source = "ESM gap audit medium group 4 (docs/spec-notes/cells-refs.md §1): the Wait menu refuses in a cell flagged Can't Wait (CELL header bit 19)"
 note = "Gomorrah's casino floor (Gomorrah00, one of nine such cells in FalloutNV.esm); T at 10 s"
@@ -12094,6 +12130,58 @@ expect = [
   { re = 'menu pause: the picture stands still \(the free camera\)', label = "tfc 1 holds the picture" },
   "menu pause: the picture runs again",
   { re = 'console: open', min = 4, label = "the console opens again while the world is held" },
+]
+
+[[scenario]]
+name = "tool-panel"
+source = "[design] the panel toolkit for live in-game tools (bevy_egui, #5831): a panel opens on the player's camera, egui lays it out with the bundled font, and it closes again (engine/nvforever/src/tool_panel.rs)"
+areas = ["ui"]
+paths = ["engine/nvforever/src/tool_panel.rs", "engine/Cargo.toml", "engine/vendor/bevy_render/**", "engine/vendor/bevy_core_pipeline/**", "engine/vendor/bevy_winit/**"]
+env = { NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_TOOL_PANEL = "10,13" }
+args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
+run_seconds = 16
+expect = [
+  "tool panel: open",
+  { text = "tool panel: drawn", label = "egui lays the panel out (the bundled font, no egui font)" },
+  "tool panel: closed",
+  { re = 'tool panel: closed \([1-9][0-9]* egui textures released\)', label = "the font atlas egui painted is freed on close" },
+]
+forbid = [{ re = 'stray entity command.*bevy_egui' }, "bevy_egui::render::systems"]
+
+[[scenario]]
+name = "preset-editor"
+source = "[design] #5831 slice 1: the visual preset editor opens on its own binding over the running game, holds the play controls (Toggle Visual Preset does nothing while it is open), edits the active preset live, saves it to its file and reads it back, reverts to the saved look, and Esc closes it without opening the pause menu (engine/nvforever/src/preset_editor/)"
+note = "The test aid rewrites smoke-dusk.toml at every start, so the save repeats on a rerun; the home's INI may hold an earlier run's pick of Smoke Dusk (the editor's pick logs it as active either way). Duplicate is left to the unit tests: the home keeps its files, so a rerun would find the name taken."
+areas = ["graphics", "ui"]
+paths = ["engine/nvforever/src/preset_editor/", "engine/nvforever/src/tool_panel.rs", "engine/nvforever/src/tone_presets.rs", "engine/nvf-play/src/live_tool.rs"]
+env = { NVFOREVER_HOME = "preset-editor-home", NVF_PLAY_TEST_TONE_PRESET = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:8", NVF_PLAY_TEST_SETTINGS = "6.5:page,7:bind:Visual Preset Editor=F8,7.5:bind:Toggle Visual Preset=F11", NVF_PLAY_TEST_KEYS = "10:f8,16:f11,17:esc,18.5:f11", NVF_PLAY_TEST_PRESET_EDITOR = "11:pick=Smoke Dusk,12:set=exposure=0.25,13:save,14:set=post.vignette=0.3,15:revert" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-voice", "--no-lodgen", "--no-messages"]
+run_seconds = 21
+order = [[
+  { text = "NVF_PLAY_TEST_TONE_PRESET: wrote", label = "the test preset is written" },
+  { re = 'controls: Toggle Visual Preset bound to F11 ', label = "Toggle Visual Preset is on F11 in this run" },
+  { re = 'visual preset editor: open \(active .+\)', label = "the binding opens the editor" },
+  { text = "visual preset editor: active Smoke Dusk", label = "the list picks the preset" },
+  { text = "visual preset editor: exposure 0.25 (draft)", label = "a value changes the draft" },
+  { re = 'visual preset editor: saved Smoke Dusk to .*smoke-dusk\.toml; read back: Smoke Dusk \(exposure \+0\.25 EV, contrast 1\.10, highlights 0\.30\)', label = "save writes a file the reader reads back equal" },
+  { text = "visual preset editor: post.vignette 0.3 (draft)", label = "a second value changes the draft" },
+  { text = "visual preset editor: reverted Smoke Dusk", label = "revert drops the draft" },
+  { text = "tonemapping presets: Smoke Dusk (exposure +0.25 EV, contrast 1.10, highlights 0.30)", label = "the saved look is back (no vignette)" },
+  { re = 'visual preset editor: closed$', label = "Esc closes the editor (the plain close, not a forced one)" },
+  { text = "tonemapping presets: Smoke Dusk bypassed (showing Default)", label = "F11 after the close compares again: the hold was let go" },
+]]
+expect = [
+  { text = "tool panel: drawn", label = "egui lays the editor's panel out" },
+  { re = 'tool panel: closed \([1-9][0-9]* egui textures released\)', label = "closing the editor frees the textures egui painted for it" },
+  { text = "pause menu: open", count = 1, label = "only the aid's pause: the Esc that closed the editor opened no pause menu" },
+  { text = "tonemapping presets: Smoke Dusk bypassed", count = 1, label = "Toggle Visual Preset went through once only: not while the editor held the controls" },
+]
+forbid = [
+  { text = "tonemapping presets: reloaded", label = "the watcher read the editor's own save as an outside edit" },
+  { re = 'tonemapping presets: .* left out: ', label = "a preset file refused" },
+  { text = "visual preset editor: not now", label = "the editor refused to open" },
+  "visual preset editor: save refused", { re = 'stray entity command.*bevy_egui' }, "bevy_egui::render::systems",
+  { text = "Caught rendering error", label = "a rendering (validation) error" },
 ]
 
 [[scenario]]
@@ -14234,6 +14322,19 @@ expect = [
 ]
 
 [[scenario]]
+name = "sound-occlusion-doc-mitchell"
+source = "issue #6028 (docs/spec-notes/audio.md §14.8): with Sound occlusion on, rays from the listener check the placed sounds of Doc Mitchell's house; the player starts in the hallway facing west, and the sounds of the rooms north of its wall (the ceiling fan 00105176 among them) are wholly blocked [observed 2026-12-05: 510 checks, 341 wholly blocked, screenshot at the start]"
+areas = ["audio"]
+paths = ["engine/nvf-play/src/occlusion.rs", "engine/nvf-play/src/sfx.rs", "engine/nvf-play/src/ambient.rs", "crates/fnv-phys/src/world.rs"]
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages", "--sound-occlusion"]
+run_seconds = 14
+expect = [
+  { re = 'sound occlusion summary: (?P<n>\d+) checks, \d+ rays', range = [100, 5000], label = "placed sounds were checked, about ten times a second" },
+  { re = 'sound occlusion summary: .* (?P<n>\d+) wholly blocked', range = [50, 5000], label = "the sounds behind the hallway's wall were muffled" },
+  { re = 'sound occlusion summary: .*\(mean (?P<n>\d+) us\)', range = [0, 2000], label = "the rays cost under 2 ms a frame" },
+]
+
+[[scenario]]
 name = "cave-skeletons"
 source = "owner's playtest list 5, item 71 (docs/spec-notes/dead-on-spawn.md §5.1): the Goodsprings cave's four clutter skeletons (MSTT with XRGD) drawn lying in their stored pose, their collision posed with them (2026-10-20)"
 areas = ["world", "ragdoll", "physics"]
@@ -14340,6 +14441,48 @@ order = [[
 ]]
 forbid = [
   { text = "reticle: gun cross (four bars)", label = "no gun cross with the Arrows style" },
+]
+
+[[scenario]]
+name = "crosshair-style-dot"
+source = "owner 2026-12-07, #6663: crosshair customisation: a Dot style, the look rows, an opacity of its own, what shows down the sights, and a preview beside the rows' note on the settings page (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Dot at 6 s (its row chosen, so the preview shows), then Cyan, the outline, Own opacity at 55% and a dot down the sights, before the 10mm Pistol (which has a sighting node) is drawn; at the hip the dot takes the arrows' place, and down the true iron sights a dot stays where the crosshair used to go"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/pause.rs", "crates/nvf-settings-layout/src/lib.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:9", NVF_PLAY_TEST_SETTINGS = "6:crosshair-style=Dot,6.4:crosshair-colour=Cyan,6.8:crosshair-outline,7.2:crosshair-own-opacity,7.6:crosshair-opacity=55%,8:crosshair-aim-first-person=Dot", NVF_PLAY_TEST_EQUIP = "0000434F", NVF_PLAY_TEST_GIVE = "00004241:50", NVF_PLAY_TEST_CONTROL = "10:weapon,12.00:fire,12.40:fire,14:aim" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 18
+order = [[
+  "reticle: crosshair style Cross",
+  { re = 'settings: crosshair preview Dot: size Medium, thickness Medium, gap Normal, colour HUD colour, opacity HUD, outline off', label = "the preview shows the Dot once it is picked" },
+  { re = 'settings: crosshair preview Dot: .*colour Cyan, opacity 55%, outline on', label = "the preview follows the colour, the opacity and the outline" },
+  "reticle: crosshair style Dot",
+  "reticle: gun dot",
+  { text = "reticle: dot", label = "down the true iron sights the dot stays" },
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no gun cross with the Dot style" },
+  { text = "crosshair: hidden down the true iron sights", label = "the aiming row keeps a dot down the sights" },
+]
+
+[[scenario]]
+name = "crosshair-shotgun-circle"
+source = "owner 2026-12-07, #6663: a split-circle crosshair style, \"be good for shotguns\": Shotgun style gives a shotgun the Circle while other guns keep the cross (engine/nvf-play/src/reticle/look.rs, docs/spec-notes/reticle.md §8)"
+note = "The settings page picks Circle for shotguns at 6 s; the shotgun of sights-shotgun (001735E3) is drawn and fired, so its crosshair is the circle, parting with the spread, never the cross"
+areas = ["hud", "settings"]
+paths = ["engine/nvf-play/src/reticle.rs", "engine/nvf-play/src/reticle/look.rs", "engine/nvf-play/src/combat.rs", "crates/fnv-combat/src/spread.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_PAUSE = "5:7", NVF_PLAY_TEST_SETTINGS = "6:crosshair-shotgun-style=Circle", NVF_PLAY_TEST_EQUIP = "001735E3", NVF_PLAY_TEST_GIVE = "0015367E:20", NVF_PLAY_TEST_CONTROL = "8:weapon,11.00:fire,12.20:fire" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-69850,5700,8650", "--hour", "12", "--size", "1280x720"]
+run_seconds = 15
+expect = [
+  { re = 'reticle: plain spread [1-9]\d*\.\d \(cone [0-9.]+ deg\)', label = "the circle opens with the spread" },
+]
+order = [[
+  "reticle: crosshair style Cross",
+  "reticle: gun circle (four arcs)",
+]]
+forbid = [
+  { text = "reticle: gun cross (four bars)", label = "no cross with the shotgun drawn" },
 ]
 
 [[scenario]]
@@ -15164,7 +15307,7 @@ env = { NVFOREVER_HOME = "controls-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 3 changed: Activate E -> F, Jump Space -> J, Toggle POV F, Middle Mouse -> E, Middle Mouse; input device Keyboard and Mouse', label = "the stored keys are bound at the start (the INI also lists the input device and the controller's buttons)" },
 ]
 
 [[scenario]]
@@ -15316,7 +15459,7 @@ expect = [
   "settings layout: resolution -> Display > Screen",
   "settings layout: hud-colour -> Display > Colours",
   "settings layout: hud-red -> Display > Colours",
-  "settings layout: crosshair-style -> Display > Interface",
+  "settings layout: crosshair-style -> Display > Crosshair",
   "settings layout: language -> Display > Interface",
   "settings layout: fps-counter -> Display > Performance Overlay",
   "settings layout: music -> Audio > Sound",
@@ -15806,7 +15949,7 @@ env = { NVFOREVER_HOME = "controller-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 4 changed: Input Device Controller, \[Controller\] Jump Y -> RB, \[Controller\] Vats RB -> Y, \[Controller\] Rumble 0; input device Controller', label = "the stored device, buttons and Rumble off are taken at the start" },
 ]
 
 [[scenario]]
@@ -15880,7 +16023,7 @@ env = { NVFOREVER_HOME = "look-sensitivity-home", NVF_PLAY_TEST_SCRIPT_MENUS = "
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 12
 expect = [
-  { re = 'controls: 150 of 150 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
+  { re = 'controls: 156 of 156 line\(s\) read from .*NVForever\.ini, 8 changed: Invert Y 1, Mouse Sensitivity 0\.003, Input Device Controller, \[Controller\] Stick Sensitivity 0\.5, Mouse Vertical Sensitivity 0\.8, \[Controller\] Stick Vertical Sensitivity 1\.2, Mouse Aim Sensitivity 0\.6, \[Controller\] Stick Aim Sensitivity 1\.5; input device Controller', label = "the stored Invert Y, the two sensitivities, the two vertical sensitivities (#2201) and the two aim sensitivities are taken at the start" },
 ]
 
 [[scenario]]
@@ -22664,6 +22807,20 @@ commands = [["script", "cover", "{data}", "{masters}", "--schema", "schemas/fnv"
 # reaches further raises them there; a drop fails this run.
 expect_file = "expected/walkthrough-coverage.toml"
 manual = "a drop: run the command with --detail and compare the quests and scripts with main's; a rise: write the new summary into expected/walkthrough-coverage.toml"
+
+[[scenario]]
+name = "dialogue-responses-stored-order"
+kind = "tool"
+source = "issue #6461: a line's responses are said in the order their TRDT subrecords are stored, not by response number (InfoDef::response_order, docs/spec-notes/dialogue.md section 2). Julie Farkas's INFO 0x00129324 stores numbers 1, 4, 2, 3; the number still names each response's voice file"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/src/data.rs", "crates/fnvtool/src/dialogue_cmd.rs"]
+commands = [["dialogue", "lines", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--info", "00129324"]]
+expect = [
+  { json = "lines.0.responses.0.number", equals = 1, label = "the first response stored is said first (number 1)" },
+  { json = "lines.0.responses.1.number", equals = 4, label = "the second stored is said second, though numbered 4" },
+  { json = "lines.0.responses.2.number", equals = 2, label = "the third stored is said third (number 2)" },
+  { json = "lines.0.responses.3.number", equals = 3, label = "the last stored is said last (number 3)" },
+]
 
 [[scenario]]
 name = "mq-volare"
@@ -40130,22 +40287,48 @@ forbid = [
 
 [[scenario]]
 name = "coop-lobby-page"
-source = "the pause menu's Lobby page between Co-op and Photo Mode [design, 2026-11-30]: the emote loadout, the progression options and who may kill NPCs in conversation, moved here from Settings, and the Extra co-op games row (engine/nvf-play/src/lobby.rs, pause.rs, coop_talk.rs)"
+source = "the Lobby menu, opened by the pause menu's Lobby entry between Co-op and Photo Mode [design, 2026-12-05]: three tabs (Gameplay, Progression, Social); the emote loadout on Social, who may kill NPCs in conversation on Gameplay, and the Extra co-op games row on Social (engine/nvf-play/src/lobby.rs, lobby_settings.rs, coop_talk.rs)"
 areas = ["coop", "menus"]
-paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
-note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the Lobby page opened as the pause menu's entry opens it (aid: options), the Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the page, and the host's rule \"Players can kill NPCs in conversation\" turned off, then the host's \"Extra co-op games\" turned on (neither row is on the Settings page any more). The page is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so the two rules it changes never touch a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:options,14:emotes,15:slot=3,16:equip=wave,18:back,20:kill-talk,21:extra-games,23:shot=lobby_page.png" }
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/coop_talk.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/emotes.rs", "tools/smoke/fixtures/coop-lobby-home/"]
+note = "A hosted co-op session (UDP port 27981, the matchmaking service in the game, no guest): the pause menu's Lobby entry taken (aid: lobby, which opens the menu directly), the Social tab (aid: tab=), its Emotes menu (aid: emotes), slot 3 chosen and given the wave, back to the tab, the host's rule \"Players can kill NPCs in conversation\" turned off and the host's \"Extra co-op games\" turned on (aid: setting=, which sets a row as a press on the menu does; neither row is on the Settings page any more, both are kept in coop-lobby.ini), then the Progression and Gameplay tabs. The menu is shot at the end. The run has its own home (tools/smoke/fixtures/coop-lobby-home, empty and not kept), so a run never touches a real home; a rerun there reads what the last run kept, so delete the folder's contents first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27981", NVF_COOP_SIGNAL = "local", NVF_PLAY_TEST_LOBBY = "12:lobby,13:tab=social,14:emotes,15:slot=3,16:equip=wave,18:back,20:setting=kill-in-conversation=0,21:setting=extra-coop-games=1,22:tab=progression,23:tab=gameplay,24:shot=lobby_page.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 26
 expect = [
   { re = 'co-op: hosting on UDP port 27981 \(encrypted', label = "the lobby opens: a co-op session" },
-  { text = "lobby: Options screen", label = "the Lobby page opens" },
+  { text = "lobby: Lobby", label = "the pause menu's Lobby entry is taken" },
+  { text = "lobby: Options screen", label = "the Lobby menu opens" },
   { text = "lobby: Emotes", label = "its Emotes menu opens" },
   { re = 'emotes: slot 3 is now wave', label = "slot 3 is given the wave" },
-  { text = "lobby: KillTalk", label = "the host's rule is taken" },
+  { text = "lobby settings: kill-in-conversation 0", label = "the host's rule is taken" },
   { text = "co-op talk: players cannot kill NPCs in conversation", label = "the rule turned off, kept in the settings" },
-  { text = "lobby: ExtraGames", label = "the host's Extra co-op games row is taken" },
+  { text = "lobby settings: extra-coop-games 1", label = "the host's Extra co-op games row is taken" },
   { text = "co-op: extra games on", label = "off by default, turned on by the host, kept in the settings" },
+  { text = "lobby: Pane(Progression)", label = "the Progression tab opens" },
+  { text = "lobby: Pane(Gameplay)", label = "the Gameplay tab opens" },
+]
+
+[[scenario]]
+name = "coop-lobby-settings-page"
+source = "the co-op Lobby menu's settings [design, 2026-12-05]: the host's rules kept past a lobby in coop-lobby.ini beside NVForever.ini, the old [Settings] lines of the rows that moved read once as their starting values (engine/nvf-play/src/lobby_settings.rs)"
+areas = ["coop", "menus", "settings"]
+paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/lobby.rs", "engine/nvf-play/src/extra_games.rs", "engine/nvf-play/src/coop_talk.rs", "tools/smoke/fixtures/coop-lobby-settings-home/"]
+note = "No lobby is opened. The run's own home (tools/smoke/fixtures/coop-lobby-settings-home) holds an NVForever.ini whose [Settings] lines still hold the three rows that moved (kill-in-conversation=0, extra-coop-games=1, coop-ask=0) and no coop-lobby.ini: the start moves them (read once as the rows' values), the Lobby entry opens the menu, and two rows are set as a press sets them; each change writes coop-lobby.ini at once and the log says it read the file back with the same rows. A rerun reads the coop-lobby.ini the last run kept and moves nothing, so delete that file from the folder first."
+env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-lobby-settings-home", NVF_PLAY_TEST_COOP = "on", NVF_PLAY_TEST_LOBBY = "10:lobby,12:setting=friendly-fire=1,13:setting=extra-coop-games=0,15:shot=lobby_settings_page.png" }
+args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
+run_seconds = 18
+expect = [
+  { re = 'lobby settings: 3 row\(s\) moved from the old \[Settings\] lines of .*NVForever\.ini: kill-in-conversation=0, extra-coop-games=1, coop-ask=0', label = "the old [Settings] lines are read once as the starting values" },
+  { re = 'lobby settings: 3 row\(s\) of \d+ read from .*coop-lobby\.ini', label = "the moved rows are the lobby file's rows" },
+  { text = "lobby: Lobby", label = "the Lobby entry opens the menu" },
+  { text = "lobby settings: friendly-fire 1", label = "a row set on the menu is taken" },
+  { text = "lobby settings: extra-coop-games 0", label = "a moved row set on the menu overrides its old line" },
+  { re = 'lobby settings: 4 row\(s\) written to .*coop-lobby\.ini and read back', label = "coop-lobby.ini is written at once and reads back with the same rows" },
+]
+forbid = [
+  { re = 'lobby settings: .*is not a value of its row', label = "no line of the file is refused" },
+  { text = "lobby settings: not saved", label = "the file is written" },
+  { re = 'lobby settings: .* read back differs', label = "the file reads back as written" },
 ]
 
 [[scenario]]
@@ -40229,6 +40412,27 @@ expect = [
 ]
 forbid = ["Caught rendering error"]
 manual = "pitch_level.png, pitch_up60.png, pitch_down60.png, walk_up60.png, walk_down60.png: the raised Pip-Boy is in the same place in the view each time (lower left, small), its screen toward the eye, no floating arm or black blob"
+
+[[scenario]]
+name = "lobby-page-scrolls-with-many-guests"
+source = "[design] docs/design/coop-lobby-browser.md (the lobby page scrolls when its rows do not fit the view): the host's page lists up to six players, each guest with Kick and Ban, so it is taller than the view; the title stays, a window of the rest shows with a count of what is out of sight, and choosing a button out of sight scrolls to it"
+note = "Hosts a lobby on UDP port 27991 with the matchmaking service in the game (NVF_COOP_SIGNAL=local) and five made-up guests listed (NVF_COOP_TEST_FAKE_GUESTS=5; nothing connects). The lobby aid opens the page at 10 s, takes a screenshot at 12 s, chooses the last button at 14 s and takes another at 16 s. Player 1's log and two frames only"
+areas = ["coop", "menus"]
+paths = ["engine/nvf-play/src/lobby.rs", "engine/nvforever/src/coop.rs"]
+env = { NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27991", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_FAKE_GUESTS = "5", NVF_PLAY_TEST_LOBBY = "10:open,12:shot=lobby-six-top.png,14:last,16:shot=lobby-six-end.png" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice"]
+run_seconds = 24
+expect = [
+  { re = 'co-op: hosting on UDP port 27991 \(encrypted', label = "the lobby opens" },
+  { re = 'lobby: the page is taller than the view: showing from row [1-9]\d*', label = "choosing the last button scrolls the page to it" },
+]
+order = [[
+  { text = "test aid NVF_PLAY_TEST_LOBBY: last", label = "the last button is chosen" },
+  { re = 'lobby: the page is taller than the view: showing from row [1-9]\d*', label = "then the page scrolls" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic" },
+]
 
 [[scenario]]
 name = "patrol-ends-on-a-bench"
