@@ -8,7 +8,7 @@ use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v02::spatial_query;
 use nvforever_codemod::v04::{
-    motion_types, physical_rig, pose_control, ActorFrameIn, ActorPost, ClaimBones, ClaimSpec,
+    motion_types, physical_rig, pose_control, ActorFrameIn, AnimEvent, ActorPost, ClaimBones, ClaimSpec,
     CodeModV04, MotionOut, PoseOut,
 };
 use nvforever_codemod::{events, export_codemod_v04, refs, Event};
@@ -42,6 +42,8 @@ struct Motion {
     skeleton_of: HashMap<u32, u32>,
     /// Each actor's nod phase from this frame's prepare.
     phase: HashMap<u32, f32>,
+    /// Combat events logged once each: attacks and reloads.
+    said_events: Vec<&'static str>,
     said_pose: bool,
 }
 
@@ -117,6 +119,7 @@ impl CodeModV04 for MotionCreatures {
                 heads: HashMap::new(),
                 skeleton_of: HashMap::new(),
                 phase: HashMap::new(),
+                said_events: Vec::new(),
                 said_pose: false,
             });
             return Ok(());
@@ -155,6 +158,18 @@ impl CodeModV04 for MotionCreatures {
         let mut out = Vec::with_capacity(frames.len());
         for frame in frames {
             motion.skeleton_of.insert(frame.actor, frame.skeleton_id);
+            for event in &frame.events {
+                let name = match event {
+                    AnimEvent::Fire => "fire",
+                    AnimEvent::MeleeStart => "melee-start",
+                    AnimEvent::ReloadStart(_) => "reload-start",
+                    _ => continue,
+                };
+                if !motion.said_events.contains(&name) {
+                    motion.said_events.push(name);
+                    info(&format!("motion-creatures: {:08X}: {name}", frame.actor));
+                }
+            }
             if let Some(skeleton) = &frame.skeleton {
                 let head = skeleton
                     .names

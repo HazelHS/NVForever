@@ -9,7 +9,8 @@ An API 0.4 example that the motion tier serves creatures as well as people
   stay in charge.
 - **Motion instance:** logs each skeleton it is sent (its file, so a gecko's is told from
   a person's, and its bone count), then nods the first bone whose name contains `Head`
-  slowly on top of the game's pose, writing only that bone. Its per-actor state is the
+  slowly on top of the game's pose, writing only that bone, and logs the first attack and
+  reload events it is sent. Its per-actor state is the
   nod's phase.
 
 The engine knows nothing of a creature's anatomy: a mod finds its bones by name in the

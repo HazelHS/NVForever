@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use nvf_assets::actor::LiveSkeleton;
 use nvf_assets::bone_overrides::{BoneOverridePlugin, BoneOverrideSystems, BoneOverrides};
 use nvf_play::codemod_p4a::fnv_codemod::phase4a::{
-    ActorPost, BonePose, ClaimBones, GroundSample, RootTransform, SkeletonInfo,
+    ActorPost, AnimEvent, BonePose, ClaimBones, GroundSample, RootTransform, SkeletonInfo,
 };
 use nvf_play::codemod_p4a::{
     claims_by_mod, pose_owners, MotionFrame, Phase4aBridge, PoseClaimInfo, PLAYER,
@@ -51,7 +51,59 @@ impl Plugin for CodemodMotionPlugin {
                 PostUpdate,
                 pose_finalize.in_set(BoneOverrideSystems::Visual),
             )
-            .add_systems(Last, write_capture);
+            .add_systems(Last, write_capture)
+            .add_systems(
+                Update,
+                npc_combat_events
+                    .run_if(resource_exists::<bevy::ecs::message::Messages<crate::attack_anims::PlayAttack>>),
+            );
+    }
+}
+
+/// An NPC's or creature's attack or reload as a motion event (design §6.7):
+/// a shot or thrown grenade is `fire`, a blow `melee-start`, a reload
+/// `reload-start` with its reload clip's length in the actor's rig (0 when
+/// its rig has none). A round-by-round reload's next rounds and a block's
+/// reactions are none.
+pub(crate) fn combat_event(
+    attack: &crate::attack_anims::PlayAttack,
+    times: Option<&crate::attack_anims::AttackTimes>,
+) -> Option<AnimEvent> {
+    use crate::attack_anims::Move;
+    match attack.kind {
+        Move::Attack if attack.melee => Some(AnimEvent::MeleeStart),
+        Move::Attack => Some(AnimEvent::Fire),
+        Move::Reload => {
+            let len = times
+                .and_then(|t| t.reloads.get(&attack.actor))
+                .filter(|(weapon, _)| attack.weapon.is_none_or(|w| w == *weapon))
+                .and_then(|(_, timing)| timing.reload_len)
+                .unwrap_or(0.0);
+            Some(AnimEvent::ReloadStart(len))
+        }
+        Move::ReloadRound | Move::BlockHit | Move::Recoil => None,
+    }
+}
+
+/// The engine's NPC and creature attacks and reloads, for the motion tier.
+fn npc_combat_events(
+    mut attacks: MessageReader<crate::attack_anims::PlayAttack>,
+    times: Option<Res<crate::attack_anims::AttackTimes>>,
+    frame: Option<ResMut<nvf_play::codemod_p4a::MotionFrame>>,
+) {
+    let Some(mut frame) = frame else {
+        attacks.clear();
+        return;
+    };
+    for a in attacks.read() {
+        if let Some(event) = combat_event(a, times.as_deref()) {
+            frame.combat_in.push((a.actor, event));
+        }
+    }
+    // Bounded: the prepare takes them every frame it runs (a few per actor).
+    let len = frame.combat_in.len();
+    if len > 1024 {
+        frame.combat_in.drain(..len - 1024);
     }
 }
 
@@ -447,6 +499,25 @@ fn pose_finalize(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn npc_attacks_and_reloads_become_motion_events() {
+        use crate::attack_anims::{AttackTimes, Move, PlayAttack};
+        let gun = fnv_sim::FormId(0x1234);
+        let attack = |kind, melee| PlayAttack { actor: 7, weapon: Some(gun), melee, sights: false, kind, power: None, swing: None };
+        assert_eq!(combat_event(&attack(Move::Attack, false), None), Some(AnimEvent::Fire));
+        assert_eq!(combat_event(&attack(Move::Attack, true), None), Some(AnimEvent::MeleeStart));
+        assert_eq!(combat_event(&attack(Move::Reload, false), None), Some(AnimEvent::ReloadStart(0.0)), "no clip known");
+        let mut times = AttackTimes::default();
+        let timing = fnv_combat::attack::ClipTiming { reload_len: Some(2.5), ..Default::default() };
+        times.reloads.insert(7, (gun, timing));
+        assert_eq!(combat_event(&attack(Move::Reload, false), Some(&times)), Some(AnimEvent::ReloadStart(2.5)));
+        let other = PlayAttack { weapon: Some(fnv_sim::FormId(0x99)), ..attack(Move::Reload, false) };
+        assert_eq!(combat_event(&other, Some(&times)), Some(AnimEvent::ReloadStart(0.0)), "another weapon's clip");
+        for kind in [Move::ReloadRound, Move::BlockHit, Move::Recoil] {
+            assert_eq!(combat_event(&attack(kind, false), Some(&times)), None);
+        }
+    }
     use super::*;
     use nvf_play::codemod_p4a::fnv_codemod::modifiers::{
         InstanceGeneration, OwnerScope, SessionEpoch, TierKind,

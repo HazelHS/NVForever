@@ -436,6 +436,10 @@ pub struct MotionFrame {
     /// Co-op's motion channel (design §10, §20), filled and read by the
     /// engine's co-op.
     pub coop: CoopMotion,
+    /// NPCs' and creatures' attacks and reloads since the last prepare, from
+    /// the engine's combat (`nvforever::codemod_motion`), as events for their
+    /// next frame (design §6.7).
+    pub combat_in: Vec<(u32, AnimEvent)>,
 }
 
 /// Which side of a co-op session this game's motion is on.
@@ -990,6 +994,11 @@ pub fn motion_prepare(
     let hits: Vec<_> = hits.read().copied().collect();
     let pushes: Vec<_> = pushes.read().copied().collect();
     let mut hit_events = hit_events(&hits, &pushes);
+    for (actor, event) in std::mem::take(&mut frame.combat_in) {
+        if actor != PLAYER {
+            hit_events.entry(actor).or_default().push(event);
+        }
+    }
     frame.tick = frame.tick.wrapping_add(1);
     frame.held.clear();
     frame.keys.clear();

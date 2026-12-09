@@ -544,8 +544,8 @@ and its tests named here]
   that do not kill it give `hit-taken` (the body part by `GetHitLocation`'s number, as
   the data's part types name it; the point, direction and speed change of the hit's
   shove when it has one; whether the part is crippled) and `limb-crippled` when the hit
-  crippled it. Weapon types are not sent (empty). NPCs' attacks and reloads have no
-  source yet. Emitted keys are checked, dropped
+  crippled it. Weapon types are not sent (empty). NPCs' attacks and reloads: §22.
+  Emitted keys are checked, dropped
   for suspended actors, counted (F9) and kept in `MotionFrame::keys`; nothing in the
   engine consumes them yet (no footstep sounds, no weapon attach), so the timing windows
   are not built.
@@ -801,6 +801,23 @@ what the game built. `read-game-clip` is not built yet. [design]
 - **Example.** `examples/codemods/motion-creatures` claims the pose of every actor within
   2,000 units of the player, asks for its rig and nods the first bone named `Head` on top
   of the game's pose. [design]
-- **Limits.** Creature attack events wait on the NPC attack and reload events (not built
-  yet, §14). Not yet checked in game: a creature without a ragdoll, a flier, and a
+- **Limits.** Creature attack events come with the NPCs' (§22). Not yet checked in game: a creature without a ragdoll, a flier, and a
   creature stunned by its powered rig. [hypothesis]
+
+## 22. NPC and creature attack and reload events (2026-12-09)
+
+- **Source.** The engine's own combat already tells its animation every NPC's and
+  creature's attack and reload (`attack_anims::PlayAttack`, from `npc_combat` and, on a
+  co-op guest, from the host's puppets). `codemod_motion::npc_combat_events` turns each
+  into a motion event for the actor's next frame, as hits are (§16): a shot or thrown
+  grenade is `fire`, a blow (a person's or a creature's bite, claw or sting) is
+  `melee-start`, a reload is `reload-start` with the length of the reload clip in the
+  actor's own rig for the weapon it holds (`AttackTimes::reloads`; 0 when its rig has
+  none yet). The next rounds of a round-by-round reload and a block's reactions send
+  nothing; the player keeps its own source (§14). [design]
+- **Seen.** At the gecko spot a gecko's bite reached the motion tier as `melee-start`
+  [observed 2026-12-09, smoke `codemod-motion-creatures`]; the mapping has a unit test
+  (`npc_attacks_and_reloads_become_motion_events`). [design]
+- **Limits.** An NPC's reload time is its clip's length, not scaled by its reload speed
+  (the player's divides by its weapon's reload rate). An NPC reload was not seen in game
+  in this run. [hypothesis]
