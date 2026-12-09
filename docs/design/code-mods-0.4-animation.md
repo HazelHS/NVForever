@@ -674,8 +674,8 @@ contacts and no `pose-from-bodies` yet: `body-states` gives the bodies' poses. [
   over). After a knock-out the rig is built again while the mod holds it. Nothing of a
   rig is saved: a game saved during it loads the actor standing.
 
-**M4 limits (each is later work).** The player is not stopped from firing while
-stunned; impacts do not damage the actor (no contact impulses are read); there is no
+**M4 limits (each is later work).** The player was not stopped from firing while
+stunned and impacts did not damage the actor: both built since (§24); there is no
 hit-reaction hook (a mod reacts to `hit-taken` events, §14, alongside the engine's own
 stagger); the
 velocity is not handed over to a corpse; rigs are not replicated in co-op.
@@ -821,3 +821,42 @@ what the game built. `read-game-clip` is not built yet. [design]
 - **Limits.** An NPC's reload time is its clip's length, not scaled by its reload speed
   (the player's divides by its weapon's reload rate). An NPC reload was not seen in game
   in this run. [hypothesis]
+
+## 23. Weapon types in the intent (2026-12-09)
+
+- **What is sent.** `intent.weapon-type` is the animation prefix of the weapon in the
+  actor's hands, the one that names its clips: `h2h`, `1hm`, `2hm`, `1hp`, `2hr`, `2ha`,
+  `2hh`, `2hl`, `1gt`, `1lm`, `1md` (WEAP Animation Type, `fnv_actor::weapon::AnimType::
+  prefix`, animation.md §9.1). `equip` carries the same string (§6.7). [design]
+- **The player.** From the combat state's weapon in use (`Combat::player_weapon`; none
+  or a type the table does not know: `h2h`), drawn as `PlayerControl::weapon_out` says
+  (`codemod_p4a::weapon_prefix`). [design]
+- **NPCs.** From the stance of the weapon the engine holds on the rig
+  (`weapons::WeaponHold::stance.prefix`, whether it should be drawn:
+  `WeaponHold::drawn`), published each frame by `codemod_motion::npc_weapons` while a mod
+  holds a claim (`MotionFrame::npc_weapons`). An NPC with no weapon held, and creatures
+  (whose attacks are their body's), send an empty type, not drawn. [design]
+- **Checked.** Unit tests `weapon_types_are_the_animation_prefixes` and
+  `events_follow_changes_between_frames`. [design]
+
+## 24. Stunned players and impacts (2026-12-09)
+
+- **The player cannot fire while stunned.** While the player's rig has its root body out
+  of the animation's hands (§16), `codemod_p4a::hold_stunned` takes back the trigger,
+  the reload and ammo swap asks, and the block/aim, before combat reads them (as a held
+  object takes the trigger, `grab.rs`). The weapon stays drawn. The design's "cannot use
+  items" is not built: the Pip-Boy and hotkeys still use aid items. [design]
+- **Impacts hurt a stunned actor.** Each frame a rig is stunned, the root body's velocity
+  is compared with the last frame's: the velocity it lost beyond what gravity gave it is
+  an impact of that speed (`codemod_rig::impact_speed`; none when it kept or gained
+  speed, as from a push or while falling). It is charged as the landing of a fall that
+  reaches that speed, `h = v²/2g` with the physics' gravity, through the engine's fall
+  damage (`nvf_play::falls::Fell`): `fJumpFallHeightMin` (600 units, about 907 units/s)
+  and the rest of that rule, its leg damage, god mode, the worldspace's no-NPC-fall-damage
+  flag and the `FallDamage` hook. The frame a mod's impulse moved the rig counts none.
+  Impacts above 400 units/s are logged. Contact impulses are not read: the root body's
+  change stands for them, so a blow to a limb that does not slow the pelvis does no
+  damage. [design; hypothesis: that the original charges ragdoll impacts at all is
+  not checked]
+- **Checked.** Unit tests `a_stunned_player_cannot_fire_or_reload` and
+  `impacts_are_the_speed_lost_beyond_gravity`. Not yet seen in game. [design]

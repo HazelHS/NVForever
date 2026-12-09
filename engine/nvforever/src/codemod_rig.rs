@@ -25,6 +25,12 @@
 //!   its rig to the engine's ragdoll, which is built again from the pose its
 //!   bones have then; a released or destroyed rig leaves the physics world.
 //!   Nothing of a rig is saved: a save made during it loads the actor standing.
+//! - **Impacts hurt** a stunned actor (design §6.5, §24): the root body's
+//!   velocity lost between frames beyond what gravity gave it is an impact of
+//!   that speed, charged as the landing of a fall reaching it
+//!   (`nvf_play::falls::Fell`, height `v²/2g`): the fall-damage rule, its
+//!   leg damage, god mode and its hook. A frame a mod's impulse moved the
+//!   rig counts no impact.
 
 use std::collections::{HashMap, HashSet};
 
@@ -91,6 +97,29 @@ struct Powered {
     root: usize,
     /// The engine plays its hit reactions on the actor (`set-hit-reactions`).
     engine_reactions: bool,
+    /// The root body's velocity last frame while stunned (none the frame it
+    /// went limp or a mod's impulse moved it): impacts are measured from it.
+    last_root_vel: Option<[f32; 3]>,
+}
+
+/// The speed of the impact a body took between frames: the velocity it lost
+/// beyond what `gravity` (units/s², downward) gave it over `dt`, when it
+/// slowed; 0 when it kept or gained speed (a push, a fall) [design §24].
+pub(crate) fn impact_speed(last: [f32; 3], now: [f32; 3], gravity: f32, dt: f32) -> f32 {
+    let free = [last[0], last[1], last[2] - gravity * dt];
+    let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len(now) >= len(free) {
+        return 0.0;
+    }
+    len([free[0] - now[0], free[1] - now[1], free[2] - now[2]])
+}
+
+/// The fall height whose landing has the impact's speed: `v²/2g`.
+pub(crate) fn impact_height(speed: f32, gravity: f32) -> f32 {
+    if gravity <= 0.0 {
+        return 0.0;
+    }
+    speed * speed / (2.0 * gravity)
 }
 
 impl Powered {
@@ -98,6 +127,10 @@ impl Powered {
         self.modes.get(self.root).is_some_and(|m| *m != BodyMode::Kinematic)
     }
 }
+
+/// Impacts faster than this are logged (units/s; about the speed of a
+/// 120-unit fall) [design].
+const IMPACT_LOG_SPEED: f32 = 400.0;
 
 /// Each body's bone name and its joint parent body (-1 for none).
 pub(crate) fn layout_of(ragdoll: &fnv_collide::ragdoll::Ragdoll) -> RigInfo {
@@ -164,8 +197,10 @@ fn drive_rigs(
     player_corpse: Query<(), With<Corpse>>,
     limbs: Query<&LimbRig>,
     globals: Query<&GlobalTransform>,
+    (time, mut fell): (Res<Time>, Option<ResMut<bevy::ecs::message::Messages<nvf_play::falls::Fell>>>),
 ) {
     let Some(mut frame) = frame else { return };
+    let dt = time.delta_secs();
     let wanted: HashSet<u32> = bridge.as_deref().map(|b| b.rig_actors().into_iter().collect()).unwrap_or_default();
     if wanted.is_empty() && rigs.rigs.is_empty() {
         frame.stunned.clear();
@@ -260,7 +295,7 @@ fn drive_rigs(
             b.set_rig_layout(id, Some(layout));
         }
         let modes = vec![BodyMode::Kinematic; corpse.data.bodies.len()];
-        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true });
+        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, last_root_vel: None });
         rigs.built += 1;
     }
     // The frame's commands, in order.
@@ -290,8 +325,9 @@ fn drive_rigs(
                 phys.world.set_ragdoll_motors(actor, &targets);
             }
             RigCommand::Impulse { actor, body, point, impulse } => {
-                if rigs.rigs.contains_key(&actor) {
+                if let Some(p) = rigs.rigs.get_mut(&actor) {
                     phys.world.ragdoll_impulse(actor, usize::from(body), point, impulse);
+                    p.last_root_vel = None;
                 }
             }
             RigCommand::HitReactions { actor, engine } => {
@@ -304,7 +340,8 @@ fn drive_rigs(
     // Kinematic bodies to their bones; the states for the mods; who is stunned.
     frame.stunned.clear();
     frame.own_reactions = rigs.rigs.iter().filter(|(_, p)| !p.engine_reactions).map(|(&id, _)| id).collect();
-    for (&id, p) in &rigs.rigs {
+    let gravity = phys.world.params.gravity;
+    for (&id, p) in &mut rigs.rigs {
         for (i, &b) in p.corpse.body_bones().iter().enumerate() {
             if p.modes.get(i) != Some(&BodyMode::Kinematic) {
                 continue;
@@ -315,6 +352,20 @@ fn drive_rigs(
         }
         if p.stunned() {
             frame.stunned.insert(id);
+            let root = phys.world.ragdoll_nodes(id).and_then(|n| n.get(p.root).copied().flatten());
+            if let (Some(last), Some(now)) = (p.last_root_vel, root) {
+                let speed = impact_speed(last, now.linvel, gravity, dt);
+                let height = impact_height(speed, gravity);
+                if let Some(fell) = fell.as_deref_mut().filter(|_| height > 0.0 && dt > 0.0) {
+                    if speed > IMPACT_LOG_SPEED {
+                        info!("codemod rig: actor {id:08X} hits at {speed:.0} units/s (a fall of {height:.0} units)");
+                    }
+                    fell.write(nvf_play::falls::Fell { actor: fnv_sim::FormId(id), height, air_time: 0.0, feet: now.translation });
+                }
+            }
+            p.last_root_vel = root.map(|r| r.linvel);
+        } else {
+            p.last_root_vel = None;
         }
         if let (Some(b), Some(nodes)) = (bridge.as_deref(), phys.world.ragdoll_nodes(id)) {
             let spins = phys.world.ragdoll_spins(id).unwrap_or_default();
@@ -409,12 +460,33 @@ mod tests {
 
     #[test]
     fn stunned_follows_the_root_body() {
-        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true };
+        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, last_root_vel: None };
         assert!(!p.stunned());
         p.modes[0] = BodyMode::Powered;
         assert!(!p.stunned(), "an arm powered: still on its feet");
         p.modes[1] = BodyMode::Limp;
         assert!(p.stunned());
+    }
+
+    #[test]
+    fn impacts_are_the_speed_lost_beyond_gravity() {
+        let g = 685.0;
+        let dt = 1.0 / 60.0;
+        // Falling freely: no impact.
+        let falling = [0.0, 0.0, -500.0];
+        let next = [0.0, 0.0, -500.0 - g * dt];
+        assert_eq!(impact_speed(falling, next, g, dt), 0.0);
+        // Stopped by the ground: the speed it had, gravity's share added.
+        let hit = impact_speed(falling, [0.0; 3], g, dt);
+        assert!((hit - (500.0 + g * dt)).abs() < 1e-3, "{hit}");
+        // Pushed faster sideways: no impact.
+        assert_eq!(impact_speed([100.0, 0.0, 0.0], [400.0, 0.0, -g * dt], g, dt), 0.0);
+        // A wall: the sideways speed lost.
+        let wall = impact_speed([900.0, 0.0, 0.0], [0.0, 0.0, -g * dt], g, dt);
+        assert!((wall - 900.0).abs() < 1e-3, "{wall}");
+        // The fall that lands at that speed: v²/2g; 600 units (fJumpFallHeightMin) at about 907.
+        assert!((impact_height((2.0 * g * 600.0f32).sqrt(), g) - 600.0).abs() < 1e-2);
+        assert_eq!(impact_height(900.0, 0.0), 0.0);
     }
 
     fn test_rig() -> ActorRig {

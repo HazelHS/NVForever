@@ -56,7 +56,8 @@ impl Plugin for CodemodMotionPlugin {
                 Update,
                 npc_combat_events
                     .run_if(resource_exists::<bevy::ecs::message::Messages<crate::attack_anims::PlayAttack>>),
-            );
+            )
+            .add_systems(Update, npc_weapons);
     }
 }
 
@@ -105,6 +106,37 @@ fn npc_combat_events(
     if len > 1024 {
         frame.combat_in.drain(..len - 1024);
     }
+}
+
+/// NPCs' held weapons for the motion tier's intent (design §23): each rig's
+/// weapon stance prefix and whether it should be drawn. Only while a mod
+/// holds a claim; kept in step without reallocating the unchanged.
+fn npc_weapons(
+    bridge: Option<Res<Phase4aBridge>>,
+    frame: Option<ResMut<MotionFrame>>,
+    holds: Query<(&ActorRig, &crate::weapons::WeaponHold)>,
+) {
+    let Some(mut frame) = frame else { return };
+    if !bridge.is_some_and(|b| b.has_claims()) {
+        if !frame.npc_weapons.is_empty() {
+            frame.npc_weapons.clear();
+        }
+        return;
+    }
+    let mut live = HashSet::new();
+    for (rig, hold) in &holds {
+        live.insert(rig.reference);
+        let prefix = hold.stance.prefix.as_str();
+        match frame.npc_weapons.get_mut(&rig.reference) {
+            Some((t, drawn)) if t == prefix => *drawn = hold.drawn,
+            _ => {
+                frame
+                    .npc_weapons
+                    .insert(rig.reference, (prefix.to_owned(), hold.drawn));
+            }
+        }
+    }
+    frame.npc_weapons.retain(|id, _| live.contains(id));
 }
 
 /// Where motion captures go: `<cache>\codemods\motion`.

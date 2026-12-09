@@ -440,6 +440,23 @@ pub struct MotionFrame {
     /// the engine's combat (`nvforever::codemod_motion`), as events for their
     /// next frame (design §6.7).
     pub combat_in: Vec<(u32, AnimEvent)>,
+    /// NPCs' weapons as the engine holds them (`nvforever::codemod_motion`):
+    /// the animation prefix of the weapon in hand (`1hp`, `2hr`, `h2h`, …)
+    /// and whether it is drawn, for their intent's `weapon-type` and
+    /// `weapon-drawn` (design §6.7, §23). Creatures and actors with no
+    /// weapon held are absent: an empty type, not drawn.
+    pub npc_weapons: HashMap<u32, (String, bool)>,
+}
+
+/// The animation prefix of `weapon` (WEAP Animation Type, `fnv_actor::weapon::
+/// AnimType::prefix`), `h2h` for none (fists) or a weapon whose type is not
+/// known [design §23].
+pub fn weapon_prefix(forms: &fnv_combat::CombatForms, weapon: Option<FormId>) -> &'static str {
+    weapon
+        .and_then(|w| forms.weapons.get(&w))
+        .and_then(|w| w.anim_type.as_deref())
+        .and_then(fnv_actor::weapon::AnimType::from_name)
+        .map_or("h2h", fnv_actor::weapon::AnimType::prefix)
 }
 
 /// Which side of a co-op session this game's motion is on.
@@ -897,7 +914,12 @@ pub fn claims_by_mod(claims: &[PoseClaimInfo]) -> BTreeMap<String, Vec<u32>> {
 /// A walked actor's frame. Its wanted velocity is what its walking system
 /// asked for this step; its facing follows that velocity [design: NPC
 /// headings are not in the physics state].
-fn npc_frame(actor: u32, body: &crate::phys::NpcBody, lod: u8) -> ActorFrameIn {
+fn npc_frame(
+    actor: u32,
+    body: &crate::phys::NpcBody,
+    lod: u8,
+    weapon: Option<&(String, bool)>,
+) -> ActorFrameIn {
     let [vx, vy] = body.velocity;
     let moving = vx.hypot(vy) > 1.0;
     let yaw = if moving { vx.atan2(vy) } else { 0.0 };
@@ -934,6 +956,8 @@ fn npc_frame(actor: u32, body: &crate::phys::NpcBody, lod: u8) -> ActorFrameIn {
                 SpeedClass::Idle
             },
             actions: ActionFlags(actions),
+            weapon_type: weapon.map_or(String::new(), |(t, _)| t.clone()),
+            weapon_drawn: weapon.is_some_and(|&(_, drawn)| drawn),
             ..Default::default()
         },
         speed_mult: 1.0,
@@ -978,7 +1002,10 @@ pub fn motion_prepare(
     speeds: Res<MoveSpeeds>,
     player: Res<Player>,
     control: Option<Res<crate::control::PlayerControl>>,
-    weapon: Option<Res<crate::combat::WeaponAnim>>,
+    (weapon, combat): (
+        Option<Res<crate::combat::WeaponAnim>>,
+        Option<Res<crate::combat::Combat>>,
+    ),
     (mut hits, mut pushes): (
         MessageReader<crate::combat::ActorHit>,
         MessageReader<crate::combat::ActorPush>,
@@ -1036,6 +1063,9 @@ pub fn motion_prepare(
     let first_person = !control.as_deref().is_some_and(|c| c.own_third_person());
     let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person);
     player_input.intent.weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    if let Some(c) = combat.as_deref() {
+        player_input.intent.weapon_type = weapon_prefix(&c.forms, c.player_weapon()).to_owned();
+    }
     let player_combat = weapon
         .as_deref()
         .map(|w| {
@@ -1062,7 +1092,7 @@ pub fn motion_prepare(
                 continue;
             };
             (
-                npc_frame(actor, body, lod),
+                npc_frame(actor, body, lod, frame.npc_weapons.get(&actor)),
                 lod_runs(lod, frame.tick, actor),
             )
         };
@@ -1269,8 +1299,27 @@ fn step_capture(frame: &mut MotionFrame, host: &mut fnv_codemod::Host) {
 
 /// Stunned actors ([`MotionFrame::stunned`]) do not walk: their root motion
 /// is held at zero, whoever asked for it.
-pub fn hold_stunned(frame: Res<MotionFrame>, mut root: ResMut<RootMotionOverride>) {
+pub fn hold_stunned(
+    frame: Res<MotionFrame>,
+    mut root: ResMut<RootMotionOverride>,
+    control: Option<ResMut<crate::control::PlayerControl>>,
+) {
     hold_still(&frame.stunned, &mut root);
+    if frame.stunned.contains(&PLAYER) {
+        if let Some(mut c) = control {
+            hold_hands(&mut c);
+        }
+    }
+}
+
+/// A stunned player cannot fire, swing, reload or swap ammunition (design
+/// §6.5, §24): the controls combat reads this frame are taken back, as a
+/// held object takes the trigger (`crate::grab`). The weapon stays out.
+fn hold_hands(c: &mut crate::control::PlayerControl) {
+    c.trigger = false;
+    c.reload = false;
+    c.ammo_swap = false;
+    c.aiming = false;
 }
 
 fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
@@ -1463,6 +1512,60 @@ mod tests {
     }
 
     #[test]
+    fn a_stunned_player_cannot_fire_or_reload() {
+        let mut app = App::new();
+        app.insert_resource(MotionFrame::default())
+            .init_resource::<RootMotionOverride>()
+            .insert_resource(crate::control::PlayerControl {
+                trigger: true,
+                reload: true,
+                ammo_swap: true,
+                weapon_out: true,
+                ..Default::default()
+            })
+            .add_systems(Update, hold_stunned);
+        app.update();
+        let c = app.world().resource::<crate::control::PlayerControl>();
+        assert!(c.trigger && c.reload, "not stunned: the controls stand");
+        app.world_mut()
+            .resource_mut::<MotionFrame>()
+            .stunned
+            .insert(PLAYER);
+        app.update();
+        let c = app.world().resource::<crate::control::PlayerControl>();
+        assert!(!c.trigger && !c.reload && !c.ammo_swap);
+        assert!(c.weapon_out, "the weapon stays out");
+        assert_eq!(
+            app.world().resource::<RootMotionOverride>().player,
+            Some([0.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn weapon_types_are_the_animation_prefixes() {
+        let mut forms = fnv_combat::CombatForms::default();
+        let gun = FormId(0x1000);
+        let odd = FormId(0x1001);
+        forms.weapons.insert(
+            gun,
+            fnv_combat::data::WeaponStats {
+                anim_type: Some("Rifle - Automatic (2 Hand)".into()),
+                ..Default::default()
+            },
+        );
+        forms.weapons.insert(
+            odd,
+            fnv_combat::data::WeaponStats {
+                anim_type: Some("Not a type".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(weapon_prefix(&forms, Some(gun)), "2ha");
+        assert_eq!(weapon_prefix(&forms, Some(odd)), "h2h");
+        assert_eq!(weapon_prefix(&forms, None), "h2h");
+    }
+
+    #[test]
     fn events_follow_changes_between_frames() {
         let mut f = ActorFrameIn::default();
         let (none, seen) = derive_events(None, &f);
@@ -1475,13 +1578,13 @@ mod tests {
         f.velocity[2] = 0.0;
         f.intent.stance = Stance::Sneak;
         f.intent.weapon_drawn = true;
-        f.intent.weapon_type = "Pistol".into();
+        f.intent.weapon_type = "1hp".into();
         f.intent.actions = ActionFlags(ActionFlags::JUMP);
         let (events, seen) = derive_events(Some(&seen), &f);
         assert_eq!(
             events,
             [
-                AnimEvent::Equip("Pistol".into()),
+                AnimEvent::Equip("1hp".into()),
                 AnimEvent::Jump,
                 AnimEvent::Land(400.0),
                 AnimEvent::SneakOn,
