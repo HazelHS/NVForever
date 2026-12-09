@@ -7,6 +7,7 @@ pub use hook::*;
 
 pub mod v02;
 pub mod v03;
+pub mod v04;
 
 #[doc(hidden)]
 #[allow(

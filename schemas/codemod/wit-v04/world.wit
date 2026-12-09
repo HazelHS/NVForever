@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Code-mod API 0.4 (proposal: docs/design/code-mods-0.4-animation.md). The frozen
+// 0.1, 0.2 and 0.3 packages are the checked copies under deps/ and stay
+// byte-identical to schemas/codemod/wit, wit-v02 and wit-v03.
+package nvforever:api@0.4.0;
+
+// Types shared by the motion tier. Ungated: it holds types and one query.
+// Positions are game units with Z up; rotations are unit quaternions in the
+// game's axes. Bone poses are local to the bone's parent.
+interface motion-types {
+    use nvforever:api/types@0.1.0.{vec3, quat};
+
+    record bone-pose { rot: quat, pos: vec3 }
+
+    record root-transform { pos: vec3, yaw: f32 }
+
+    enum stance { stand, sneak, swim, airborne }
+
+    enum speed-class { idle, walk, run, sprint }
+
+    flags action-flags { jump, fire, reload, equip, unequip, melee, block, activate }
+
+    flags frame-flags { first-person, in-combat, suspended, ragdolled, dead }
+
+    // What the actor wants to do this frame. The player's comes from input; an
+    // NPC's from its AI and path following.
+    record intent {
+        desired-velocity: vec3,
+        desired-facing: f32,
+        stance: stance,
+        speed-class: speed-class,
+        aim-target: option<vec3>,
+        look-target: option<vec3>,
+        weapon-type: string,
+        weapon-drawn: bool,
+        actions: action-flags,
+        path-corners: list<vec3>,
+    }
+
+    record ground-sample {
+        grounded: bool,
+        normal: vec3,
+        height: f32,
+    }
+
+    // Sent once after a claim takes effect and again whenever the actor's
+    // skeleton is rebuilt (its `skeleton-id` changes).
+    record skeleton-info {
+        skeleton-id: u32,
+        skeleton-path: string,
+        names: list<string>,
+        parents: list<s32>,
+        rest: list<bone-pose>,
+        accum-root: option<u32>,
+        non-accum-root: option<u32>,
+    }
+
+    record actor-frame-in {
+        actor: u32,
+        lod: u8,
+        state: list<u8>,
+        skeleton-id: u32,
+        skeleton: option<skeleton-info>,
+        root: root-transform,
+        velocity: vec3,
+        ground: ground-sample,
+        intent: intent,
+        speed-mult: f32,
+        %flags: frame-flags,
+    }
+
+    record motion-out {
+        actor: u32,
+        state: list<u8>,
+        // Root motion wanted this frame, game units. Only used while the mod
+        // holds a movement claim on the actor in `mod-displacement` mode.
+        displacement: vec3,
+        // Body yaw wanted at the end of this frame (radians, game heading).
+        facing: option<f32>,
+    }
+
+    record actor-post {
+        actor: u32,
+        skeleton-id: u32,
+        // What the capsule really did since on-motion-prepare (collisions, steps).
+        actual-displacement: vec3,
+        root: root-transform,
+        ground: ground-sample,
+        // The engine's own pose this frame, when the claim asked for it.
+        vanilla-pose: option<list<bone-pose>>,
+    }
+
+    record pose-out {
+        actor: u32,
+        // Local poses by bone index. Empty: write nothing this frame.
+        pose: list<bone-pose>,
+        // Bitset over bone indices (bit i of word i/64). Empty: every bone in `pose`.
+        mask: list<u64>,
+    }
+
+    // True inside the motion instance (on-init there, on-motion-prepare,
+    // on-pose-finalize). Claims are made from the gameplay instance, so an
+    // on-init that claims should return early when this is true.
+    in-motion-tier: func() -> bool;
+}
+
+// Gated by `anim.pose` (api = "0.4"). Gameplay tier.
+interface pose-control {
+    use nvforever:api/types@0.1.0.{error};
+
+    enum claim-bones { all, lower-body, upper-body }
+
+    record claim-spec {
+        bones: claim-bones,
+        // Extra bones by name, added to `bones`.
+        extra: list<string>,
+        // Against other mods' claims on the same actor: higher wins.
+        priority: u8,
+        // Send the engine's own pose in actor-post.vanilla-pose.
+        vanilla-as-input: bool,
+    }
+
+    record pose-claim { token: u64 }
+
+    claim-pose: func(actor: u32, spec: claim-spec) -> result<pose-claim, error>;
+    release-pose: func(claim: pose-claim) -> result<_, error>;
+    // Actors this mod holds a pose claim on.
+    claimed-actors: func() -> list<u32>;
+}
+
+// Gated by `anim.movement` (api = "0.4"). Gameplay tier.
+interface movement-control {
+    use nvforever:api/types@0.1.0.{error};
+
+    enum root-motion-mode {
+        // The capsule tries to move by motion-out.displacement.
+        mod-displacement,
+        // The engine keeps its own speed model; the mod only poses.
+        engine-velocity,
+    }
+
+    record movement-claim { token: u64 }
+
+    claim-movement: func(actor: u32, mode: root-motion-mode) -> result<movement-claim, error>;
+    release-movement: func(claim: movement-claim) -> result<_, error>;
+}
+
+// Gated by `game.read` (api = "0.4"). Gameplay and motion tiers.
+interface spatial-batch {
+    use nvforever:api/types@0.1.0.{vec3};
+
+    flags query-mask { statics, actors, terrain }
+
+    record ray { %from: vec3, to: vec3, mask: query-mask, ignore-actor: u32 }
+    record ray-hit { point: vec3, normal: vec3, distance: f32, actor: option<u32> }
+
+    record capsule-sweep {
+        %from: vec3,
+        to: vec3,
+        radius: f32,
+        height: f32,
+        mask: query-mask,
+        ignore-actor: u32,
+    }
+    record sweep-hit { point: vec3, normal: vec3, fraction: f32, actor: option<u32> }
+
+    // At most 1024 rays and 256 sweeps per call; longer lists are refused.
+    raycast-batch: func(rays: list<ray>) -> list<option<ray-hit>>;
+    sweep-batch: func(sweeps: list<capsule-sweep>) -> list<option<sweep-hit>>;
+}
+
+// Gated by `anim.assets` (api = "0.4"). Gameplay and motion tiers.
+interface anim-assets {
+    use nvforever:api/types@0.1.0.{error};
+
+    // A file inside the mod's own package, at most 64 MiB.
+    read-package-file: func(path: string) -> result<list<u8>, error>;
+}
+
+// Host link surface. Optional exports are resolved separately.
+world code-mod-host-v04 {
+    include nvforever:api/code-mod-host-v03@0.3.0;
+    import motion-types;
+    import pose-control;
+    import movement-control;
+    import spatial-batch;
+    import anim-assets;
+}
+
+world code-mod-v04 {
+    include nvforever:api/code-mod-v03@0.3.0;
+    import motion-types;
+    import pose-control;
+    import movement-control;
+    import spatial-batch;
+    import anim-assets;
+    use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
+    // Motion tier (docs/design/code-mods-0.4-animation.md §4-5). Only called on
+    // the motion instance, with every actor the mod holds a pose claim on.
+    export on-motion-prepare: func(dt: f32, frames: list<actor-frame-in>) -> list<motion-out>;
+    export on-pose-finalize: func(dt: f32, posts: list<actor-post>) -> list<pose-out>;
+}

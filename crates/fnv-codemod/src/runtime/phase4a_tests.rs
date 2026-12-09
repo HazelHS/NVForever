@@ -1,0 +1,363 @@
+//! API 0.4 (Phase 4A, the character motion tier) runtime verification with
+//! the Rust SDK fixture `tests/fixtures/rust-sdk-v04-m1`: claims reach the
+//! engine bridge, the motion instance runs both stages, outputs are
+//! validated per actor, overruns fall back and then stop the instance, and
+//! older API versions and missing permissions are refused.
+
+use super::gameplay_tests::WorldFixture;
+use super::*;
+use crate::phase4a::{
+    ActorFrameIn, ActorPost, BonePose, CapsuleSweep, Intent, OutputError, Phase4aAction,
+    Phase4aCommand, Phase4aHost, Ray, RayHit, RootTransform, SweepHit,
+};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::tempdir;
+
+#[derive(Default)]
+struct RecordingPhase4aHost {
+    actions: Mutex<Vec<Phase4aAction>>,
+    rays: Mutex<Vec<Ray>>,
+}
+
+impl RecordingPhase4aHost {
+    fn commands(&self) -> Vec<Phase4aCommand> {
+        self.actions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|a| match a {
+                Phase4aAction::Command { command, .. } => Some(command.clone()),
+                Phase4aAction::Scope(_) => None,
+            })
+            .collect()
+    }
+
+    fn scope_events(&self) -> usize {
+        self.actions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| matches!(a, Phase4aAction::Scope(_)))
+            .count()
+    }
+}
+
+impl Phase4aHost for RecordingPhase4aHost {
+    fn apply_actions(&self, actions: &[Phase4aAction]) {
+        self.actions.lock().unwrap().extend_from_slice(actions);
+    }
+
+    fn read_package_file(&self, mod_id: &str, path: &str) -> Result<Vec<u8>, String> {
+        match (mod_id, path) {
+            (_, "data/clip.bin") => Ok(vec![7; 42]),
+            _ => Err(format!("{path} not found")),
+        }
+    }
+
+    fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
+        self.rays.lock().unwrap().extend_from_slice(rays);
+        rays.iter()
+            .map(|r| {
+                Some(RayHit {
+                    point: [r.from[0], r.from[1], r.from[2] - 10.0],
+                    normal: [0.0, 0.0, 1.0],
+                    distance: 10.0,
+                    actor: None,
+                })
+            })
+            .collect()
+    }
+
+    fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
+        vec![None; sweeps.len()]
+    }
+}
+
+fn write_m1_package(dir: &std::path::Path, id: &str, api: &str, perms: &str) -> Package {
+    let mod_dir = dir.join("CodeMods").join(id);
+    std::fs::create_dir_all(&mod_dir).unwrap();
+    let wasm = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/rust-sdk-v04-m1/m1_fixture.wasm"),
+    )
+    .expect("m1_fixture.wasm must be built");
+    std::fs::write(mod_dir.join("mod.wasm"), wasm).unwrap();
+    std::fs::write(
+        mod_dir.join("codemod.toml"),
+        format!(
+            r#"
+id = "{id}"
+name = "M1 {id}"
+version = "0.4.0"
+api = "{api}"
+component = "mod.wasm"
+authors = ["Test"]
+license = "MIT"
+description = "Phase 4A motion tier test"
+permissions = [{perms}]
+function-prefix = "M1_"
+"#
+        ),
+    )
+    .unwrap();
+    Package::open(&mod_dir).unwrap()
+}
+
+const ALL_PERMS: &str = r#""anim.pose", "anim.movement", "anim.assets", "game.read""#;
+
+fn load(tmp: &std::path::Path, pkg: &Package) -> (Host, Arc<RecordingPhase4aHost>, WorldFixture) {
+    let fixture = WorldFixture::new();
+    let mut game = fixture.game();
+    let rec = Arc::new(RecordingPhase4aHost::default());
+    let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+    host.set_phase4a_host(Arc::clone(&rec) as Arc<dyn Phase4aHost>)
+        .unwrap();
+    host.load_package_in_game(pkg, tmp, None, &mut game)
+        .unwrap();
+    (host, rec, fixture)
+}
+
+fn frame(actor: u32, velocity: [f32; 3]) -> ActorFrameIn {
+    ActorFrameIn {
+        actor,
+        root: RootTransform {
+            pos: [10.0, 20.0, 30.0],
+            yaw: 0.0,
+        },
+        intent: Intent {
+            desired_velocity: velocity,
+            desired_facing: 1.25,
+            ..Default::default()
+        },
+        speed_mult: 1.0,
+        ..Default::default()
+    }
+}
+
+const BUDGET: Duration = Duration::from_millis(20);
+
+#[test]
+fn wit_v04_mirror_is_byte_identical() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in [
+        "world.wit",
+        "deps/api-0.1.0/world.wit",
+        "deps/api-0.2.0/world.wit",
+        "deps/api-0.3.0/world.wit",
+    ] {
+        let schema = std::fs::read(root.join("../../schemas/codemod/wit-v04").join(file)).unwrap();
+        let sdk = std::fs::read(root.join("../nvforever-codemod/wit-v04").join(file)).unwrap();
+        assert_eq!(
+            schema, sdk,
+            "wit-v04/{file} SDK mirror must be byte-identical"
+        );
+    }
+    // The frozen packages under deps/ are the released ones.
+    for (dep, released) in [
+        (
+            "deps/api-0.1.0/world.wit",
+            "../../schemas/codemod/wit/world.wit",
+        ),
+        (
+            "deps/api-0.2.0/world.wit",
+            "../../schemas/codemod/wit-v02/world.wit",
+        ),
+        (
+            "deps/api-0.3.0/world.wit",
+            "../../schemas/codemod/wit-v03/world.wit",
+        ),
+    ] {
+        let copy = std::fs::read(root.join("../../schemas/codemod/wit-v04").join(dep)).unwrap();
+        let original = std::fs::read(root.join(released)).unwrap();
+        assert_eq!(copy, original, "{dep} must match {released}");
+    }
+}
+
+#[test]
+fn claims_reach_the_bridge_and_both_stages_round_trip() {
+    let tmp = tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-main", "0.4", ALL_PERMS);
+    let (mut host, rec, _fixture) = load(tmp.path(), &pkg);
+
+    let commands = rec.commands();
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    match &commands[0] {
+        Phase4aCommand::ClaimPose { actor, spec, .. } => {
+            assert_eq!(*actor, 0x14);
+            assert_eq!(spec.priority, 10);
+            assert!(spec.vanilla_as_input);
+        }
+        other => panic!("expected ClaimPose, got {other:?}"),
+    }
+    assert!(matches!(
+        commands[1],
+        Phase4aCommand::ClaimMovement {
+            actor: 0x14,
+            mode: crate::phase4a::RootMotionMode::ModDisplacement,
+            ..
+        }
+    ));
+    assert_eq!(host.motion_mods(), ["m1-main"]);
+
+    let prepared = host
+        .motion_prepare(
+            "m1-main",
+            0.5,
+            vec![frame(0x14, [100.0, 0.0, -4.0])],
+            BUDGET,
+        )
+        .unwrap();
+    assert_eq!(prepared.refused, [OutputError::UnknownActor(0x99)]);
+    assert_eq!(prepared.outputs.len(), 1);
+    let out = &prepared.outputs[0];
+    assert_eq!(out.actor, 0x14);
+    assert_eq!(out.displacement, [50.0, 0.0, -2.0]);
+    assert_eq!(out.facing, Some(1.25));
+    assert_eq!(out.state, [1, 1], "frame counter and ray hit");
+    let rays = rec.rays.lock().unwrap().clone();
+    assert_eq!(rays.len(), 1);
+    assert_eq!(rays[0].ignore_actor, 0x14);
+    assert_eq!(rays[0].to, [10.0, 20.0, -70.0]);
+
+    // The state blob comes back next frame.
+    let mut next = frame(0x14, [0.0; 3]);
+    next.state = out.state.clone();
+    let prepared = host
+        .motion_prepare("m1-main", 0.5, vec![next], BUDGET)
+        .unwrap();
+    assert_eq!(prepared.outputs[0].state, [2, 1]);
+
+    let vanilla = vec![
+        BonePose {
+            rot: [0.0, 0.0, 0.0, 1.0],
+            pos: [0.0, 0.0, 5.0],
+        },
+        BonePose::IDENTITY,
+        BonePose::IDENTITY,
+    ];
+    let finalized = host
+        .pose_finalize(
+            "m1-main",
+            0.5,
+            vec![ActorPost {
+                actor: 0x14,
+                actual_displacement: [2.0, 0.0, 0.0],
+                vanilla_pose: Some(vanilla),
+                bone_count: 3,
+                ..Default::default()
+            }],
+            BUDGET,
+        )
+        .unwrap();
+    assert!(finalized.refused.is_empty(), "{:?}", finalized.refused);
+    assert_eq!(finalized.poses.len(), 1);
+    assert_eq!(
+        finalized.poses[0].bones.len(),
+        1,
+        "mask selects bone 0 only"
+    );
+    assert_eq!(finalized.poses[0].bones[0].0, 0);
+    assert_eq!(finalized.poses[0].bones[0].1.pos, [0.0, 0.0, 8.0]);
+
+    // A pose larger than the skeleton is refused for that actor.
+    let finalized = host
+        .pose_finalize(
+            "m1-main",
+            0.5,
+            vec![ActorPost {
+                actor: 0x14,
+                vanilla_pose: None,
+                bone_count: 1,
+                ..Default::default()
+            }],
+            BUDGET,
+        )
+        .unwrap();
+    assert_eq!(finalized.refused, [OutputError::BadPose(0x14)]);
+}
+
+#[test]
+fn an_overrun_stops_only_the_motion_instance() {
+    let tmp = tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-spin", "0.4", ALL_PERMS);
+    let (mut host, rec, _fixture) = load(tmp.path(), &pkg);
+    let before = rec.scope_events();
+    host.motion_prepare("m1-spin", 0.1, vec![frame(0x14, [0.0; 3])], BUDGET)
+        .unwrap();
+    let err = host
+        .motion_prepare(
+            "m1-spin",
+            -1.0,
+            vec![frame(0x14, [0.0; 3])],
+            Duration::from_millis(2),
+        )
+        .unwrap_err();
+    assert!(matches!(err, MotionCallError::Stopped(_)), "{err}");
+    assert_eq!(
+        host.motion_prepare("m1-spin", 0.1, vec![], BUDGET),
+        Err(MotionCallError::NoMotionTier)
+    );
+    assert!(host.motion_mods().is_empty());
+    assert_eq!(rec.scope_events(), before + 1, "motion scope retired once");
+    // The gameplay instance and its claims are untouched.
+    assert_eq!(rec.commands().len(), 2);
+    assert!(host
+        .scope_owner("m1-spin", crate::modifiers::TierKind::Gameplay)
+        .is_some());
+}
+
+#[test]
+fn tiny_budgets_skip_the_call() {
+    let tmp = tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-budget", "0.4", ALL_PERMS);
+    let (mut host, _rec, _fixture) = load(tmp.path(), &pkg);
+    assert_eq!(
+        host.motion_prepare("m1-budget", 0.1, vec![], Duration::from_micros(100)),
+        Err(MotionCallError::NoBudget)
+    );
+    assert_eq!(
+        host.motion_prepare("nope", 0.1, vec![], BUDGET),
+        Err(MotionCallError::NoMotionTier)
+    );
+}
+
+#[test]
+fn unload_retires_claims_through_the_bridge() {
+    let tmp = tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-unload", "0.4", ALL_PERMS);
+    let (mut host, rec, fixture) = load(tmp.path(), &pkg);
+    let before = rec.scope_events();
+    let mut game = fixture.game();
+    host.unload_in_game("m1-unload", &mut game).unwrap();
+    assert!(
+        rec.scope_events() >= before + 2,
+        "gameplay and motion scopes retire on unload"
+    );
+    assert!(host.motion_mods().is_empty());
+}
+
+#[test]
+fn older_api_and_missing_permissions_are_refused() {
+    let tmp = tempdir().unwrap();
+    let fixture = WorldFixture::new();
+    let mut game = fixture.game();
+
+    let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-v03", "0.3", r#""game.read""#);
+    let err = host
+        .load_package_in_game(&pkg, tmp.path(), None, &mut game)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("0.4"), "{err:#}");
+
+    let pkg = write_m1_package(
+        tmp.path(),
+        "m1-noperm",
+        "0.4",
+        r#""anim.movement", "anim.assets", "game.read""#,
+    );
+    let err = host
+        .load_package_in_game(&pkg, tmp.path(), None, &mut game)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("anim.pose"), "{err:#}");
+}

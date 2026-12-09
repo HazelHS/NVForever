@@ -37,6 +37,9 @@ mod persistence;
 mod script_host;
 mod v02;
 mod v03;
+mod v04;
+mod motion;
+pub use motion::{MotionCallError, MotionPrepared, PoseFinalized};
 use bridge::{Bridge, GuestCall};
 pub use ownership::{
     NullScopeAdapter, RecordingScopeAdapter, RetireReason, ScopeAdapter, ScopeError, ScopeEvent,
@@ -247,6 +250,8 @@ struct Data {
     wasi: wasi::State,
     visual_log: Option<SharedLog>,
     visual_state: Option<visual::State>,
+    /// The 0.4 motion instance: no game access, epoch-budgeted.
+    motion: bool,
     bridge: Bridge,
     permissions: std::collections::BTreeSet<String>,
     prefix: String,
@@ -332,6 +337,28 @@ impl codemod::Host for Data {
     }
 }
 
+/// 0.3+ guests call other mods through an async host function with its own fuel
+/// accounting; replace the generated `call-mod` with it.
+fn shadow_call_mod(linker: &mut Linker<Data>) -> Result<()> {
+    linker.allow_shadowing(true);
+    linker
+        .instance("nvforever:api/mod-interop@0.3.0")?
+        .func_wrap_async(
+            "call-mod",
+            |mut store: wasmtime::StoreContextMut<'_, Data>,
+             (target_mod_id, fn_name, payload): (String, String, Vec<u8>)| {
+                Box::new(async move {
+                    let result =
+                        v03::call_mod_with_fuel(&mut store, target_mod_id, fn_name, payload)
+                            .await;
+                    Ok((result,))
+                })
+            },
+        )?;
+    linker.allow_shadowing(false);
+    Ok(())
+}
+
 fn engine_config(fuel: bool) -> Config {
     let mut config = Config::new();
     config
@@ -364,6 +391,7 @@ enum Prepared {
     V01(CodeModHostPre<Data>),
     V02(v02::CodeModHostV02Pre<Data>),
     V03(v03::CodeModHostV03Pre<Data>),
+    V04(v04::CodeModHostV04Pre<Data>),
 }
 
 impl Prepared {
@@ -372,6 +400,7 @@ impl Prepared {
             Self::V01(pre) => pre.instance_pre(),
             Self::V02(pre) => pre.instance_pre(),
             Self::V03(pre) => pre.instance_pre(),
+            Self::V04(pre) => pre.instance_pre(),
         }
     }
 }
@@ -389,6 +418,7 @@ pub struct Host {
     linker: Linker<Data>,
     linker_v02: Linker<Data>,
     linker_v03: Linker<Data>,
+    linker_v04: Linker<Data>,
     cache: Option<Cache>,
     loaded: Loaded,
     loaded_api: LoadedApi,
@@ -457,12 +487,13 @@ impl Drop for GameplayStore<'_> {
                 index: self.index,
                 id: tier.store.data().instance_id,
             });
-            let module = &host.mods[self.index];
+            let module = &mut host.mods[self.index];
             host.saved.insert(
                 module.id.clone(),
                 persistence::snapshot_tier(&module.version, &tier),
             );
             *module.visual.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            module.motion = None;
             host.loaded
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
@@ -545,23 +576,12 @@ impl Host {
         wasi::link(&mut linker_v02)?;
         let mut linker_v03 = Linker::new(engine);
         v03::CodeModHostV03::add_to_linker::<_, HasSelf<_>>(&mut linker_v03, |data| data)?;
-        linker_v03.allow_shadowing(true);
-        linker_v03
-            .instance("nvforever:api/mod-interop@0.3.0")?
-            .func_wrap_async(
-                "call-mod",
-                |mut store: wasmtime::StoreContextMut<'_, Data>,
-                 (target_mod_id, fn_name, payload): (String, String, Vec<u8>)| {
-                    Box::new(async move {
-                        let result =
-                            v03::call_mod_with_fuel(&mut store, target_mod_id, fn_name, payload)
-                                .await;
-                        Ok((result,))
-                    })
-                },
-            )?;
-        linker_v03.allow_shadowing(false);
+        shadow_call_mod(&mut linker_v03)?;
         wasi::link(&mut linker_v03)?;
+        let mut linker_v04 = Linker::new(engine);
+        v04::CodeModHostV04::add_to_linker::<_, HasSelf<_>>(&mut linker_v04, |data| data)?;
+        shadow_call_mod(&mut linker_v04)?;
+        wasi::link(&mut linker_v04)?;
         let cache = cache_trust.and_then(|trust| match Cache::open(trust) {
             Ok(cache) => Some(cache),
             Err(e) => {
@@ -575,6 +595,7 @@ impl Host {
             linker,
             linker_v02,
             linker_v03,
+            linker_v04,
             cache,
             save_seed,
             start_time,
@@ -770,6 +791,19 @@ impl Host {
     }
 
     /// Install the API 0.3 Pillar 8 (Phase 3H) engine bridge (`world-sim`).
+    /// Attach the engine's 0.4 motion bridge (claims, spatial batches, package reads).
+    pub fn set_phase4a_host(
+        &mut self,
+        adapter: Arc<dyn crate::phase4a::Phase4aHost>,
+    ) -> Result<()> {
+        ensure!(
+            self.mods.is_empty(),
+            "phase 4A host must be configured before loading mods"
+        );
+        ownership::lock(&self.scope).set_phase4a(adapter);
+        Ok(())
+    }
+
     pub fn set_phase3h_host(
         &mut self,
         adapter: Arc<dyn crate::phase3h::Phase3hHost>,
@@ -912,6 +946,18 @@ impl Host {
             }
             exports.push(name.to_owned());
         }
+        let motion_exports = ["on-motion-prepare", "on-pose-finalize"]
+            .map(|name| exports.iter().any(|e| e == name));
+        if motion_exports.contains(&true) {
+            ensure!(
+                api >= ApiVersion::V04,
+                "on-motion-prepare and on-pose-finalize need api = \"0.4\""
+            );
+            ensure!(
+                motion_exports == [true, true],
+                "a motion mod exports both on-motion-prepare and on-pose-finalize"
+            );
+        }
         // Check required lifecycle signatures without executing the component
         // or its core start functions during `fnvtool codemod check`.
         let pre = match (api, is_script_host) {
@@ -958,6 +1004,17 @@ impl Host {
                         .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
                 )
             }
+            (ApiVersion::V04, false) => {
+                let pre = self
+                    .linker_v04
+                    .instantiate_pre(&component)
+                    .map_err(|e| e.context("link component imports"))?;
+                Prepared::V04(
+                    v04::CodeModHostV04Pre::new(pre)
+                        .map_err(|e| e.context("validate code-mod lifecycle exports"))?,
+                )
+            }
+            (ApiVersion::V04, true) => bail!("api = \"0.4\" requires a compiled component"),
         };
         Ok((
             pre,
@@ -995,6 +1052,7 @@ impl Host {
                     scripts: Some(scripts),
                     check_only: true,
                     generation: InstanceGeneration(1),
+                    tier: TierKind::Gameplay,
                 },
             )?;
         }
@@ -1164,6 +1222,9 @@ impl Host {
                 tier.store.data().scope.retire(RetireReason::Reload);
             }
             drop(old_visual);
+            if let Some(tier) = module.motion.take() {
+                tier.store.data().scope.retire(RetireReason::Reload);
+            }
             self.loaded.write().unwrap().remove(id);
             self.loaded_api.write().unwrap().remove(id);
             self.registry.remove_mod(index);
@@ -1201,6 +1262,7 @@ impl Host {
                     scripts: source.scripts(),
                     check_only: false,
                     generation,
+                    tier: TierKind::Gameplay,
                 },
             )
         });
@@ -1216,14 +1278,60 @@ impl Host {
                 return Err(e).with_context(|| format!("codemod[{id}]: init failed"));
             }
         };
-        if source.scripts().is_none()
+        let wants_visual = source.scripts().is_none()
             && manifest.permissions.contains("visual.bones")
-            && info.exports.iter().any(|name| name == "on-visual-tick")
-        {
-            let start = || -> Result<Tier> {
-                if self.ticker.is_none() {
-                    self.ticker = Some(acquire(self.engine)?);
+            && info.exports.iter().any(|name| name == "on-visual-tick");
+        let wants_motion = source.scripts().is_none()
+            && api_version >= ApiVersion::V04
+            && manifest.permissions.contains("anim.pose")
+            && info.exports.iter().any(|name| name == "on-motion-prepare");
+        // Visual and motion stores are budgeted by epoch interruption.
+        let ticker_ready = if (wants_visual || wants_motion) && self.ticker.is_none() {
+            match contain_host_panic(|| acquire(self.engine)) {
+                Ok(ticker) => {
+                    self.ticker = Some(ticker);
+                    true
                 }
+                Err(e) => {
+                    tracing::warn!("codemod[{id}]: epoch ticker unavailable: {e:?}");
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        if wants_visual && ticker_ready {
+            let start = || -> Result<Tier> {
+                self.instantiate(
+                    &pre,
+                    manifest,
+                    Limits {
+                        used: 0,
+                        total: Arc::clone(&total),
+                        reclaim: None,
+                    },
+                    None,
+                    gameplay.store.data().extensions.visual_config(),
+                    script_host::GuestStart {
+                        identity: InstanceIdentity {
+                            index,
+                            id: next_instance_id()?,
+                        },
+                        scripts: None,
+                        check_only: false,
+                        generation,
+                        tier: TierKind::Visual,
+                    },
+                )
+            };
+            match contain_host_panic(start) {
+                Ok(tier) => *visual.lock().unwrap() = Some(tier),
+                Err(e) => tracing::warn!("codemod[{id}]: visual init failed: {e:?}"),
+            }
+        }
+        let mut motion = None;
+        if wants_motion && ticker_ready {
+            let start = || -> Result<Tier> {
                 self.instantiate(
                     &pre,
                     manifest,
@@ -1242,12 +1350,13 @@ impl Host {
                         scripts: None,
                         check_only: false,
                         generation,
+                        tier: TierKind::Motion,
                     },
                 )
             };
             match contain_host_panic(start) {
-                Ok(tier) => *visual.lock().unwrap() = Some(tier),
-                Err(e) => tracing::warn!("codemod[{id}]: visual init failed: {e:?}"),
+                Ok(tier) => motion = Some(tier),
+                Err(e) => tracing::warn!("codemod[{id}]: motion init failed: {e:?}"),
             }
         }
         let mut telemetry = existing
@@ -1263,6 +1372,7 @@ impl Host {
             script_language: source.script_language(),
             gameplay: Some(gameplay),
             visual,
+            motion,
             frame_fuel: existing.map_or(FRAME_FUEL, |i| self.mods[i].frame_fuel),
             frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].frame_time),
             last_frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].last_frame_time),
@@ -1286,9 +1396,13 @@ impl Host {
         start: script_host::GuestStart<'_>,
     ) -> Result<Tier> {
         let id = &manifest.id;
-        let visual = limits.reclaim.is_none();
-        let visual_log = visual.then(SharedLog::default);
-        let initial = initial_rngs(self.save_seed, id, manifest.runtime, visual);
+        let tier = start.tier;
+        debug_assert_eq!(tier == TierKind::Gameplay, limits.reclaim.is_some());
+        // Visual and motion stores: no game, no saved state, log budget.
+        let side = tier != TierKind::Gameplay;
+        let visual = tier == TierKind::Visual;
+        let visual_log = side.then(SharedLog::default);
+        let initial = initial_rngs(self.save_seed, id, manifest.runtime, side);
         let rng = Arc::new(Mutex::new(initial.guest));
         let wasi_rng = initial
             .wasi
@@ -1301,7 +1415,7 @@ impl Host {
             visual_log.clone(),
         );
         let bridge = Bridge::default();
-        let saved = if visual { None } else { self.saved.get(id) };
+        let saved = if side { None } else { self.saved.get(id) };
         let storage = match saved {
             Some(saved) => {
                 *rng.lock().unwrap() = persistence::restore_rng(&saved.rng)?;
@@ -1320,11 +1434,7 @@ impl Host {
                         self.session,
                         id.as_str(),
                         start.generation,
-                        if visual {
-                            TierKind::Visual
-                        } else {
-                            TierKind::Gameplay
-                        },
+                        tier,
                     ),
                 ),
                 time: self.time,
@@ -1332,6 +1442,7 @@ impl Host {
                 visual_log,
                 visual_state: visual
                     .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
+                motion: tier == TierKind::Motion,
                 rng,
                 loaded: Arc::clone(&self.loaded),
                 loaded_api: Arc::clone(&self.loaded_api),
@@ -1350,7 +1461,7 @@ impl Host {
         );
         store.limiter(|data| &mut data.limits);
         store.set_epoch_deadline(u64::MAX / 2);
-        store.set_hostcall_fuel(if visual {
+        store.set_hostcall_fuel(if side {
             VISUAL_HOSTCALL_FUEL
         } else {
             GAMEPLAY_HOSTCALL_FUEL
@@ -1415,6 +1526,22 @@ impl Host {
             .get_func(&mut store, "eval-repl")
             .map(|f| f.typed(&store))
             .transpose()?;
+        let (on_motion_prepare, on_pose_finalize) = if store.data().api >= ApiVersion::V04 {
+            (
+                instance
+                    .get_func(&mut store, "on-motion-prepare")
+                    .map(|f| f.typed(&store))
+                    .transpose()
+                    .map_err(|e| e.context("on-motion-prepare export signature"))?,
+                instance
+                    .get_func(&mut store, "on-pose-finalize")
+                    .map(|f| f.typed(&store))
+                    .transpose()
+                    .map_err(|e| e.context("on-pose-finalize export signature"))?,
+            )
+        } else {
+            (None, None)
+        };
         store.data_mut().init = true;
         store.data().scope.begin();
         let outcome = {
@@ -1467,6 +1594,8 @@ impl Host {
             game_loaded,
             tick,
             eval_repl,
+            on_motion_prepare,
+            on_pose_finalize,
         })
     }
 
@@ -1731,6 +1860,7 @@ impl Host {
                 wasi,
                 visual_log: None,
                 visual_state: None,
+                motion: false,
                 rng,
                 loaded: Arc::clone(&self.loaded),
                 loaded_api: Arc::clone(&self.loaded_api),
@@ -2734,6 +2864,8 @@ struct Tier {
     game_loaded: Option<TypedFunc<(), ()>>,
     tick: Option<TypedFunc<(), ()>>,
     eval_repl: Option<EvalReplFunc>,
+    on_motion_prepare: Option<v04::MotionPrepareFunc>,
+    on_pose_finalize: Option<v04::PoseFinalizeFunc>,
 }
 
 impl Tier {
@@ -2770,6 +2902,8 @@ struct RunningMod {
     script_language: Option<crate::ScriptLanguage>,
     gameplay: Option<Tier>,
     visual: Arc<VisualSlot>,
+    /// The 0.4 motion instance, when the mod exports the motion stages.
+    motion: Option<Tier>,
     frame_fuel: u64,
     frame_time: Duration,
     last_frame_time: Duration,
@@ -2783,6 +2917,9 @@ impl RunningMod {
             tier.store.data().scope.retire(reason);
         }
         if let Some(tier) = self.visual.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            tier.store.data().scope.retire(reason);
+        }
+        if let Some(tier) = &self.motion {
             tier.store.data().scope.retire(reason);
         }
     }
@@ -2822,6 +2959,8 @@ mod phase3f_tests;
 mod phase3g_tests;
 #[cfg(test)]
 mod phase3h_tests;
+#[cfg(test)]
+mod phase4a_tests;
 
 #[cfg(test)]
 mod tests;

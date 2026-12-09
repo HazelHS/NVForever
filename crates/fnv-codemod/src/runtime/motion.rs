@@ -1,0 +1,164 @@
+//! The 0.4 motion tier driver (docs/design/code-mods-0.4-animation.md §4-5).
+//!
+//! The engine calls [`Host::motion_prepare`] before movement and
+//! [`Host::pose_finalize`] after its own animation, once per mod that holds
+//! claims, with that mod's claimed actors. Calls are budgeted by epoch
+//! interruption like the visual tier. Bad output for one actor is refused for
+//! that actor only (it falls back to vanilla this frame). A trap or an overrun
+//! stops the motion instance, as on the visual tier: a component instance that
+//! trapped cannot be entered again [observed: wasmtime "cannot enter component
+//! instance" after an epoch trap, phase4a_tests.rs].
+
+use super::{contain_host_panic, v04, Host, RetireReason, Tier, VisualLog, EPOCH_PERIOD};
+use crate::phase4a::{
+    validate_motion_outputs, validate_pose_outputs, ActorFrameIn, ActorPost, MotionOut,
+    OutputError, PoseOut,
+};
+use std::time::Duration;
+
+/// Why a motion-tier call produced nothing; the engine uses vanilla this frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MotionCallError {
+    /// The mod has no running motion instance (never had one, or it stopped).
+    NoMotionTier,
+    /// Less budget left than one epoch; the call was not made.
+    NoBudget,
+    /// The call trapped or overran and the instance was stopped.
+    Stopped(String),
+}
+
+impl std::fmt::Display for MotionCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoMotionTier => f.write_str("no motion instance"),
+            Self::NoBudget => f.write_str("motion budget spent"),
+            Self::Stopped(e) => write!(f, "motion instance stopped: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for MotionCallError {}
+
+/// Validated `on-motion-prepare` results for one mod.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct MotionPrepared {
+    pub outputs: Vec<MotionOut>,
+    pub refused: Vec<OutputError>,
+}
+
+/// Validated `on-pose-finalize` results for one mod.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PoseFinalized {
+    pub poses: Vec<PoseOut>,
+    pub refused: Vec<OutputError>,
+}
+
+impl Host {
+    /// Mods with a running motion instance, in load order.
+    pub fn motion_mods(&self) -> Vec<String> {
+        self.mods
+            .iter()
+            .filter(|m| m.motion.is_some())
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Call `on-motion-prepare` on `mod_id`'s motion instance with its claimed
+    /// actors' frames. Outputs for actors not in `frames`, duplicates and bad
+    /// values are refused one by one (those actors fall back to vanilla).
+    pub fn motion_prepare(
+        &mut self,
+        mod_id: &str,
+        dt: f32,
+        frames: Vec<ActorFrameIn>,
+        budget: Duration,
+    ) -> Result<MotionPrepared, MotionCallError> {
+        let sent: Vec<u32> = frames.iter().map(|f| f.actor).collect();
+        let frames: Vec<_> = frames.into_iter().map(v04::to_wit_frame).collect();
+        let raw = self.call_motion(mod_id, budget, move |tier| {
+            let func = tier
+                .on_motion_prepare
+                .ok_or_else(|| wasmtime::Error::msg("on-motion-prepare is not exported"))?;
+            let (out,) =
+                super::Bridge::without_game(func.call_async(&mut tier.store, (dt, frames)))?;
+            Ok(out)
+        })?;
+        let raw = raw.into_iter().map(v04::from_wit_motion_out).collect();
+        let (outputs, refused) = validate_motion_outputs(&sent, raw);
+        Ok(MotionPrepared { outputs, refused })
+    }
+
+    /// Call `on-pose-finalize` on `mod_id`'s motion instance with its claimed
+    /// actors' post-movement state. Poses are checked against each actor's
+    /// skeleton size.
+    pub fn pose_finalize(
+        &mut self,
+        mod_id: &str,
+        dt: f32,
+        posts: Vec<ActorPost>,
+        budget: Duration,
+    ) -> Result<PoseFinalized, MotionCallError> {
+        let sent: Vec<(u32, usize)> = posts.iter().map(|p| (p.actor, p.bone_count)).collect();
+        let posts: Vec<_> = posts.into_iter().map(v04::to_wit_post).collect();
+        let raw = self.call_motion(mod_id, budget, move |tier| {
+            let func = tier
+                .on_pose_finalize
+                .ok_or_else(|| wasmtime::Error::msg("on-pose-finalize is not exported"))?;
+            let (out,) =
+                super::Bridge::without_game(func.call_async(&mut tier.store, (dt, posts)))?;
+            Ok(out)
+        })?;
+        let raw = raw.into_iter().map(v04::from_wit_pose_out).collect();
+        let (poses, refused) = validate_pose_outputs(&sent, raw);
+        Ok(PoseFinalized { poses, refused })
+    }
+
+    fn call_motion<T>(
+        &mut self,
+        mod_id: &str,
+        budget: Duration,
+        call: impl FnOnce(&mut Tier) -> wasmtime::Result<T>,
+    ) -> Result<T, MotionCallError> {
+        let time = self.time;
+        let Some(ticker) = &self.ticker else {
+            return Err(MotionCallError::NoMotionTier);
+        };
+        let Some(module) = self.mods.iter_mut().find(|m| m.id == mod_id) else {
+            return Err(MotionCallError::NoMotionTier);
+        };
+        let Some(tier) = module.motion.as_mut() else {
+            return Err(MotionCallError::NoMotionTier);
+        };
+        let epochs = (budget.as_micros() / EPOCH_PERIOD.as_micros()) as u64;
+        if epochs == 0 {
+            return Err(MotionCallError::NoBudget);
+        }
+        tier.set_time(time);
+        if let Some(log) = &tier.store.data().visual_log {
+            *log.lock().unwrap() = VisualLog::default();
+        }
+        tier.store.data().scope.begin();
+        let result = {
+            let _epoch = ticker.enter();
+            contain_host_panic(|| {
+                tier.store.set_fuel(u64::MAX)?;
+                tier.store.set_epoch_deadline(epochs);
+                Ok(call(tier)?)
+            })
+        };
+        match result {
+            Ok(value) => {
+                tier.store.data().scope.commit();
+                Ok(value)
+            }
+            Err(e) => {
+                let message = format!("{e:#}");
+                tracing::error!("codemod[{}]: motion tier stopped: {message}", module.id);
+                // Rolls back the staged call, then retires the motion scope only.
+                tier.store.data().scope.retire(RetireReason::MotionFault);
+                module.motion = None;
+                Err(MotionCallError::Stopped(message))
+            }
+        }
+    }
+}

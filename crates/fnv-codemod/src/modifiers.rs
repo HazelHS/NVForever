@@ -33,6 +33,8 @@ pub struct InstanceGeneration(pub u64);
 pub enum TierKind {
     Gameplay,
     Visual,
+    /// The 0.4 character motion instance.
+    Motion,
 }
 
 /// The owner of every layer and handle.

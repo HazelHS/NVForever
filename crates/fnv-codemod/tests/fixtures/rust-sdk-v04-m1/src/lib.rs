@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! API 0.4 motion-tier test guest (fnv-codemod runtime/phase4a_tests.rs).
+//!
+//! Gameplay init claims pose and movement on actor 0x14 and reads a package
+//! file. The motion instance moves each claimed actor by its desired velocity,
+//! counts frames in its per-actor state, casts one ray per actor and writes
+//! bone 0. A negative `dt` spins forever so the host's epoch budget fires.
+use nvforever_codemod::export_codemod_v04;
+use nvforever_codemod::types::Vec3;
+use nvforever_codemod::v04::{
+    anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActorFrameIn,
+    ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, MotionOut, PoseOut, QueryMask, Ray,
+    RootMotionMode,
+};
+
+const PLAYER: u32 = 0x14;
+
+struct M1Fixture;
+
+impl CodeModV04 for M1Fixture {
+    fn init() -> Result<(), String> {
+        if motion_types::in_motion_tier() {
+            nvforever_codemod::log::write(nvforever_codemod::log::Level::Info, "motion init");
+            return Ok(());
+        }
+        let bytes = anim_assets::read_package_file("data/clip.bin").map_err(|e| e.message)?;
+        nvforever_codemod::log::write(
+            nvforever_codemod::log::Level::Info,
+            &format!("clip bytes {}", bytes.len()),
+        );
+        pose_control::claim_pose(
+            PLAYER,
+            &ClaimSpec {
+                bones: ClaimBones::All,
+                extra: Vec::new(),
+                priority: 10,
+                vanilla_as_input: true,
+            },
+        )
+        .map_err(|e| e.message)?;
+        if pose_control::claim_pose(
+            PLAYER,
+            &ClaimSpec {
+                bones: ClaimBones::UpperBody,
+                extra: Vec::new(),
+                priority: 1,
+                vanilla_as_input: false,
+            },
+        )
+        .is_ok()
+        {
+            return Err("second pose claim on one actor must fail".into());
+        }
+        movement_control::claim_movement(PLAYER, RootMotionMode::ModDisplacement)
+            .map_err(|e| e.message)?;
+        Ok(())
+    }
+
+    fn on_motion_prepare(dt: f32, frames: Vec<ActorFrameIn>) -> Vec<MotionOut> {
+        if dt < 0.0 {
+            #[allow(clippy::empty_loop)]
+            loop {}
+        }
+        let rays: Vec<Ray> = frames
+            .iter()
+            .map(|f| Ray {
+                from: f.root.pos,
+                to: Vec3 {
+                    x: f.root.pos.x,
+                    y: f.root.pos.y,
+                    z: f.root.pos.z - 100.0,
+                },
+                mask: QueryMask::STATICS | QueryMask::TERRAIN,
+                ignore_actor: f.actor,
+            })
+            .collect();
+        let hits = spatial_batch::raycast_batch(&rays);
+        let mut out: Vec<MotionOut> = frames
+            .iter()
+            .zip(hits)
+            .map(|(f, hit)| {
+                let mut state = f.state.clone();
+                let count = state.first().copied().unwrap_or(0).wrapping_add(1);
+                state = vec![count, u8::from(hit.is_some())];
+                let v = f.intent.desired_velocity;
+                MotionOut {
+                    actor: f.actor,
+                    state,
+                    displacement: Vec3 {
+                        x: v.x * dt,
+                        y: v.y * dt,
+                        z: v.z * dt,
+                    },
+                    facing: Some(f.intent.desired_facing),
+                }
+            })
+            .collect();
+        // Never sent: the host must refuse it and keep the rest.
+        out.push(MotionOut {
+            actor: 0x99,
+            state: Vec::new(),
+            displacement: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            facing: None,
+        });
+        out
+    }
+
+    fn on_pose_finalize(_dt: f32, posts: Vec<ActorPost>) -> Vec<PoseOut> {
+        posts
+            .into_iter()
+            .map(|p| {
+                let mut pose = p
+                    .vanilla_pose
+                    .unwrap_or_else(|| vec![BonePose::IDENTITY; 2]);
+                if let Some(root) = pose.first_mut() {
+                    root.pos.z += 1.0 + p.actual_displacement.x;
+                }
+                PoseOut::masked(p.actor, pose, [0])
+            })
+            .collect()
+    }
+}
+
+export_codemod_v04!(M1Fixture);

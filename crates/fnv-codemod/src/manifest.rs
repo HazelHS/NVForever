@@ -9,7 +9,7 @@ use std::path::{Component, Path};
 /// [`ApiVersion`] names every supported version.
 pub const API_VERSION: &str = "0.1";
 /// Every manifest `api` spelling this host accepts, oldest first.
-pub const API_VERSIONS: &[&str] = &["0.1", "0.2", "0.3"];
+pub const API_VERSIONS: &[&str] = &["0.1", "0.2", "0.3", "0.4"];
 pub const MAX_SCRIPT_FILES: usize = 32;
 pub const MAX_SCRIPT_BYTES: usize = 128 * 1024;
 pub const MAX_TOTAL_SCRIPT_BYTES: usize = 512 * 1024;
@@ -69,13 +69,15 @@ fn safe_relative_script_path(name: &str) -> bool {
         })
 }
 
-/// The code-mod API a manifest selects with `api = "0.1"`, `"0.2"`, or `"0.3"`.
+/// The code-mod API a manifest selects with `api = "0.1"`, `"0.2"`, `"0.3"`, or `"0.4"`.
 /// Package `version` is independent of this contract version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ApiVersion {
     V01,
     V02,
     V03,
+    /// Proposal: the character motion tier (docs/design/code-mods-0.4-animation.md).
+    V04,
 }
 
 impl ApiVersion {
@@ -85,6 +87,7 @@ impl ApiVersion {
             "0.1" => Ok(Self::V01),
             "0.2" => Ok(Self::V02),
             "0.3" => Ok(Self::V03),
+            "0.4" => Ok(Self::V04),
             _ => bail!("unsupported code-mod API {api}"),
         }
     }
@@ -95,6 +98,7 @@ impl ApiVersion {
             Self::V01 => "0.1",
             Self::V02 => "0.2",
             Self::V03 => "0.3",
+            Self::V04 => "0.4",
         }
     }
 }
@@ -327,6 +331,12 @@ impl Manifest {
                 );
             }
             Runtime::ScriptHost | Runtime::Luau | Runtime::Js => {
+                // The bundled script hosts link the 0.3 world; the 0.4 motion
+                // tier is for compiled components (code-mods-0.4-animation.md §5).
+                ensure!(
+                    api <= ApiVersion::V03,
+                    "api = \"0.4\" requires a compiled component; script runtimes support up to \"0.3\""
+                );
                 ensure!(
                     manifest.component.is_empty(),
                     "script runtimes use a bundled script host component"

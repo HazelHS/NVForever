@@ -302,6 +302,14 @@ impl Host {
                         .values
                         .clone_from(&state.values);
                 }
+                if let Some(motion) = module.motion.as_mut() {
+                    motion
+                        .store
+                        .data_mut()
+                        .extensions
+                        .values
+                        .clone_from(&state.values);
+                }
             }
             if tier.on_config.is_some() {
                 for key in changed {

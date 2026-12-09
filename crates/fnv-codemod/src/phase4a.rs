@@ -1,0 +1,724 @@
+//! Code-mod API 0.4 (proposal) Phase 4A: the character motion tier, slice M1
+//! (docs/design/code-mods-0.4-animation.md §4-6, §11).
+//!
+//! Domain types for the per-frame batches the engine sends to and receives from a
+//! mod's motion instance, the gameplay-tier pose and movement claims, the batched
+//! spatial queries and package file reads, with their validation and quotas, and
+//! the host-bridge trait the engine implements.
+
+use crate::modifiers::OwnerScope;
+use crate::owned_handles::HandleToken;
+use crate::ScopeEvent;
+
+/// Claims one mod may hold (pose and movement each).
+pub const MAX_POSE_CLAIMS_PER_MOD: usize = 64;
+pub const MAX_MOVEMENT_CLAIMS_PER_MOD: usize = 64;
+/// Extra bone names in one claim.
+pub const MAX_CLAIM_EXTRA_BONES: usize = 64;
+pub const MAX_BONE_NAME_BYTES: usize = 96;
+/// Spatial batch sizes (design §6.4).
+pub const MAX_RAYS_PER_BATCH: usize = 1024;
+pub const MAX_SWEEPS_PER_BATCH: usize = 256;
+/// Longest ray or sweep, game units.
+pub const MAX_QUERY_LENGTH: f32 = 65_536.0;
+pub const MAX_SWEEP_RADIUS: f32 = 512.0;
+pub const MAX_SWEEP_HEIGHT: f32 = 1024.0;
+/// One package file read (design §6.6).
+pub const MAX_PACKAGE_FILE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_PACKAGE_PATH_BYTES: usize = 256;
+/// Per-actor state blob carried between frames (design §5.4).
+pub const MAX_ACTOR_STATE_BYTES: usize = 4096;
+/// Bones in one returned pose.
+pub const MAX_POSE_BONES: usize = 512;
+/// Largest displacement one frame may ask for, game units (about 30 m).
+pub const MAX_FRAME_DISPLACEMENT: f32 = 2048.0;
+/// Default motion tier budget per frame for all mods (design §5.2).
+pub const DEFAULT_MOTION_BUDGET_MS: u64 = 4;
+
+/// A bone's pose, local to its parent: unit quaternion `[x, y, z, w]` and translation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BonePose {
+    pub rot: [f32; 4],
+    pub pos: [f32; 3],
+}
+
+impl BonePose {
+    pub const IDENTITY: Self = Self {
+        rot: [0.0, 0.0, 0.0, 1.0],
+        pos: [0.0; 3],
+    };
+
+    /// Finite values and a rotation that normalises; returns the normalised pose.
+    pub fn validated(self) -> Option<Self> {
+        if !self.pos.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let rot = crate::phase3e::validate_quat("bone rotation", self.rot).ok()?;
+        Some(Self { rot, pos: self.pos })
+    }
+}
+
+/// An actor's root: feet position (game units, Z up) and heading (radians).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RootTransform {
+    pub pos: [f32; 3],
+    pub yaw: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stance {
+    #[default]
+    Stand,
+    Sneak,
+    Swim,
+    Airborne,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpeedClass {
+    #[default]
+    Idle,
+    Walk,
+    Run,
+    Sprint,
+}
+
+/// Actions this frame (WIT `action-flags`), one bit each in WIT order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActionFlags(pub u8);
+
+impl ActionFlags {
+    pub const JUMP: u8 = 1 << 0;
+    pub const FIRE: u8 = 1 << 1;
+    pub const RELOAD: u8 = 1 << 2;
+    pub const EQUIP: u8 = 1 << 3;
+    pub const UNEQUIP: u8 = 1 << 4;
+    pub const MELEE: u8 = 1 << 5;
+    pub const BLOCK: u8 = 1 << 6;
+    pub const ACTIVATE: u8 = 1 << 7;
+
+    pub fn contains(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+}
+
+/// Actor state flags (WIT `frame-flags`), one bit each in WIT order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameFlags(pub u8);
+
+impl FrameFlags {
+    pub const FIRST_PERSON: u8 = 1 << 0;
+    pub const IN_COMBAT: u8 = 1 << 1;
+    pub const SUSPENDED: u8 = 1 << 2;
+    pub const RAGDOLLED: u8 = 1 << 3;
+    pub const DEAD: u8 = 1 << 4;
+
+    pub fn contains(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Intent {
+    pub desired_velocity: [f32; 3],
+    pub desired_facing: f32,
+    pub stance: Stance,
+    pub speed_class: SpeedClass,
+    pub aim_target: Option<[f32; 3]>,
+    pub look_target: Option<[f32; 3]>,
+    pub weapon_type: String,
+    pub weapon_drawn: bool,
+    pub actions: ActionFlags,
+    pub path_corners: Vec<[f32; 3]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundSample {
+    pub grounded: bool,
+    pub normal: [f32; 3],
+    pub height: f32,
+}
+
+impl Default for GroundSample {
+    fn default() -> Self {
+        Self {
+            grounded: false,
+            normal: [0.0, 0.0, 1.0],
+            height: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkeletonInfo {
+    pub skeleton_id: u32,
+    pub skeleton_path: String,
+    pub names: Vec<String>,
+    pub parents: Vec<i32>,
+    pub rest: Vec<BonePose>,
+    pub accum_root: Option<u32>,
+    pub non_accum_root: Option<u32>,
+}
+
+/// One claimed actor's input to `on-motion-prepare`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActorFrameIn {
+    pub actor: u32,
+    pub lod: u8,
+    pub state: Vec<u8>,
+    pub skeleton_id: u32,
+    pub skeleton: Option<SkeletonInfo>,
+    pub root: RootTransform,
+    pub velocity: [f32; 3],
+    pub ground: GroundSample,
+    pub intent: Intent,
+    pub speed_mult: f32,
+    pub flags: FrameFlags,
+}
+
+/// One actor's result of `on-motion-prepare`, validated.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MotionOut {
+    pub actor: u32,
+    pub state: Vec<u8>,
+    pub displacement: [f32; 3],
+    pub facing: Option<f32>,
+}
+
+/// One claimed actor's input to `on-pose-finalize`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActorPost {
+    pub actor: u32,
+    pub skeleton_id: u32,
+    pub actual_displacement: [f32; 3],
+    pub root: RootTransform,
+    pub ground: GroundSample,
+    pub vanilla_pose: Option<Vec<BonePose>>,
+    /// The actor's skeleton size; not sent to the guest, used to check its pose.
+    pub bone_count: usize,
+}
+
+/// One actor's result of `on-pose-finalize`, validated: the bones to write.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PoseOut {
+    pub actor: u32,
+    /// `(bone index, local pose)` in ascending bone order.
+    pub bones: Vec<(u32, BonePose)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ClaimBones {
+    #[default]
+    All,
+    LowerBody,
+    UpperBody,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClaimSpec {
+    pub bones: ClaimBones,
+    pub extra: Vec<String>,
+    pub priority: u8,
+    pub vanilla_as_input: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RootMotionMode {
+    #[default]
+    ModDisplacement,
+    EngineVelocity,
+}
+
+/// What a spatial query may hit (WIT `query-mask`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QueryMask(pub u8);
+
+impl QueryMask {
+    pub const STATICS: u8 = 1 << 0;
+    pub const ACTORS: u8 = 1 << 1;
+    pub const TERRAIN: u8 = 1 << 2;
+
+    pub fn contains(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ray {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub mask: QueryMask,
+    pub ignore_actor: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub distance: f32,
+    pub actor: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CapsuleSweep {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
+    pub mask: QueryMask,
+    pub ignore_actor: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepHit {
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub fraction: f32,
+    pub actor: Option<u32>,
+}
+
+/// Committed Phase 4A command from a gameplay-tier call transaction.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase4aCommand {
+    ClaimPose {
+        token: HandleToken,
+        actor: u32,
+        spec: ClaimSpec,
+    },
+    ReleasePose {
+        token: HandleToken,
+    },
+    ClaimMovement {
+        token: HandleToken,
+        actor: u32,
+        mode: RootMotionMode,
+    },
+    ReleaseMovement {
+        token: HandleToken,
+    },
+}
+
+/// Delivered to [`Phase4aHost`] in commit order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase4aAction {
+    Command {
+        owner: OwnerScope,
+        command: Phase4aCommand,
+    },
+    Scope(ScopeEvent),
+}
+
+/// Host bridge for Phase 4A. Queries run synchronously inside a guest call on the
+/// engine's thread; they must not block on the code-mod host.
+pub trait Phase4aHost: Send + Sync {
+    fn apply_actions(&self, actions: &[Phase4aAction]);
+
+    /// Claims the engine dropped (actor deleted, mod package gone) since the last drain.
+    fn drain_finished_handles(&self) -> Vec<(OwnerScope, HandleToken)> {
+        Vec::new()
+    }
+
+    /// Bytes of `path` inside `mod_id`'s package; the engine confines the read.
+    fn read_package_file(&self, _mod_id: &str, _path: &str) -> Result<Vec<u8>, String> {
+        Err("package files are unavailable on this host".into())
+    }
+
+    /// One result per ray, in order.
+    fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
+        vec![None; rays.len()]
+    }
+
+    /// One result per sweep, in order.
+    fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
+        vec![None; sweeps.len()]
+    }
+}
+
+fn finite3(v: [f32; 3]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+pub fn validate_bone_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_BONE_NAME_BYTES {
+        return Err(format!("bone name must be 1..={MAX_BONE_NAME_BYTES} bytes"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("bone name cannot contain control characters".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn validate_claim_spec(actor: u32, spec: &ClaimSpec) -> Result<ClaimSpec, String> {
+    if actor == 0 {
+        return Err("actor ref cannot be 0".into());
+    }
+    if spec.extra.len() > MAX_CLAIM_EXTRA_BONES {
+        return Err(format!(
+            "claim lists {} extra bones (max {MAX_CLAIM_EXTRA_BONES})",
+            spec.extra.len()
+        ));
+    }
+    let extra = spec
+        .extra
+        .iter()
+        .map(|n| validate_bone_name(n))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ClaimSpec {
+        bones: spec.bones,
+        extra,
+        priority: spec.priority,
+        vanilla_as_input: spec.vanilla_as_input,
+    })
+}
+
+/// A package-relative path: forward slashes, no drive, scheme or parent segments.
+pub fn validate_package_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.len() > MAX_PACKAGE_PATH_BYTES {
+        return Err(format!("path must be 1..={MAX_PACKAGE_PATH_BYTES} bytes"));
+    }
+    if path.contains([':', '\\']) || path.starts_with('/') {
+        return Err("path must be relative, with forward slashes and no drive or scheme".into());
+    }
+    for segment in path.split('/') {
+        if segment.is_empty()
+            || matches!(segment, "." | "..")
+            || segment.ends_with([' ', '.'])
+            || segment
+                .chars()
+                .any(|c| c.is_control() || "<>\"|?*".contains(c))
+        {
+            return Err("path contains an invalid segment".into());
+        }
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower == "codemod.toml" || lower.ends_with(".wasm") {
+        return Err("the manifest and component are not readable as data".into());
+    }
+    Ok(())
+}
+
+pub fn validate_ray(ray: &Ray) -> Result<(), String> {
+    if !finite3(ray.from) || !finite3(ray.to) {
+        return Err("ray ends must be finite".into());
+    }
+    let d = [
+        ray.to[0] - ray.from[0],
+        ray.to[1] - ray.from[1],
+        ray.to[2] - ray.from[2],
+    ];
+    if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > MAX_QUERY_LENGTH {
+        return Err(format!("ray is longer than {MAX_QUERY_LENGTH} units"));
+    }
+    Ok(())
+}
+
+pub fn validate_sweep(sweep: &CapsuleSweep) -> Result<(), String> {
+    validate_ray(&Ray {
+        from: sweep.from,
+        to: sweep.to,
+        mask: sweep.mask,
+        ignore_actor: sweep.ignore_actor,
+    })?;
+    if !sweep.radius.is_finite() || !(0.1..=MAX_SWEEP_RADIUS).contains(&sweep.radius) {
+        return Err(format!("sweep radius must be in 0.1..={MAX_SWEEP_RADIUS}"));
+    }
+    if !sweep.height.is_finite() || !(0.0..=MAX_SWEEP_HEIGHT).contains(&sweep.height) {
+        return Err(format!("sweep height must be in 0..={MAX_SWEEP_HEIGHT}"));
+    }
+    Ok(())
+}
+
+/// Why a mod's motion output for one actor was refused (the actor falls back to
+/// vanilla for the frame, design §5.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputError {
+    UnknownActor(u32),
+    Duplicate(u32),
+    BadDisplacement(u32),
+    BadFacing(u32),
+    StateTooLarge(u32),
+    BadPose(u32),
+}
+
+impl std::fmt::Display for OutputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownActor(a) => {
+                write!(f, "output for actor {a:#x}, which was not in this frame")
+            }
+            Self::Duplicate(a) => write!(f, "two outputs for actor {a:#x}"),
+            Self::BadDisplacement(a) => write!(
+                f,
+                "actor {a:#x}: displacement not finite or above {MAX_FRAME_DISPLACEMENT}"
+            ),
+            Self::BadFacing(a) => write!(f, "actor {a:#x}: facing is not finite"),
+            Self::StateTooLarge(a) => {
+                write!(f, "actor {a:#x}: state above {MAX_ACTOR_STATE_BYTES} bytes")
+            }
+            Self::BadPose(a) => write!(
+                f,
+                "actor {a:#x}: pose has a bad bone, too many bones or a mask that does not fit"
+            ),
+        }
+    }
+}
+
+/// Keep the outputs for actors that were sent, one each, with sane values.
+/// Returns the accepted outputs in input order and the refusals.
+pub fn validate_motion_outputs(
+    sent: &[u32],
+    outputs: Vec<MotionOut>,
+) -> (Vec<MotionOut>, Vec<OutputError>) {
+    let mut accepted: Vec<Option<MotionOut>> = vec![None; sent.len()];
+    let mut errors = Vec::new();
+    for out in outputs {
+        let Some(slot) = sent.iter().position(|&a| a == out.actor) else {
+            errors.push(OutputError::UnknownActor(out.actor));
+            continue;
+        };
+        if accepted[slot].is_some() {
+            errors.push(OutputError::Duplicate(out.actor));
+            continue;
+        }
+        let d = out.displacement;
+        if !finite3(d) || (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > MAX_FRAME_DISPLACEMENT
+        {
+            errors.push(OutputError::BadDisplacement(out.actor));
+            continue;
+        }
+        if out.facing.is_some_and(|f| !f.is_finite()) {
+            errors.push(OutputError::BadFacing(out.actor));
+            continue;
+        }
+        if out.state.len() > MAX_ACTOR_STATE_BYTES {
+            errors.push(OutputError::StateTooLarge(out.actor));
+            continue;
+        }
+        accepted[slot] = Some(out);
+    }
+    (accepted.into_iter().flatten().collect(), errors)
+}
+
+/// Turn a guest's `pose-out` (dense list plus optional bit mask) into the bones to
+/// write. `bone_count` is the actor's skeleton size.
+pub fn select_pose_bones(
+    actor: u32,
+    pose: &[BonePose],
+    mask: &[u64],
+    bone_count: usize,
+) -> Result<Vec<(u32, BonePose)>, OutputError> {
+    if pose.len() > MAX_POSE_BONES.min(bone_count) || mask.len() > bone_count.div_ceil(64).max(1) {
+        return Err(OutputError::BadPose(actor));
+    }
+    let mut out = Vec::with_capacity(pose.len());
+    for (i, bone) in pose.iter().enumerate() {
+        let selected = mask.is_empty()
+            || mask
+                .get(i / 64)
+                .is_some_and(|w| w & (1u64 << (i % 64)) != 0);
+        if !selected {
+            continue;
+        }
+        let bone = bone.validated().ok_or(OutputError::BadPose(actor))?;
+        out.push((i as u32, bone));
+    }
+    Ok(out)
+}
+
+/// Keep the poses for actors that were sent, one each.
+pub fn validate_pose_outputs(
+    sent: &[(u32, usize)],
+    outputs: Vec<(u32, Vec<BonePose>, Vec<u64>)>,
+) -> (Vec<PoseOut>, Vec<OutputError>) {
+    let mut accepted: Vec<Option<PoseOut>> = vec![None; sent.len()];
+    let mut errors = Vec::new();
+    for (actor, pose, mask) in outputs {
+        let Some(slot) = sent.iter().position(|&(a, _)| a == actor) else {
+            errors.push(OutputError::UnknownActor(actor));
+            continue;
+        };
+        if accepted[slot].is_some() {
+            errors.push(OutputError::Duplicate(actor));
+            continue;
+        }
+        match select_pose_bones(actor, &pose, &mask, sent[slot].1) {
+            Ok(bones) => accepted[slot] = Some(PoseOut { actor, bones }),
+            Err(e) => errors.push(e),
+        }
+    }
+    (accepted.into_iter().flatten().collect(), errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claim_spec_validation() {
+        let spec = ClaimSpec {
+            extra: vec![" Bip01 L Toe0 ".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_claim_spec(7, &spec).unwrap().extra,
+            ["Bip01 L Toe0"]
+        );
+        assert!(validate_claim_spec(0, &spec).is_err());
+        let many = ClaimSpec {
+            extra: vec!["b".into(); MAX_CLAIM_EXTRA_BONES + 1],
+            ..Default::default()
+        };
+        assert!(validate_claim_spec(7, &many).is_err());
+        let bad = ClaimSpec {
+            extra: vec!["a\nb".into()],
+            ..Default::default()
+        };
+        assert!(validate_claim_spec(7, &bad).is_err());
+    }
+
+    #[test]
+    fn package_paths_stay_inside_the_package() {
+        validate_package_path("data/motion.db").unwrap();
+        validate_package_path("profiles/ue5.toml").unwrap();
+        for bad in [
+            "",
+            "/abs",
+            "../up",
+            "a/../b",
+            "c:/x",
+            "a\\b",
+            "codemod.toml",
+            "mod.wasm",
+            "a//b",
+            "a/ b/.",
+        ] {
+            assert!(validate_package_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn query_validation() {
+        let ray = Ray {
+            from: [0.0; 3],
+            to: [0.0, 0.0, -100.0],
+            mask: QueryMask(QueryMask::STATICS),
+            ignore_actor: 0,
+        };
+        validate_ray(&ray).unwrap();
+        assert!(validate_ray(&Ray {
+            to: [f32::NAN, 0.0, 0.0],
+            ..ray
+        })
+        .is_err());
+        assert!(validate_ray(&Ray {
+            to: [1e6, 0.0, 0.0],
+            ..ray
+        })
+        .is_err());
+        let sweep = CapsuleSweep {
+            from: [0.0; 3],
+            to: [100.0, 0.0, 0.0],
+            radius: 20.0,
+            height: 120.0,
+            mask: QueryMask(0),
+            ignore_actor: 0x14,
+        };
+        validate_sweep(&sweep).unwrap();
+        assert!(validate_sweep(&CapsuleSweep {
+            radius: 0.0,
+            ..sweep
+        })
+        .is_err());
+        assert!(validate_sweep(&CapsuleSweep {
+            height: -1.0,
+            ..sweep
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn motion_outputs_keep_one_sane_result_per_sent_actor() {
+        let ok = MotionOut {
+            actor: 0x14,
+            displacement: [5.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let outs = vec![
+            ok.clone(),
+            MotionOut {
+                actor: 0x14,
+                ..Default::default()
+            },
+            MotionOut {
+                actor: 0x99,
+                ..Default::default()
+            },
+            MotionOut {
+                actor: 0x20,
+                displacement: [f32::INFINITY, 0.0, 0.0],
+                ..Default::default()
+            },
+            MotionOut {
+                actor: 0x21,
+                state: vec![0; MAX_ACTOR_STATE_BYTES + 1],
+                ..Default::default()
+            },
+        ];
+        let (accepted, errors) = validate_motion_outputs(&[0x20, 0x14, 0x21], outs);
+        assert_eq!(accepted, [ok]);
+        assert_eq!(
+            errors,
+            [
+                OutputError::Duplicate(0x14),
+                OutputError::UnknownActor(0x99),
+                OutputError::BadDisplacement(0x20),
+                OutputError::StateTooLarge(0x21),
+            ]
+        );
+    }
+
+    #[test]
+    fn pose_masks_select_bones() {
+        let pose = vec![BonePose::IDENTITY; 3];
+        let all = select_pose_bones(1, &pose, &[], 70).unwrap();
+        assert_eq!(all.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 1, 2]);
+        let some = select_pose_bones(1, &pose, &[0b101], 70).unwrap();
+        assert_eq!(some.iter().map(|b| b.0).collect::<Vec<_>>(), [0, 2]);
+        // More bones than the skeleton has, or a mask wider than it, are refused.
+        assert!(select_pose_bones(1, &pose, &[], 2).is_err());
+        assert!(select_pose_bones(1, &pose, &[0, 0, 0], 70).is_err());
+        let bad = vec![BonePose {
+            rot: [0.0; 4],
+            pos: [0.0; 3],
+        }];
+        assert!(select_pose_bones(1, &bad, &[], 70).is_err());
+        // Rotations come back normalised.
+        let scaled = vec![BonePose {
+            rot: [0.0, 0.0, 0.0, 2.0],
+            pos: [1.0, 2.0, 3.0],
+        }];
+        assert_eq!(
+            select_pose_bones(1, &scaled, &[], 70).unwrap()[0].1.rot,
+            [0.0, 0.0, 0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn pose_outputs_keep_one_result_per_sent_actor() {
+        let (ok, errors) = validate_pose_outputs(
+            &[(1, 10), (2, 10)],
+            vec![
+                (1, vec![BonePose::IDENTITY], vec![]),
+                (1, vec![], vec![]),
+                (3, vec![], vec![]),
+            ],
+        );
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].actor, 1);
+        assert_eq!(
+            errors,
+            [OutputError::Duplicate(1), OutputError::UnknownActor(3)]
+        );
+    }
+}

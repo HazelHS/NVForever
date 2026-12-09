@@ -94,7 +94,7 @@ mod wit_v03 {
     });
 }
 pub(super) use wit_v03::{CodeModHostV03, CodeModHostV03Pre};
-pub(super) use wit_v03::nvforever::api0_3_0::{
+pub use wit_v03::nvforever::api0_3_0::{
     anim_ik, coop_net, events_v03, mod_interop, render_fx, ui_menus, world_builder, world_sim,
 };
 
