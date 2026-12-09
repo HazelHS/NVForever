@@ -1,0 +1,394 @@
+# Motion overhaul mod (design, working title)
+
+Status: **design, nothing built** (2026-12-09, branch `feat/anim-overhaul-design`).
+It needs the proposed Code Mods 0.4 motion tier:
+[docs/design/code-mods-0.4-animation.md](../design/code-mods-0.4-animation.md) (called
+"the tier doc" below; its section numbers are written T§n).
+
+Tags: **[observed]** and **[documented]** cite their source, **[hypothesis]** needs
+checking, **[design]** is a choice this document makes.
+
+## 1. What the mod does
+
+Replaces how humanoid characters move and react in NVForever, for the player in third
+person and for NPCs:
+
+- **Locomotion by motion matching**: starts, stops, turns, pivots and speed changes picked
+  from a database of motion clips by matching the character's pose and predicted path,
+  instead of a fixed walk/run grid. Reference point: modern motion-matched locomotion
+  such as Unreal Engine's Game Animation Sample. [design]
+- **Physics-driven hit reactions**: a hit in the leg makes the character stumble, try to
+  catch their balance and fall if they can't; hits to the arm, torso or head react
+  locally; fallen characters get up. Reference point: the physics-driven characters of
+  late-2000s and later action games, described here only by what a player sees. [design]
+- **Cover movement (animation side)**: entering, moving along, peeking and leaving cover
+  for the player; NPC cover decisions wait for AI hooks (§11). [design]
+- **Clips from common skeletons**: animation authored for the Unreal Engine mannequin
+  skeleton, Mixamo's skeleton or other humanoids, imported as glTF 2.0 and retargeted
+  onto New Vegas skeletons through profiles. [design]
+
+Nothing of any game is shipped or read for its code: no decompiled code, no ripped
+animation. All clips come from licensed sources (§3).
+
+## 2. Parts
+
+| Part | What | Runs |
+|---|---|---|
+| `motion-bake` | Rust command-line tool: imports glTF, retargets, mirrors, extracts features, builds the motion database and clip bank | On the author's machine (and in the mod repo's CI) |
+| `motion-overhaul` | Rust code mod, `api = "0.4"`, built with `fnvtool codemod build` | In the game, motion tier |
+| Data package | Retarget profiles, the baked clip bank and database, `config.toml` | Shipped in the mod's package |
+
+Rust is the language of choice for the runtime part: the per-frame work (sampling,
+blending, IK, search) needs SIMD and tight loops; the script hosts are for lighter mods.
+[design]
+
+Manifest sketch:
+
+```toml
+id = "motion-overhaul"
+name = "Motion Overhaul"
+version = "0.1.0"
+api = "0.4"
+component = "mod.wasm"
+authors = ["…"]
+license = "MIT OR Apache-2.0"
+function-prefix = "MotionOverhaul_"
+permissions = ["anim.pose", "anim.movement", "physics.rig", "anim.assets",
+               "events", "hooks", "game.read", "config", "debug.draw"]
+
+[limits]
+memory-mb = 256
+```
+
+## 3. Animation sources and licences
+
+| Source | Use | Check |
+|---|---|---|
+| Your own motion capture or hand-keyed clips | Yes | — |
+| CC0 and permissively licensed sets on the UE mannequin or Mixamo skeleton | Yes | Keep the licence notice in the package |
+| Mixamo | Likely yes in a game mod | Adobe's terms on redistributing the files themselves |
+| Epic's own sample content (e.g. Game Animation Sample clips) | **No** by default | Epic's content licence generally limits it to Unreal Engine projects |
+| Research datasets (e.g. LAFAN1) | **No** by default | Several are non-commercial or no-derivatives |
+| Any game's files | **No** | Copyright; the NVForever charter ships no game data |
+
+Vanilla New Vegas clips are not shipped; the mod may read them from the player's own
+install at run time (`anim-assets.read-game-clip`, T§6.6), e.g. to fall back on vanilla
+weapon handling.
+
+## 4. Retargeting
+
+### 4.1 Profiles
+
+One profile maps one source skeleton onto one target skeleton. Target skeletons are named
+by their skeleton file, which `pose-control.skeleton-info` reports (T§6.2).
+
+```toml
+# profiles/ue-mannequin__characters_male.toml
+source = "ue5-mannequin"          # bone names as authored in the glTF
+target = 'characters\_male\skeleton.nif'
+source-up = "y"                   # glTF is Y-up
+source-forward = "z"
+unit-scale = "auto"               # from leg length: source hip height → target hip height
+
+[root]
+source = "root"                   # ground-level root carrying root motion
+target = "Bip01"                  # NV accumulation root
+pelvis-source = "pelvis"
+pelvis-target = "Bip01 Pelvis"
+pelvis-height = "scale"           # scale, keep, or ik
+
+[[chain]]
+name = "spine"
+source = ["spine_01", "spine_02", "spine_03", "spine_04", "spine_05"]
+target = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"]
+mode = "distribute"               # 5 bones onto 3 by accumulated rotation
+
+[[chain]]
+name = "leg_l"
+source = ["thigh_l", "calf_l", "foot_l", "ball_l"]
+target = ["Bip01 L Thigh", "Bip01 L Calf", "Bip01 L Foot", "Bip01 L Toe0"]
+mode = "rotation"
+ik-goal = "foot"                  # post-pass keeps the source foot path (no sliding)
+
+# … arms, neck/head, clavicles, fingers …
+
+[rest-pose]
+source-pose = "t"                 # t or a; the tool aligns both skeletons' rest poses first
+```
+
+- **Target bone names.** `Bip01`, `Bip01 NonAccum`, the spine, neck, head, thigh, calf,
+  foot, upper arm, forearm and hand names are from the human skeleton's ragdoll bodies
+  and hierarchy [observed: ragdoll.md §1, animation.md §9.5]; `Bip01 L Toe0` and the
+  clavicle names follow the usual Biped convention [hypothesis: confirm with
+  `skeleton-info`].
+- **Source bone names** (`root`, `pelvis`, `spine_01`…, `thigh_l`…) are the UE5
+  mannequin's; a Mixamo profile uses `mixamorig:Hips`, `mixamorig:Spine`… instead
+  [documented: the skeletons as exported to glTF]. A profile per source skeleton, per
+  target skeleton.
+
+### 4.2 Steps (in `motion-bake`)
+
+1. **Rest-pose alignment**: put source and target in the same reference pose (T or A),
+   then express every source rotation as a change from its rest pose.
+2. **Axes**: glTF is Y-up and right-handed; New Vegas is Z-up. Convert once at import.
+3. **Scale**: from hip height ratio (`unit-scale = "auto"`) or a fixed factor.
+4. **Chains**: copy rotation changes bone to bone, or spread them (`distribute`) where
+   bone counts differ.
+5. **Root motion**: move the source root's ground-plane translation and yaw onto `Bip01`,
+   the bone New Vegas movement clips drive [observed: animation.md §9.2]; the pelvis
+   (`Bip01 NonAccum`'s children) keeps only the local motion.
+6. **IK post-pass**: per `ik-goal`, solve the target leg so the foot follows the scaled
+   source foot path; same for hands holding props. This is what stops sliding when
+   proportions differ.
+7. **Validation**: report bone-length error, foot slide (cm per step) and root-speed
+   change per clip; fail the bake above a threshold.
+
+### 4.3 Mirroring
+
+Every locomotion clip is also baked mirrored (left↔right bones from the profile's chain
+pairs, root yaw negated). Halves the capture needed for a full set of turns and side
+steps. [design]
+
+## 5. Clip bank and metadata
+
+Each clip carries, besides its tracks:
+
+- **Tags**: `locomotion`, `stance:stand|crouch|sneak`, `weapon:none|1hp|2hr|…`,
+  `cover`, `get-up:front|back`, `stumble`, `start|stop|turn|pivot`.
+- **Events**: footstep L/R, foot planted (ranges), weapon attach/detach, reload stages,
+  throw release. Turned into `anim-events.emit` keys at run time (T§6.7).
+- **Curves**: foot-planted weight per foot, speed, "can-interrupt".
+- **Sync markers**: foot contacts, used to keep blended cycles in phase.
+
+Authoring: glTF has no standard for these, so they live in a sidecar per clip
+(`clip-name.meta.toml`), edited by hand or written by `motion-bake detect` (foot contacts
+from foot height and velocity). [design]
+
+Bank format: per-clip key frames resampled to 30 Hz, rotations quantised to 3 × 16 bit
+(smallest-three), translations only for the root, pelvis and bones that need them.
+Uploaded once to `motion-kernels.upload-clip-bank` when the kernels exist, else kept in
+the mod's memory. [design]
+
+## 6. The character model
+
+### 6.1 Trajectory
+
+- **Prediction**: a critically damped spring from current velocity towards
+  `intent.desired-velocity`, sampled at 0.33, 0.67 and 1.0 s ahead; facing likewise
+  towards `intent.desired-facing`. Halflife is a tuning value per speed class.
+  [documented: Holden, "Spring-It-On" and "Code vs Data Driven Displacement"]
+- **Collision**: each predicted segment is swept with the character's capsule
+  (`spatial-batch.sweep-batch`, one call for all actors); on a hit the remaining points
+  slide along the surface. The Godot reference does the same with its physics test motion
+  [documented: godot-motion-matching `MMCharacter::_move_with_collisions`].
+- **History**: a ring buffer of the last second of actual root transforms, sampled at the
+  same three offsets back.
+
+### 6.2 Root motion and reconciliation
+
+The mod claims movement with `root-motion-mode = mod-displacement` (T§6.3) and chooses
+per frame how much of the clip's root motion to use, in three modes adopted from the Godot
+reference's "synchronizers" [documented: godot-motion-matching `MMRootMotionSynchronizer`,
+`MMClampSynchronizer`, `MMMixSynchronizer`]:
+
+| Mode | Displacement sent | Use |
+|---|---|---|
+| Root motion | The clip's root motion | Starts, stops, pivots, get-ups: the animation is the truth |
+| Clamped | Root motion, clamped to within a radius of the simulated trajectory | Normal locomotion: responsive but no sliding |
+| Mixed | A weighted blend of the two | Tuning per stance |
+
+Then **pose correction** for what remains: stride warping (scale leg motion to the actual
+speed), orientation warping (turn the lower body towards the actual travel direction) and
+distance matching (pick the stop clip's time so the feet land where the capsule stops).
+The engine's `actual-displacement` (T§6.1) feeds the next frame. [design]
+
+## 7. Motion matching
+
+### 7.1 Features (per database frame, then normalised)
+
+| Feature | Dimensions | Notes |
+|---|---|---|
+| Future trajectory positions (ground plane, 3 points) | 6 | Relative to the character, in its facing frame |
+| Future trajectory directions (3 points) | 6 | |
+| Left and right foot positions | 6 | Relative to the root |
+| Left and right foot velocities | 6 | |
+| Hip velocity | 3 | |
+| **Total** | **27** | The common starting set [documented: Holden; the Godot reference uses the same split of trajectory and bone features] |
+
+- **Normalisation**: each dimension by its mean and standard deviation over the database,
+  then a weight per feature group. [documented: both references]
+- **Schema hash**: the bake writes a hash of the feature settings into the database; the
+  mod refuses a database whose hash does not match its own settings (the Godot reference's
+  `schema_hash`). [documented; design]
+
+### 7.2 Databases and choosing between them
+
+One database per situation, picked by a table (the "chooser" idea): stance × weapon
+drawn/holstered × in-cover × injured. Switching database forces a search. A database holds
+only clips tagged for it, mirrored ones included. [design]
+
+### 7.3 Searching
+
+- **When**: every 0.1 s, plus immediately when the wanted velocity or facing changes faster
+  than a threshold, or when the current clip is about to end (the Godot reference's
+  `query_frequency`, `velocity_change_threshold` and end-of-clip rule). [documented; design]
+- **Query**: current pose features (from the mod's own forward kinematics) plus the
+  predicted trajectory.
+- **Search**: KD-tree over the weighted features to start (as both open references); an
+  AABB hierarchy if it is too slow. Frames within ±0.2 s of the current one, and frames
+  near a clip's end, are excluded. Skip the transition if the best match is the current
+  clip within 0.05 s of the current time. [design]
+- **Where**: in Wasm first; `motion-kernels.nearest` if phase M2 shows Wasm cannot keep
+  20 actors in budget (T§7, T§11).
+
+### 7.4 Transitions: inertialization
+
+Not crossfades. On a transition the mod records the per-bone offset between the old and
+the new pose (and its velocity) and decays it to zero with a spring over about 0.2 s, while
+playing only the new clip [documented: Holden, "Dead Blending" and the inertialization
+section of "Code vs Data Driven Displacement"]. One clip sampled per actor instead of a
+queue of fading clips: cheaper and sharper than the Godot reference's crossfade queue.
+[design]
+
+### 7.5 Fallback without motion matching
+
+A small blend-space graph (idle, walk/run in 8 directions, starts/stops) driven by the
+same trajectory. Used for actors at LOD 1–2 (T§5.3), when a database is missing, and as
+the first milestone before the databases exist. [design]
+
+## 8. Layers on top of locomotion
+
+Evaluated in this order every frame:
+
+1. **Locomotion** (motion matching or the fallback graph), full body.
+2. **Weapon overlay**, upper body by blend mask: holding, aiming, firing, reloading,
+   equip/unequip per weapon type. Weapon types are the vanilla prefixes (`1hp`, `1hm`,
+   `2ha`, `2hr`, `2hh`, `2hl`, `2hm`, `1gt`, `h2h`) [observed: animation.md §9.1].
+   Source: the mod's own clips, or vanilla ones read from the install as a fallback.
+3. **Aim offset**: yaw × pitch pose blend toward `intent.aim-target`, spread over
+   `Bip01 Spine`, `Spine1`, `Spine2` (vanilla has `aim`, `aimup`, `aimdown` per weapon
+   [observed: animation.md §9.1]).
+4. **Additives**: recoil, breathing, flinch.
+5. **IK**: feet on the ground (rays from `spatial-batch`, pelvis lowered to the lower
+   foot), left hand to the weapon's foregrip (`pose-control.weapon-nodes`), look-at.
+6. **Physical blend** (§9).
+
+Reload, equip and attack clips are **time-stretched to the engine's own timings** from
+the `reload-start` and similar events (T§6.7 timing rule). [design]
+
+## 9. Physical reactions
+
+### 9.1 States
+
+| State | Bodies | Animation |
+|---|---|---|
+| Animated | Kinematic, follow the pose | Full |
+| Reacting | Hit region powered (stiff, then loosening), rest kinematic | Full, blended under the physical region |
+| Stumbling | Lower body powered, balance controller active | Stumble clips as motor targets |
+| Falling | All powered, low stiffness, "protect" pose targets (arms toward the fall direction) | — |
+| Down | Limp, then powered toward a lying pose | — |
+| Getting up | Kinematic again | Get-up clip chosen from `pose-from-bodies` (face up or down) |
+
+### 9.2 Hit routing
+
+From the `hit-taken` event (body part, point, direction, force, weapon type, crippled)
+[the event exists with `body-part` today: api 0.1 `events`; the rest is T§6.7]:
+
+- Head, arms, torso: local impulse (`physical-rig.impulse-at`) and Reacting for 0.3–0.8 s.
+- Legs, or force above a threshold, or a crippled leg: Stumbling.
+- The `hit-reaction` hook returns `suppress` so the engine's own stagger does not play on
+  top (T§6.7).
+
+### 9.3 Balance
+
+A simple controller, our own: keep the centre of mass (from `physical-rig.center-of-mass`)
+over the support area of the feet that are in contact (`actor-post.contacts`). When it
+leaves the area, take a step: pick the foot to move, place it along the centre of mass's
+velocity, drive it with an IK target on the powered leg. Two or three failed steps, or the
+centre of mass dropping too fast → Falling. Tunables: step time, max steps, stiffness
+falloff by damage taken. [design]
+
+### 9.4 Death
+
+On `death`, the mod releases the rig and the engine's own death ragdoll takes over from
+the current body positions (T§6.5).
+
+## 10. NPCs
+
+- Claim pose and movement for humanoid actors whose skeleton has a profile, when their 3D
+  loads (`actor-3d-loaded`). Creatures stay vanilla.
+- Intent comes from vanilla AI (T§6.3): the mod does not decide where NPCs go.
+- LOD (T§5.3): LOD 0 full; LOD 1–2 fallback graph, no search, no foot IK; LOD 3 vanilla.
+- Budget target: 20 NPCs at LOD 0 within the tier budget [hypothesis: measured in T§11 M2].
+
+## 11. Cover (animation and movement only)
+
+- **Player**: a registered action (`input-camera.register-action`) checks for a cover
+  surface ahead (`spatial-batch` rays at waist and head height). Entering plays a
+  root-motion clip warped to the surface; moving along it uses a cover database (§7.2);
+  peeking and blind fire are aim-offset variants; leaving is a matched transition.
+- **NPCs**: not in this mod's first version. Cover decisions belong to AI; when AI hooks
+  exist, the same cover database animates them.
+
+## 12. Living alongside the game
+
+- **Suspension** (T§6.2): scripted idles, dialogue, furniture, VATS and kill-cams, death →
+  the mod stops writing that actor and blends back in on resume with inertialization.
+- **First person**: left to vanilla in the first version (the first-person rig is a
+  separate skeleton [observed: animation.md §9.5]).
+- **Other mods**: claims carry a priority; a mod that claims fewer bones (a cape, a
+  bone-override mod) layers on top through the existing bone-override order.
+- **Co-op**: host-authoritative motion state (T§10).
+
+## 13. Settings (`config.toml`)
+
+| Key | Type | Default |
+|---|---|---|
+| `npcs` | bool | true |
+| `max-npcs-full` | int | 20 |
+| `physical-reactions` | bool | true |
+| `reaction-strength` | float | 1.0 |
+| `player-root-motion` | list: responsive, balanced, grounded | balanced |
+| `foot-ik` | bool | true |
+| `debug-overlay` | bool | false |
+
+## 14. Tools
+
+- `motion-bake import <glb…> --profile <toml>`: retarget, validate, write clips.
+- `motion-bake detect`: foot contacts and sync markers into the sidecars.
+- `motion-bake build`: mirror, extract features, normalise, write the database and bank
+  with the schema hash.
+- In game with `--codemod-dev`: the F9 tab shows per actor the trajectory, the chosen clip
+  and frame, the cost per feature group, the physical state and the time spent; record and
+  replay (T§6.8) to compare weights on the same input.
+
+## 15. Milestones (follow the tier's phases)
+
+| Mod milestone | Needs tier phase | Result |
+|---|---|---|
+| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK |
+| B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization |
+| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched |
+| D. NPCs | M3 | NPCs within budget with LOD |
+| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
+| F. Cover, co-op | M5 | Player cover; co-op peers agree |
+
+## 16. Risks
+
+- **Data volume**: a good locomotion database is hundreds of clips. Licensed humanoid
+  locomotion sets of that size are the bottleneck, not the code.
+- **Proportions**: New Vegas bodies differ from the mannequin; the IK post-pass and
+  validation (§4.2) decide whether retargeted clips look right.
+- **Balance controller quality**: the simple controller (§9.3) stumbles convincingly but
+  will not match dedicated middleware; it is tunable and replaceable.
+- **Budget**: 20 actors at LOD 0 is an estimate until the M2 measurement.
+
+## 17. References
+
+- Daniel Holden: "Code vs Data Driven Displacement", "Spring-It-On", "Dead Blending";
+  example code `orangeduck/Motion-Matching` (MIT). theorangeduck.com.
+- `GuilhermeGSousa/godot-motion-matching` (MIT): feature baking, schema hash, query
+  scheduling, collision-tested trajectory, root-motion synchronizers. Read 2026-12-09; see
+  T§12 for what was taken from it.
+- `voxell-tech/bevy_motion_matching` (MIT OR Apache-2.0): Rust data layout reference.
+- Simon Clavet, "Motion Matching and The Road to Next-Gen Animation" (GDC 2016).

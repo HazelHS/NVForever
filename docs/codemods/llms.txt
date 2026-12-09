@@ -9,6 +9,8 @@
 - docs/codemods/blender-glb-workflow.md: Clean-room glTF 2.0 (.glb) asset creation workflow.
 - docs/design/code-mods.md: API 0.1/0.2 platform architecture, sandbox budgets, and config schema.
 - docs/design/code-mods-0.3.md: API 0.3 architecture for all 8 pillars (coop-net, world-builder, render-fx, mod-interop, anim-ik, ui-menus, dev-tools, world-sim).
+- docs/design/code-mods-0.4-animation.md: PROPOSAL, not built: Code Mods 0.4 character motion tier (pose/movement claims, physical rigs, batched queries, motion kernels).
+- docs/codemods/anim-overhaul-mod.md: DESIGN, not built: Motion Overhaul mod (retarget profiles, motion matching, physical hit reactions, cover movement).
 
 ## Canonical WIT Contracts
 - schemas/codemod/wit/world.wit: Frozen API 0.1 contract (nvforever:api@0.1.0).

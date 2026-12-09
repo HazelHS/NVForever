@@ -1,0 +1,470 @@
+# Code Mods 0.4 (proposal): the character motion tier
+
+Status: **proposal, nothing built** (2026-12-09, branch `feat/anim-overhaul-design`).
+Companion: the mod this tier exists to host, [docs/codemods/anim-overhaul-mod.md](../codemods/anim-overhaul-mod.md).
+Related roadmaps: [Code Mods 0.4 frontier systems](../codemods/roadmap-0.4.md),
+[0.3.1 audio and raycast batches](../codemods/roadmap-0.3.1-audio.md).
+
+Tags follow the charter: **[observed]** and **[documented]** cite their source,
+**[hypothesis]** needs measuring, **[design]** is a choice this proposal makes.
+
+## 1. Purpose
+
+Let a code mod replace how humanoid actors (the player in third person and NPCs) move and
+are posed: its own clips retargeted from other skeletons, its own blending, motion
+matching, procedural IK and physics-driven hit reactions. The mod holds all the animation
+logic and data. The engine adds only **generic primitives**: owning an actor's pose and
+movement, moving pose data in bulk, live physical bodies with engine-run motors, batched
+world queries, coupling events, and a budgeted place in the frame to run. [design]
+
+Out of scope for this proposal: AI decisions (cover selection, combat tactics), facial
+animation, creatures (their skeletons can use the same API later), first-person arms (the
+mod can leave them to vanilla, §6.3).
+
+## 2. Why 0.1–0.3 cannot host it
+
+| Today | Source | Blocks |
+|---|---|---|
+| Visual tick target 1 ms per mod, 2 ms for all mods per frame | [code-mods.md §6.2](code-mods.md#L190) | One pose pass over 20 actors does not fit [hypothesis] |
+| Gameplay work 20 M fuel per frame per mod (~3 ms in the calibration loop) | [code-mods.md §6.2](code-mods.md#L188), [§6.2 measurements](code-mods.md#L231) | Movement would share it with all the mod's other gameplay work |
+| Bones read and written one per host call (`visual-bones.world-transform`, `set-local-override`) | [wit/world.wit](../../schemas/codemod/wit/world.wit) `visual-bones` | 20 actors × ~60 bones × read and write is thousands of host calls a frame |
+| Visual host-call transfer 16,384 fuel per canonical lift | [code-mods.md §6.2](code-mods.md#L200) | A packed pose per actor does not fit one lift |
+| Bones only from the visual tier, movement (`physics-movement.set-velocity`) only from gameplay | [code-mods.md §7](code-mods.md#L274), [wit-v02](../../schemas/codemod/wit-v02/world.wit) | Motion matching picks pose and root motion together, between AI and physics; no stage runs there |
+| `animations.play-anim` adds a layer on top of the engine's own clip choice | [codemod_anim.rs](../../engine/nvforever/src/codemod_anim.rs) | A mod cannot take an actor's pose over |
+| `physics-movement.set-ragdoll` is on or off; the 0.3 "active ragdoll" is a display-only spring | [wit-v02](../../schemas/codemod/wit-v02/world.wit), [codemod_anim_ik.rs](../../engine/nvforever/src/codemod_anim_ik.rs) | No powered bodies on a living actor |
+| A mod cannot read its own package files; 1–256 MiB of memory across both stores; no threads, no shared memory | [code-mods.md §6.1–6.2](code-mods.md#L165) | Clip banks and motion databases have nowhere to load from and no room to scale |
+| `world-query.raycast` hits static geometry only; `sweep-capsule` and `raycast` are one call each | [wit/world.wit](../../schemas/codemod/wit/world.wit), [wit-v02](../../schemas/codemod/wit-v02/world.wit) | Trajectory prediction, foot placement and traversal need many queries per actor |
+
+## 3. Principles [design]
+
+1. **Logic and data in the mod, primitives in the engine.** Nothing in the engine knows
+   what motion matching, a retarget profile or a balance controller is. The engine moves
+   numbers in and out, runs the capsule and the physics, and keeps game rules.
+2. **Nothing changes without a claim.** With no mod holding a claim, every actor animates
+   and moves exactly as today (same check as the 0.3.1 audio plan: bit-identical when no
+   mod uses the tier).
+3. **Failing safe, per actor.** A mod that overruns, traps or returns bad data loses that
+   actor for that frame (vanilla animation fills in), not the session.
+4. **Game rules stay with the engine.** Damage, fall damage, detection noise, weapon
+   timings, saves and AI decisions are computed by the engine from what actually happened
+   (the capsule's real motion, the engine's own reload time). The mod adapts its animation
+   to them, not the other way round.
+5. **Batch everything.** One crossing per stage per frame for all of a mod's actors.
+6. **Kernels are generic.** Native helpers (§7) take matrices, poses and skeletons, never
+   animation concepts, so other mods can use them and the engine does not grow a hidden
+   animation system.
+
+## 4. The frame
+
+```
+input, AI decide (vanilla)
+  → engine: build actor-frame-in for every claimed actor
+  → MOD  on-motion-prepare(dt, frames-in)  → motion-out    // trajectory, MM search, root motion,
+                                                           //   pose targets, motor targets
+  → engine: character controller (capsule, steps, slopes, gravity, water)
+  → engine: physics step, runs the joint motors at the substep rate
+  → engine: build actor-post for every claimed actor        // actual displacement, bodies, contacts
+  → MOD  on-pose-finalize(dt, posts)       → poses-out     // IK, foot placement, physical blend
+  → engine: write poses, attach nodes (Weapon), hit boxes, skinning
+```
+
+The two mod stages run in a new **motion tier** (§5). The engine stages are the existing
+ones; the change is where the mod's results enter them. [design]
+
+## 5. The motion tier
+
+### 5.1 World and exports [design]
+
+```wit
+// nvforever:api@0.4.0 (proposed)
+world code-mod-motion {
+    include code-mod-v03;                    // everything 0.3 offers, unchanged
+    import motion-types; import pose-control; import movement-control;
+    import physical-rig; import spatial-batch; import anim-assets;
+    import anim-events; import motion-kernels; import motion-debug;
+
+    export on-motion-prepare: func(dt: f32, frames: list<actor-frame-in>) -> list<motion-out>;
+    export on-pose-finalize: func(dt: f32, posts: list<actor-post>) -> list<pose-out>;
+    export on-actor-attached: func(actor: u32, info: actor-attach-info);   // claim took effect
+    export on-actor-detached: func(actor: u32, reason: detach-reason);     // 3D unloaded, released, died
+}
+```
+
+### 5.2 Budget and failure [design; values hypothesis]
+
+| Item | Proposed start | Note |
+|---|---|---|
+| Motion tier time per frame, all mods | 4 ms, `[CodeMods] MotionBudgetMs` | Measured like the visual tier: epoch interruption, not fuel, unless §5.5 picks determinism |
+| Per-actor fallback | Over budget, trap or invalid output → that actor gets vanilla pose and movement this frame | The mod stays loaded; a counter shows in F9 |
+| Mod stopped | Only after repeated whole-call traps (same rule as the visual tier) | |
+| Memory | Up to 512 MiB for a mod declaring `motion` (raised from 256 MiB) | Clip banks; §7 lets most of it live host-side instead |
+| Canonical lift per call | 4 MiB | A packed pose is ~1.7 KB per actor (60 bones × 7 f32) |
+
+### 5.3 LOD [design]
+
+`actor-frame-in.lod` is 0 (near, every frame), 1 (every 2nd frame), 2 (every 4th), 3
+(not sent; engine plays vanilla). The engine picks LOD from distance and on-screen size;
+the mod can lower but not raise it. Actors skipped in a frame keep their last pose,
+advanced by the engine's playback of the mod's last clip choice when the mod returns one
+(§6.2 `clip-hint`).
+
+### 5.4 Parallel workers (later phase) [design]
+
+The host may instantiate a motion mod K times on a thread pool and split actors between
+them. Per-actor state lives in a host-held blob (`actor-frame-in.state`, returned in
+`motion-out.state`), so instances hold no per-actor state and nothing is shared between
+them. Large read-only data (clip banks, motion databases) lives in host kernels (§7), so K
+instances do not multiply it.
+
+### 5.5 Determinism and co-op [design]
+
+Root motion moves actors, which is game state. Two options:
+
+- **A: fuel-metered, deterministic.** Same input → same output on every machine; co-op
+  could run the mod everywhere. Costs the fuel overhead and rules out time-based LOD.
+- **B (proposed): host-authoritative.** The tier is time-budgeted. In co-op, the host's
+  results are the truth for movement; clients run the mod for poses of their own copies
+  and receive compact motion state (§10). Saves never contain motion-tier state.
+
+## 6. Interfaces
+
+### 6.1 `motion-types`: per-actor batches
+
+```wit
+interface motion-types {
+    use nvforever:api/types@0.1.0.{vec3, transform};
+    use nvforever:api/vehicles@0.2.0.{quat};
+
+    record bone-pose { rot: quat, pos: vec3 }               // local, game axes (Z up)
+
+    record intent {
+        desired-velocity: vec3,      // player: from input; NPC: from AI path following
+        desired-facing: f32,         // yaw
+        path-corners: list<vec3>,    // NPC only, next few navmesh corners
+        stance: stance,              // stand, sneak, swim, sit, …
+        speed-class: speed-class,    // walk, jog, run, sprint
+        aim-target: option<vec3>,
+        look-target: option<vec3>,
+        weapon-type: string,         // vanilla prefix: "1hp", "2hr", "h2h", … (animation.md §9.1)
+        weapon-drawn: bool,
+        actions: list<action-flag>,  // fire, reload, jump, equip, melee, … this frame
+    }
+
+    record actor-frame-in {
+        actor: u32, lod: u8, state: list<u8>,               // §5.4
+        root: transform, velocity: vec3,
+        ground: ground-state,                               // as physics-movement.ground-info
+        intent: intent,
+        speed-mult: f32,                                    // SpeedMult AV, encumbrance, cripples
+        vanilla-pose: option<list<bone-pose>>,              // when the claim asked for it (§6.2)
+        flags: frame-flags,                                 // in-combat, ragdolled, in-water, …
+    }
+
+    record motion-out {
+        actor: u32, state: list<u8>,
+        displacement: vec3,            // wanted root motion this frame (game units)
+        facing: f32,
+        pose-targets: option<list<bone-pose>>,   // pre-physics pose (drives kinematic and powered bodies)
+        motor-targets: option<list<motor-target>>,
+        clip-hint: option<clip-hint>,  // what the engine plays when the actor is skipped (§5.3)
+    }
+
+    record actor-post {
+        actor: u32,
+        actual-displacement: vec3,     // what the capsule really did (collisions, steps)
+        root: transform,
+        bodies: option<list<body-state>>,
+        contacts: list<contact>,
+    }
+
+    record pose-out { actor: u32, pose: list<bone-pose>, mask: list<u64> }  // bitset over bones
+}
+```
+
+### 6.2 `pose-control` (capability `anim.pose`)
+
+```wit
+interface pose-control {
+    record claim-spec {
+        bones: claim-bones,            // all, lower-body, upper-body, or an explicit list
+        priority: u8,                  // against other mods' claims
+        vanilla-as-input: bool,        // engine still samples its clips and sends vanilla-pose
+        first-person: bool,            // also claim the 1st-person arms rig (default false)
+    }
+    claim-pose: func(actor: u32, spec: claim-spec) -> result<owned-handle, error>;
+    release-pose: func(handle: owned-handle, blend-out: f32) -> result<_, error>;
+
+    record skeleton-info {
+        skeleton-path: string,         // e.g. characters\_male\skeleton.nif: retarget profiles key on it
+        names: list<string>, parents: list<s32>,
+        rest: list<bone-pose>,         // bind/rest pose, not the animated one
+        accum-root: option<u32>,       // Bip01
+        non-accum-root: option<u32>,   // Bip01 NonAccum
+    }
+    skeleton-info: func(actor: u32) -> result<skeleton-info, error>;
+
+    // Nodes of the equipped weapon model (grip and foregrip for hand IK), world space.
+    weapon-nodes: func(actor: u32) -> result<list<tuple<string, transform>>, error>;
+}
+```
+
+- **Suspension.** The engine sends `anim-events` `pose-suspended(actor, reason)` and
+  `pose-resumed` around scripted idles (IDLE records, `PlayIdle`), dialogue, furniture,
+  VATS and kill-cams, swimming transitions it does not hand over, and death. While
+  suspended the engine owns the pose; the mod's output for that actor is ignored. The mod
+  blends back in on resume. [design]
+- **Skeleton facts used:** the third-person and first-person rigs both root at `Bip01` →
+  `Bip01 NonAccum`; the first-person rig adds `Bip01 Looking/Translate/Rotate`, a `Bip`
+  node and finger roots `Bip01 L/R Hand01`–`04`; `Weapon` hangs from `Bip01 R Hand` in
+  both [observed: animation.md §9.5]. Movement clips drive the accumulation root `Bip01`
+  [observed: animation.md §9.2].
+- **Priorities.** Vanilla clips carry per-bone priorities (e.g. legs 25–30, arms up to
+  55 in equip clips) [observed: animation.md §9.3]. With `vanilla-as-input`, the mod
+  receives the already-blended vanilla pose and decides itself what to keep. [design]
+
+### 6.3 `movement-control` (capability `anim.movement`)
+
+```wit
+interface movement-control {
+    record movement-claim-spec { root-motion: root-motion-mode }
+    enum root-motion-mode {
+        mod-displacement,   // the capsule tries to move by motion-out.displacement
+        engine-velocity,    // vanilla speed model; the mod only poses (adapts clips to speed)
+    }
+    claim-movement: func(actor: u32, spec: movement-claim-spec) -> result<owned-handle, error>;
+    release-movement: func(handle: owned-handle) -> result<_, error>;
+}
+```
+
+- The engine still runs the capsule: collision, step-up, slopes, gravity, water. The
+  difference between wanted and actual displacement comes back in `actor-post` so the
+  mod can correct its trajectory and pose (warping, §5 of the mod doc). [design]
+- Vanilla derives standing movement speed from the movement clips' root motion (within
+  3 %) [observed: animation.md §9.2]. Under `mod-displacement` that derivation is off for
+  the claimed actor. Game rules that read speed (detection noise, fall damage) use the
+  capsule's actual motion. [design]
+- **NPC intent** (`intent.desired-velocity`, `path-corners`, `desired-facing`) is what
+  vanilla AI and path following already compute; exposing it is what lets a mod animate
+  NPCs without owning their AI. [design]
+
+### 6.4 `spatial-batch` (capability `game.read`)
+
+Merges with the raycast batches planned in [roadmap-0.3.1-audio.md](../codemods/roadmap-0.3.1-audio.md).
+
+```wit
+interface spatial-batch {
+    record ray { from: vec3, to: vec3, mask: query-mask }        // statics, actors, terrain, water
+    record capsule-sweep { from: vec3, to: vec3, radius: f32, height: f32, mask: query-mask }
+    raycast-batch: func(rays: list<ray>) -> list<option<ray-hit>>;            // ≤ 1024 per call
+    sweep-batch: func(sweeps: list<capsule-sweep>) -> list<option<sweep-hit>>; // ≤ 256 per call
+}
+```
+
+Used for collision-aware trajectory prediction (one sweep per predicted trajectory
+segment), foot placement (two to four rays per foot) and traversal detection.
+
+### 6.5 `physical-rig` (capability `physics.rig`)
+
+```wit
+interface physical-rig {
+    enum body-mode { kinematic, powered, limp }
+    record motor-target { body: u16, rot: quat, stiffness: f32, damping: f32, max-torque: f32 }
+    record body-state { body: u16, pos: vec3, rot: quat, lin-vel: vec3, ang-vel: vec3 }
+    record contact { body: u16, point: vec3, normal: vec3, impulse: f32, other: option<u32> }
+
+    create-rig: func(actor: u32, profile: option<list<u8>>) -> result<owned-handle, error>;
+    set-modes: func(rig: owned-handle, modes: list<tuple<u16, body-mode>>) -> result<_, error>;
+    impulse-at: func(rig: owned-handle, body: u16, point: vec3, impulse: vec3) -> result<_, error>;
+    center-of-mass: func(rig: owned-handle) -> result<tuple<vec3, vec3>, error>;   // position, velocity
+    pose-from-bodies: func(rig: owned-handle) -> result<list<bone-pose>, error>;   // for get-up
+    destroy-rig: func(rig: owned-handle) -> result<_, error>;
+}
+```
+
+- **Bodies.** Default rig: the skeleton's own ragdoll bodies. The human skeleton has 18
+  capsule bodies and 17 constraints forming a tree from the pelvis [observed:
+  ragdoll.md §1]. A mod profile can replace limits, masses and motor strengths. [design]
+- **Motors run in the engine** at the physics substep (the 0.3 spring code already
+  steps at 1/120 s [observed: codemod_anim_ik.rs `RAGDOLL_MAX_SUBSTEP`]). The mod sends
+  targets once per frame; Wasm never runs at substep rate. [design]
+- **Rules while bodies are not kinematic:** AI paused for that actor ("stunned"), cannot
+  fire or use items; hit boxes follow the bodies; impacts above a threshold damage the
+  actor (engine-side, from contact impulses); death hands over to the engine's death
+  ragdoll ([ragdoll.rs](../../engine/nvforever/src/ragdoll.rs), [deaths.rs](../../engine/nvforever/src/deaths.rs));
+  a save made during it reloads the actor standing. [design]
+- **Getting up.** `pose-from-bodies` then a get-up clip chosen by the mod; the engine
+  moves the capsule to the pelvis's ground point when the rig returns to kinematic. [design]
+
+### 6.6 `anim-assets` (capability `anim.assets`)
+
+```wit
+interface anim-assets {
+    read-package-file: func(path: string) -> result<list<u8>, error>;    // ≤ 64 MiB each, package-confined
+    read-cache-file: func(name: string) -> result<option<list<u8>>, error>;
+    write-cache-file: func(name: string, bytes: list<u8>) -> result<_, error>; // <home>\codemods-cache\<id>\, ≤ 512 MiB total
+    read-game-clip: func(path: string) -> result<clip-data, error>;      // a .kf from the player's install, decoded
+}
+```
+
+- Package paths use the existing package confinement (`AnchoredDir`, as 0.2 audio and
+  0.3 glTF loading do). The cache folder is under the NVForever home, never the game
+  folder (charter). [design]
+- `read-game-clip` returns decoded tracks of a vanilla `.kf` through the virtual file
+  system; nothing of the game is shipped with the mod. [design]
+
+### 6.7 `anim-events` (capability `events`, api 0.4)
+
+Mod → engine, replacing what vanilla reads from clip text keys (attach/detach, hits,
+sounds [observed: animation.md §9.3, §9.10]):
+
+```wit
+emit: func(actor: u32, key: anim-key) -> result<_, error>;
+variant anim-key { weapon-attach, weapon-detach, melee-hit-window(bool), throw-release,
+                   reload-stage(u8), footstep(foot), land, sound(string) }
+```
+
+Engine → mod (through `on-event-v03`, new kinds): equip, unequip, fire, reload-start
+(with the engine's reload time), melee-start, jump, land, sneak-on/off, hit-taken (with
+body part, point, direction, force, weapon type, crippled), limb-crippled, death,
+actor-3d-loaded/unloaded, cell-changed, time-scale-changed, pose-suspended/resumed.
+
+**Timing rule** [design]: the engine keeps its own timings (reload length, equip time,
+attack windows). The mod stretches or picks clips to fit, and the engine accepts
+`emit` keys only inside a tolerance window around its own timing. Game balance and other
+mods stay consistent.
+
+**Hit-reaction hook** [design]: `hooks` gains `hit-reaction` (gameplay tier): given the
+hit, return `vanilla`, `suppress` (the mod reacts physically) or `replace(knockdown-secs)`.
+
+### 6.8 `motion-debug` (capability `debug.draw`, only with `--codemod-dev`)
+
+Lines, spheres, arrows and text in the world per frame; a mod-registered tab in the F9
+DevTools panel (built on the existing [codemod_devtools.rs](../../engine/nvforever/src/codemod_devtools.rs));
+**record and replay**: the engine records the `actor-frame-in`/`actor-post` batches for N
+seconds to a file in the cache, and `--codemod-replay <file>` feeds them back to the mod
+without a game, so a database or weight change can be compared on the same input.
+
+## 7. `motion-kernels`: generic native helpers
+
+The research behind this section: open-source motion-matching implementations
+(§12) spend their frame time in three loops: weighted nearest-neighbour search over a
+normalised feature matrix, sampling and blending clips, and forward kinematics. A motion
+database's feature matrix is small (e.g. 30,000 frames × 27 dimensions × 4 B ≈ 3.2 MB);
+the clip poses behind it are not (30,000 frames × 60 bones × 28 B ≈ 50 MB before
+compression) [hypothesis: arithmetic on assumed sizes]. Holding the pose data host-side
+removes it from every worker's memory (§5.4).
+
+```wit
+interface motion-kernels {
+    // Feature matrices and search
+    upload-matrix: func(rows: u32, cols: u32, data: list<f32>) -> result<owned-handle, error>;
+    build-index: func(m: owned-handle, kind: index-kind) -> result<_, error>;   // kd-tree, aabb-tree, none
+    nearest: func(m: owned-handle, query: list<f32>, weights: list<f32>,
+                  exclude: list<range>, k: u8) -> result<list<tuple<u32, f32>>, error>;
+
+    // Clip banks: pose data stays host-side
+    upload-clip-bank: func(skeleton-bones: u16, bank: list<u8>) -> result<owned-handle, error>;
+    sample-blend: func(bank: owned-handle, samples: list<clip-sample>) -> result<list<bone-pose>, error>;
+
+    // Kinematics
+    forward-kinematics: func(parents: list<s32>, local: list<bone-pose>) -> list<transform>;
+}
+```
+
+The mod decides everything (features, weights, when to search, what to blend); the
+kernels only run loops. A mod can ignore them and do the work in Wasm (SIMD is on
+[documented: code-mods.md §6.1]); the kernels exist so the budget holds with many NPCs.
+Whether they are needed at all is the first measurement of phase M2 (§11). [design]
+
+## 8. Capabilities
+
+| Token | Unlocks | Approval label (draft) |
+|---|---|---|
+| `anim.pose` | `pose-control` | Animate characters in place of the game |
+| `anim.movement` | `movement-control` | Move characters in place of the game |
+| `physics.rig` | `physical-rig` | Drive physical bodies on living characters |
+| `anim.assets` | `anim-assets` | Read its own animation data and keep a cache folder |
+| `debug.draw` | `motion-debug` | Draw debug shapes (development mode only) |
+
+All need `api = "0.4"`. `motion-kernels` and `spatial-batch` follow `anim.pose` and
+`game.read` respectively. [design]
+
+## 9. Engine work this needs
+
+| Area | Files today | Change |
+|---|---|---|
+| Animation player | [anim_play.rs](../../engine/nvf-assets/src/anim_play.rs), [codemod_anim.rs](../../engine/nvforever/src/codemod_anim.rs) | Per-actor claim: skip clip selection for claimed bones, accept a written pose, keep sampling when `vanilla-as-input` |
+| Locomotion | [locomotion.rs](../../engine/nvforever/src/locomotion.rs) | Per-actor switch from clip-derived speed to mod displacement; report actual displacement |
+| AI movement | AI path following | Publish intent (desired velocity, corners, facing, stance) for claimed actors |
+| Foot IK, head look | [foot_ik.rs](../../engine/nvforever/src/foot_ik.rs), [head_look.rs](../../engine/nvforever/src/head_look.rs) | Off for bones a mod claims |
+| Physics | [ragdoll.rs](../../engine/nvforever/src/ragdoll.rs), `crates/fnv-phys` | Living-actor rigs, per-body modes, PD motors at substep, contact impulses, hand-off to death ragdoll |
+| Combat | hit handling, text-key consumers | Hit-reaction hook; accept `anim-events` keys within timing windows |
+| Code-mod runtime | `crates/fnv-codemod` (runtime, owned handles), the WIT, both script hosts | Motion tier, budgets, lifts, new interfaces, handle kinds with cleanup on retire |
+| DevTools | [codemod_devtools.rs](../../engine/nvforever/src/codemod_devtools.rs) | Mod tab, debug draw, record and replay |
+| Co-op | `engine/nvf-coop` | Motion-state channel (§10) |
+
+## 10. Co-op [design]
+
+The host sends, per claimed actor at 10–20 Hz: root transform, velocity, the mod's
+compact state (current clip id and time, or database frame), ragdoll mode and, while
+physical, pelvis and a few key bodies. Clients rebuild poses with the same mod (package
+digests already match through `coop-net`'s handshake). The 0.3 `coop-net` limits
+(64 messages/s, 64 KiB/s per mod [documented: api-0.3.md]) are too small for 20 actors
+at 20 Hz; the tier gets its own batched channel with its own budget.
+
+## 11. Phases
+
+Each phase is usable on its own and ends with an example mod, smoke scenarios and tests.
+
+| Phase | Adds | Done when |
+|---|---|---|
+| **M1 Player slice** | Motion tier (single instance, player only), `motion-types`, `pose-control` (third person), `movement-control`, `anim-assets.read-package-file`, `spatial-batch` | An example mod walks the player in third person with its own retargeted glTF clips and root motion; vanilla unchanged with the mod off (smoke) |
+| **M2 Measure** | Profiling in F9; motion-kernels only if M1 numbers call for them | Report: cost per actor per frame for sampling, blending, FK and a 30k-frame search, in Wasm vs native |
+| **M3 NPCs** | Intent for NPCs, LOD, suspension events, `anim-events` | 20 NPCs in Goodsprings animated by the example mod within budget; scripted idles and dialogue still play |
+| **M4 Physical** | `physical-rig`, hit-reaction hook, get-up | An NPC hit in the leg staggers physically and recovers; death hands over cleanly |
+| **M5 Scale** | Workers, cache files, record/replay, co-op channel | Two co-op peers see the same NPC motion; replay reproduces a capture |
+
+## 12. Research notes: motion matching references
+
+Read 2026-12-09 for this proposal and for the mod design. Both are MIT licensed, so the
+mod (or the engine, GPL-3.0) may port code from them with the licence notice kept.
+**Their animation data is not covered by the code licence** and is not used.
+
+- **Daniel Holden, "Code vs Data Driven Displacement" and the `orangeduck/Motion-Matching`
+  example (MIT, C++)** [documented: theorangeduck.com; github.com/orangeduck/Motion-Matching].
+  The common source of the method: features (future trajectory positions and directions,
+  foot positions and velocities, hip velocity), per-feature normalisation, spring-damper
+  trajectory prediction, inertialization for transitions, search acceleration.
+- **`GuilhermeGSousa/godot-motion-matching` (MIT, C++, Godot 4.4 GDExtension, ~150 KB of
+  source)** [documented: its README and `src/`]. Follows Holden's article. Useful for
+  this design: bakes features per clip at a sampling rate and normalises each dimension by
+  mean and standard deviation; a **schema hash** marks the database stale when feature
+  settings change; queries run at a set frequency and are **forced when the wanted
+  velocity or facing changes faster than a threshold**; a KD-tree over the weighted
+  features; trajectory history in a ring buffer and prediction by spring-damper with
+  **collision-tested movement**; three **root-motion "synchronizers"** (follow root
+  motion, clamp to the controller, mix) — the same reconciliation problem as §6.3. Its
+  transitions are a spring-weighted crossfade queue, not inertialization, and it has no
+  mirroring, database partitioning, LOD or warping.
+- **`voxell-tech/bevy_motion_matching` (MIT OR Apache-2.0, Rust, Bevy 0.17)**
+  [documented: its README and source tree]. A BVH-driven prototype application with
+  KD-tree and k-means matching. Useful as a Rust reference for data layout; it is an app,
+  not a library yet, and its loader is BVH, not glTF.
+
+What this changed in the proposal: `spatial-batch.sweep-batch` moved into M1 (collision-
+tested trajectory prediction needs it from the first slice); `motion-kernels` gained the
+`weights` and `exclude` arguments (per-dimension weights and excluding frames near the
+current one are what every reference does); `root-motion-mode` names both directions of
+reconciliation; the debug tab and record/replay are in the API because all three
+references lean on visualising features and costs to tune.
+
+## 13. Open questions for the owner
+
+1. Is a new tier acceptable, or should the motion stages run inside the gameplay tier with
+   a larger fuel budget (determinism option A, §5.5)?
+2. May the tier raise the memory cap to 512 MiB for mods that declare it?
+3. Should `motion-kernels` exist from the start, or only if M2's measurement shows Wasm
+   cannot hold 20 actors?
+4. Licence exception for code mods ([code-mods.md §17 item 1](code-mods.md#L938)) is
+   still open; an animation mod porting MIT code is unaffected, but its own licence choice
+   depends on it.
