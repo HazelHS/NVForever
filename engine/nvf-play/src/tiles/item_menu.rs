@@ -250,7 +250,15 @@ impl MenuTiles {
         }
         let active = game.ui_pointer.active(&game.ui_tree);
         let genuine_pointer_hover = !game.ui_pointer.is_keyed() && active == Some(target);
-        if m.pointer_pick && genuine_pointer_hover {
+        let hovering_non_row_control = !game.ui_pointer.is_keyed()
+            && active
+                .and_then(|t| self.clicked(&game.ui_tree, t))
+                .is_some_and(|what| !matches!(what, MenuTile::Row(..) | MenuTile::Focus(_)));
+        if hovering_non_row_control {
+            // Hardware pointer is hovering a non-row control (heading, filter arrow, scrollbar,
+            // `Exit`, `Accept`, `Take All`, etc.): keep `mouseover` and `TileWheelTitle` on that
+            // control even when category or row selection changes underneath it [design, #6918].
+        } else if m.pointer_pick && genuine_pointer_hover {
             // Real hardware pointer already moved `mouseover` onto `target` in `tiles::input::feed`.
             // Only re-notify if a different item slid into that same row slot (for example after offering).
             let replaced_under_cursor = self.last_key_focus.is_some_and(|prev| prev.5 == target);
