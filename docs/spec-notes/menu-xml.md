@@ -646,13 +646,27 @@ stands unchanged: every picture stretched, the shared atlas only.
   lacks is looked up in the shared index, then as its own file.
 - [design] `clips` as §3.1.2, a clipping node, and `clipwindow` where §3.1.1 reads it;
   the HUD's own clip tiles (`compass_icon`) clip their children only.
-- [hypothesis, T12e] A text's `zoom` scales neither its glyphs nor its laid-out box: the
-  Hardcore words read zoom 75 [observed: private job hud_hardcore2 hc0-hc11] and their
-  tiles' widths are font 7's at 100 (45 for "H20", as `HitPoints`' "HP" 30) [observed:
-  the capture, the font file], and on the original's screen they are as tall as "HP"
-  (17 pixels at 720 lines) [observed: hud_compare needs_limbs, hud.md §13]. T12b scaled
-  both by zoom/100 [hypothesis, corrected T12e]. The trait is kept as read
-  (`layout::Text::zoom`).
+- [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 + JohnnyGuitar 5.28,
+  2026-12-08, `GSDocMitchellHouse`, pure vanilla `FalloutNV.esm`, isolated staging copy
+  prepared via `fnvtool bsa extract` and `tools/capture/text_metrics_probe.py`] An empty
+  `<text>` tile reports the same layout `width` and `height` as a single space / one-line
+  text in that font, and `<zoom>` leaves `GetUIFloat` `width` and `height` unchanged:
+  - `P6856_EmptyText` (`<string></string>`, `<font>3</font>`): `w=14.000000 h=31.000000 zoom=-999.000000`,
+    matching `P6856_FullText` (`<string>A</string>`, `<font>3</font>`): `w=14.000000 h=31.000000 zoom=-999.000000`;
+    `menus::write_text_sizes_of` therefore delegates every `<text>` tile (empty or non-empty)
+    to `draw::measure_written` rather than special-casing `MM_Title` alone.
+  - `P6856_Zoom50`, `P6856_Zoom100`, `P6856_Zoom200` (`ZOOMTEST`, `<font>3</font>`, `<zoom>`
+    50 / 100 / 200): all report identical unscaled layout bounds `w=113.000000 h=31.000000`
+    (`zoom=50.000000`, `100.000000`, `200.000000`). Visual glyph pixel scaling under
+    `<zoom>` was not captured visually and remains unverified.
+  Earlier observations in the same direction: the empty `MM_Title` (font 6) read `14 x 38`
+  in `hud_menus` (2026-10-31), empty MCM rows read `14` in §10.2, and Hardcore HUD words
+  with `zoom` 75 read font 7's unscaled width (45 for `"H20"`) and matched `"HP"` in height
+  at 720 lines [observed: private job `hud_hardcore2` hc0-hc11, `hud_compare` `needs_limbs`,
+  hud.md §13]. T12b scaled both by `zoom / 100` [hypothesis, corrected T12e]. The trait is
+  kept as read (`layout::Text::zoom`). Note: the HUD's separate mod-width pass
+  (`tiles::draw::FontKit::write_mod_widths`) retains its own `#5471`/`#5803` `[design]`
+  zero-on-empty rule (hud.md §14.10).
 - [design] The compass strip is the one picture moved by code with no trait (hud.md
   §14.4): `HUDMainMenu/HitPoints/compass_window`'s picture is drawn twice side by side
   and moved by the heading as the hand-built HUD moves its own (1024 units a turn, the
