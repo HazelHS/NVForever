@@ -22,6 +22,7 @@ fn rigid_shape(
         props: Props::default(),
         cpu: Arc::new(mesh),
         skin: None,
+        skin_blocks: Vec::new(),
         transform,
         cap: false,
         partitions: Arc::default(),
@@ -93,6 +94,8 @@ fn pipboy_rigid_hierarchy_keeps_root_and_children_aligned_under_scripted_reset()
         meshes: Vec::new(),
         layers: Vec::new(),
         hidden_shapes: Vec::new(),
+        hidden_indices: Vec::new(),
+        allow_partial_skin: false,
         by_ancestor: false,
         no_shadow: false,
     };

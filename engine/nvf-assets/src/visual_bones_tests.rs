@@ -305,6 +305,8 @@ fn cape_with(
         materials: Vec::new(),
         meshes: Vec::new(),
         hidden_shapes: Vec::new(),
+        hidden_indices: Vec::new(),
+        allow_partial_skin: false,
         by_ancestor: false,
         no_shadow: false,
     };

@@ -2553,8 +2553,10 @@ mod tests {
     fn combat_form_layer_refold_does_not_compound_add_or_multiply() {
         let mut forms = fnv_combat::CombatForms::default();
         let fid = FormId(0x0000_4344);
-        let mut base = fnv_combat::data::WeaponStats::default();
-        base.base_damage = 30;
+        let base = fnv_combat::data::WeaponStats {
+            base_damage: 30,
+            ..Default::default()
+        };
         forms.weapons.insert(fid, base);
         forms.sigs.insert(fid, *b"WEAP");
 

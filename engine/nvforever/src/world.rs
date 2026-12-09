@@ -2132,8 +2132,7 @@ type CellLightingKey = (Option<u32>, Option<(u64, u64)>);
 pub fn cell_lighting(
     mut travels: MessageReader<nvf_play::Travel>,
     swaps: Option<MessageReader<PlaceSwap>>,
-    streamer: Res<Streamer>,
-    world: Res<WorldData>,
+    (streamer, world): (Res<Streamer>, Res<WorldData>),
     script: Option<Res<nvf_play::script::ScriptState>>,
     p3b: Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
     mut sky: ResMut<crate::sky::SkyState>,
