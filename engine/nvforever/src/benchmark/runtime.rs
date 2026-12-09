@@ -417,7 +417,11 @@ impl Runtime {
         let (vram_used_mib, vram_budget_mib) = frame_vram(inputs.budget.as_deref());
         self.frames.push(Frame {
             duration_ns: nanos(now - previous),
-            main_thread_ms: cpu.main,
+            // The main thread's frame: its own schedule and the extraction wait
+            // after it. `main` alone leaves the wait out and makes the main thread
+            // look idle while it waits for the render thread.
+            main_thread_ms: cpu.main.map(|m| m + cpu.extract.unwrap_or(0.0)),
+            extract_wait_ms: cpu.extract,
             render_thread_ms: cpu.render,
             surface_wait_ms: cpu.wait,
             loaded_cells: inputs.streamer.loaded.len(),
@@ -945,6 +949,7 @@ mod tests {
         run.frames.push(Frame {
             duration_ns: 1,
             main_thread_ms: None,
+            extract_wait_ms: None,
             render_thread_ms: None,
             surface_wait_ms: None,
             loaded_cells: 1,

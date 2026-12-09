@@ -561,6 +561,11 @@ impl PipelineCache {
         self.nvf_manifest = manifest;
     }
 
+    /// NVForever pipeline list: the one this cache uses, if any.
+    pub fn pipeline_manifest(&self) -> Option<&Arc<PipelineManifest>> {
+        self.nvf_manifest.as_ref()
+    }
+
     /// NVForever persistent pipeline cache: create the pipelines asked for from now on with
     /// this driver pipeline cache (the device needs `Features::PIPELINE_CACHE`).
     pub fn set_wgpu_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
@@ -1245,6 +1250,11 @@ impl PipelineCache {
         }
 
         self.pipelines = pipelines;
+        // Then the pipeline list, in what is left of the frame's budget (`nvf_build_list_inline`).
+        if paced && let Some(manifest) = self.nvf_manifest.clone() {
+            let left = NVF_SCREEN_FRAME_BUDGET.saturating_sub(began.elapsed());
+            self.nvf_build_list_inline(&manifest, left);
+        }
     }
 
     fn process_pipeline(&mut self, cached_pipeline: &mut CachedPipeline, id: usize) {
@@ -1312,10 +1322,17 @@ impl PipelineCache {
         let Some(manifest) = self.nvf_manifest.clone() else {
             return;
         };
-        if self.synchronous_pipeline_compilation || !manifest.loaded() {
+        if !manifest.loaded() {
             return;
         }
-        let Some(pool) = nvf_list_pool() else { return };
+        // Without a list pool (macOS) the list is built in `process_queue` under loading
+        // screens, after the game's own pipelines (`nvf_build_list_inline`).
+        let Some(pool) = nvf_list_pool() else {
+            return;
+        };
+        if self.synchronous_pipeline_compilation {
+            return;
+        }
         let cap = pool.thread_num() * 2;
         let in_flight = manifest.in_flight.load(core::sync::atomic::Ordering::Relaxed) as usize;
         if in_flight >= cap || manifest.queued() == 0 {
@@ -1352,6 +1369,52 @@ impl PipelineCache {
             })
             .detach();
         }
+    }
+
+    /// NVForever pipeline list on Metal (2026-12-03): macOS has no list pool and compiles
+    /// pipelines on the render thread (`create_pipeline_task`; a compile pool faulted the
+    /// GPU there, nvforever's macOS notes), so the list was never built ahead and every
+    /// launch made each pipeline again the first time the game asked for it. While a loading
+    /// screen is up (`nvf_set_loading_screen`), the render thread builds the list's pipelines
+    /// itself, the same way and on the same thread as the game's own, one at a time in what is
+    /// left of [`NVF_SCREEN_FRAME_BUDGET`] after the game's own, and for at most
+    /// [`NVF_LIST_SCREEN_BUDGET`] a screen. With Metal's own shader cache
+    /// warm a listed pipeline takes about 0.2 ms; with it cold (a new build) tens to hundreds.
+    fn nvf_build_list_inline(&self, manifest: &Arc<PipelineManifest>, budget: core::time::Duration) {
+        let budget = budget.min(nvf_list_screen_left());
+        if !manifest.loaded() || manifest.queued() == 0 || budget.is_zero() {
+            return;
+        }
+        let began = std::time::Instant::now();
+        while began.elapsed() < budget {
+            let next = {
+                let Ok(cache) = self.shader_cache.try_lock() else {
+                    break;
+                };
+                manifest.next(1, cache.shaders_set(), |path| {
+                    cache.shader_by_path(path).is_some()
+                })
+            };
+            if next.is_empty() {
+                break;
+            }
+            let job = NvfListJob {
+                device: self.device.clone(),
+                shader_cache: self.shader_cache.clone(),
+                layout_cache: self.layout_cache.clone(),
+                bindgroup_layout_cache: self.bindgroup_layout_cache.clone(),
+                wgpu_pipeline_cache: self.wgpu_pipeline_cache.clone(),
+                manifest: manifest.clone(),
+            };
+            let _gate = RENDER_DEVICE_API_GATE
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            for entry in next {
+                job.build(entry);
+            }
+        }
+        manifest.add_inline_time(began.elapsed());
+        NVF_LIST_SCREEN_US.fetch_add(began.elapsed().as_micros() as u64, core::sync::atomic::Ordering::Relaxed);
     }
 
     pub(crate) fn process_pipeline_queue_system(mut cache: ResMut<Self>) {
@@ -1755,10 +1818,38 @@ static NVF_LOADING_SCREEN: core::sync::atomic::AtomicBool = core::sync::atomic::
 /// NVForever: tell the pipeline cache whether a loading screen is up. On macOS its pipeline
 /// creates are then spread over the screen's frames (`process_queue`); elsewhere it does nothing.
 pub fn nvf_set_loading_screen(up: bool) {
-    NVF_LOADING_SCREEN.store(up, core::sync::atomic::Ordering::Relaxed);
+    let was = NVF_LOADING_SCREEN.swap(up, core::sync::atomic::Ordering::Relaxed);
+    if up && !was {
+        // A new screen: its own share of the pipeline list's time (`NVF_LIST_SCREEN_BUDGET`).
+        NVF_LIST_SCREEN_US.store(0, core::sync::atomic::Ordering::Relaxed);
+    }
 }
 
-fn nvf_screen_paced() -> bool {
+/// NVForever (macOS): the render thread's time spent on the pipeline list under the current
+/// loading screen, in microseconds (reset when a screen comes up).
+static NVF_LIST_SCREEN_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// NVForever (macOS): the most render-thread time one loading screen gives the pipeline list
+/// [design: on a cold Metal cache the whole list built under the first screen, wherever it was,
+/// and made it 11-16 s longer, a save load included that needed nothing from it (observed
+/// 2026-12-07, M5 Pro, 298 entries); with a cap the rest is built under later screens].
+const NVF_LIST_SCREEN_BUDGET: core::time::Duration = core::time::Duration::from_secs(3);
+
+/// NVForever (macOS): what is left of this screen's time for the pipeline list.
+fn nvf_list_screen_left() -> core::time::Duration {
+    let spent = core::time::Duration::from_micros(NVF_LIST_SCREEN_US.load(core::sync::atomic::Ordering::Relaxed));
+    NVF_LIST_SCREEN_BUDGET.saturating_sub(spent)
+}
+
+/// NVForever (macOS): whether the pipeline list still has time under this loading screen. The
+/// screen waits for the list only while it has (nvforever `pipeline_gate::count`).
+pub fn nvf_list_screen_time_left() -> bool {
+    !nvf_list_screen_left().is_zero()
+}
+
+/// NVForever: whether the render thread paces pipeline creates now (macOS, a loading screen
+/// up). The screen then also waits for the pipeline list (nvforever `pipeline_gate::count`).
+pub fn nvf_screen_paced() -> bool {
     cfg!(target_os = "macos") && NVF_LOADING_SCREEN.load(core::sync::atomic::Ordering::Relaxed)
 }
 

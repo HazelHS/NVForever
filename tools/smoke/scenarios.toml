@@ -3515,7 +3515,7 @@ expect = [
   { text = "settings: fps-counter-graph on", label = "the frame graph row is turned on" },
   { re = 'fps counter: first graph drawn \(\d+ x \d+ pixels\)', label = "the frame graph is drawn" },
   { text = "settings: fps-counter-split on", label = "the frame split row is turned on" },
-  { re = 'fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the frame split's first reading (main, render with its wait for the window's image; GPU where timestamps were taken)" },
+  { re = 'fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the frame split's first reading (main with its extraction wait, render with its wait for the window's image; GPU where timestamps were taken)" },
   { text = "settings: fps-counter-loaded on", label = "the loaded row is turned on" },
   { re = 'fps counter: first loaded reading \d+ cells, [1-9]\d* references drawn, \d+ actors, [1-9]\d* entities', label = "the loaded row's first counts, Goodsprings loaded" },
   { text = "settings: fps-counter-low Slowest frame", label = "the frame rate row's last figure is the slowest frame" },
@@ -3534,7 +3534,7 @@ run_seconds = 17
 expect = [
   { text = "pause menu: settings back to their defaults", label = "Defaults turns the split row off" },
   { text = "settings: fps-counter-split on", label = "the split row is turned on and stored" },
-  { re = 'fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\)', label = "the split row reads" },
+  { re = 'fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\)', label = "the split row reads" },
 ]
 order = [["pause menu: settings back to their defaults", "settings: fps-counter-split on"]]
 
@@ -3550,8 +3550,8 @@ run_seconds = 14
 expect = [
   { text = "fps counter: the frame split row is on: GPU timestamps are taken for its GPU time", count = 1, label = "the INI's split row adds the GPU timestamps at the start" },
   { re = 'fps counter: GPU timestamps are taken (only while the frame split shows|all the time)', count = 1, label = "the split row's timestamps are taken: only while it shows when the overlay alone added them, all the time where a measuring path or a Tracy build added them too" },
-  { re = 'fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the split's first reading" },
-  { re = '(fps counter: first split reading main [\d.]+ ms, render [\d.]+ ms \(wait [\d.]+ ms\), GPU [\d.]+ ms$|fps counter: frame split without GPU time: the graphics device offers no timestamp queries$)', label = "the first split reading has its GPU time, or the device has no timestamp queries and says so" },
+  { re = 'fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\)(, GPU [\d.]+ ms)?$', label = "the split's first reading" },
+  { re = '(fps counter: first split reading main [\d.]+ ms( \(extract [\d.]+ ms\))?, render [\d.]+ ms \(wait [\d.]+ ms\), GPU [\d.]+ ms$|fps counter: frame split without GPU time: the graphics device offers no timestamp queries$)', label = "the first split reading has its GPU time, or the device has no timestamp queries and says so" },
 ]
 forbid = [{ text = "GPU timestamps were not taken from the start", label = "the timestamps were added at the start" }, { text = "fps counter: frame split without GPU time: no render pass has had a GPU time yet", label = "GPU times were taken but none reached the split" }, { text = "Caught rendering error", label = "a rendering (validation) error with the timestamps" }]
 
@@ -41708,6 +41708,38 @@ expect = [
   { re = 'stall: the main loop has drawn no frame for 1\d s \(after frame \d+\); the exit watcher is asked for a dump of the game \(crash-\d{8}-\d{6}-\d+\.dmp\)', label = "the stall logged, and a dump asked of the exit watcher" },
   { re = 'stall: frames again after 1[2-4]\.\d s without one', label = "frames again, with the stall's length" },
   "run log: the game exited normally",
+]
+
+[[scenario]]
+name = "split-screen-opens-to-online-players"
+source = "[design] docs/design/split-screen.md (the lobby for this PC only, opened to online players on its own action): split screen's lobby asks the matchmaking service for no code; the Co-op page's Open to online players (`LobbyRequest::OpenOnline`) asks for one the normal online way, an online guest joins beside player 2, and Close to online players (`CloseOnline`) closes it again with player 2 staying"
+note = "The in-game matchmaking service (NVF_COOP_SIGNAL=local), its own online port (NVF_COOP_ONLINE_PORT) and a test guest (NVF_COOP_TEST_GUEST). Player 1's log only. The lobby aid opens the page at 20 s, the action runs at 30 s, the host admits the guest at 36 s and the close runs at 45 s; the guest joins in between and is told when the lobby closes online. Windows only, as split-screen-p2-joins"
+areas = ["coop", "split"]
+paths = ["engine/nvforever/src/coop.rs", "engine/nvforever/src/coop/connect.rs", "engine/nvf-coop/src/seam.rs", "engine/nvf-coop/src/net.rs", "engine/nvf-play/src/lobby.rs"]
+platforms = ["windows"]
+env = { NVFOREVER_HOME = "split-screen-online-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_SIGNAL = "local", NVF_COOP_ONLINE_PORT = "27973", NVF_COOP_TEST_GUEST = "SmokeGuest", NVF_PLAY_TEST_LOBBY = "20:open,30:open-online,36:admit,45:close-online" }
+args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
+run_seconds = 75
+expect = [
+  { re = 'co-op: hosting for this PC only \(127\.0\.0\.1:\d+, split screen\)', label = "the lobby for player 2 is local" },
+  { text = "co-op: Player 2 joined", label = "player 2 joins the loopback lobby" },
+  { text = "co-op: split screen's lobby opened to online players", label = "the action asks for a code", count = 1 },
+  { re = 'co-op: lobby code [A-Z0-9-]+ \(online', label = "the service gives a code" },
+  { text = "co-op test guest: SmokeGuest welcomed as player", label = "an online guest joins beside player 2" },
+  { text = "co-op: split screen's lobby closed to online players (player 2 stays)", label = "closed to online again" },
+  { re = '''split: player 2's game \(pid \d+\) exited''', label = "player 2's game quits only when the game does" },
+]
+order = [[
+  { text = "co-op: Player 2 joined", label = "player 2 joins first" },
+  { text = "co-op: split screen's lobby opened to online players", label = "then the lobby opens online" },
+  { text = "co-op test guest: SmokeGuest welcomed as player", label = "the online guest joins" },
+  { text = "co-op: split screen's lobby closed to online players (player 2 stays)", label = "then it closes online" },
+  { re = '''split: player 2's game \(pid \d+\) exited''', label = "player 2 stayed until the end" },
+]]
+forbid = [
+  { text = "panicked", label = "no panic" },
+  { text = "co-op: online code:", label = "the service did not fail" },
+  { text = "split: no lobby for player 2", label = "the loopback lobby opens" },
 ]
 
 [[scenario]]

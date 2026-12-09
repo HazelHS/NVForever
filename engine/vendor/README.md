@@ -1060,6 +1060,140 @@ storage capacities (`storage_buffer_capacity`), and `src/cluster/gpu.rs` uses
 `StoreOp::Store` on desktop GPUs for the tiny dummy cluster color attachment (keeping
 `StoreOp::Discard` on Android) so `wgpu_core`'s encoder `discards` list stays empty.
 
+## Slots NVForever takes
+
+The numbers NVForever adds to Bevy's mesh pipeline and to its own sky material, in one place
+(#6214, step 1), as main holds them at 34a0c05d0. A new feature takes the next free number in
+this table, in the same change that uses it, and a number is in the layout only while its row
+is on (its view component is inserted). The test `nvf-shader-tests/tests/slot_table.rs` reads
+the flags from `mesh.rs` and `mesh_view_bindings.rs` and the bindings from the shaders and
+from `SkyDisplay`, and fails when two of them share a number; it does not read this table, so
+the table must be kept true by hand.
+
+### Mesh view bindings 39 to 56 (group 0)
+
+Bevy's own end at 38 (the DFG lookup table, `src/render/mesh_view_bindings.wesl`). Every
+NVForever binding but 50 is in the layout only under its layout key bit; the pipeline key bit
+below is its twin, set from the same view component in `check_views_need_specialization`
+(`src/render/mesh.rs`), so the layout and the bind group cannot disagree.
+
+| Binding | What | Bound from | Layout key bit | Pipeline key bit and shader def |
+|---|---|---|---|---|
+| 39 | sun visibility uniform | `NvfSunVisibilityBindings::uniform` (nvforever `sun_visibility.rs`) | `NVF_SUN_VISIBILITY` (17) | `NVF_SUN_VISIBILITY` (25), def of the same name |
+| 40 | cloud transmittance, filterable float 2D | `NvfSunVisibilityBindings::cloud_texture` | 17 | 25; def `NVF_CLOUD_VISIBILITY` from bit 26 |
+| 41 | terrain shadow-height map, `Rgba32Float`, unfilterable, `textureLoad` only | `NvfSunVisibilityBindings::terrain_texture` | 17 | 25; def `NVF_TERRAIN_VISIBILITY` from bit 27 |
+| 42 | filtering sampler (for 40, 45, 46) | `NvfSunVisibilityBindings::sampler` | 17 | 25 |
+| 43 | ambient occlusion uniform | `NvfAmbientOcclusionBindings::uniform` (nvforever `ssao.rs`, `ssao_lighting.rs`) | `NVF_AMBIENT_OCCLUSION` (18) | `NVF_AMBIENT_OCCLUSION` (28); def only for pipelines that write depth |
+| 44 | half-resolution occlusion, unfilterable float 2D | `NvfAmbientOcclusionBindings::texture` | 18 | 28 |
+| 45 | cloud light volume, near front set, `R16Float` 2D array | `NvfSunVisibilityBindings::light_near` (with `cloud_volume`) | `NVF_CLOUD_VOLUME` (19, only with 17) | `NVF_CLOUD_VOLUME_VISIBILITY` (29); def `NVF_CLOUD_VOLUME` |
+| 46 | cloud light volume, far front set | `NvfSunVisibilityBindings::light_far` | 19 | 29 |
+| 47 | RTGI volume uniform | `NvfRtgiVolumeBindings::uniform` (nvforever `rtgi_volume/gpu.rs`) | `NVF_RTGI_VOLUME` (20) | `NVF_RTGI_VOLUME` (30); no def: the NIF material pushes its own |
+| 48 | RTGI volume, filterable float 3D | `NvfRtgiVolumeBindings::texture` | 20 | 30 |
+| 49 | filtering sampler for 48 | `NvfRtgiVolumeBindings::sampler` | 20 | 30 |
+| 50 | ALCS far point shadow maps, depth cube array | `nvf_point_light_far_depth_texture_view` (`src/render/light.rs`; slots from nvforever `light_shadows.rs`) | none: in every layout (left out on targets without cube arrays) | none |
+| 51 | skin post-scatter colour and mark, `Rgba8Unorm` storage, write | `NvfSkinAlbedoBindings::texture` (nvforever `sss/screen.rs`) | `NVF_SKIN_ALBEDO` (21) | `NVF_SKIN_ALBEDO` (31), def of the same name |
+| 52 | skin HDR specular, `Rgba16Float` storage, write | `NvfSkinAlbedoBindings::spec` | 21 | 31; declared in `sss.wesl` only with `NVF_SKIN_SPLIT` |
+| 53 | Physical aerial perspective uniform (#6125) | `NvfAerialLutBindings::uniform` (nvforever `physical_aerial.rs`) | `NVF_AERIAL_LUT` (22) | `NVF_AERIAL_LUT` (32), def of the same name |
+| 54 | aerial perspective frustum table, 32×16×32, filterable float 3D | `NvfAerialLutBindings::texture` | 22 | 32 |
+| 55 | filtering sampler for 54 | `NvfAerialLutBindings::sampler` | 22 | 32 |
+| 56 | half-resolution GTAO bent normal, unfilterable float 2D (#6128; filled under Physical lighting, a zero texture otherwise) | `NvfAmbientOcclusionBindings::bent_normal` (nvforever `ssao.rs`) | 18 | 28 |
+
+The layout entries are made in `src/render/mesh_view_bindings.rs` (`nvf_sun_visibility_layout_entries`
+for 39 to 42 and 45 to 46, `nvf_rtgi_layout_entries` for 47 to 49, `layout_entries` for 43, 44,
+50 to 56) and bound in `prepare_mesh_view_bind_groups`. The shaders that declare them:
+nvforever `sun_visibility.wesl` (39 to 42, 45, 46), `ssao_lighting.wesl` (43, 44, 56),
+`rtgi_volume.wesl` (47 to 49), `sss.wesl` (51, 52), `physical_aerial.wesl` (53 to 55) and
+`src/render/mesh_view_bindings.wesl` (50). The next free view binding is 57.
+
+### `MeshPipelineKey` flags 25 to 32
+
+| Bit | Flag | Set when the view has | Shader def | Layout key twin |
+|---|---|---|---|---|
+| 25 | `NVF_SUN_VISIBILITY` | `NvfSunVisibilityBindings` | `NVF_SUN_VISIBILITY` | 17 |
+| 26 | `NVF_CLOUD_VISIBILITY` | its `cloud` | `NVF_CLOUD_VISIBILITY` (with 25) | none |
+| 27 | `NVF_TERRAIN_VISIBILITY` | its `terrain` | `NVF_TERRAIN_VISIBILITY` (with 25) | none |
+| 28 | `NVF_AMBIENT_OCCLUSION` | `NvfAmbientOcclusionBindings` | `NVF_AMBIENT_OCCLUSION`, depth-writing pipelines only | 18 |
+| 29 | `NVF_CLOUD_VOLUME_VISIBILITY` | its `cloud_volume` | `NVF_CLOUD_VOLUME` (with 25) | 19 |
+| 30 | `NVF_RTGI_VOLUME` | `NvfRtgiVolumeBindings` | none | 20 |
+| 31 | `NVF_SKIN_ALBEDO` | `NvfSkinAlbedoBindings` | `NVF_SKIN_ALBEDO` | 21 |
+| 32 | `NVF_AERIAL_LUT` | `NvfAerialLutBindings` | `NVF_AERIAL_LUT` | 22 |
+
+Bits 0 to 24 are Bevy's. `MeshPipelineKey` is a `u64`, and its flags are followed by packed
+fields: they start one bit above `LAST_FLAG` (`MSAA_SHIFT_BITS`), so `LAST_FLAG` must name the
+highest flag (the test checks it; it is `NVF_AERIAL_LUT` now). The fields are 21 bits wide:
+MSAA 3, blend 3, tonemap method 4, shadow filter method 2, view projection 2, screen-space
+specular transmission 2 and the colour target format 5 (bevy_render
+`view::COLOR_TARGET_FORMAT_MASK_BITS`). With the flags ending at 32 they take bits 33 to 53.
+The base mesh key (bevy_mesh, not vendored) owns bits 58 to 63: strip index format 58 and 59,
+primitive topology 60 to 62, morph targets 63. Bits 54 to 57 are free, so four more flags fit,
+each moving every packed field up by one. After the two claimed below (33, 34) two are left. A
+fifth needs a narrower field or a second key; `mesh.rs`'s `const_assert_eq!` stops the build
+before a flag and a field overlap.
+
+### `MeshPipelineViewLayoutKey` flags 17 to 22
+
+| Bit | Flag | Bindings | Pipeline key twin |
+|---|---|---|---|
+| 17 | `NVF_SUN_VISIBILITY` | 39 to 42 | 25 |
+| 18 | `NVF_AMBIENT_OCCLUSION` | 43, 44, 56 | 28 |
+| 19 | `NVF_CLOUD_VOLUME` | 45, 46 (only with 17) | 29 (only with 25) |
+| 20 | `NVF_RTGI_VOLUME` | 47 to 49 | 30 |
+| 21 | `NVF_SKIN_ALBEDO` | 51, 52 | 31 |
+| 22 | `NVF_AERIAL_LUT` | 53 to 55 | 32 |
+
+Bits 0 to 16 are Bevy's. The key is a `u32` with no packed fields: bits 23 to 31 are free (nine;
+seven after the two claimed below). `From<MeshPipelineKey>` in `mesh_view_bindings.rs` maps
+each twin.
+
+### Sky material bindings (group 3)
+
+`SkyMaterial` is `ExtendedMaterial<StandardMaterial, SkyDisplay>` (nvforever `sky.rs`); the
+extension's numbers start at 100, above `StandardMaterial`'s.
+
+| Binding | What | `SkyDisplay` field |
+|---|---|---|
+| 100 | `SkyLight` uniform | `light` |
+| 101 | the climate's sun texture | `sun_texture` |
+| 102 | its sampler | `sun_texture` |
+| 103 | the sun glare texture | `glare_texture` |
+| 104 | its sampler | `glare_texture` |
+| 105 | the packed atmosphere table, 256×96 `Rgba16Float` (transmittance and multiple scattering, #6125, `atmo_luts.rs`) | `atmo_lut` |
+| 106 | its sampler | `atmo_lut` |
+
+Declared in nvforever `sky.wesl`. The next free sky binding is 107.
+
+### Texture budget
+
+`FULLEST_VIEW_TEXTURES` (nvforever `sun_visibility.rs`) is 15 plus `REFLECTION_CUBE_TEXTURES`
+(2, the reflection cube's diffuse and specular maps on a device without binding arrays): 17
+sampled textures that the fragment stage sees in the fullest mesh view layout
+(`fullest_view_key`). The 15 are bindings 2 and 50 (point shadows near and far), 5
+(directional shadows), 20, 21 and 22 (depth, normal and motion prepasses), 24 (view
+transmission), 40, 41, 44, 45, 46, 48, 54 and 56. The storage textures 51 and 52 count against
+another limit. The test `fullest_view_textures_are_the_layouts` checks the constant against
+the real layout. The busiest world material samples 12. The light volume's arrays (45, 46) are
+bound only when the view's and the material's counts plus `CLOUD_VOLUME_ROOM_MARGIN` (4) fit
+the adapter's sampled textures per stage (`CloudVolumeRoom`): 33 today. An adapter with
+WebGPU's default of 16 gets the weather-only layout. Each new per-view sampled texture raises
+the constant by one, and the light volume's need with it.
+
+### Claimed by open pull requests
+
+From #6214's proposal, in landing order; #6125 and #6128 have landed (their numbers are in
+the tables above), and #6204 carries only #6125's numbers, so it takes none of its own. The
+"today" column is what each pull request's diff uses; the next column is what it would take
+when it lands. These are proposals for those pull requests, not edits to them.
+
+| Pull request | What | Today | Takes | `FULLEST_VIEW_TEXTURES` after (plus the cube) |
+|---|---|---|---|---|
+| #5963 | screen-space sun shadows | view 53, key bit 32, layout bit 22 | view 57, key bit 33, layout bit 23 | 16 |
+| #4985 (with #4992, #5004 above it; #4980 below takes none) | ray-traced effects: scene, slots uniform, visibility and depth textures | view 53 to 56, key bit 32, layout bit 22 | view 58 to 61, key bit 34, layout bit 24 | 18 |
+| #6185 | the sky's smoothed sun, a storage buffer | sky 105 | sky 107 | no change |
+| #4775 (not in #6214's order: a draft of experiments to pick from) | a screen-space sun shadow texture under the sun visibility's layout bit 17 | view 50 (main's ALCS far maps) | view 62 | 19 |
+
+With all of them in, the light volume needs 21 plus the busiest material's 12 plus the margin
+of 4: 37 sampled textures a stage.
+
 ## bevy_light 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 Vendored 2026-11-18. The first (shadow caster candidates, for
@@ -1568,6 +1702,15 @@ each part marked by a comment starting `NVForever`:
   queued one in the same frame: on a cold Metal shader cache a screen asks for 150-250 at
   once and that frame lasted 9-13 s, the screen's spinner frozen [observed 2026-12-04, M5
   Pro]. Elsewhere the flag is set by no one and nothing changes.
+- The pipeline list on macOS, which has no list pool: under a loading screen the render thread
+  builds the list's pipelines itself (`nvf_build_list_inline`, one at a time in what is left of
+  the frame's 50 ms after the game's own), for at most `NVF_LIST_SCREEN_BUDGET` (3 s,
+  `[design]`) of its time a screen, the rest under later screens; `nvf_list_screen_time_left`
+  tells nvforever's `pipeline_gate` whether the screen still waits for it. `PipelineManifest`
+  gains `ready_to_build` and `inline_ms`. Before this the list was never built on macOS and
+  every pipeline first asked after a screen compiled during play: on a 9-travel Vegas route
+  with a cold Metal cache, 5.4 s of creates after the travel screens (one 2.7 s frame), none
+  with the capped list [observed 2026-12-07/08, M5 Pro].
 
 Without the setters and with `NVF_PIPELINE_THREADS=0`, upstream's path runs (no list pool
 either), except that the modules are made outside the lock.
