@@ -34,6 +34,15 @@ pub const MAX_POSE_BONES: usize = 512;
 pub const MAX_FRAME_DISPLACEMENT: f32 = 2048.0;
 /// Default motion tier budget per frame for all mods (design §5.2).
 pub const DEFAULT_MOTION_BUDGET_MS: u64 = 4;
+/// Physical rigs one mod may hold (design §6.5).
+pub const MAX_RIGS_PER_MOD: usize = 16;
+/// `physical-rig` commands one motion call may queue.
+pub const MAX_RIG_COMMANDS_PER_CALL: usize = 256;
+/// Bodies one command may name.
+pub const MAX_RIG_BODIES: usize = 64;
+/// Largest impulse, game units × mass per second.
+pub const MAX_RIG_IMPULSE: f32 = 1.0e6;
+
 /// Animation keys one motion call may emit (design §6.7).
 pub const MAX_KEYS_PER_CALL: usize = 256;
 /// Events sent with one actor's frame.
@@ -106,6 +115,66 @@ pub enum AnimKey {
     Sound(String),
 }
 
+/// How one body of a physical rig moves (design §6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyMode {
+    /// Follows the animated pose.
+    Kinematic,
+    /// Dynamic, its joint's motors turning it towards its target.
+    Powered,
+    /// Dynamic, its joint's damping only.
+    Limp,
+}
+
+/// A powered body's target: its bone's rotation relative to its joint
+/// parent's bone, and the motor's strength.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotorTarget {
+    pub body: u16,
+    pub rot: [f32; 4],
+    pub stiffness: f32,
+    pub damping: f32,
+    pub max_torque: f32,
+}
+
+/// What a motion call asks of an actor's rig; the engine applies it before
+/// the next physics step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RigCommand {
+    SetModes {
+        actor: u32,
+        modes: Vec<(u16, BodyMode)>,
+    },
+    SetTargets {
+        actor: u32,
+        targets: Vec<MotorTarget>,
+    },
+    Impulse {
+        actor: u32,
+        body: u16,
+        point: [f32; 3],
+        impulse: [f32; 3],
+    },
+}
+
+/// A rig's bodies: their bones' names and each one's joint parent body
+/// (-1 for the root).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RigInfo {
+    pub bodies: Vec<String>,
+    pub parents: Vec<i32>,
+}
+
+/// One body after the last physics step, its bone's pose, game units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigBodyState {
+    pub body: u16,
+    pub pos: [f32; 3],
+    pub rot: [f32; 4],
+    pub lin_vel: [f32; 3],
+    pub ang_vel: [f32; 3],
+}
+
 /// Why an emitted key was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyError {
@@ -113,35 +182,95 @@ pub enum KeyError {
     UnknownActor(u32),
     TooMany,
     BadSound,
+    BadRigCommand(&'static str),
 }
 
 impl std::fmt::Display for KeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownActor(a) => write!(f, "actor {a:#x} was not sent in this call"),
-            Self::TooMany => write!(f, "more than {MAX_KEYS_PER_CALL} keys in one call"),
+            Self::TooMany => write!(
+                f,
+                "more than {MAX_KEYS_PER_CALL} keys or {MAX_RIG_COMMANDS_PER_CALL} rig commands in one call"
+            ),
             Self::BadSound => write!(
                 f,
                 "a sound key needs a name of 1..={MAX_SOUND_NAME_BYTES} bytes"
             ),
+            Self::BadRigCommand(why) => write!(f, "physical-rig: {why}"),
         }
     }
 }
 
-/// Keys emitted during one motion call, checked as they arrive.
+/// What one motion call emits besides its return value (animation keys and
+/// rig commands), checked as it arrives.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct KeyBuffer {
+pub struct CallBuffer {
     actors: Vec<u32>,
     pub keys: Vec<(u32, AnimKey)>,
+    pub rig: Vec<RigCommand>,
 }
 
-impl KeyBuffer {
+impl CallBuffer {
     /// A buffer for a call sending `actors`.
     pub fn for_call(actors: Vec<u32>) -> Self {
         Self {
             actors,
             keys: Vec::new(),
+            rig: Vec::new(),
         }
+    }
+
+    pub fn push_rig(&mut self, command: RigCommand) -> Result<(), KeyError> {
+        let actor = match &command {
+            RigCommand::SetModes { actor, modes } => {
+                if modes.len() > MAX_RIG_BODIES {
+                    return Err(KeyError::BadRigCommand("too many bodies"));
+                }
+                *actor
+            }
+            RigCommand::SetTargets { actor, targets } => {
+                if targets.len() > MAX_RIG_BODIES {
+                    return Err(KeyError::BadRigCommand("too many bodies"));
+                }
+                for t in targets {
+                    let ok = [t.stiffness, t.damping, t.max_torque]
+                        .iter()
+                        .all(|v| v.is_finite() && *v >= 0.0);
+                    if !ok {
+                        return Err(KeyError::BadRigCommand(
+                            "stiffness, damping and max-torque must be finite and not negative",
+                        ));
+                    }
+                    if crate::phase3e::validate_quat("target", t.rot).is_err() {
+                        return Err(KeyError::BadRigCommand(
+                            "a target rotation is not a rotation",
+                        ));
+                    }
+                }
+                *actor
+            }
+            RigCommand::Impulse {
+                actor,
+                point,
+                impulse,
+                ..
+            } => {
+                let size = impulse.iter().map(|v| v * v).sum::<f32>().sqrt();
+                if !finite3(*point) || !size.is_finite() || size > MAX_RIG_IMPULSE {
+                    return Err(KeyError::BadRigCommand("impulse not finite or too large"));
+                }
+                *actor
+            }
+        };
+        if !self.actors.contains(&actor) {
+            return Err(KeyError::UnknownActor(actor));
+        }
+        if self.rig.len() >= MAX_RIG_COMMANDS_PER_CALL {
+            return Err(KeyError::TooMany);
+        }
+        self.rig.push(command);
+        Ok(())
     }
 
     pub fn push(&mut self, actor: u32, key: AnimKey) -> Result<(), KeyError> {
@@ -425,6 +554,14 @@ pub enum Phase4aCommand {
     ReleaseMovement {
         token: HandleToken,
     },
+    /// A physical rig on `actor` (design §6.5).
+    CreateRig {
+        token: HandleToken,
+        actor: u32,
+    },
+    DestroyRig {
+        token: HandleToken,
+    },
 }
 
 /// Delivered to [`Phase4aHost`] in commit order.
@@ -460,6 +597,16 @@ pub trait Phase4aHost: Send + Sync {
     /// One result per sweep, in order.
     fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
         vec![None; sweeps.len()]
+    }
+
+    /// `actor`'s rig layout, once the engine has built it.
+    fn rig_info(&self, _actor: u32) -> Option<RigInfo> {
+        None
+    }
+
+    /// `actor`'s rig bodies after the last physics step.
+    fn rig_body_states(&self, _actor: u32) -> Option<Vec<RigBodyState>> {
+        None
     }
 }
 

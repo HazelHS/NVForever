@@ -6,14 +6,16 @@
 //! counts frames in its per-actor state, casts one ray per actor and writes
 //! bone 0. It stores how many events each frame carried, emits a left
 //! footstep for an actor whose frame had events (and checks a key for an
-//! actor not sent is refused), and emits `land` from finalize. A negative `dt`
+//! actor not sent is refused), and emits `land` from finalize. With
+//! `physics.rig` it creates a rig on the player and, each prepare, powers
+//! body 1 towards an identity target and pushes body 0. A negative `dt`
 //! spins forever so the host's epoch budget fires.
 use nvforever_codemod::export_codemod_v04;
-use nvforever_codemod::types::Vec3;
+use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
-    anim_assets, anim_events, motion_types, movement_control, pose_control, spatial_batch,
-    ActorFrameIn, ActorPost, AnimKey, BonePose, ClaimBones, ClaimSpec, CodeModV04, Foot, MotionOut,
-    PoseOut, QueryMask, Ray, RootMotionMode,
+    anim_assets, anim_events, motion_types, movement_control, physical_rig, pose_control,
+    spatial_batch, ActorFrameIn, ActorPost, AnimKey, BodyMode, BonePose, ClaimBones, ClaimSpec,
+    CodeModV04, Foot, MotionOut, MotorTarget, PoseOut, QueryMask, Ray, RootMotionMode,
 };
 
 const PLAYER: u32 = 0x14;
@@ -56,6 +58,8 @@ impl CodeModV04 for M1Fixture {
         }
         movement_control::claim_movement(PLAYER, RootMotionMode::ModDisplacement)
             .map_err(|e| e.message)?;
+        // Only when the manifest grants physics.rig; the others test without it.
+        let _ = physical_rig::create_rig(PLAYER);
         Ok(())
     }
 
@@ -78,6 +82,51 @@ impl CodeModV04 for M1Fixture {
             })
             .collect();
         let hits = spatial_batch::raycast_batch(&rays);
+        for f in &frames {
+            if physical_rig::set_modes(f.actor, &[(1, BodyMode::Powered)]).is_ok() {
+                let _ = physical_rig::set_targets(
+                    f.actor,
+                    &[MotorTarget {
+                        body: 1,
+                        rot: Quat {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            w: 1.0,
+                        },
+                        stiffness: 100.0,
+                        damping: 10.0,
+                        max_torque: 50.0,
+                    }],
+                );
+                let _ = physical_rig::impulse_at(
+                    f.actor,
+                    0,
+                    f.root.pos,
+                    Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 10.0,
+                    },
+                );
+                // Refused: not a rotation.
+                let _ = physical_rig::set_targets(
+                    f.actor,
+                    &[MotorTarget {
+                        body: 1,
+                        rot: Quat {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            w: 0.0,
+                        },
+                        stiffness: 1.0,
+                        damping: 1.0,
+                        max_torque: 1.0,
+                    }],
+                );
+            }
+        }
         let mut out: Vec<MotionOut> = frames
             .iter()
             .zip(hits)

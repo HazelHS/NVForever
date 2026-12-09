@@ -75,8 +75,8 @@ mod wit_v04 {
     });
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, anim_events, motion_kernels, motion_types, movement_control, pose_control,
-    spatial_batch,
+    anim_assets, anim_events, motion_kernels, motion_types, movement_control, physical_rig,
+    pose_control, spatial_batch,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -550,6 +550,137 @@ impl motion_kernels::Host for Data {
     fn release_matrix(&mut self, m: motion_kernels::FeatureMatrix) -> Result<(), types::Error> {
         self.v04_read_stage("motion-kernels", "anim.pose")?;
         self.kernels.release(m.token).map_err(kernel_error)
+    }
+}
+
+impl Data {
+    /// Rig commands: the motion instance, inside a motion stage.
+    fn rig_command(&mut self, command: phase4a::RigCommand) -> Result<(), types::Error> {
+        self.v04_api("physical-rig")?;
+        self.check_permission("physics.rig")?;
+        let Some(buffer) = self.keys.as_mut() else {
+            return Err(wrong_stage(
+                "physical-rig commands run only inside on-motion-prepare or on-pose-finalize",
+            ));
+        };
+        buffer
+            .push_rig(command)
+            .map_err(|e| invalid_arg(e.to_string()))
+    }
+
+    /// Rig reads: the motion instance.
+    fn rig_read(&self) -> Result<std::sync::Arc<dyn phase4a::Phase4aHost>, types::Error> {
+        self.v04_read_stage("physical-rig", "physics.rig")?;
+        if !self.motion {
+            return Err(wrong_stage("physical-rig reads run on the motion tier"));
+        }
+        self.phase4a_host()
+    }
+}
+
+impl physical_rig::Host for Data {
+    fn create_rig(&mut self, actor: u32) -> Result<physical_rig::Rig, types::Error> {
+        let token = self.claim(
+            "physical-rig",
+            "physics.rig",
+            actor,
+            HandleKind::PhysicalRig,
+            phase4a::MAX_RIGS_PER_MOD,
+            |token| Phase4aCommand::CreateRig { token, actor },
+        )?;
+        Ok(physical_rig::Rig { token })
+    }
+
+    fn destroy_rig(&mut self, rig: physical_rig::Rig) -> Result<(), types::Error> {
+        self.release(
+            "physical-rig",
+            "physics.rig",
+            rig.token,
+            HandleKind::PhysicalRig,
+            |token| Phase4aCommand::DestroyRig { token },
+        )
+    }
+
+    fn set_modes(
+        &mut self,
+        actor: u32,
+        modes: Vec<(u16, physical_rig::BodyMode)>,
+    ) -> Result<(), types::Error> {
+        let modes = modes
+            .into_iter()
+            .map(|(b, m)| {
+                (
+                    b,
+                    match m {
+                        physical_rig::BodyMode::Kinematic => phase4a::BodyMode::Kinematic,
+                        physical_rig::BodyMode::Powered => phase4a::BodyMode::Powered,
+                        physical_rig::BodyMode::Limp => phase4a::BodyMode::Limp,
+                    },
+                )
+            })
+            .collect();
+        self.rig_command(phase4a::RigCommand::SetModes { actor, modes })
+    }
+
+    fn set_targets(
+        &mut self,
+        actor: u32,
+        targets: Vec<physical_rig::MotorTarget>,
+    ) -> Result<(), types::Error> {
+        let targets = targets
+            .into_iter()
+            .map(|t| phase4a::MotorTarget {
+                body: t.body,
+                rot: from_quat(t.rot),
+                stiffness: t.stiffness,
+                damping: t.damping,
+                max_torque: t.max_torque,
+            })
+            .collect();
+        self.rig_command(phase4a::RigCommand::SetTargets { actor, targets })
+    }
+
+    fn impulse_at(
+        &mut self,
+        actor: u32,
+        body: u16,
+        point: types::Vec3,
+        impulse: types::Vec3,
+    ) -> Result<(), types::Error> {
+        self.rig_command(phase4a::RigCommand::Impulse {
+            actor,
+            body,
+            point: from_vec3(point),
+            impulse: from_vec3(impulse),
+        })
+    }
+
+    fn layout(&mut self, actor: u32) -> Result<physical_rig::RigLayout, types::Error> {
+        let info = self
+            .rig_read()?
+            .rig_info(actor)
+            .ok_or_else(|| gameplay::error(ErrorCode::NotFound, "no rig built for this actor"))?;
+        Ok(physical_rig::RigLayout {
+            bodies: info.bodies,
+            parents: info.parents,
+        })
+    }
+
+    fn body_states(&mut self, actor: u32) -> Result<Vec<physical_rig::BodyState>, types::Error> {
+        let states = self
+            .rig_read()?
+            .rig_body_states(actor)
+            .ok_or_else(|| gameplay::error(ErrorCode::NotFound, "no rig built for this actor"))?;
+        Ok(states
+            .into_iter()
+            .map(|s| physical_rig::BodyState {
+                body: s.body,
+                pos: to_vec3(s.pos),
+                rot: to_quat(s.rot),
+                lin_vel: to_vec3(s.lin_vel),
+                ang_vel: to_vec3(s.ang_vel),
+            })
+            .collect())
     }
 }
 

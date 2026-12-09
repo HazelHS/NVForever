@@ -104,7 +104,8 @@ function-prefix = "M1_"
     Package::open(&mod_dir).unwrap()
 }
 
-const ALL_PERMS: &str = r#""anim.pose", "anim.movement", "anim.assets", "game.read""#;
+const ALL_PERMS: &str =
+    r#""anim.pose", "anim.movement", "anim.assets", "game.read", "physics.rig""#;
 
 fn load(tmp: &std::path::Path, pkg: &Package) -> (Host, Arc<RecordingPhase4aHost>, WorldFixture) {
     let fixture = WorldFixture::new();
@@ -181,7 +182,7 @@ fn claims_reach_the_bridge_and_both_stages_round_trip() {
     let (mut host, rec, _fixture) = load(tmp.path(), &pkg);
 
     let commands = rec.commands();
-    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(commands.len(), 3, "{commands:?}");
     match &commands[0] {
         Phase4aCommand::ClaimPose { actor, spec, .. } => {
             assert_eq!(*actor, 0x14);
@@ -317,7 +318,7 @@ fn an_overrun_stops_only_the_motion_instance_and_it_restarts() {
     assert!(host.motion_mods().is_empty());
     assert_eq!(rec.scope_events(), before + 1, "motion scope retired once");
     // The gameplay instance and its claims are untouched.
-    assert_eq!(rec.commands().len(), 2);
+    assert_eq!(rec.commands().len(), 3);
     assert!(host
         .scope_owner("m1-spin", crate::modifiers::TierKind::Gameplay)
         .is_some());
@@ -439,4 +440,62 @@ fn motion_lean_example_moves_and_leans_the_player() {
         posed.poses[0].bones[0].1.rot[0].abs() > 1e-4,
         "the spine leans"
     );
+}
+
+#[test]
+fn rigs_are_created_from_gameplay_and_driven_from_the_motion_tier() {
+    use crate::phase4a::{BodyMode, MotorTarget, RigCommand};
+    let tmp = tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-rig", "0.4", ALL_PERMS);
+    let (mut host, rec, _fixture) = load(tmp.path(), &pkg);
+    let commands = rec.commands();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, Phase4aCommand::CreateRig { actor: 0x14, .. })),
+        "{commands:?}"
+    );
+    let prepared = host
+        .motion_prepare("m1-rig", 0.5, vec![frame(0x14, [0.0; 3])], BUDGET)
+        .unwrap();
+    assert_eq!(
+        prepared.rig,
+        [
+            RigCommand::SetModes {
+                actor: 0x14,
+                modes: vec![(1, BodyMode::Powered)]
+            },
+            RigCommand::SetTargets {
+                actor: 0x14,
+                targets: vec![MotorTarget {
+                    body: 1,
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    stiffness: 100.0,
+                    damping: 10.0,
+                    max_torque: 50.0
+                }]
+            },
+            RigCommand::Impulse {
+                actor: 0x14,
+                body: 0,
+                point: [10.0, 20.0, 30.0],
+                impulse: [0.0, 0.0, 10.0]
+            },
+        ],
+        "the zero rotation is refused"
+    );
+    // A component importing physical-rig without physics.rig does not load.
+    let fixture = WorldFixture::new();
+    let mut game = fixture.game();
+    let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+    let pkg = write_m1_package(
+        tmp.path(),
+        "m1-norig",
+        "0.4",
+        r#""anim.pose", "anim.movement", "anim.assets", "game.read""#,
+    );
+    let err = host
+        .load_package_in_game(&pkg, tmp.path(), None, &mut game)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("physics.rig"), "{err:#}");
 }

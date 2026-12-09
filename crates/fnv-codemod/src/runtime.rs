@@ -270,7 +270,7 @@ struct Data {
     /// `motion-kernels` matrices this instance uploaded.
     kernels: crate::motion_kernels::Matrices,
     /// `anim-events` keys of the motion call running now; `None` outside one.
-    keys: Option<crate::phase4a::KeyBuffer>,
+    keys: Option<crate::phase4a::CallBuffer>,
 }
 
 impl types::Host for Data {}

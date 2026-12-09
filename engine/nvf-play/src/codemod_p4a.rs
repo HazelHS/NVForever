@@ -24,9 +24,9 @@ use fnv_codemod::modifiers::{OwnerScope, TierKind};
 use fnv_codemod::owned_handles::{HandleKind, HandleToken};
 use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
-    GroundSample, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit, RootMotionMode,
-    RootTransform, SkeletonInfo, SpeedClass, Stance, SuspendReason, SweepHit,
-    MAX_PACKAGE_FILE_BYTES,
+    GroundSample, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit, RigBodyState,
+    RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass, Stance,
+    SuspendReason, SweepHit, MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::{read_bounded_handle, ScopeEvent};
 use fnv_sim::FormId;
@@ -69,6 +69,11 @@ struct Inner {
     finished: Vec<(OwnerScope, HandleToken)>,
     /// `[CodeMods] MotionBudgetMs`; `None`: [`MOTION_BUDGET`].
     budget: Option<Duration>,
+    /// Committed physical rigs: actor by (owner, token).
+    rigs: BTreeMap<(OwnerScope, HandleToken), u32>,
+    /// Published by the engine's rig system for `physical-rig` reads.
+    layouts: HashMap<u32, RigInfo>,
+    body_states: HashMap<u32, Vec<RigBodyState>>,
 }
 
 /// Thread-safe engine bridge for API 0.4 (`pose-control`, `movement-control`,
@@ -86,6 +91,33 @@ impl Phase4aBridge {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Actors with a physical rig, each once, ascending.
+    pub fn rig_actors(&self) -> Vec<u32> {
+        let mut actors: Vec<u32> = self.lock().rigs.values().copied().collect();
+        actors.sort_unstable();
+        actors.dedup();
+        actors
+    }
+
+    /// Publish an actor's rig layout (`None`: the rig is gone).
+    pub fn set_rig_layout(&self, actor: u32, layout: Option<RigInfo>) {
+        let mut inner = self.lock();
+        match layout {
+            Some(l) => {
+                inner.layouts.insert(actor, l);
+            }
+            None => {
+                inner.layouts.remove(&actor);
+                inner.body_states.remove(&actor);
+            }
+        }
+    }
+
+    /// Publish an actor's rig bodies after a physics step.
+    pub fn set_rig_body_states(&self, actor: u32, states: Vec<RigBodyState>) {
+        self.lock().body_states.insert(actor, states);
     }
 
     /// The motion budget per frame, from `[CodeMods] MotionBudgetMs`.
@@ -171,6 +203,12 @@ impl Phase4aHost for Phase4aBridge {
                     Phase4aCommand::ReleaseMovement { token } => {
                         inner.movement.remove(&(owner.clone(), *token));
                     }
+                    Phase4aCommand::CreateRig { token, actor } => {
+                        inner.rigs.insert((owner.clone(), *token), *actor);
+                    }
+                    Phase4aCommand::DestroyRig { token } => {
+                        inner.rigs.remove(&(owner.clone(), *token));
+                    }
                 },
                 Phase4aAction::Scope(event) => match event {
                     ScopeEvent::HandlesReleased { owner, released } => {
@@ -182,6 +220,9 @@ impl Phase4aHost for Phase4aBridge {
                                 HandleKind::MovementClaim => {
                                     inner.movement.remove(&(owner.clone(), *token));
                                 }
+                                HandleKind::PhysicalRig => {
+                                    inner.rigs.remove(&(owner.clone(), *token));
+                                }
                                 _ => {}
                             }
                         }
@@ -189,6 +230,7 @@ impl Phase4aHost for Phase4aBridge {
                     ScopeEvent::OwnerRetired { owner, .. } => {
                         inner.pose.retain(|(o, _), _| o != owner);
                         inner.movement.retain(|(o, _), _| o != owner);
+                        inner.rigs.retain(|(o, _), _| o != owner);
                     }
                     ScopeEvent::LayersCleared { .. } => {}
                 },
@@ -232,6 +274,14 @@ impl Phase4aHost for Phase4aBridge {
                 })
             })
             .collect()
+    }
+
+    fn rig_info(&self, actor: u32) -> Option<RigInfo> {
+        self.lock().layouts.get(&actor).cloned()
+    }
+
+    fn rig_body_states(&self, actor: u32) -> Option<Vec<RigBodyState>> {
+        self.lock().body_states.get(&actor).cloned()
     }
 
     fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
@@ -338,6 +388,8 @@ pub struct MotionFrame {
     player_counts: Option<CombatCounts>,
     /// Keys mods emitted this frame, for the engine's consumers.
     pub keys: Vec<(String, u32, AnimKey)>,
+    /// Rig commands mods queued this frame, in order, for the rig system.
+    pub rig: Vec<(String, RigCommand)>,
     /// Actors the engine owns this frame (dead, out cold, in conversation):
     /// still sent, flagged `suspended`, but their root motion and pose are
     /// not used (design §6.2 Suspension).
@@ -377,6 +429,20 @@ impl MotionFrame {
         }
         let taken = (self.keys.len() - before) as u64;
         self.stats.entry(mod_id.to_owned()).or_default().keys += taken;
+    }
+
+    /// Keep a call's rig commands, except for actors the engine owns now.
+    pub fn take_rig(&mut self, mod_id: &str, commands: Vec<RigCommand>) {
+        for c in commands {
+            let actor = match &c {
+                RigCommand::SetModes { actor, .. }
+                | RigCommand::SetTargets { actor, .. }
+                | RigCommand::Impulse { actor, .. } => *actor,
+            };
+            if !self.suspended.contains(&actor) {
+                self.rig.push((mod_id.to_owned(), c));
+            }
+        }
     }
 
     /// Record a mod's prepare call this frame.
@@ -776,6 +842,7 @@ pub fn motion_prepare(
     frame.tick = frame.tick.wrapping_add(1);
     frame.held.clear();
     frame.keys.clear();
+    frame.rig.clear();
     frame.suspended.clear();
     frame.spent = Duration::ZERO;
     frame.dt = time.delta_secs();
@@ -917,6 +984,7 @@ pub fn motion_prepare(
                         frame.states.insert((mod_id.clone(), out.actor), out.state);
                     }
                     frame.take_keys(&mod_id, prepared.keys);
+                    frame.take_rig(&mod_id, prepared.rig);
                 }
                 Err(fnv_codemod::MotionCallError::NoMotionTier) => {}
                 Err(e) => {
@@ -1183,6 +1251,91 @@ mod tests {
         anim.swing = Some("attackleft_b".into());
         let (events, _) = combat_events(Some(counts), &anim);
         assert_eq!(events, [AnimEvent::MeleeStart]);
+    }
+
+    #[test]
+    fn rigs_follow_commands_releases_and_retire() {
+        let bridge = Phase4aBridge::new();
+        let (a, b) = (owner("mod-a"), owner("mod-b"));
+        let tok = |n| HandleToken::new(n).unwrap();
+        bridge.apply_actions(&[
+            Phase4aAction::Command {
+                owner: a.clone(),
+                command: Phase4aCommand::CreateRig {
+                    token: tok(1),
+                    actor: 7,
+                },
+            },
+            Phase4aAction::Command {
+                owner: a.clone(),
+                command: Phase4aCommand::CreateRig {
+                    token: tok(2),
+                    actor: 5,
+                },
+            },
+            Phase4aAction::Command {
+                owner: b.clone(),
+                command: Phase4aCommand::CreateRig {
+                    token: tok(1),
+                    actor: 7,
+                },
+            },
+        ]);
+        assert_eq!(
+            bridge.rig_actors(),
+            vec![5, 7],
+            "each actor once, ascending"
+        );
+        bridge.apply_actions(&[Phase4aAction::Command {
+            owner: a.clone(),
+            command: Phase4aCommand::DestroyRig { token: tok(2) },
+        }]);
+        assert_eq!(bridge.rig_actors(), vec![7]);
+        bridge.apply_actions(&[Phase4aAction::Scope(ScopeEvent::HandlesReleased {
+            owner: b.clone(),
+            released: vec![(tok(1), OwnedResource::new(HandleKind::PhysicalRig, 7))],
+        })]);
+        assert_eq!(bridge.rig_actors(), vec![7], "mod-a's rig on 7 stays");
+        bridge.apply_actions(&[Phase4aAction::Scope(ScopeEvent::OwnerRetired {
+            owner: a.clone(),
+            reason: fnv_codemod::RetireReason::Unload,
+            targets: Vec::new(),
+            released: Vec::new(),
+        })]);
+        assert!(bridge.rig_actors().is_empty());
+
+        let layout = RigInfo {
+            bodies: vec!["Bip01 Pelvis".into()],
+            parents: vec![-1],
+        };
+        bridge.set_rig_layout(7, Some(layout.clone()));
+        let state = RigBodyState {
+            body: 0,
+            pos: [1.0, 2.0, 3.0],
+            rot: [0.0, 0.0, 0.0, 1.0],
+            lin_vel: [0.0; 3],
+            ang_vel: [0.0; 3],
+        };
+        bridge.set_rig_body_states(7, vec![state]);
+        assert_eq!(bridge.rig_info(7), Some(layout));
+        assert_eq!(bridge.rig_body_states(7), Some(vec![state]));
+        bridge.set_rig_layout(7, None);
+        assert_eq!(bridge.rig_info(7), None);
+        assert_eq!(bridge.rig_body_states(7), None, "states go with the layout");
+    }
+
+    #[test]
+    fn rig_commands_of_suspended_actors_are_dropped() {
+        let mut frame = MotionFrame::default();
+        frame.suspended.insert(2);
+        let impulse = |actor| RigCommand::Impulse {
+            actor,
+            body: 0,
+            point: [0.0; 3],
+            impulse: [0.0, 0.0, 1.0],
+        };
+        frame.take_rig("m", vec![impulse(1), impulse(2)]);
+        assert_eq!(frame.rig, vec![("m".to_owned(), impulse(1))]);
     }
 
     #[test]

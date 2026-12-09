@@ -77,8 +77,8 @@ pub mod bindings {
 
 pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, anim_events, motion_kernels, motion_types, movement_control, pose_control,
-    spatial_batch,
+    anim_assets, anim_events, motion_kernels, motion_types, movement_control, physical_rig,
+    pose_control, spatial_batch,
 };
 pub use motion_kernels::{FeatureMatrix, IndexKind, RowRange};
 pub use motion_types::{
@@ -87,6 +87,7 @@ pub use motion_types::{
     SuspendReason,
 };
 pub use movement_control::{MovementClaim, RootMotionMode};
+pub use physical_rig::{BodyMode, BodyState, MotorTarget, Rig, RigLayout};
 pub use pose_control::{ClaimBones, ClaimSpec, PoseClaim};
 pub use spatial_batch::{CapsuleSweep, QueryMask, Ray, RayHit, SweepHit};
 

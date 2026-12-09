@@ -13,8 +13,8 @@
 
 use super::{contain_host_panic, v04, Host, RetireReason, Tier, VisualLog, EPOCH_PERIOD};
 use crate::phase4a::{
-    validate_motion_outputs, validate_pose_outputs, ActorFrameIn, ActorPost, AnimKey, KeyBuffer,
-    MotionOut, OutputError, PoseOut,
+    validate_motion_outputs, validate_pose_outputs, ActorFrameIn, ActorPost, AnimKey, CallBuffer,
+    MotionOut, OutputError, PoseOut, RigCommand,
 };
 use std::time::Duration;
 
@@ -52,6 +52,8 @@ pub struct MotionPrepared {
     pub refused: Vec<OutputError>,
     /// `anim-events.emit` keys from this call, in order.
     pub keys: Vec<(u32, AnimKey)>,
+    /// `physical-rig` commands from this call, in order.
+    pub rig: Vec<RigCommand>,
 }
 
 /// Validated `on-pose-finalize` results for one mod.
@@ -61,6 +63,8 @@ pub struct PoseFinalized {
     pub refused: Vec<OutputError>,
     /// `anim-events.emit` keys from this call, in order.
     pub keys: Vec<(u32, AnimKey)>,
+    /// `physical-rig` commands from this call, in order.
+    pub rig: Vec<RigCommand>,
 }
 
 impl Host {
@@ -85,7 +89,7 @@ impl Host {
     ) -> Result<MotionPrepared, MotionCallError> {
         let sent: Vec<u32> = frames.iter().map(|f| f.actor).collect();
         let frames: Vec<_> = frames.into_iter().map(v04::to_wit_frame).collect();
-        let (raw, keys) = self.call_motion(mod_id, budget, sent.clone(), move |tier| {
+        let (raw, buffer) = self.call_motion(mod_id, budget, sent.clone(), move |tier| {
             let func = tier
                 .on_motion_prepare
                 .ok_or_else(|| wasmtime::Error::msg("on-motion-prepare is not exported"))?;
@@ -98,7 +102,8 @@ impl Host {
         Ok(MotionPrepared {
             outputs,
             refused,
-            keys,
+            keys: buffer.keys,
+            rig: buffer.rig,
         })
     }
 
@@ -115,7 +120,7 @@ impl Host {
         let sent: Vec<(u32, usize)> = posts.iter().map(|p| (p.actor, p.bone_count)).collect();
         let posts: Vec<_> = posts.into_iter().map(v04::to_wit_post).collect();
         let actors = sent.iter().map(|&(a, _)| a).collect();
-        let (raw, keys) = self.call_motion(mod_id, budget, actors, move |tier| {
+        let (raw, buffer) = self.call_motion(mod_id, budget, actors, move |tier| {
             let func = tier
                 .on_pose_finalize
                 .ok_or_else(|| wasmtime::Error::msg("on-pose-finalize is not exported"))?;
@@ -128,7 +133,8 @@ impl Host {
         Ok(PoseFinalized {
             poses,
             refused,
-            keys,
+            keys: buffer.keys,
+            rig: buffer.rig,
         })
     }
 
@@ -190,7 +196,7 @@ impl Host {
         budget: Duration,
         actors: Vec<u32>,
         call: impl FnOnce(&mut Tier) -> wasmtime::Result<T>,
-    ) -> Result<(T, Vec<(u32, AnimKey)>), MotionCallError> {
+    ) -> Result<(T, CallBuffer), MotionCallError> {
         self.restart_motion(mod_id);
         let time = self.time;
         let Some(ticker) = &self.ticker else {
@@ -211,7 +217,7 @@ impl Host {
             *log.lock().unwrap() = VisualLog::default();
         }
         tier.store.data().scope.begin();
-        tier.store.data_mut().keys = Some(KeyBuffer::for_call(actors));
+        tier.store.data_mut().keys = Some(CallBuffer::for_call(actors));
         let result = {
             let _epoch = ticker.enter();
             contain_host_panic(|| {
@@ -220,17 +226,11 @@ impl Host {
                 Ok(call(tier)?)
             })
         };
-        let keys = tier
-            .store
-            .data_mut()
-            .keys
-            .take()
-            .map(|b| b.keys)
-            .unwrap_or_default();
+        let buffer = tier.store.data_mut().keys.take().unwrap_or_default();
         match result {
             Ok(value) => {
                 tier.store.data().scope.commit();
-                Ok((value, keys))
+                Ok((value, buffer))
             }
             Err(e) => {
                 let message = format!("{e:#}");

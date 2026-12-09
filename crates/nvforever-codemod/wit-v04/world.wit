@@ -270,6 +270,50 @@ interface motion-kernels {
     release-matrix: func(m: feature-matrix) -> result<_, error>;
 }
 
+// Gated by `physics.rig` (api = "0.4"). Physical bodies on living characters
+// (docs/design/code-mods-0.4-animation.md §6.5). The gameplay tier creates a
+// rig on an actor it holds a pose claim on; the motion tier drives it by actor
+// from on-motion-prepare or on-pose-finalize. Motors run in the engine at every
+// physics step; commands apply before the next step.
+interface physical-rig {
+    use nvforever:api/types@0.1.0.{vec3, quat, error};
+
+    record rig { token: u64 }
+
+    enum body-mode {
+        // Follows the animated pose (the start).
+        kinematic,
+        // Dynamic; its joint's motors turn it towards its target.
+        powered,
+        // Dynamic; only its joint's damping.
+        limp,
+    }
+
+    // The body's bone rotation relative to its joint parent's bone, and the
+    // motor's stiffness, damping and torque cap (finite, not negative).
+    record motor-target { body: u16, rot: quat, stiffness: f32, damping: f32, max-torque: f32 }
+
+    // A body's bone after the last physics step, game units.
+    record body-state { body: u16, pos: vec3, rot: quat, lin-vel: vec3, ang-vel: vec3 }
+
+    // Each body's bone name and its joint parent body (-1: the root).
+    record rig-layout { bodies: list<string>, parents: list<s32> }
+
+    // Gameplay tier. At most 16 rigs per mod, one per actor.
+    create-rig: func(actor: u32) -> result<rig, error>;
+    destroy-rig: func(rig: rig) -> result<_, error>;
+
+    // Motion tier, for an actor sent in the current call; at most 64 bodies a
+    // command and 256 commands a call.
+    set-modes: func(actor: u32, modes: list<tuple<u16, body-mode>>) -> result<_, error>;
+    set-targets: func(actor: u32, targets: list<motor-target>) -> result<_, error>;
+    impulse-at: func(actor: u32, body: u16, point: vec3, impulse: vec3) -> result<_, error>;
+
+    // Motion tier. Not found until the engine has built the rig.
+    layout: func(actor: u32) -> result<rig-layout, error>;
+    body-states: func(actor: u32) -> result<list<body-state>, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v03@0.3.0;
@@ -280,6 +324,7 @@ world code-mod-host-v04 {
     import anim-assets;
     import motion-kernels;
     import anim-events;
+    import physical-rig;
 }
 
 world code-mod-v04 {
@@ -291,6 +336,7 @@ world code-mod-v04 {
     import anim-assets;
     import motion-kernels;
     import anim-events;
+    import physical-rig;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     // Motion tier (docs/design/code-mods-0.4-animation.md §4-5). Only called on
     // the motion instance, with every actor the mod holds a pose claim on.
