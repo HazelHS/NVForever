@@ -4305,7 +4305,7 @@ mod startup_tests {
     use super::*;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum Hook { Title, Restore, Restart, LoadEvent, PostLoadEvent, LoadFiles, NewGameFiles }
+    pub(super) enum Hook { Title, Restore, Restart, LoadEvent, PostLoadEvent, LoadFiles, NewGameFiles, CodeModLoad }
 
     std::thread_local! {
         static HOOKS: std::cell::RefCell<Option<Vec<Hook>>> = const { std::cell::RefCell::new(None) };
@@ -4462,42 +4462,6 @@ End
             }
         }
     }
-}
-
-#[cfg(test)]
-mod start_menu_frames_tests {
-    use super::slowest_line;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    #[test]
-    fn the_slowest_scripts_read_in_order_with_their_time() {
-        assert_eq!(slowest_line(&[]), "none ran");
-        let a: Arc<str> = Arc::from("McmQuest (01000ADA) in Mod.esp");
-        let b: Arc<str> = Arc::from("Other (02000800) in Other.esp");
-        let line = slowest_line(&[(fnv_sim::FormId(0x0100_0ADA), a, Duration::from_micros(12_500)), (fnv_sim::FormId(0x0200_0800), b, Duration::from_micros(300))]);
-        assert_eq!(line, "McmQuest (01000ADA) in Mod.esp 12.5 ms, Other (02000800) in Other.esp 0.3 ms");
-    }
-}
-
-#[cfg(test)]
-mod startup_tests {
-    use super::*;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum Hook { Title, LoadEvent, PostLoadEvent, CodeModLoad }
-
-    std::thread_local! {
-        static HOOKS: std::cell::RefCell<Option<Vec<Hook>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    pub(super) fn note(hook: Hook) {
-        HOOKS.with_borrow_mut(|hooks| {
-            if let Some(hooks) = hooks {
-                hooks.push(hook);
-            }
-        });
-    }
 
     #[test]
     fn code_mod_game_loaded_follows_extender_load_hooks() {
@@ -4533,6 +4497,22 @@ End
         assert_eq!(seen, [Hook::LoadEvent, Hook::PostLoadEvent, Hook::CodeModLoad]);
         assert_eq!(rt.game.ui_tree.get_float("HUDMainMenu/_order"), Some(2.0));
         assert!(console(&mut rt, "codemods").contains("faulted"));
+    }
+}
+
+#[cfg(test)]
+mod start_menu_frames_tests {
+    use super::slowest_line;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn the_slowest_scripts_read_in_order_with_their_time() {
+        assert_eq!(slowest_line(&[]), "none ran");
+        let a: Arc<str> = Arc::from("McmQuest (01000ADA) in Mod.esp");
+        let b: Arc<str> = Arc::from("Other (02000800) in Other.esp");
+        let line = slowest_line(&[(fnv_sim::FormId(0x0100_0ADA), a, Duration::from_micros(12_500)), (fnv_sim::FormId(0x0200_0800), b, Duration::from_micros(300))]);
+        assert_eq!(line, "McmQuest (01000ADA) in Mod.esp 12.5 ms, Other (02000800) in Other.esp 0.3 ms");
     }
 }
 
