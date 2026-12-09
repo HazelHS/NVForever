@@ -1571,6 +1571,7 @@ mod tests {
             mod_id: Arc::from("coop-demo"),
             tier: TierKind::Gameplay,
             generation: InstanceGeneration(1),
+            worker: 0,
         };
         host_bridge.update_lobby_meta(true, true, 0, vec![]);
         host_bridge.apply_actions(&[Phase3aAction::Command {
@@ -1936,6 +1937,7 @@ mod tests {
             mod_id: Arc::from("coop-demo"),
             tier: TierKind::Gameplay,
             generation: InstanceGeneration(1),
+            worker: 0,
         };
         for i in 0..26 {
             host_bridge.apply_actions(&[Phase3aAction::Command {

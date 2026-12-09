@@ -70,6 +70,7 @@ use crate::seam::{Admission, Admit, Transport};
 
 pub use crate::repl::ActorPose;
 use crate::repl::{ACTORS_PER_PACKET, ACTOR_BYTES};
+use crate::motion_net::{MotionBudget, MotionEntry};
 
 pub const MAGIC: [u8; 4] = *b"NVCO";
 /// The protocol's version: a packet of another is dropped. 138 is the core protocol on
@@ -103,7 +104,9 @@ pub const MAGIC: [u8; 4] = *b"NVCO";
 /// tag 11), which an older guest cannot unpack.
 /// 212 adds Code Mods 0.3 co-op networking ([`Msg::CodemodUnreliable`], kind 45, and reliable
 /// item kind `0x60` `CODEMOD_REL`), which an older build cannot unpack.
-pub const VERSION: u8 = 212;
+/// 213 adds the Code Mods 0.4 motion channel ([`Msg::Motion`], kind 46,
+/// [`crate::motion_net`]), which an older guest cannot unpack.
+pub const VERSION: u8 = 213;
 
 pub const MAX_GUESTS: usize = 5;
 pub const SEND_HZ: u32 = 20;
@@ -649,6 +652,10 @@ pub enum Msg {
     Actors { seq: u32, ms: u32, poses: Vec<ActorPose> },
     /// Unreliable code-mod channel datagram (`crate::codemod_net`).
     CodemodUnreliable { payload: Vec<u8> },
+    /// The host's motion for one motion mod's actors, for one guest
+    /// ([`crate::motion_net`]): all packets of one round share `seq`; `ms` as
+    /// [`Msg::Actors`]'.
+    Motion { seq: u32, ms: u32, mod_id: String, entries: Vec<MotionEntry> },
 }
 
 impl Msg {
@@ -678,6 +685,7 @@ impl Msg {
             Msg::Revive { .. } => Kind::Revive,
             Msg::Actors { .. } => Kind::Actors,
             Msg::CodemodUnreliable { .. } => Kind::CodemodUnreliable,
+            Msg::Motion { .. } => Kind::Motion,
         }
     }
 }
@@ -753,6 +761,9 @@ pub enum Event {
     Actors { ms: u32, here_ms: u32, poses: Vec<ActorPose> },
     /// Unreliable code-mod channel datagram from player `id` (the host: 0).
     CodemodUnreliable { id: u8, payload: Vec<u8> },
+    /// The host's motion for some of one motion mod's actors (guests only), clocks as
+    /// [`Event::Actors`]'.
+    Motion { ms: u32, here_ms: u32, mod_id: String, entries: Vec<MotionEntry> },
 }
 
 impl Event {
@@ -763,7 +774,7 @@ impl Event {
             Event::Welcomed(id) | Event::Lost(id) | Event::Back(id) | Event::Left(id) => Some(*id),
             Event::Joined { id, .. } | Event::State { id, .. } | Event::Look { id, .. } | Event::Named { id, .. } | Event::Reliable { id, .. } | Event::RelReset { id } | Event::CodemodUnreliable { id, .. } => Some(*id),
             Event::Refused | Event::HostLost | Event::HostBack | Event::HostGone | Event::Kicked { .. } => Some(0),
-            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::Actors { .. } => None,
+            Event::Npcs(_) | Event::Hit { .. } | Event::Unlocked { .. } | Event::Clock(_) | Event::Scene(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Door { .. } | Event::Revived { .. } | Event::ReviveAsked { .. } | Event::Actors { .. } | Event::Motion { .. } => None,
         }
     }
 
@@ -887,6 +898,11 @@ struct WorldWire {
     /// The host's actor rounds sent, a guest's newest heard.
     actor_seq: u32,
     heard_actors: Option<u32>,
+    /// The host's motion rounds sent and each guest's budget for them; a guest's newest
+    /// round heard of each mod ([`crate::motion_net`]).
+    motion_seq: u32,
+    motion_budgets: HashMap<u8, MotionBudget>,
+    heard_motion: HashMap<String, u32>,
 }
 
 /// One side of the link, ticked by [`Link`]'s thread (or by hand in tests).
@@ -1318,6 +1334,29 @@ impl Session {
         for chunk in poses.chunks(ACTORS_PER_PACKET) {
             self.sock_send(&Msg::Actors { seq: self.world.actor_seq, ms, poses: chunk.to_vec() }, addr);
         }
+    }
+
+    /// The host's motion for one motion mod's actors ([`crate::motion_net`]), for guest
+    /// `to`, sent now (host only): the whole round, or none of it when the guest's motion
+    /// budget is spent. Whether it went.
+    pub fn send_motion(&mut self, to: u8, mod_id: &str, entries: &[MotionEntry]) -> bool {
+        if !self.is_host() || entries.is_empty() || !crate::codemod_net::is_valid_net_key(mod_id) {
+            return false;
+        }
+        let Some(addr) = self.peers.iter().find(|p| p.id == to).and_then(|p| p.addr) else { return false };
+        let packets = crate::motion_net::pack(entries);
+        let bytes: usize = packets.iter().flatten().map(MotionEntry::size).sum::<usize>() + packets.len() * (12 + mod_id.len());
+        let now = Instant::now();
+        if !self.world.motion_budgets.entry(to).or_default().take(bytes, now) {
+            return false;
+        }
+        self.world.motion_seq = self.world.motion_seq.wrapping_add(1);
+        let ms = self.started.elapsed().as_millis() as u32;
+        for chunk in packets {
+            let msg = Msg::Motion { seq: self.world.motion_seq, ms, mod_id: mod_id.to_owned(), entries: chunk };
+            self.sock_send(&msg, addr);
+        }
+        true
     }
 
     /// Bytes sent to and heard from each player (the host: 0) so far, with the items
@@ -1785,7 +1824,7 @@ impl Session {
             }
             // Dropped by the guard: only the host sends these.
             Msg::Welcome { .. } | Msg::Full { .. } | Msg::Who | Msg::Kicked { .. } | Msg::Names { .. } => {}
-            Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } => {}
+            Msg::Npcs { .. } | Msg::Lines { .. } | Msg::Presence { .. } | Msg::Wear { .. } | Msg::Clock(_) | Msg::Scene(_) | Msg::Actors { .. } | Msg::Motion { .. } => {}
         }
     }
 
@@ -1834,6 +1873,7 @@ impl Session {
         self.world.heard_npcs = None;
         self.world.heard_lines = None;
         self.world.heard_actors = None;
+        self.world.heard_motion.clear();
     }
 
     fn guest_handle(&mut self, msg: Msg, from: SocketAddr, now: Instant) {
@@ -2019,6 +2059,20 @@ impl Session {
             }
             Msg::CodemodUnreliable { payload } => {
                 self.push_event(Event::CodemodUnreliable { id: 0, payload });
+            }
+            Msg::Motion { seq, ms, mod_id, entries } => {
+                // An older round of the mod is dropped; one far behind is a host started
+                // again (as the actor rounds take it). Mods heard are few: their ids
+                // are bounded as the 0.3 channel's, at most a handshake's worth.
+                if self.world.heard_motion.get(&mod_id).is_some_and(|&h| seq != h && !fresh(seq, h)) {
+                    return;
+                }
+                if !self.world.heard_motion.contains_key(&mod_id) && self.world.heard_motion.len() >= crate::codemod_net::MAX_HANDSHAKE_MODS {
+                    return;
+                }
+                self.world.heard_motion.insert(mod_id.clone(), seq);
+                let here_ms = self.started.elapsed().as_millis() as u32;
+                self.push_event(Event::Motion { ms, here_ms, mod_id, entries });
             }
             Msg::Lines { seq, lines } => {
                 if self.world.heard_lines.is_some_and(|l| !fresh(seq, l)) {
@@ -2349,6 +2403,11 @@ impl Link {
         self.with(|s| s.send_actors(to, poses));
     }
 
+    /// [`Session::send_motion`].
+    pub fn send_motion(&self, to: u8, mod_id: &str, entries: &[MotionEntry]) -> bool {
+        self.with(|s| s.send_motion(to, mod_id, entries))
+    }
+
     /// Stop without saying Bye: the game starts again (to load a save) and comes back
     /// with the same token before the host even marks it lost.
     pub fn abandon(mut self) {
@@ -2617,6 +2676,19 @@ pub(crate) fn encode(msg: &Msg) -> Vec<u8> {
             b.extend_from_slice(&(payload.len() as u16).to_le_bytes());
             b.extend_from_slice(payload);
         }
+        Msg::Motion { seq, ms, mod_id, entries } => {
+            b.push(46);
+            b.extend_from_slice(&seq.to_le_bytes());
+            b.extend_from_slice(&ms.to_le_bytes());
+            let id = &mod_id.as_bytes()[..mod_id.len().min(crate::codemod_net::MAX_KEY_BYTES)];
+            b.push(id.len() as u8);
+            b.extend_from_slice(id);
+            let entries = &entries[..entries.len().min(crate::motion_net::MOTION_ENTRIES_MAX)];
+            b.push(entries.len() as u8);
+            for e in entries {
+                e.write(&mut b);
+            }
+        }
     }
     b
 }
@@ -2840,6 +2912,23 @@ pub(crate) fn decode(b: &[u8]) -> Option<Msg> {
                 payload: r.take(n)?.to_vec(),
             }
         }
+        46 => {
+            let (seq, ms) = (r.u32()?, r.u32()?);
+            let n = usize::from(r.u8()?);
+            let mod_id = String::from_utf8(r.take(n)?.to_vec()).ok()?;
+            if !crate::codemod_net::is_valid_net_key(&mod_id) {
+                return None;
+            }
+            let n = usize::from(r.u8()?);
+            if n > crate::motion_net::MOTION_ENTRIES_MAX {
+                return None;
+            }
+            let mut er = crate::repl::Reader(r.0);
+            let entries = (0..n).map(|_| MotionEntry::read(&mut er)).collect::<Option<Vec<_>>>()?;
+            let used = r.0.len() - er.0.len();
+            r.take(used)?;
+            Msg::Motion { seq, ms, mod_id, entries }
+        }
         _ => return None,
     };
     r.0.is_empty().then_some(msg)
@@ -3037,6 +3126,8 @@ mod tests {
             Msg::Revive { target: 2, by: 0, perks: revive_perk::CURE_RADS },
             Msg::Actors { seq: 4, ms: 123_456, poses: Vec::new() },
             Msg::Actors { seq: 5, ms: 0, poses: (0..ACTORS_PER_PACKET as u32).map(pose).collect() },
+            Msg::Motion { seq: 6, ms: 9, mod_id: "motion-mod".into(), entries: vec![motion(1)] },
+            Msg::Motion { seq: 7, ms: 0, mod_id: "m".into(), entries: crate::motion_net::pack(&(0..60).map(motion).collect::<Vec<_>>()).swap_remove(0) },
         ] {
             let bytes = encode(&msg);
             assert!(bytes.len() <= 1500, "{} bytes: {msg:?}", bytes.len());
@@ -3170,6 +3261,7 @@ mod tests {
             Msg::Clock(ClockView::default()),
             Msg::Scene(scene()),
             Msg::Actors { seq: 1, ms: 0, poses: vec![pose(1)] },
+            Msg::Motion { seq: 1, ms: 0, mod_id: "motion-mod".into(), entries: vec![motion(1)] },
         ];
         for msg in &msgs {
             raw.send_to(&encode(msg), addr(1)).unwrap();
@@ -3177,9 +3269,9 @@ mod tests {
         clock += Duration::from_millis(10);
         host.tick(clock);
         let events = host.take_events();
-        assert!(!events.iter().any(|e| matches!(e, Event::Npcs(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Clock(_) | Event::Scene(_) | Event::Actors { .. })), "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, Event::Npcs(_) | Event::Lines(_) | Event::Presence { .. } | Event::Wear(_) | Event::Clock(_) | Event::Scene(_) | Event::Actors { .. } | Event::Motion { .. })), "{events:?}");
         let stats = host.guard_stats();
-        for kind in [Kind::Npcs, Kind::Lines, Kind::Presence, Kind::Wear, Kind::Clock, Kind::Scene, Kind::Actors] {
+        for kind in [Kind::Npcs, Kind::Lines, Kind::Presence, Kind::Wear, Kind::Clock, Kind::Scene, Kind::Actors, Kind::Motion] {
             assert!(stats.dropped.contains(&(kind, Reason::HostOnly, 1)), "{kind:?}: {stats:?}");
         }
         assert_eq!(host.bad_messages(1), msgs.len() as u64);
@@ -3341,6 +3433,57 @@ mod tests {
         clock += Duration::from_millis(10);
         host.tick(clock);
         assert!(host.take_events().contains(&Event::Revived { by: 1, perks: revive_perk::KNOWN }));
+    }
+
+    fn motion(reference: u32) -> crate::motion_net::MotionEntry {
+        crate::motion_net::MotionEntry {
+            reference,
+            pos: [reference as f32, 2.0, 3.0],
+            yaw: 0.5,
+            velocity: [1.0, 0.0, 0.0],
+            mode: crate::motion_net::mode::ANIMATED,
+            state: Some(vec![reference as u8; 8]),
+            bodies: Vec::new(),
+        }
+    }
+
+    /// The host's motion rounds reach its guest, each mod's newest only; a guest is sent
+    /// none of it while its budget is spent, and a guest sends none.
+    #[test]
+    fn the_hosts_motion_reaches_its_guest() {
+        let (h, g) = pair(addr(1), addr(2));
+        let mut host = Session::host_on(Box::new(h), Box::new(secret()));
+        let mut a = Session::join_on(Box::new(g), Box::new(secret()), &[addr(1)], 0, "A", 1);
+        let mut clock = Instant::now();
+        let step = Duration::from_millis(10);
+        run(&mut [&mut host, &mut a], &mut clock, step, |seen| welcomed(&seen[1]));
+        assert!(!a.send_motion(0, "motion-mod", &[motion(1)]), "guests send no motion");
+        assert!(!host.send_motion(1, "bad id", &[motion(1)]));
+        let round: Vec<_> = (0..40).map(motion).collect();
+        assert!(host.send_motion(1, "motion-mod", &round));
+        let seen = run(&mut [&mut host, &mut a], &mut clock, step, |seen| {
+            seen[1].iter().filter_map(|e| if let Event::Motion { entries, .. } = e { Some(entries.len()) } else { None }).sum::<usize>() >= 40
+        });
+        let heard: Vec<_> = seen[1]
+            .iter()
+            .filter_map(|e| if let Event::Motion { mod_id, entries, .. } = e { Some((mod_id.clone(), entries.clone())) } else { None })
+            .flat_map(|(m, e)| e.into_iter().map(move |e| (m.clone(), e)))
+            .collect();
+        assert!(heard.iter().all(|(m, _)| m == "motion-mod"));
+        assert_eq!(heard.into_iter().map(|(_, e)| e).collect::<Vec<_>>(), round);
+
+        // An older round of the same mod, arriving late, is dropped.
+        let late = encode(&Msg::Motion { seq: host.world.motion_seq.wrapping_sub(1), ms: 0, mod_id: "motion-mod".into(), entries: vec![motion(99)] });
+        a.guest_handle(decode(&late).unwrap(), addr(1), clock);
+        assert!(!a.take_events().iter().any(|e| matches!(e, Event::Motion { .. })));
+
+        // A spent budget sends nothing until it refills.
+        let big: Vec<_> = (0..60).map(|i| crate::motion_net::MotionEntry { state: Some(vec![1; crate::motion_net::MOTION_STATE_MAX]), ..motion(i) }).collect();
+        let mut sent = 0;
+        while host.send_motion(1, "motion-mod", &big) {
+            sent += 1;
+            assert!(sent < 10, "the budget must run out");
+        }
     }
 
     /// The host's world reaches its guest: the NPCs, the clock, the scene, the lines, the

@@ -22,6 +22,7 @@ pub mod action;
 pub mod code;
 pub mod codemod_net;
 pub mod guard;
+pub mod motion_net;
 pub mod net;
 pub mod noise;
 pub mod online;

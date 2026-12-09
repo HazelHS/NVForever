@@ -742,3 +742,30 @@ what the game built. `read-game-clip` is not built yet. [design]
   against the mod's one memory budget, so K instances share `memory-mb`; large data
   belongs in kernels (§7). Not yet measured in game: whether the split pays for its
   threads at the actor counts the game has (a few dozen in a busy cell). [hypothesis]
+
+## 20. M5 co-op motion channel as built (2026-12-09)
+
+- **Wire.** Co-op protocol 213 adds `Msg::Motion` (kind 46, `nvf_coop::motion_net`), from
+  the host only (a guest's is dropped and counted against it, as the world's messages
+  are). One message is one motion mod's id and up to 64 entries in about 1,000 bytes;
+  each entry is an NPC's reference, root position and facing, velocity, the rig's mode
+  (animated or physical), the mod's state when it is at most 512 bytes (a larger state
+  goes without it and the guest's copy keeps its own), and, while physical, its root
+  body and up to three of the root's children. Every count is bounded and every float
+  finite on read. [design]
+- **Budget.** Its own, not the 0.3 `coop-net` limits: a token bucket per guest of
+  96 KiB/s with a 32 KiB burst; a round goes whole or not at all. Rounds go at 15 Hz;
+  each mod's newest round wins on the guest. [design; values hypothesis: about 45 KB/s
+  for 20 actors at 20 Hz with 64-byte states]
+- **Host.** After each motion-prepare, the host keeps each mod's NPC results
+  (`MotionFrame::coop`); `nvforever::coop::motion_sync` sends them to every guest. The
+  player's own motion is not sent: the players' states carry it. [design]
+- **Guest.** For an NPC the host's round named in the last 0.5 s, the guest's copy of
+  the mod gets the host's state in place of its own and the `ragdolled` flag when the
+  host's rig is physical; its root motion is not used, as the host's actor stream
+  (`Msg::Actors`) moves the NPC. The pose stage runs as before on the guest's own copy.
+  [design]
+- **Limits.** The guest does not yet build a rig of its own from the bodies sent (they
+  reach `MotionFrame::coop.heard` for that); an NPC's sends are not yet thinned by its
+  distance from each guest, as the actor stream's are. Not run in a two-game co-op
+  session yet. [hypothesis]

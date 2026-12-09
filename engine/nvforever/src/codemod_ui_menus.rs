@@ -2719,6 +2719,7 @@ mod tests {
             tier: TierKind::Gameplay,
             session: fnv_codemod::modifiers::SessionEpoch(1),
             generation: fnv_codemod::modifiers::InstanceGeneration(1),
+            worker: 0,
         }
     }
 

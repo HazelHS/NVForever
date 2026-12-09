@@ -433,6 +433,75 @@ pub struct MotionFrame {
     pub capture_left: Option<f32>,
     /// A finished capture, for the engine to write to its cache.
     pub finished_capture: Option<fnv_codemod::motion_capture::Capture>,
+    /// Co-op's motion channel (design §10, §20), filled and read by the
+    /// engine's co-op.
+    pub coop: CoopMotion,
+}
+
+/// Which side of a co-op session this game's motion is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoopRole {
+    /// No session (or no guest to share with): motion stays local.
+    #[default]
+    Off,
+    /// The host: its motion is the truth, shared with its guests.
+    Host,
+    /// A guest: the host's motion drives the NPCs it sends.
+    Guest,
+}
+
+/// Seconds the host's motion for an actor is used on a guest after it came
+/// [design: a few rounds at the channel's rate].
+pub const HEARD_MOTION_FOR: f32 = 0.5;
+
+/// Co-op's side of the motion tier (design §10, §20).
+#[derive(Default)]
+pub struct CoopMotion {
+    pub role: CoopRole,
+    /// Host: this frame's motion of each mod's NPCs, for the guests (the
+    /// player's own goes through the players' state).
+    pub outgoing: Vec<(String, Vec<nvf_coop::motion_net::MotionEntry>)>,
+    /// Guest: the host's newest per (mod, actor), with the game time it came
+    /// (`Time::elapsed_secs`).
+    pub heard: HashMap<(String, u32), (f32, nvf_coop::motion_net::MotionEntry)>,
+}
+
+impl CoopMotion {
+    /// The host's motion for `actor` of `mod_id`, if it came lately.
+    fn fresh(&self, mod_id: &str, actor: u32, now: f32) -> Option<&nvf_coop::motion_net::MotionEntry> {
+        let (at, entry) = self.heard.get(&(mod_id.to_owned(), actor))?;
+        (now - at <= HEARD_MOTION_FOR).then_some(entry)
+    }
+}
+
+/// A few of `actor`'s rig bodies for a guest: its root body (the one with no
+/// parent) and its children, at most [`nvf_coop::motion_net::MOTION_BODIES_MAX`].
+fn key_bodies(bridge: &Phase4aBridge, actor: u32) -> Vec<nvf_coop::motion_net::MotionBody> {
+    let (Some(info), Some(states)) = (bridge.rig_info(actor), bridge.rig_body_states(actor)) else {
+        return Vec::new();
+    };
+    let Some(root) = info.parents.iter().position(|&p| p < 0) else {
+        return Vec::new();
+    };
+    let wanted: Vec<usize> = std::iter::once(root)
+        .chain(
+            info.parents
+                .iter()
+                .enumerate()
+                .filter(|&(_, &p)| p == root as i32)
+                .map(|(i, _)| i),
+        )
+        .take(nvf_coop::motion_net::MOTION_BODIES_MAX)
+        .collect();
+    wanted
+        .into_iter()
+        .filter_map(|i| states.iter().find(|s| usize::from(s.body) == i))
+        .map(|s| nvf_coop::motion_net::MotionBody {
+            body: s.body,
+            pos: s.pos,
+            rot: s.rot,
+        })
+        .collect()
 }
 
 impl MotionFrame {
@@ -929,6 +998,12 @@ pub fn motion_prepare(
     frame.spent = Duration::ZERO;
     frame.dt = time.delta_secs();
     frame.prepared_root.clear();
+    frame.coop.outgoing.clear();
+    let now = time.elapsed_secs();
+    frame
+        .coop
+        .heard
+        .retain(|_, (at, _)| now - *at <= 4.0 * HEARD_MOTION_FOR);
     if frame.capture_request.is_some() || frame.capture_left.is_some() {
         if let Some(h) = script.as_deref().and_then(crate::codemods::visual_host) {
             step_capture(
@@ -1050,6 +1125,18 @@ pub fn motion_prepare(
                     .get(&(mod_id.clone(), actor))
                     .cloned()
                     .unwrap_or_default();
+                if let Some(host) = (frame.coop.role == CoopRole::Guest)
+                    .then(|| frame.coop.fresh(&mod_id, actor, now))
+                    .flatten()
+                {
+                    // The host's state, when it came whole; its rig's mode.
+                    if let Some(state) = &host.state {
+                        input.state = state.clone();
+                    }
+                    if host.mode == nvf_coop::motion_net::mode::PHYSICAL {
+                        input.flags.0 |= FrameFlags::RAGDOLLED;
+                    }
+                }
                 let (skeleton_id, skeleton) = frame.skeleton_for(&mod_id, actor);
                 input.skeleton_id = skeleton_id;
                 input.skeleton = skeleton;
@@ -1073,9 +1160,36 @@ pub fn motion_prepare(
                     for refused in &prepared.refused {
                         debug!("codemod[{mod_id}]: motion output refused: {refused}");
                     }
+                    let mut shared = Vec::new();
                     for out in prepared.outputs {
+                        if frame.coop.role == CoopRole::Host && out.actor != PLAYER {
+                            if let Some(input) = inputs.get(&out.actor) {
+                                let stunned = frame.stunned.contains(&out.actor);
+                                let d = out.displacement;
+                                shared.push(nvf_coop::motion_net::MotionEntry {
+                                    reference: out.actor,
+                                    pos: input.root.pos,
+                                    yaw: input.root.yaw,
+                                    velocity: [d[0] / dt, d[1] / dt, d[2] / dt],
+                                    mode: if stunned {
+                                        nvf_coop::motion_net::mode::PHYSICAL
+                                    } else {
+                                        nvf_coop::motion_net::mode::ANIMATED
+                                    },
+                                    state: Some(out.state.clone()),
+                                    bodies: if stunned {
+                                        key_bodies(&bridge, out.actor)
+                                    } else {
+                                        Vec::new()
+                                    },
+                                });
+                            }
+                        }
                         displacements.insert((mod_id.clone(), out.actor), out.displacement);
                         frame.states.insert((mod_id.clone(), out.actor), out.state);
+                    }
+                    if !shared.is_empty() {
+                        frame.coop.outgoing.push((mod_id.clone(), shared));
                     }
                     frame.take_keys(&mod_id, prepared.keys);
                     frame.take_rig(&mod_id, prepared.rig);
@@ -1091,7 +1205,21 @@ pub fn motion_prepare(
             }
         }
     }
+    let hosts_moves = |frame: &MotionFrame, actor: u32| {
+        frame.coop.role == CoopRole::Guest
+            && actor != PLAYER
+            && frame
+                .coop
+                .heard
+                .iter()
+                .any(|((_, a), (at, _))| *a == actor && now - at <= HEARD_MOTION_FOR)
+    };
     for &actor in inputs.keys() {
+        if hosts_moves(&frame, actor) {
+            // The host's game moves it (`nvf_coop::net::Msg::Actors`).
+            frame.last_root.remove(&actor);
+            continue;
+        }
         let root_motion = (!frame.suspended.contains(&actor))
             .then(|| pick_root_motion(&claims, &movement, &displacements, actor))
             .flatten();
@@ -1626,5 +1754,55 @@ mod tests {
         let v = f.intent.desired_velocity;
         assert!((v[0].hypot(v[1]) - 300.0).abs() < 1e-3, "{v:?}");
         assert!(!f.flags.contains(FrameFlags::FIRST_PERSON));
+    }
+}
+
+#[cfg(test)]
+mod coop_tests {
+    use super::*;
+    use nvf_coop::motion_net::{mode, MotionEntry};
+
+    #[test]
+    fn heard_motion_is_used_while_fresh_and_by_mod() {
+        let mut coop = CoopMotion::default();
+        let entry = MotionEntry {
+            reference: 7,
+            mode: mode::PHYSICAL,
+            state: Some(vec![1, 2]),
+            ..Default::default()
+        };
+        coop.heard.insert(("mod-a".into(), 7), (10.0, entry.clone()));
+        assert_eq!(coop.fresh("mod-a", 7, 10.0 + HEARD_MOTION_FOR), Some(&entry));
+        assert_eq!(coop.fresh("mod-a", 7, 10.1 + HEARD_MOTION_FOR), None, "too old");
+        assert_eq!(coop.fresh("mod-b", 7, 10.0), None, "another mod's");
+        assert_eq!(coop.fresh("mod-a", 8, 10.0), None);
+    }
+
+    #[test]
+    fn key_bodies_are_the_root_and_its_children() {
+        let bridge = Phase4aBridge::new();
+        assert!(key_bodies(&bridge, 7).is_empty(), "no rig");
+        // Pelvis (1) is the root; 0, 2, 3 and 5 hang from it, 4 from 3.
+        bridge.set_rig_layout(
+            7,
+            Some(RigInfo {
+                bodies: (0..6).map(|i| format!("b{i}")).collect(),
+                parents: vec![1, -1, 1, 1, 3, 1],
+            }),
+        );
+        bridge.set_rig_body_states(
+            7,
+            (0..6)
+                .map(|body| RigBodyState {
+                    body,
+                    pos: [f32::from(body), 0.0, 0.0],
+                    rot: [0.0, 0.0, 0.0, 1.0],
+                    lin_vel: [0.0; 3],
+                    ang_vel: [0.0; 3],
+                })
+                .collect(),
+        );
+        let bodies: Vec<u16> = key_bodies(&bridge, 7).iter().map(|b| b.body).collect();
+        assert_eq!(bodies, vec![1, 0, 2, 3], "root first, at most four");
     }
 }

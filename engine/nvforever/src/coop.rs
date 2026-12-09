@@ -177,6 +177,7 @@ mod test_service;
 mod areas;
 pub(crate) mod checks;
 mod codemod_sync;
+mod motion_sync;
 mod far_combat;
 pub(crate) mod leave;
 mod progress;
@@ -448,6 +449,8 @@ pub(crate) struct Coop {
     story: story::Shared,
     /// Code Mods 0.3 Pillar 1 (`coop-net`) sync state (`codemod_sync`).
     codemod: codemod_sync::CodemodSync,
+    /// Code Mods 0.4's motion channel (`motion_sync`).
+    motion: motion_sync::MotionSync,
 }
 
 impl Coop {
@@ -542,6 +545,7 @@ impl Coop {
             progress: Default::default(),
             story: Default::default(),
             codemod: Default::default(),
+            motion: Default::default(),
         }
     }
 }
@@ -630,7 +634,7 @@ impl Plugin for CoopPlugin {
             .add_systems(Last, leave::host_ends)
             .init_resource::<LitPuppets>()
             .add_systems(Update, (stand_ins, second_listener, draw, scene::hide_players_in_scene, peer_lights, swimmers, peer_pipboys, peer_emotes).chain().after(nvf_play::PlaySet::Sync).before(crate::locomotion::walk_test))
-            .add_systems(Update, (progress::progress, story::share_story, codemod_sync::pump).chain().after(take_events));
+            .add_systems(Update, (progress::progress, story::share_story, codemod_sync::pump, motion_sync::pump).chain().after(take_events));
     }
 }
 
@@ -2359,6 +2363,8 @@ fn take_events(
             // Code Mods 0.3 Pillar 1 (`coop-net`).
             Event::Reliable { id, item } if nvf_coop::codemod_net::is_codemod_item(&item) => coop.codemod.inbound_rel.push((id, item)),
             Event::CodemodUnreliable { id, payload } => coop.codemod.inbound_unrel.push((id, payload)),
+            // Code Mods 0.4's motion channel (`motion_sync`).
+            Event::Motion { mod_id, entries, .. } => coop.motion.inbound.push((mod_id, entries)),
             // For `replication::replicate`; a stream started again also sends the host's
             // progress views again from the start.
             e @ (Event::Reliable { .. } | Event::RelReset { .. } | Event::Actors { .. }) => {
