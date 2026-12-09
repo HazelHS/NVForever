@@ -1122,3 +1122,13 @@ Not a gameplay decision, and not needed before phase M5. The script host (an aut
 route with no compiler) runs either Lua or GECK/xNVSE-style script compiled by
 NVForever's own compiler. Hooks for ESP scripts are a third option.
 [code-mods](design/code-mods.md) §12.1, §17 item 8.
+
+## Code mods 0.4: the motion tier's open questions (2026-12-09)
+
+Not a gameplay decision. M1-M5 are built as the design proposed them, so a ruling the
+other way means rework. The questions: a separate, time-budgeted motion tier with the
+host's results authoritative in co-op (option B), or motion inside the gameplay tier on
+fuel (option A); a 512 MiB memory cap for mods that ask for it (built: 256 MiB, shared
+by all of a mod's motion instances); `motion-kernels` (built for search only: M2 measured
+sampling, blending and FK as fine in Wasm); the code-mods licence exception.
+[code-mods-0.4-animation](design/code-mods-0.4-animation.md) §5.5, §13, §15.
