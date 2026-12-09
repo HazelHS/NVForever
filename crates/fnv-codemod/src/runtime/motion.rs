@@ -12,11 +12,14 @@
 //! generation; the engine resends skeletons and starts each actor's state anew.
 
 use super::{contain_host_panic, v04, Host, RetireReason, Tier, VisualLog, EPOCH_PERIOD};
+use crate::motion_capture::{
+    digest, Answer, CallInput, Capture, CapturedCall, ReplayReport, MAX_CAPTURED_CALLS,
+};
 use crate::phase4a::{
     validate_motion_outputs, validate_pose_outputs, ActorFrameIn, ActorPost, AnimKey, CallBuffer,
     MotionOut, OutputError, PoseOut, RigCommand,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Times a stopped motion instance is started again before the mod's motion
 /// tier stays off until it is reloaded.
@@ -87,6 +90,21 @@ impl Host {
         frames: Vec<ActorFrameIn>,
         budget: Duration,
     ) -> Result<MotionPrepared, MotionCallError> {
+        let kept = self
+            .capture_begin()
+            .then(|| CallInput::Prepare(frames.clone()));
+        let result = self.motion_prepare_call(mod_id, dt, frames, budget);
+        self.capture_end(mod_id, dt, kept, &result);
+        result
+    }
+
+    fn motion_prepare_call(
+        &mut self,
+        mod_id: &str,
+        dt: f32,
+        frames: Vec<ActorFrameIn>,
+        budget: Duration,
+    ) -> Result<MotionPrepared, MotionCallError> {
         let sent: Vec<u32> = frames.iter().map(|f| f.actor).collect();
         let frames: Vec<_> = frames.into_iter().map(v04::to_wit_frame).collect();
         let (raw, buffer) = self.call_motion(mod_id, budget, sent.clone(), move |tier| {
@@ -117,6 +135,21 @@ impl Host {
         posts: Vec<ActorPost>,
         budget: Duration,
     ) -> Result<PoseFinalized, MotionCallError> {
+        let kept = self
+            .capture_begin()
+            .then(|| CallInput::Finalize(posts.clone()));
+        let result = self.pose_finalize_call(mod_id, dt, posts, budget);
+        self.capture_end(mod_id, dt, kept, &result);
+        result
+    }
+
+    fn pose_finalize_call(
+        &mut self,
+        mod_id: &str,
+        dt: f32,
+        posts: Vec<ActorPost>,
+        budget: Duration,
+    ) -> Result<PoseFinalized, MotionCallError> {
         let sent: Vec<(u32, usize)> = posts.iter().map(|p| (p.actor, p.bone_count)).collect();
         let posts: Vec<_> = posts.into_iter().map(v04::to_wit_post).collect();
         let actors = sent.iter().map(|&(a, _)| a).collect();
@@ -136,6 +169,111 @@ impl Host {
             keys: buffer.keys,
             rig: buffer.rig,
         })
+    }
+
+    /// Start keeping every motion call (record and replay, `motion_capture`),
+    /// dropping a capture under way. Needs the motion host.
+    pub fn start_motion_capture(&mut self) -> bool {
+        if self.tape.is_none() {
+            return false;
+        }
+        self.capture = Some(Capture::new());
+        true
+    }
+
+    pub fn motion_capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// Stop keeping motion calls; the capture.
+    pub fn finish_motion_capture(&mut self) -> Option<Capture> {
+        self.capture.take()
+    }
+
+    /// Whether this call is kept; if so, the tape starts recording.
+    fn capture_begin(&self) -> bool {
+        let keep = self
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.calls.len() < MAX_CAPTURED_CALLS);
+        if let (true, Some(tape)) = (keep, &self.tape) {
+            tape.begin_recording();
+        }
+        keep
+    }
+
+    fn capture_end<T: std::fmt::Debug>(
+        &mut self,
+        mod_id: &str,
+        dt: f32,
+        input: Option<CallInput>,
+        result: &Result<T, MotionCallError>,
+    ) {
+        let Some(input) = input else { return };
+        let answers: Vec<Answer> = self
+            .tape
+            .as_ref()
+            .map(|t| t.end_recording())
+            .unwrap_or_default();
+        if let Some(c) = self.capture.as_mut() {
+            c.calls.push(CapturedCall {
+                mod_id: mod_id.to_owned(),
+                dt,
+                input,
+                answers,
+                outcome: outcome_digest(result),
+            });
+        }
+    }
+
+    /// Feed `capture`'s calls to the loaded mods in order, each with its taped
+    /// answers, and compare each result with the captured one. Calls for a
+    /// mod without a motion instance are skipped.
+    pub fn replay_motion(&mut self, capture: &Capture, budget: Duration) -> ReplayReport {
+        let mut report = ReplayReport {
+            calls: capture.calls.len(),
+            ..Default::default()
+        };
+        let loaded = self.motion_mods();
+        for (i, call) in capture.calls.iter().enumerate() {
+            if !loaded.contains(&call.mod_id) {
+                report.skipped += 1;
+                continue;
+            }
+            if let Some(t) = &self.tape {
+                t.begin_replay(call.answers.clone());
+            }
+            let started = Instant::now();
+            let outcome = match &call.input {
+                CallInput::Prepare(f) => outcome_digest(&self.motion_prepare_call(
+                    &call.mod_id,
+                    call.dt,
+                    f.clone(),
+                    budget,
+                )),
+                CallInput::Finalize(p) => outcome_digest(&self.pose_finalize_call(
+                    &call.mod_id,
+                    call.dt,
+                    p.clone(),
+                    budget,
+                )),
+            };
+            report.micros += started.elapsed().as_micros();
+            if let Some(t) = &self.tape {
+                let (missed, left) = t.end_replay();
+                report.missed_answers += missed;
+                report.unused_answers += left;
+            }
+            if outcome == call.outcome {
+                report.matched += 1;
+            } else {
+                report.differed_total += 1;
+                if report.differed.len() < 32 {
+                    report.differed.push(i);
+                }
+            }
+        }
+        report
     }
 
     /// Start `mod_id`'s motion instance again if it stopped and restarts are
@@ -241,5 +379,15 @@ impl Host {
                 Err(MotionCallError::Stopped(message))
             }
         }
+    }
+}
+
+/// The digest a capture keeps of a call's result.
+fn outcome_digest<T: std::fmt::Debug>(result: &Result<T, MotionCallError>) -> u64 {
+    match result {
+        Ok(v) => digest(v),
+        // A stop's message names the instance; only its kind is compared.
+        Err(MotionCallError::Stopped(_)) => digest(&"stopped"),
+        Err(e) => digest(e),
     }
 }

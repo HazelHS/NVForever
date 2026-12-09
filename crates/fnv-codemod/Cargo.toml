@@ -24,6 +24,7 @@ rand_chacha = { version = "0.9", features = ["serde"] }
 rand_core = "0.9"
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
+postcard = { version = "1.2", default-features = false, features = ["alloc"] }
 sha2 = "0.10"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tokio = { version = "1", features = ["io-util"] }

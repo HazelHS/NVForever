@@ -499,3 +499,59 @@ fn rigs_are_created_from_gameplay_and_driven_from_the_motion_tier() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("physics.rig"), "{err:#}");
 }
+
+#[test]
+fn a_capture_replays_on_a_fresh_instance_without_a_game() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-replay", "0.4", ALL_PERMS);
+    // The file the fixture reads at init, as the test host gives it.
+    std::fs::create_dir_all(pkg.folder().join("data")).unwrap();
+    std::fs::write(pkg.folder().join("data/clip.bin"), [7u8; 42]).unwrap();
+    let (mut host, _rec, _fixture) = load(tmp.path(), &pkg);
+    assert!(host.start_motion_capture());
+    let first = host
+        .motion_prepare("m1-replay", 0.5, vec![frame(0x14, [100.0, 0.0, -4.0])], BUDGET)
+        .unwrap();
+    let mut next = frame(0x14, [0.0; 3]);
+    next.state = first.outputs[0].state.clone();
+    host.motion_prepare("m1-replay", 0.5, vec![next], BUDGET).unwrap();
+    host.pose_finalize(
+        "m1-replay",
+        0.5,
+        vec![ActorPost {
+            actor: 0x14,
+            vanilla_pose: Some(vec![BonePose::IDENTITY; 3]),
+            bone_count: 3,
+            ..Default::default()
+        }],
+        BUDGET,
+    )
+    .unwrap();
+    let capture = host.finish_motion_capture().unwrap();
+    assert!(!host.motion_capturing());
+    assert_eq!(capture.calls.len(), 3);
+    assert_eq!(capture.calls[0].answers.len(), 1, "the ray batch's answer");
+    let capture =
+        crate::motion_capture::Capture::from_bytes(&capture.to_bytes().unwrap()).unwrap();
+
+    let replay = |capture: &crate::motion_capture::Capture| {
+        let mut fresh = Host::new(None, 7, Duration::ZERO).unwrap();
+        fresh
+            .set_phase4a_host(Arc::new(crate::motion_capture::PackageFiles {
+                root: pkg.folder().to_owned(),
+            }))
+            .unwrap();
+        fresh.load_package(&pkg, tmp.path()).unwrap();
+        fresh.replay_motion(capture, BUDGET)
+    };
+    let report = replay(&capture);
+    assert!(report.reproduced(), "{report:?}");
+    assert_eq!((report.missed_answers, report.unused_answers), (0, 0));
+
+    // A different answer to the mod's ray changes its result.
+    let mut changed = capture.clone();
+    changed.calls[0].answers = vec![crate::motion_capture::Answer::Rays(vec![None])];
+    let report = replay(&changed);
+    assert_eq!(report.differed, vec![0], "{report:?}");
+    assert!(!report.reproduced());
+}

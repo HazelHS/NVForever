@@ -51,14 +51,14 @@ pub const MAX_EVENTS_PER_ACTOR: usize = 32;
 pub const MAX_SOUND_NAME_BYTES: usize = 128;
 
 /// A foot, for footstep keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Foot {
     Left,
     Right,
 }
 
 /// Why the engine took an actor's pose back (design §6.2 Suspension).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SuspendReason {
     Dialogue,
     Dead,
@@ -68,7 +68,7 @@ pub enum SuspendReason {
 }
 
 /// A hit an actor took.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HitInfo {
     pub point: [f32; 3],
     pub direction: [f32; 3],
@@ -80,7 +80,7 @@ pub struct HitInfo {
 
 /// What happened to an actor since its last frame, sent with the frame
 /// (design §6.7, engine to mod).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AnimEvent {
     /// A weapon was drawn or equipped; its type.
     Equip(String),
@@ -103,7 +103,7 @@ pub enum AnimEvent {
 
 /// A key a mod emits for an actor in place of a vanilla clip's text key
 /// (design §6.7, mod to engine).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AnimKey {
     WeaponAttach,
     WeaponDetach,
@@ -116,7 +116,7 @@ pub enum AnimKey {
 }
 
 /// How one body of a physical rig moves (design §6.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BodyMode {
     /// Follows the animated pose.
     Kinematic,
@@ -128,7 +128,7 @@ pub enum BodyMode {
 
 /// A powered body's target: its bone's rotation relative to its joint
 /// parent's bone, and the motor's strength.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotorTarget {
     pub body: u16,
     pub rot: [f32; 4],
@@ -139,7 +139,7 @@ pub struct MotorTarget {
 
 /// What a motion call asks of an actor's rig; the engine applies it before
 /// the next physics step.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RigCommand {
     SetModes {
         actor: u32,
@@ -162,14 +162,14 @@ pub enum RigCommand {
 
 /// A rig's bodies: their bones' names and each one's joint parent body
 /// (-1 for the root).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigInfo {
     pub bodies: Vec<String>,
     pub parents: Vec<i32>,
 }
 
 /// One body after the last physics step, its bone's pose, game units.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RigBodyState {
     pub body: u16,
     pub pos: [f32; 3],
@@ -295,7 +295,7 @@ impl CallBuffer {
 }
 
 /// A bone's pose, local to its parent: unit quaternion `[x, y, z, w]` and translation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BonePose {
     pub rot: [f32; 4],
     pub pos: [f32; 3],
@@ -318,13 +318,13 @@ impl BonePose {
 }
 
 /// An actor's root: feet position (game units, Z up) and heading (radians).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RootTransform {
     pub pos: [f32; 3],
     pub yaw: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Stance {
     #[default]
     Stand,
@@ -333,7 +333,7 @@ pub enum Stance {
     Airborne,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SpeedClass {
     #[default]
     Idle,
@@ -343,7 +343,7 @@ pub enum SpeedClass {
 }
 
 /// Actions this frame (WIT `action-flags`), one bit each in WIT order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActionFlags(pub u8);
 
 impl ActionFlags {
@@ -362,7 +362,7 @@ impl ActionFlags {
 }
 
 /// Actor state flags (WIT `frame-flags`), one bit each in WIT order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameFlags(pub u8);
 
 impl FrameFlags {
@@ -377,7 +377,7 @@ impl FrameFlags {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Intent {
     pub desired_velocity: [f32; 3],
     pub desired_facing: f32,
@@ -391,7 +391,7 @@ pub struct Intent {
     pub path_corners: Vec<[f32; 3]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundSample {
     pub grounded: bool,
     pub normal: [f32; 3],
@@ -408,7 +408,7 @@ impl Default for GroundSample {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletonInfo {
     pub skeleton_id: u32,
     pub skeleton_path: String,
@@ -420,7 +420,7 @@ pub struct SkeletonInfo {
 }
 
 /// One claimed actor's input to `on-motion-prepare`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorFrameIn {
     pub actor: u32,
     pub lod: u8,
@@ -439,7 +439,7 @@ pub struct ActorFrameIn {
 }
 
 /// One actor's result of `on-motion-prepare`, validated.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionOut {
     pub actor: u32,
     pub state: Vec<u8>,
@@ -448,7 +448,7 @@ pub struct MotionOut {
 }
 
 /// One claimed actor's input to `on-pose-finalize`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorPost {
     pub actor: u32,
     pub skeleton_id: u32,
@@ -461,14 +461,26 @@ pub struct ActorPost {
 }
 
 /// One actor's result of `on-pose-finalize`, validated: the bones to write.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PoseOut {
     pub actor: u32,
     /// `(bone index, local pose)` in ascending bone order.
     pub bones: Vec<(u32, BonePose)>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum ClaimBones {
     #[default]
     All,
@@ -476,7 +488,7 @@ pub enum ClaimBones {
     UpperBody,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClaimSpec {
     pub bones: ClaimBones,
     pub extra: Vec<String>,
@@ -484,7 +496,19 @@ pub struct ClaimSpec {
     pub vanilla_as_input: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum RootMotionMode {
     #[default]
     ModDisplacement,
@@ -492,7 +516,7 @@ pub enum RootMotionMode {
 }
 
 /// What a spatial query may hit (WIT `query-mask`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueryMask(pub u8);
 
 impl QueryMask {
@@ -505,7 +529,7 @@ impl QueryMask {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ray {
     pub from: [f32; 3],
     pub to: [f32; 3],
@@ -513,7 +537,7 @@ pub struct Ray {
     pub ignore_actor: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RayHit {
     pub point: [f32; 3],
     pub normal: [f32; 3],
@@ -521,7 +545,7 @@ pub struct RayHit {
     pub actor: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CapsuleSweep {
     pub from: [f32; 3],
     pub to: [f32; 3],
@@ -531,7 +555,7 @@ pub struct CapsuleSweep {
     pub ignore_actor: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SweepHit {
     pub point: [f32; 3],
     pub normal: [f32; 3],

@@ -448,6 +448,10 @@ pub struct Host {
     session: SessionEpoch,
     generations: BTreeMap<String, InstanceGeneration>,
     dev_mode: bool,
+    /// The motion host's tape (`set_phase4a_host`), and the capture it is
+    /// filling (`start_motion_capture`).
+    tape: Option<Arc<crate::motion_capture::TapeHost>>,
+    capture: Option<crate::motion_capture::Capture>,
 }
 
 /// Owns the host borrow while a store runs. The active frame always ends
@@ -625,6 +629,8 @@ impl Host {
             session: SessionEpoch::FIRST,
             generations: BTreeMap::new(),
             dev_mode: false,
+            tape: None,
+            capture: None,
         })
     }
 
@@ -808,7 +814,10 @@ impl Host {
             self.mods.is_empty(),
             "phase 4A host must be configured before loading mods"
         );
-        ownership::lock(&self.scope).set_phase4a(adapter);
+        // Every motion host has a tape, for record and replay (`motion_capture`).
+        let tape = Arc::new(crate::motion_capture::TapeHost::new(adapter));
+        self.tape = Some(Arc::clone(&tape));
+        ownership::lock(&self.scope).set_phase4a(tape);
         Ok(())
     }
 

@@ -679,3 +679,28 @@ hit-reaction hook (a mod reacts to `hit-taken` events, §14, alongside the engin
 stagger); the
 velocity is not handed over to a corpse; rigs are not replicated in co-op.
 
+
+## 17. M5 record and replay as built (2026-12-09)
+
+- **Recording.** The F9 profiler's motion section has a Record button (10 s); the test aid
+  `NVF_PLAY_TEST_MOTION_CAPTURE=<seconds>` starts one at the first motion call. While it
+  runs, every `on-motion-prepare` and `on-pose-finalize` call of every mod is kept with
+  its input, the answers the engine gave the mod's host calls during it (ray and sweep
+  batches, rig layout and body states) and a digest of its checked result (keys and rig
+  commands included). Skeletons are sent again when it starts, so the capture holds them.
+  At most 20,000 calls are kept. It is written to
+  `<cache>\codemods\motion\capture-<unix time>.nvfmotion` (postcard; format version 1).
+  [design]
+- **Replay.** `fnvtool codemod motion-replay <mod folder> <capture> [--budget-ms N]` loads
+  the mod without a game (its settings from the engine home's `codemods.ini`; package
+  files read from its folder), feeds the calls back in order, each with its taped
+  answers, and compares each result's digest. It reports the calls that matched, the
+  first 32 that differed, calls for other mods (skipped), host calls with no taped
+  answer and the time spent in the mod. A mod whose results depend only on their input
+  (its per-actor state travels in the input) reproduces the capture exactly
+  (`a_capture_replays_on_a_fresh_instance_without_a_game`). [design]
+- **Limits.** The digest is of the results' printed form, equal within one build, not
+  across builds. Not taped: what the mod's gameplay tier does (a replay runs only its
+  load), memory its motion instance built up before the capture began (a fresh instance
+  replays it), and game reads outside the motion host's calls. Replay compares; it does
+  not yet show the poses.

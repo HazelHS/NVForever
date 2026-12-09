@@ -81,6 +81,20 @@ pub enum Cmd {
         #[arg(long)]
         once: bool,
     },
+    /// Feed a motion capture (recorded in the game, F9 profiler) to a code
+    /// mod without a game and compare its results with the captured ones.
+    MotionReplay {
+        /// The code mod's folder.
+        folder: PathBuf,
+        /// The capture file (`.nvfmotion`).
+        capture: PathBuf,
+        /// Time allowed for each call, milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        budget_ms: u64,
+        /// The engine home whose `codemods.ini` settings the mod reads.
+        #[command(flatten)]
+        home: HomeArg,
+    },
 }
 
 pub fn run(cmd: Cmd) -> Result<Value> {
@@ -105,7 +119,32 @@ pub fn run(cmd: Cmd) -> Result<Value> {
         Cmd::Build { folder } => build(&folder),
         Cmd::Package { folder, out } => package::package(&folder, out.as_deref()),
         Cmd::Watch { folder, once } => watch::watch(&folder, once),
+        Cmd::MotionReplay { folder, capture, budget_ms, home } => {
+            motion_replay(&folder, &capture, Duration::from_millis(budget_ms), &home)
+        }
     }
+}
+
+/// `codemod motion-replay`: load the mod with no game and a host that gives
+/// it only its package files, then replay the capture.
+fn motion_replay(folder: &Path, capture: &Path, budget: Duration, home: &HomeArg) -> Result<Value> {
+    let bytes = std::fs::read(capture).with_context(|| format!("reading {}", capture.display()))?;
+    let capture = fnv_codemod::motion_capture::Capture::from_bytes(&bytes)
+        .with_context(|| format!("{} is not a motion capture", capture.display()))?;
+    let package = Package::open(folder)?;
+    let mut host = Host::new(None, 0, Duration::ZERO)?;
+    host.set_phase4a_host(std::sync::Arc::new(fnv_codemod::motion_capture::PackageFiles {
+        root: package.folder().to_owned(),
+    }))?;
+    host.load_package(&package, &home_from(home)?.root)?;
+    let id = package.manifest.id.clone();
+    ensure!(host.motion_mods().contains(&id), "{id} has no motion tier");
+    let report = host.replay_motion(&capture, budget);
+    Ok(json!({
+        "mod": id,
+        "reproduced": report.reproduced(),
+        "report": report,
+    }))
 }
 
 fn check(folder: &Path) -> Result<Value> {

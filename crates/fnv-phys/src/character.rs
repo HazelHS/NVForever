@@ -1511,7 +1511,7 @@ impl PhysWorld {
             Vec::new()
         };
         let wall_contact_normal = if c.track_ground_info || has_mods || c.tether.is_some() {
-            select_wall_normal(&collisions, walkable, [desired.x, desired.y])
+            select_wall_normal(collisions, walkable, [desired.x, desired.y])
         } else {
             None
         };

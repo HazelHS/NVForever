@@ -402,6 +402,13 @@ pub struct MotionFrame {
     /// Actors whose rig's mod turned the engine's hit reactions off
     /// (`set-hit-reactions`), set by the engine's rig system.
     pub own_reactions: HashSet<u32>,
+    /// Seconds of motion capture asked for (the F9 profiler, the test aid
+    /// `NVF_PLAY_TEST_MOTION_CAPTURE`): it starts at the next prepare.
+    pub capture_request: Option<f32>,
+    /// Seconds left of the capture under way.
+    pub capture_left: Option<f32>,
+    /// A finished capture, for the engine to write to its cache.
+    pub finished_capture: Option<fnv_codemod::motion_capture::Capture>,
 }
 
 impl MotionFrame {
@@ -898,6 +905,14 @@ pub fn motion_prepare(
     frame.spent = Duration::ZERO;
     frame.dt = time.delta_secs();
     frame.prepared_root.clear();
+    if frame.capture_request.is_some() || frame.capture_left.is_some() {
+        if let Some(h) = script.as_deref().and_then(crate::codemods::visual_host) {
+            step_capture(
+                &mut frame,
+                &mut h.lock().unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+    }
     let Some(bridge) = bridge.filter(|b| b.has_claims()) else {
         return;
     };
@@ -1070,6 +1085,27 @@ pub fn motion_prepare(
     }
 }
 
+/// Start an asked-for motion capture, count its time down, and finish it
+/// (record and replay, `fnv_codemod::motion_capture`). Skeletons are sent
+/// again at its start, so the capture holds them.
+fn step_capture(frame: &mut MotionFrame, host: &mut fnv_codemod::Host) {
+    if let Some(secs) = frame.capture_request.take() {
+        if host.start_motion_capture() {
+            info!("codemod motion capture: recording {secs:.0} s");
+            frame.capture_left = Some(secs);
+            frame.sent_skeleton.clear();
+        }
+    }
+    let Some(left) = frame.capture_left.as_mut() else {
+        return;
+    };
+    *left -= frame.dt;
+    if *left <= 0.0 {
+        frame.capture_left = None;
+        frame.finished_capture = host.finish_motion_capture();
+    }
+}
+
 /// Stunned actors ([`MotionFrame::stunned`]) do not walk: their root motion
 /// is held at zero, whoever asked for it.
 pub fn hold_stunned(frame: Res<MotionFrame>, mut root: ResMut<RootMotionOverride>) {
@@ -1089,15 +1125,22 @@ fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
 /// Register the 0.4 resources and the prepare stage. Called by the launch
 /// when a 0.4 bridge is attached.
 pub fn install(app: &mut App) {
-    app.init_resource::<MotionFrame>()
-        .init_resource::<RootMotionOverride>()
-        .add_systems(
-            Update,
-            (motion_prepare, hold_stunned)
-                .chain()
-                .after(crate::PlaySet::Input)
-                .before(crate::PlaySet::Physics),
-        );
+    let capture = std::env::var("NVF_PLAY_TEST_MOTION_CAPTURE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0);
+    app.insert_resource(MotionFrame {
+        capture_request: capture,
+        ..Default::default()
+    })
+    .init_resource::<RootMotionOverride>()
+    .add_systems(
+        Update,
+        (motion_prepare, hold_stunned)
+            .chain()
+            .after(crate::PlaySet::Input)
+            .before(crate::PlaySet::Physics),
+    );
 }
 
 #[cfg(test)]

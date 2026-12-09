@@ -3638,6 +3638,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hmac 0.12.1",
+ "postcard",
  "rand",
  "rand_chacha",
  "rand_core 0.9.5",
