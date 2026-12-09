@@ -30,7 +30,7 @@ use fnv_codemod::phase4a::{
 use fnv_codemod::{read_bounded_handle, ScopeEvent};
 use fnv_sim::FormId;
 use fnv_vfs::anchored::AnchoredDir;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -277,6 +277,18 @@ pub struct MotionFrame {
     pub dt: f32,
     /// Calls and outputs refused or failed since start (logged by the render side).
     pub fallbacks: u64,
+    /// Frames run, for LOD staggering.
+    tick: u64,
+    /// Each actor's root motion velocity from its last prepared frame, reused
+    /// on the frames its LOD skips.
+    last_root: HashMap<u32, [f32; 2]>,
+    /// Actors in range that LOD skipped this frame: they keep their last
+    /// root motion and pose (design §5.3).
+    pub held: HashSet<u32>,
+    /// Actors the engine owns this frame (dead, out cold, in conversation):
+    /// still sent, flagged `suspended`, but their root motion and pose are
+    /// not used (design §6.2 Suspension).
+    pub suspended: HashSet<u32>,
 }
 
 impl MotionFrame {
@@ -388,6 +400,65 @@ fn player_frame(
 /// they move and are posed by the engine alone [design; value hypothesis].
 pub const MOTION_RANGE: f32 = 4096.0;
 
+/// Within this distance of the player an actor runs every frame (LOD 0)
+/// [design §5.3; value hypothesis].
+pub const LOD_NEAR: f32 = 1024.0;
+/// Within this distance, every 2nd frame (LOD 1); farther, up to
+/// [`MOTION_RANGE`], every 4th (LOD 2) [design §5.3; value hypothesis].
+pub const LOD_MID: f32 = 2048.0;
+
+/// LOD level for an actor at `distance` from the player; `None` past
+/// [`MOTION_RANGE`] (LOD 3: not sent).
+pub fn lod_for(distance: f32) -> Option<u8> {
+    if distance <= LOD_NEAR {
+        Some(0)
+    } else if distance <= LOD_MID {
+        Some(1)
+    } else if distance <= MOTION_RANGE {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Whether an actor at `lod` runs on frame `tick`. Actors are staggered by
+/// reference so a crowd at one distance does not all run on the same frame.
+pub fn lod_runs(lod: u8, tick: u64, actor: u32) -> bool {
+    let step = 1u64 << lod.min(2);
+    (tick + u64::from(actor)).is_multiple_of(step)
+}
+
+/// Frame flags for an actor the engine owns: dead, out cold (ragdolled) or
+/// in a conversation [design §6.2; scripted idles, furniture and VATS are not
+/// yet detected].
+pub fn suspension_flags(dead: bool, out_cold: bool, talking: bool) -> u8 {
+    let mut flags = 0;
+    if dead {
+        flags |= FrameFlags::DEAD;
+    }
+    if out_cold {
+        flags |= FrameFlags::RAGDOLLED;
+    }
+    if dead || out_cold || talking {
+        flags |= FrameFlags::SUSPENDED;
+    }
+    flags
+}
+
+/// [`suspension_flags`] from the script runtime's game state. The player is
+/// in a conversation whenever one runs; an actor when it is the speaker.
+fn actor_suspension(script: Option<&ScriptState>, actor: u32) -> u8 {
+    let Some(g) = script.and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else {
+        return 0;
+    };
+    let a = FormId(actor);
+    let talking = g
+        .dialogue
+        .as_ref()
+        .is_some_and(|c| actor == PLAYER || c.actor == a);
+    suspension_flags(g.is_dead(a), g.is_out_cold(a), talking)
+}
+
 /// Each mod's claimed actors, by mod id.
 pub fn claims_by_mod(claims: &[PoseClaimInfo]) -> BTreeMap<String, Vec<u32>> {
     let mut out: BTreeMap<String, Vec<u32>> = BTreeMap::new();
@@ -412,6 +483,8 @@ fn npc_frame(actor: u32, body: &crate::phys::NpcBody, lod: u8) -> ActorFrameIn {
         Stance::Swim
     } else if !ch.grounded {
         Stance::Airborne
+    } else if body.sneak_crouch {
+        Stance::Sneak
     } else {
         Stance::Stand
     };
@@ -490,6 +563,9 @@ pub fn motion_prepare(
 ) {
     root.player = None;
     root.npcs.clear();
+    frame.tick = frame.tick.wrapping_add(1);
+    frame.held.clear();
+    frame.suspended.clear();
     frame.spent = Duration::ZERO;
     frame.dt = time.delta_secs();
     frame.prepared_root.clear();
@@ -520,13 +596,34 @@ pub fn motion_prepare(
             };
             let f = body.ch.feet;
             let d = (f[0] - player.feet[0]).hypot(f[1] - player.feet[1]);
-            if d > MOTION_RANGE {
+            let Some(lod) = lod_for(d) else {
+                continue;
+            };
+            if !lod_runs(lod, frame.tick, actor) {
+                frame.held.insert(actor);
                 continue;
             }
-            npc_frame(actor, body, 0)
+            npc_frame(actor, body, lod)
         };
+        let mut input = input;
+        let suspension = actor_suspension(script.as_deref(), actor);
+        input.flags.0 |= suspension;
+        if suspension & FrameFlags::SUSPENDED != 0 {
+            frame.suspended.insert(actor);
+        }
         frame.prepared_root.insert(actor, input.root.pos);
         inputs.insert(actor, input);
+    }
+    // Held actors keep last frame's root motion; actors gone out of range
+    // forget theirs.
+    let MotionFrame {
+        last_root, held, ..
+    } = &mut *frame;
+    last_root.retain(|a, _| inputs.contains_key(a) || held.contains(a));
+    for &actor in held.iter() {
+        if let Some(&v) = last_root.get(&actor) {
+            root.npcs.insert(actor, v);
+        }
     }
     if inputs.is_empty() {
         return;
@@ -586,10 +683,15 @@ pub fn motion_prepare(
         }
     }
     for &actor in inputs.keys() {
-        let Some(d) = pick_root_motion(&claims, &movement, &displacements, actor) else {
+        let root_motion = (!frame.suspended.contains(&actor))
+            .then(|| pick_root_motion(&claims, &movement, &displacements, actor))
+            .flatten();
+        let Some(d) = root_motion else {
+            frame.last_root.remove(&actor);
             continue;
         };
         let v = [d[0] / dt, d[1] / dt];
+        frame.last_root.insert(actor, v);
         if actor == PLAYER {
             root.player = Some(v);
         } else {
@@ -724,6 +826,32 @@ mod tests {
             Some([1.0, 2.0, 0.0])
         );
         assert_eq!(pick_root_motion(&claims, &movement, &outputs, PLAYER), None);
+    }
+
+    #[test]
+    fn lod_follows_distance_and_staggers() {
+        assert_eq!(lod_for(0.0), Some(0));
+        assert_eq!(lod_for(LOD_NEAR + 1.0), Some(1));
+        assert_eq!(lod_for(LOD_MID + 1.0), Some(2));
+        assert_eq!(lod_for(MOTION_RANGE + 1.0), None);
+        let runs = |lod, actor| (0..8).filter(|&t| lod_runs(lod, t, actor)).count();
+        assert_eq!(runs(0, 7), 8);
+        assert_eq!(runs(1, 7), 4);
+        assert_eq!(runs(2, 7), 2);
+        // Two actors at LOD 2 with neighbouring references run on different frames.
+        assert!((0..4).all(|t| !(lod_runs(2, t, 8) && lod_runs(2, t, 9))));
+    }
+
+    #[test]
+    fn suspension_flags_mark_what_the_engine_owns() {
+        assert_eq!(suspension_flags(false, false, false), 0);
+        let talking = FrameFlags(suspension_flags(false, false, true));
+        assert!(talking.contains(FrameFlags::SUSPENDED));
+        assert!(!talking.contains(FrameFlags::DEAD));
+        let dead = FrameFlags(suspension_flags(true, false, false));
+        assert!(dead.contains(FrameFlags::SUSPENDED) && dead.contains(FrameFlags::DEAD));
+        let cold = FrameFlags(suspension_flags(false, true, false));
+        assert!(cold.contains(FrameFlags::SUSPENDED) && cold.contains(FrameFlags::RAGDOLLED));
     }
 
     #[test]

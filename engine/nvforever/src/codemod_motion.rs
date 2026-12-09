@@ -60,6 +60,19 @@ struct MotionActors {
     roots: HashMap<u32, Entity>,
     /// Override keys written last frame, cleared before this frame's writes.
     written: HashSet<String>,
+    /// Each actor's writes from its last posed frame, replayed while LOD
+    /// holds it (design §5.3).
+    last_writes: HashMap<u32, Vec<Write>>,
+}
+
+/// One bone override written for an actor.
+#[derive(Clone)]
+struct Write {
+    key: String,
+    load_order: usize,
+    root: Entity,
+    bone: u32,
+    local: Transform,
 }
 
 fn motion_key(mod_id: &str) -> String {
@@ -272,6 +285,23 @@ fn pose_finalize(
             },
         );
     }
+    // Actors LOD held this frame keep their last pose; the rest of the
+    // remembered writes belong to actors no longer posed.
+    let MotionActors {
+        written,
+        last_writes,
+        ..
+    } = &mut *actors;
+    last_writes.retain(|a, _| posed.contains_key(a) || frame.held.contains(a));
+    for (actor, writes) in last_writes.iter() {
+        if posed.contains_key(actor) {
+            continue;
+        }
+        for w in writes {
+            overrides.set_local_override(&w.key, w.load_order, w.root, w.bone, w.local);
+            written.insert(w.key.clone());
+        }
+    }
     if posed.is_empty() {
         return;
     }
@@ -331,7 +361,13 @@ fn pose_finalize(
     }
     // Per actor, the best claim takes a bone first.
     for (&actor, p) in &posed {
+        // The engine owns a suspended actor's pose; the mod's is dropped.
+        if frame.suspended.contains(&actor) {
+            actors.last_writes.remove(&actor);
+            continue;
+        }
         let mut taken: HashSet<u32> = HashSet::new();
+        let mut writes = Vec::new();
         for owner in pose_owners(&claims, actor) {
             let mod_id = owner.owner.mod_id.to_string();
             let Some(bones) = results.get(&(mod_id.clone(), actor)) else {
@@ -349,20 +385,23 @@ fn pose_finalize(
                 let scale = overrides
                     .local_transform(p.root, bone)
                     .map_or(Vec3::ONE, |t| t.scale);
-                overrides.set_local_override(
-                    &key,
-                    load_order,
-                    p.root,
-                    bone,
-                    Transform {
-                        translation: Vec3::from_array(local.pos),
-                        rotation: Quat::from_array(local.rot),
-                        scale,
-                    },
-                );
+                let local = Transform {
+                    translation: Vec3::from_array(local.pos),
+                    rotation: Quat::from_array(local.rot),
+                    scale,
+                };
+                overrides.set_local_override(&key, load_order, p.root, bone, local);
                 actors.written.insert(key.clone());
+                writes.push(Write {
+                    key: key.clone(),
+                    load_order,
+                    root: p.root,
+                    bone,
+                    local,
+                });
             }
         }
+        actors.last_writes.insert(actor, writes);
     }
 }
 

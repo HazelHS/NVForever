@@ -515,10 +515,16 @@ and its tests named here]
   per actor, higher claim priority takes a bone first.
 
 **M1 limits (each is later work).**
-- LOD is in range or not (4096 units); no every-2nd/4th-frame levels, no on-screen size.
+- LOD by distance only (no on-screen size): within 1024 units every frame, within 2048
+  every 2nd, within 4096 every 4th, staggered by reference; farther, not sent. A held
+  actor keeps its last root motion and its last written pose; no `clip-hint` playback.
+- Suspension is the `suspended` frame flag only (with `dead`, `ragdolled`), set for dead
+  and out-cold actors and for the player and speaker in a conversation; their root
+  motion and pose are ignored. Scripted idles, furniture, VATS and kill-cams are not
+  detected, and there are no `pose-suspended`/`pose-resumed` events yet.
 - NPC intent is only the walking system's velocity; their facing is taken from it, and
-  their stance from the physics body (no sneak, aim or path corners). No suspension or
-  attach/detach events yet.
+  their stance from the physics body and the companion crouch (no aim or path corners).
+  No attach/detach events yet.
 - The player's `facing` is not applied (the heading stays the camera's); root motion
   applies on the ground only, and only its horizontal part.
 - `lower-body` / `upper-body` split the skeleton by `Bip01` bone names [hypothesis:
