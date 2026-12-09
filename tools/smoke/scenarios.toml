@@ -293,7 +293,7 @@ order = [[
 [[scenario]]
 name = "codemod-motion-lean"
 source = "[design] Code mods API 0.4 motion tier, M1 player slice (docs/design/code-mods-0.4-animation.md §14) and the motion-lean example: the gameplay instance claims the player's pose and movement, the motion instance runs on-motion-prepare before the movement step and on-pose-finalize after the animation, and writes the spine bones"
-note = "UNRUN when written (2026-12-09, no game data on the machine that wrote it). Build examples/codemods/motion-lean (README) and copy motion_lean.wasm as mod.wasm next to its codemod.toml, then set NVF_SMOKE_CODEMOD_MOTION_LEAN=1. The view goes to third person at 3 s; the player runs ahead from 5 s, ahead and to the right from 7 s, then stops."
+note = "PASS 2026-12-09 on the owner's install (release-quick build). Build examples/codemods/motion-lean (README) and copy motion_lean.wasm as mod.wasm next to its codemod.toml, then set NVF_SMOKE_CODEMOD_MOTION_LEAN=1. The view goes to third person at 3 s; the player runs ahead from 5 s, ahead and to the right from 7 s, then stops."
 requires = ["NVF_SMOKE_CODEMOD_MOTION_LEAN"]
 areas = ["codemod", "animation", "player-body"]
 paths = ["crates/fnv-codemod/src/phase4a.rs", "crates/fnv-codemod/src/runtime/v04.rs", "crates/fnv-codemod/src/runtime/motion.rs", "engine/nvf-play/src/codemod_p4a.rs", "engine/nvforever/src/codemod_motion.rs", "engine/nvf-assets/src/bone_overrides.rs", "examples/codemods/motion-lean/**", "schemas/codemod/wit-v04/**"]
@@ -314,7 +314,7 @@ order = [[
 [[scenario]]
 name = "codemod-motion-capture"
 source = "[design] Code mods API 0.4 motion record and replay (docs/design/code-mods-0.4-animation.md §17): the test aid starts a capture at the first motion call; at its end the calls are written to the engine cache for fnvtool codemod motion-replay"
-note = "UNRUN when written (2026-12-09). Set up as codemod-motion-lean (motion_lean.wasm built and copied, NVF_SMOKE_CODEMOD_MOTION_LEAN=1). The capture lands in <cache>/codemods/motion; replay it with fnvtool codemod motion-replay examples/codemods/motion-lean <file>."
+note = "PASS 2026-12-09 on the owner's install (release-quick build). Set up as codemod-motion-lean (motion_lean.wasm built and copied, NVF_SMOKE_CODEMOD_MOTION_LEAN=1). The capture lands in <cache>/codemods/motion; replay it with fnvtool codemod motion-replay examples/codemods/motion-lean <file>."
 requires = ["NVF_SMOKE_CODEMOD_MOTION_LEAN"]
 areas = ["codemod", "animation"]
 paths = ["crates/fnv-codemod/src/motion_capture.rs", "crates/fnv-codemod/src/runtime/motion.rs", "engine/nvf-play/src/codemod_p4a.rs", "engine/nvforever/src/codemod_motion.rs"]
