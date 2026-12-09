@@ -414,6 +414,7 @@ impl Launch {
     /// Attach the Code Mods 0.4 motion bridge before the play session starts,
     /// registering every discovered package root for `anim-assets`.
     pub fn set_phase4a_bridge(&mut self, bridge: crate::codemod_p4a::Phase4aBridge) {
+        bridge.set_budget(self.legacy.motion_budget());
         for (id, package) in &self.discovery.packages {
             bridge.register_package_root(id.clone(), package.folder().to_path_buf());
         }
@@ -447,6 +448,7 @@ impl Launch {
             mods,
             enabled: self.legacy.enabled,
             visual_budget_ms: self.legacy.visual_budget_ms,
+            motion_budget_ms: self.legacy.motion_budget_ms,
         };
         self.plan = fnv_codemod::resolve(
             &self.discovery,

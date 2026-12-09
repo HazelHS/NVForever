@@ -145,14 +145,19 @@ requires = [{id = "aaa", version = "2"}]"#,
 #[test]
 fn ini_reserved_keys_do_not_hide_valid_ids() {
     let settings =
-        Settings::parse("[CodeMods]\nEnabled=0\nVisualBudgetMs=3.5\nenabled=1\nvisualbudgetms=1\n");
+        Settings::parse("[CodeMods]\nEnabled=0\nVisualBudgetMs=3.5\nMotionBudgetMs=6\nenabled=1\nvisualbudgetms=1\n");
     assert!(!settings.enabled);
     assert_eq!(
         settings.visual_budget(),
         std::time::Duration::from_micros(3500)
     );
+    assert_eq!(settings.motion_budget(), std::time::Duration::from_millis(6));
     assert!(settings.mods["enabled"]);
     assert!(settings.mods["visualbudgetms"]);
+    assert_eq!(
+        Settings::parse("[CodeMods]\nMotionBudgetMs=-1\n").motion_budget(),
+        std::time::Duration::from_millis(4)
+    );
 }
 
 #[test]

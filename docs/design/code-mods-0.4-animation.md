@@ -534,8 +534,12 @@ and its tests named here]
   bodies; sweeps skip the player.
 - Intent: velocity, facing, stance, walk/run and jump only; no aim, look, weapon or
   path corners yet. Ground normal is always up.
-- One fixed 4 ms budget for both stages and all mods; no `MotionBudgetMs` setting, no LOD,
-  no F9 counter (fallbacks are counted in `MotionFrame::fallbacks` and logged at debug).
+- The budget is `[CodeMods] MotionBudgetMs` (default 4 ms), shared by both stages and all
+  mods; it is read at launch, not live. The F9 profiler tab shows the frame's spend against
+  it, held and suspended actors, fallbacks and, per mod, actors, each stage's time, a
+  running average, the peak and the average per actor (`MotionStats`). The M2 report
+  (Wasm vs native cost of sampling, blending, FK and a motion-database search) needs a
+  game-data run and is not written yet.
 - The example mod of §11's M1 row (retargeted glTF clips) is mod work, not engine work;
   `examples/codemods/motion-lean` exercises the whole path with the vanilla pose instead.
 

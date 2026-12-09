@@ -12,11 +12,15 @@ use std::sync::Arc;
 
 const DATA_MODS: &str = "NVForever/CodeMods";
 pub const DEFAULT_VISUAL_BUDGET_MS: f64 = 2.0;
+/// Default motion-tier budget per frame, both stages and all mods
+/// (docs/design/code-mods-0.4-animation.md §5.2).
+pub const DEFAULT_MOTION_BUDGET_MS: f64 = crate::phase4a::DEFAULT_MOTION_BUDGET_MS as f64;
 
 #[derive(Debug)]
 pub struct Settings {
     pub enabled: bool,
     pub visual_budget_ms: f64,
+    pub motion_budget_ms: f64,
     pub mods: BTreeMap<String, bool>,
 }
 
@@ -25,6 +29,7 @@ impl Default for Settings {
         Self {
             enabled: true,
             visual_budget_ms: DEFAULT_VISUAL_BUDGET_MS,
+            motion_budget_ms: DEFAULT_MOTION_BUDGET_MS,
             mods: BTreeMap::new(),
         }
     }
@@ -32,8 +37,11 @@ impl Default for Settings {
 
 impl Settings {
     pub fn visual_budget(&self) -> std::time::Duration {
-        let millis = self.visual_budget_ms.max(0.0);
-        std::time::Duration::try_from_secs_f64(millis / 1000.0).unwrap_or(std::time::Duration::MAX)
+        budget(self.visual_budget_ms)
+    }
+
+    pub fn motion_budget(&self) -> std::time::Duration {
+        budget(self.motion_budget_ms)
     }
 
     pub fn parse(ini: &str) -> Self {
@@ -54,6 +62,12 @@ impl Settings {
                         settings.visual_budget_ms = ms;
                     }
                 }
+            } else if key == "MotionBudgetMs" {
+                if let Ok(ms) = value.parse::<f64>() {
+                    if ms.is_finite() && ms >= 0.0 {
+                        settings.motion_budget_ms = ms;
+                    }
+                }
             } else if validate_id(key).is_ok() && matches!(value, "0" | "1") {
                 settings.mods.insert(key.to_owned(), value == "1");
             }
@@ -70,6 +84,10 @@ impl Settings {
             self.visual_budget_ms.is_finite() && self.visual_budget_ms >= 0.0,
             "VisualBudgetMs must be finite and nonnegative"
         );
+        ensure!(
+            self.motion_budget_ms.is_finite() && self.motion_budget_ms >= 0.0,
+            "MotionBudgetMs must be finite and nonnegative"
+        );
         let path = home.join("NVForever.ini");
         let old = read_optional(&path)?;
         let mut text = String::new();
@@ -80,9 +98,10 @@ impl Settings {
             }
         }
         text.push_str(&format!(
-            "\n[CodeMods]\nEnabled={}\nVisualBudgetMs={}\n",
+            "\n[CodeMods]\nEnabled={}\nVisualBudgetMs={}\nMotionBudgetMs={}\n",
             u8::from(self.enabled),
             self.visual_budget_ms,
+            self.motion_budget_ms,
         ));
         for (id, enabled) in &self.mods {
             validate_id(id)?;
@@ -90,6 +109,10 @@ impl Settings {
         }
         write_home_file(&path, &text)
     }
+}
+
+fn budget(millis: f64) -> std::time::Duration {
+    std::time::Duration::try_from_secs_f64(millis.max(0.0) / 1000.0).unwrap_or(std::time::Duration::MAX)
 }
 
 fn code_mod_sections(ini: &str) -> impl Iterator<Item = (&str, bool)> {

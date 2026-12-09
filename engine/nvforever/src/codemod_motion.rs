@@ -337,7 +337,9 @@ fn pose_finalize(
             let result = nvf_play::codemod_p2b::with_live_phase2b_queries(&queries, || {
                 host.pose_finalize(&mod_id, dt, posts, budget)
             });
-            frame.spent += started.elapsed();
+            let took = started.elapsed();
+            frame.spent += took;
+            frame.record_finalize(&mod_id, took);
             match result {
                 Ok(finalized) => {
                     frame.fallbacks += finalized.refused.len() as u64;

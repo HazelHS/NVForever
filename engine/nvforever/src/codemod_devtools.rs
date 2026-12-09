@@ -170,6 +170,7 @@ pub struct CodemodDevToolsState {
     cached_portal_count: usize,
     cached_vehicle_count: usize,
     cached_raycast_count: usize,
+    cached_motion: Option<MotionSummary>,
     repl_runtime: ReplRuntime,
     repl_target_mod: Option<String>,
     repl_input: String,
@@ -193,6 +194,7 @@ impl Default for CodemodDevToolsState {
             cached_portal_count: 0,
             cached_vehicle_count: 0,
             cached_raycast_count: 0,
+            cached_motion: None,
             repl_runtime: ReplRuntime::Luau,
             repl_target_mod: None,
             repl_input: String::from("6 * 7"),
@@ -201,6 +203,17 @@ impl Default for CodemodDevToolsState {
             pending_actions: Vec::new(),
         }
     }
+}
+
+/// The motion tier's cost for the profiler tab (code-mods-0.4-animation.md §11 M2).
+#[derive(Clone, Debug, Default)]
+struct MotionSummary {
+    spent: Duration,
+    budget: Duration,
+    held: usize,
+    suspended: usize,
+    fallbacks: u64,
+    mods: Vec<(String, nvf_play::codemod_p4a::MotionStats)>,
 }
 
 /// Zero-dependency non-blocking metadata poller for `--codemod-dev` hot-reload.
@@ -579,6 +592,7 @@ fn refresh_devtools_snapshot_system(
     phase3b: Option<Res<Phase3bBridge>>,
     phase2d: Option<Res<Phase2dBridge>>,
     phase3g: Option<Res<Phase3gBridge>>,
+    motion: Option<Res<nvf_play::codemod_p4a::MotionFrame>>,
 ) {
     // Zero snapshot work when DevTools window is closed.
     if !state.open {
@@ -602,6 +616,17 @@ fn refresh_devtools_snapshot_system(
     if let Some(p3g) = phase3g.as_deref() {
         state.cached_raycast_count = p3g.active_raycasts_now().len();
     }
+    state.cached_motion = motion
+        .as_deref()
+        .filter(|m| !m.stats.is_empty())
+        .map(|m| MotionSummary {
+            spent: m.spent,
+            budget: m.budget,
+            held: m.held.len(),
+            suspended: m.suspended.len(),
+            fallbacks: m.fallbacks,
+            mods: m.stats.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        });
 }
 
 fn draw_devtools_window_system(
@@ -731,6 +756,10 @@ fn draw_profiler_tab(ui: &mut egui::Ui, state: &mut CodemodDevToolsState) {
                 }
             });
 
+        if let Some(motion) = &state.cached_motion {
+            draw_motion_section(ui, motion);
+        }
+
         // Show any active fault diagnostics clearly in red.
         for m in &mods {
             if let ModRuntimeStatus::Faulted(reason) = &m.status {
@@ -742,6 +771,46 @@ fn draw_profiler_tab(ui: &mut egui::Ui, state: &mut CodemodDevToolsState) {
             }
         }
     });
+}
+
+fn draw_motion_section(ui: &mut egui::Ui, motion: &MotionSummary) {
+    ui.add_space(8.0);
+    ui.strong("Motion tier (0.4)");
+    let frac = if motion.budget.is_zero() {
+        0.0
+    } else {
+        (motion.spent.as_secs_f32() / motion.budget.as_secs_f32()).clamp(0.0, 1.0)
+    };
+    ui.horizontal(|ui| {
+        ui.add(egui::ProgressBar::new(frac).desired_width(160.0).text(format!(
+            "{:.2} / {:.2} ms",
+            motion.spent.as_secs_f32() * 1000.0,
+            motion.budget.as_secs_f32() * 1000.0
+        )));
+        ui.monospace(format!(
+            "held {}  suspended {}  fallbacks {}",
+            motion.held, motion.suspended, motion.fallbacks
+        ));
+    });
+    egui::Grid::new("codemod_motion_grid")
+        .striped(true)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            for heading in ["Mod", "Actors", "Prepare us", "Finalize us", "Avg us", "Peak us", "Per actor us"] {
+                ui.strong(heading);
+            }
+            ui.end_row();
+            for (id, s) in &motion.mods {
+                ui.label(id);
+                ui.monospace(s.actors.to_string());
+                ui.monospace(format!("{:.1}", s.prepare.as_secs_f32() * 1e6));
+                ui.monospace(format!("{:.1}", s.finalize.as_secs_f32() * 1e6));
+                ui.monospace(format!("{:.1}", s.avg_us));
+                ui.monospace(format!("{:.1}", s.peak_us));
+                ui.monospace(format!("{:.1}", s.per_actor_us()));
+                ui.end_row();
+            }
+        });
 }
 
 fn draw_registries_tab(ui: &mut egui::Ui, state: &CodemodDevToolsState) {

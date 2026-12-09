@@ -66,6 +66,8 @@ struct Inner {
     pose: BTreeMap<(OwnerScope, HandleToken), (u32, ClaimSpec)>,
     movement: BTreeMap<(OwnerScope, HandleToken), (u32, RootMotionMode)>,
     finished: Vec<(OwnerScope, HandleToken)>,
+    /// `[CodeMods] MotionBudgetMs`; `None`: [`MOTION_BUDGET`].
+    budget: Option<Duration>,
 }
 
 /// Thread-safe engine bridge for API 0.4 (`pose-control`, `movement-control`,
@@ -83,6 +85,16 @@ impl Phase4aBridge {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The motion budget per frame, from `[CodeMods] MotionBudgetMs`.
+    pub fn set_budget(&self, budget: Duration) {
+        self.lock().budget = Some(budget);
+    }
+
+    /// The motion budget per frame, both stages and all mods.
+    pub fn budget(&self) -> Duration {
+        self.lock().budget.unwrap_or(MOTION_BUDGET)
     }
 
     /// Register a discovered mod's package folder for `anim-assets` reads.
@@ -260,6 +272,32 @@ pub struct RootMotionOverride {
     pub npcs: HashMap<u32, [f32; 2]>,
 }
 
+/// One motion mod's cost, for the F9 profiler (design §11 M2).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MotionStats {
+    /// Actors sent in this frame's prepare call.
+    pub actors: usize,
+    /// This frame's `on-motion-prepare` and `on-pose-finalize` time.
+    pub prepare: Duration,
+    pub finalize: Duration,
+    /// Both stages per frame, microseconds: a running average and the peak.
+    pub avg_us: f32,
+    pub peak_us: f32,
+    /// Frames measured.
+    pub frames: u64,
+}
+
+impl MotionStats {
+    /// Average cost per actor per frame, microseconds.
+    pub fn per_actor_us(&self) -> f32 {
+        if self.actors == 0 {
+            0.0
+        } else {
+            self.avg_us / self.actors as f32
+        }
+    }
+}
+
 /// The motion tier's per-frame state shared by both stages.
 #[derive(Resource, Default)]
 pub struct MotionFrame {
@@ -273,10 +311,14 @@ pub struct MotionFrame {
     pub prepared_root: HashMap<u32, [f32; 3]>,
     /// Time the motion tier spent this frame.
     pub spent: Duration,
+    /// This frame's budget (`[CodeMods] MotionBudgetMs`).
+    pub budget: Duration,
     /// This frame's delta time, seconds.
     pub dt: f32,
     /// Calls and outputs refused or failed since start (logged by the render side).
     pub fallbacks: u64,
+    /// Per-mod cost, by mod id.
+    pub stats: BTreeMap<String, MotionStats>,
     /// Frames run, for LOD staggering.
     tick: u64,
     /// Each actor's root motion velocity from its last prepared frame, reused
@@ -294,7 +336,7 @@ pub struct MotionFrame {
 impl MotionFrame {
     /// Budget left this frame.
     pub fn remaining(&self) -> Duration {
-        MOTION_BUDGET.saturating_sub(self.spent)
+        self.budget.saturating_sub(self.spent)
     }
 
     /// Skeleton info to send to `mod_id` for `actor`: only when it changed since
@@ -310,6 +352,28 @@ impl MotionFrame {
         }
         self.sent_skeleton.insert(key, id);
         (id, Some(info.clone()))
+    }
+
+    /// Record a mod's prepare call this frame.
+    pub fn record_prepare(&mut self, mod_id: &str, actors: usize, took: Duration) {
+        let s = self.stats.entry(mod_id.to_owned()).or_default();
+        s.actors = actors;
+        s.prepare = took;
+        s.finalize = Duration::ZERO;
+    }
+
+    /// Record a mod's finalize call this frame and close its frame.
+    pub fn record_finalize(&mut self, mod_id: &str, took: Duration) {
+        let s = self.stats.entry(mod_id.to_owned()).or_default();
+        s.finalize = took;
+        let us = (s.prepare + took).as_secs_f32() * 1e6;
+        s.avg_us = if s.frames == 0 {
+            us
+        } else {
+            s.avg_us * 0.95 + us * 0.05
+        };
+        s.peak_us = s.peak_us.max(us);
+        s.frames += 1;
     }
 
     /// Forget a mod's per-actor state (claim gone or instance stopped).
@@ -572,6 +636,7 @@ pub fn motion_prepare(
     let Some(bridge) = bridge.filter(|b| b.has_claims()) else {
         return;
     };
+    frame.budget = bridge.budget();
     let Some(host) = script.as_deref().and_then(crate::codemods::visual_host) else {
         return;
     };
@@ -656,10 +721,13 @@ pub fn motion_prepare(
             }
             let started = Instant::now();
             let budget = frame.remaining();
+            let sent = batch.len();
             let result = crate::codemod_p2b::with_live_phase2b_queries(&queries, || {
                 host.motion_prepare(&mod_id, dt, batch, budget)
             });
-            frame.spent += started.elapsed();
+            let took = started.elapsed();
+            frame.spent += took;
+            frame.record_prepare(&mod_id, sent, took);
             match result {
                 Ok(prepared) => {
                     frame.fallbacks += prepared.refused.len() as u64;
@@ -852,6 +920,20 @@ mod tests {
         assert!(dead.contains(FrameFlags::SUSPENDED) && dead.contains(FrameFlags::DEAD));
         let cold = FrameFlags(suspension_flags(false, true, false));
         assert!(cold.contains(FrameFlags::SUSPENDED) && cold.contains(FrameFlags::RAGDOLLED));
+    }
+
+    #[test]
+    fn stats_average_both_stages_per_actor() {
+        let mut frame = MotionFrame::default();
+        frame.record_prepare("m", 4, Duration::from_micros(300));
+        frame.record_finalize("m", Duration::from_micros(100));
+        let s = &frame.stats["m"];
+        assert_eq!((s.avg_us.round(), s.peak_us.round(), s.frames), (400.0, 400.0, 1));
+        assert_eq!(s.per_actor_us().round(), 100.0);
+        frame.record_prepare("m", 4, Duration::from_micros(100));
+        frame.record_finalize("m", Duration::from_micros(100));
+        let s = &frame.stats["m"];
+        assert_eq!((s.avg_us.round(), s.peak_us.round()), (390.0, 400.0));
     }
 
     #[test]
