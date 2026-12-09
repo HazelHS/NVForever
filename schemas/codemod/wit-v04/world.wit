@@ -209,7 +209,29 @@ interface spatial-batch {
 
 // Gated by `anim.assets` (api = "0.4"). Gameplay and motion tiers.
 interface anim-assets {
-    use nvforever:api/types@0.1.0.{error};
+    use nvforever:api/types@0.1.0.{error, vec3, quat};
+
+    // One bone's track of a game clip, sampled at the clip's rate from its
+    // start: local rotations and positions, game axes. A list is empty when
+    // the clip does not move that part.
+    record game-clip-track {
+        bone: string,
+        rotations: list<quat>,
+        positions: list<vec3>,
+    }
+
+    // A vanilla .kf clip from the player's install, decoded by the engine.
+    record game-clip {
+        name: string,
+        // Seconds from the first sample to the last.
+        length: f32,
+        // Samples a second (30).
+        rate: f32,
+        looping: bool,
+        tracks: list<game-clip-track>,
+        // Text keys: seconds from the start, text.
+        text-keys: list<tuple<f32, string>>,
+    }
 
     // A file inside the mod's own package, at most 64 MiB.
     read-package-file: func(path: string) -> result<list<u8>, error>;
@@ -218,6 +240,10 @@ interface anim-assets {
     // at most 64 MiB a file and 512 MiB a mod. None: not there (yet).
     read-cache-file: func(name: string) -> result<option<list<u8>>, error>;
     write-cache-file: func(name: string, bytes: list<u8>) -> result<_, error>;
+    // A .kf clip under meshes\ of the player's install (either slash), at most
+    // 60 seconds and 256 bone tracks, read through the game's files (nothing
+    // of the game ships with the mod). Not found: an error.
+    read-game-clip: func(path: string) -> result<game-clip, error>;
 }
 
 // Gated by `anim.pose` (api = "0.4"). Motion tier only, inside

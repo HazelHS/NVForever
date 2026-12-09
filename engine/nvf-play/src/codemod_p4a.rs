@@ -28,6 +28,9 @@ use fnv_codemod::phase4a::{
     RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
     Stance, SuspendReason, SweepHit, MAX_PACKAGE_FILE_BYTES,
 };
+use fnv_codemod::phase4a::{
+    GameClip, GameClipTrack, GAME_CLIP_RATE, MAX_GAME_CLIP_SECONDS, MAX_GAME_CLIP_TRACKS,
+};
 use fnv_codemod::{read_bounded_handle, ScopeEvent};
 use fnv_sim::FormId;
 use fnv_vfs::anchored::AnchoredDir;
@@ -84,6 +87,56 @@ pub struct Phase4aBridge {
     package_roots: Arc<RwLock<BTreeMap<String, PathBuf>>>,
     /// Where mods' cache files go (`anim-assets` cache, `fnv_codemod::mod_cache`).
     cache: Arc<RwLock<Option<fnv_codemod::mod_cache::ModCache>>>,
+    /// The game's files, for `read-game-clip` (set by the engine).
+    game_files: Arc<RwLock<Option<nvf_assets::data::GameData>>>,
+    /// Game clips already decoded and sampled, by path.
+    game_clips: Arc<Mutex<HashMap<String, Arc<GameClip>>>>,
+}
+
+/// Game clips kept decoded at most; the cache starts again when full.
+const GAME_CLIP_CACHE: usize = 64;
+
+/// A decoded clip as `read-game-clip` returns it (design §25): every bone
+/// track sampled at [`GAME_CLIP_RATE`] from the sequence's start to its stop
+/// (the last sample at the stop), at most [`MAX_GAME_CLIP_SECONDS`] and
+/// [`MAX_GAME_CLIP_TRACKS`]. Rotations `[x, y, z, w]` local to the parent, as
+/// the engine plays them; a part the track does not key is an empty list.
+pub fn sample_game_clip(clip: &nvf_assets::anim_play::Clip) -> GameClip {
+    let length = (clip.stop - clip.start).clamp(0.0, MAX_GAME_CLIP_SECONDS);
+    let steps = (length * GAME_CLIP_RATE).ceil() as usize;
+    let times: Vec<f32> = (0..=steps)
+        .map(|i| clip.start + (i as f32 / GAME_CLIP_RATE).min(length))
+        .collect();
+    let tracks = clip
+        .tracks
+        .iter()
+        .take(MAX_GAME_CLIP_TRACKS)
+        .map(|(bone, track)| {
+            let rotations: Option<Vec<[f32; 4]>> = times
+                .iter()
+                .map(|&t| track.rotation_at(t).map(|[w, x, y, z]| [x, y, z, w]))
+                .collect();
+            let positions: Option<Vec<[f32; 3]>> =
+                times.iter().map(|&t| track.translation.sample(t)).collect();
+            GameClipTrack {
+                bone: bone.clone(),
+                rotations: rotations.unwrap_or_default(),
+                positions: positions.unwrap_or_default(),
+            }
+        })
+        .collect();
+    GameClip {
+        name: clip.name.clone(),
+        length,
+        rate: GAME_CLIP_RATE,
+        looping: clip.cycle_type == 0,
+        tracks,
+        text_keys: clip
+            .text_keys
+            .iter()
+            .map(|(t, text)| ((t - clip.start).clamp(0.0, length), text.clone()))
+            .collect(),
+    }
 }
 
 impl Phase4aBridge {
@@ -103,6 +156,15 @@ impl Phase4aBridge {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or_else(|| "no code-mod cache folder".to_owned())
+    }
+
+    /// The game's files `read-game-clip` reads through.
+    pub fn set_game_files(&self, data: nvf_assets::data::GameData) {
+        *self.game_files.write().unwrap_or_else(PoisonError::into_inner) = Some(data);
+        self.game_clips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -282,6 +344,33 @@ impl Phase4aHost for Phase4aBridge {
 
     fn write_cache_file(&self, mod_id: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
         self.mod_cache()?.write(mod_id, name, bytes)
+    }
+
+    fn read_game_clip(&self, path: &str) -> Result<GameClip, String> {
+        // The host has already checked `path` (phase4a::validate_game_clip_path).
+        if let Some(clip) = self
+            .game_clips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(path)
+        {
+            return Ok((**clip).clone());
+        }
+        let data = self
+            .game_files
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or("the game's files are not loaded")?;
+        let clip = nvf_assets::actor::read_game_clip(&data, path)
+            .map_err(|e| format!("{path}: {e}"))?;
+        let sampled = Arc::new(sample_game_clip(&clip));
+        let mut cache = self.game_clips.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= GAME_CLIP_CACHE {
+            cache.clear();
+        }
+        cache.insert(path.to_owned(), sampled.clone());
+        Ok((*sampled).clone())
     }
 
     fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
@@ -1509,6 +1598,38 @@ mod tests {
         frame.record_finalize("m", Duration::from_micros(100));
         let s = &frame.stats["m"];
         assert_eq!((s.avg_us.round(), s.peak_us.round()), (390.0, 400.0));
+    }
+
+    #[test]
+    fn game_clips_are_sampled_from_their_start() {
+        use fnv_nif::anim::{Channel, TransformTrack};
+        let mut clip = nvf_assets::anim_play::Clip::from_controllers(Vec::new(), Vec::new(), Vec::new());
+        clip.name = "Idle".into();
+        clip.start = 1.0;
+        clip.stop = 1.5;
+        clip.cycle_type = 2;
+        let half_turn = std::f32::consts::FRAC_1_SQRT_2;
+        clip.tracks = vec![(
+            "Bip01 Head".into(),
+            Arc::new(TransformTrack {
+                translation: Channel::Static(None),
+                // w, x, y, z: 90° about Z.
+                rotation: Channel::Static(Some([half_turn, 0.0, 0.0, half_turn])),
+                euler: None,
+                scale: Channel::Static(None),
+                per_cycle: None,
+            }),
+        )];
+        clip.text_keys = vec![(1.25, "hit".into())];
+        let g = sample_game_clip(&clip);
+        assert_eq!((g.name.as_str(), g.length, g.rate, g.looping), ("Idle", 0.5, 30.0, false));
+        assert_eq!(g.tracks.len(), 1);
+        let head = &g.tracks[0];
+        assert_eq!(head.rotations.len(), 16, "0 to 0.5 s at 30 a second, both ends");
+        let [x, y, z, w] = head.rotations[0];
+        assert!(x.abs() < 1e-6 && y.abs() < 1e-6 && (z - half_turn).abs() < 1e-5 && (w - half_turn).abs() < 1e-5);
+        assert!(head.positions.is_empty(), "no translation keys: none sent");
+        assert_eq!(g.text_keys, vec![(0.25, "hit".to_owned())]);
     }
 
     #[test]

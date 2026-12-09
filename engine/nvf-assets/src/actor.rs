@@ -285,6 +285,12 @@ fn read_clip(data: &GameData, path: &str) -> Result<Clip, String> {
     })
 }
 
+/// The first controller sequence of the KF file at `path`, read now and not cached
+/// (code mods' `read-game-clip`; the actors' clips go through [`ClipSource`]).
+pub fn read_game_clip(data: &GameData, path: &str) -> Result<Clip, String> {
+    read_clip(data, path)
+}
+
 /// Where KF clips come from: the actor part cache on the main thread ([`ActorCtx`]), or a
 /// [`ClipReader`] on a worker thread (clip sets loaded ahead of the actors that use them).
 pub trait ClipSource {

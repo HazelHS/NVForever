@@ -505,6 +505,31 @@ impl anim_assets::Host for Data {
             .write_cache_file(&self.id, &name, &bytes)
             .map_err(failed)
     }
+
+    fn read_game_clip(&mut self, path: String) -> Result<anim_assets::GameClip, types::Error> {
+        self.v04_read_stage("anim-assets", "anim.assets")?;
+        let path = phase4a::validate_game_clip_path(&path).map_err(invalid_arg)?;
+        let clip = self
+            .phase4a_host()?
+            .read_game_clip(&path)
+            .map_err(|e| gameplay::error(ErrorCode::NotFound, e))?;
+        Ok(anim_assets::GameClip {
+            name: clip.name,
+            length: clip.length,
+            rate: clip.rate,
+            looping: clip.looping,
+            tracks: clip
+                .tracks
+                .into_iter()
+                .map(|t| anim_assets::GameClipTrack {
+                    bone: t.bone,
+                    rotations: t.rotations.into_iter().map(to_quat).collect(),
+                    positions: t.positions.into_iter().map(to_vec3).collect(),
+                })
+                .collect(),
+            text_keys: clip.text_keys,
+        })
+    }
 }
 
 fn kernel_error(err: crate::motion_kernels::KernelError) -> types::Error {

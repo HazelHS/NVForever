@@ -8,7 +8,7 @@ use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v02::spatial_query;
 use nvforever_codemod::v04::{
-    motion_types, physical_rig, pose_control, ActorFrameIn, AnimEvent, ActorPost, ClaimBones, ClaimSpec,
+    anim_assets, motion_types, physical_rig, pose_control, ActorFrameIn, AnimEvent, ActorPost, ClaimBones, ClaimSpec,
     CodeModV04, MotionOut, PoseOut,
 };
 use nvforever_codemod::{events, export_codemod_v04, refs, Event};
@@ -28,12 +28,34 @@ const NOD_RATE: f32 = 0.5;
 struct Gameplay {
     claimed: Vec<u32>,
     since_look: f32,
+    read_clip: bool,
 }
 
 static GAMEPLAY: Mutex<Gameplay> = Mutex::new(Gameplay {
     claimed: Vec::new(),
     since_look: LOOK_EVERY,
+    read_clip: false,
 });
+
+/// A vanilla clip read once through `read-game-clip`, to show the call: the
+/// male walk forward (the engine's own locomotion clip).
+const GAME_CLIP: &str = "meshes/characters/_male/locomotion/mtforward.kf";
+
+fn read_game_clip_once() {
+    match anim_assets::read_game_clip(GAME_CLIP) {
+        Ok(clip) => {
+            let keyed = clip.tracks.iter().filter(|t| !t.rotations.is_empty()).count();
+            let samples = clip.tracks.iter().map(|t| t.rotations.len()).max().unwrap_or(0);
+            info(&format!(
+                "motion-creatures: game clip {GAME_CLIP}: {:.2} s, {} tracks ({keyed} turning), {samples} samples, {} text keys",
+                clip.length,
+                clip.tracks.len(),
+                clip.text_keys.len()
+            ));
+        }
+        Err(e) => info(&format!("motion-creatures: game clip {GAME_CLIP}: not read: {}", e.message)),
+    }
+}
 
 /// Motion-instance memory: each skeleton's head bone (by skeleton id), and
 /// each actor's skeleton.
@@ -142,6 +164,11 @@ impl CodeModV04 for MotionCreatures {
             let look = gameplay.since_look >= LOOK_EVERY;
             if look {
                 gameplay.since_look = 0.0;
+            }
+            let first = look && !std::mem::replace(&mut gameplay.read_clip, true);
+            drop(gameplay);
+            if first {
+                read_game_clip_once();
             }
             look
         };

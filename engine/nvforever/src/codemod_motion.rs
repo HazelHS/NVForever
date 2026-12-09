@@ -57,7 +57,8 @@ impl Plugin for CodemodMotionPlugin {
                 npc_combat_events
                     .run_if(resource_exists::<bevy::ecs::message::Messages<crate::attack_anims::PlayAttack>>),
             )
-            .add_systems(Update, npc_weapons);
+            .add_systems(Update, npc_weapons)
+            .add_systems(Update, lend_game_files);
     }
 }
 
@@ -137,6 +138,19 @@ fn npc_weapons(
         }
     }
     frame.npc_weapons.retain(|id, _| live.contains(id));
+}
+
+/// The game's files for mods' `read-game-clip` (design §25), again whenever
+/// they change (a new mount).
+fn lend_game_files(
+    bridge: Option<Res<Phase4aBridge>>,
+    data: Option<Res<nvf_assets::data::GameData>>,
+) {
+    if let (Some(bridge), Some(data)) = (bridge, data) {
+        if data.is_changed() {
+            bridge.set_game_files((*data).clone());
+        }
+    }
 }
 
 /// Where motion captures go: `<cache>\codemods\motion`.

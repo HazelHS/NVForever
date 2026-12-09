@@ -31,6 +31,12 @@
 //!   (`nvf_play::falls::Fell`, height `v²/2g`): the fall-damage rule, its
 //!   leg damage, god mode and its hook. A frame a mod's impulse moved the
 //!   rig counts no impact.
+//! - **Co-op guests mirror the host's physical rigs** (design §20, §26): for
+//!   an NPC the host's motion round says is physical, the guest builds the
+//!   same rig, holds the bodies the host sent (its root and a few children)
+//!   kinematic where the host has them and leaves the others limp to its own
+//!   physics; the mods' rig commands for it are not applied. The rig goes
+//!   when the host's rounds stop saying physical (or stop coming).
 
 use std::collections::{HashMap, HashSet};
 
@@ -100,6 +106,32 @@ struct Powered {
     /// The root body's velocity last frame while stunned (none the frame it
     /// went limp or a mod's impulse moved it): impacts are measured from it.
     last_root_vel: Option<[f32; 3]>,
+    /// A co-op guest's copy of the host's physical rig (module notes).
+    mirrored: bool,
+}
+
+/// A co-op guest's NPCs whose rig the host's motion rounds say is physical,
+/// with the host's bodies, from rounds heard within `HEARD_MOTION_FOR`.
+pub(crate) fn mirrored_rigs(coop: &nvf_play::codemod_p4a::CoopMotion, now: f32) -> HashMap<u32, Vec<nvf_coop::motion_net::MotionBody>> {
+    if coop.role != nvf_play::codemod_p4a::CoopRole::Guest {
+        return HashMap::new();
+    }
+    let mut out: HashMap<u32, (f32, Vec<nvf_coop::motion_net::MotionBody>)> = HashMap::new();
+    for ((_, actor), (at, entry)) in &coop.heard {
+        if now - at > nvf_play::codemod_p4a::HEARD_MOTION_FOR || entry.mode != nvf_coop::motion_net::mode::PHYSICAL || entry.bodies.is_empty() {
+            continue;
+        }
+        if out.get(actor).is_none_or(|(seen, _)| at > seen) {
+            out.insert(*actor, (*at, entry.bodies.clone()));
+        }
+    }
+    out.into_iter().map(|(a, (_, b))| (a, b)).collect()
+}
+
+/// A host body's node pose as the physics takes it.
+pub(crate) fn body_iso(b: &nvf_coop::motion_net::MotionBody) -> Iso {
+    let m = Mat3::from_quat(Quat::from_array(b.rot).normalize()).transpose();
+    Iso { translation: b.pos, rotation: m.to_cols_array() }
 }
 
 /// The speed of the impact a body took between frames: the velocity it lost
@@ -201,7 +233,9 @@ fn drive_rigs(
 ) {
     let Some(mut frame) = frame else { return };
     let dt = time.delta_secs();
-    let wanted: HashSet<u32> = bridge.as_deref().map(|b| b.rig_actors().into_iter().collect()).unwrap_or_default();
+    let mirror = mirrored_rigs(&frame.coop, time.elapsed_secs());
+    let mut wanted: HashSet<u32> = bridge.as_deref().map(|b| b.rig_actors().into_iter().collect()).unwrap_or_default();
+    wanted.extend(mirror.keys().copied());
     if wanted.is_empty() && rigs.rigs.is_empty() {
         frame.stunned.clear();
         frame.own_reactions.clear();
@@ -295,11 +329,17 @@ fn drive_rigs(
             b.set_rig_layout(id, Some(layout));
         }
         let modes = vec![BodyMode::Kinematic; corpse.data.bodies.len()];
-        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, last_root_vel: None });
+        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, last_root_vel: None, mirrored: false });
         rigs.built += 1;
     }
-    // The frame's commands, in order.
+    // The frame's commands, in order; none for a rig the host drives.
     for (_, command) in std::mem::take(&mut frame.rig) {
+        let target = match &command {
+            RigCommand::SetModes { actor, .. } | RigCommand::SetTargets { actor, .. } | RigCommand::Impulse { actor, .. } | RigCommand::HitReactions { actor, .. } => *actor,
+        };
+        if mirror.contains_key(&target) {
+            continue;
+        }
         match command {
             RigCommand::SetModes { actor, modes } => {
                 let Some(p) = rigs.rigs.get_mut(&actor) else { continue };
@@ -337,13 +377,38 @@ fn drive_rigs(
             }
         }
     }
+    // A guest's mirrors: the host's bodies held where the host has them, the rest limp;
+    // a mirror the host no longer drives goes back to the animation.
+    for (&id, p) in &mut rigs.rigs {
+        let host = mirror.get(&id);
+        if host.is_none() && !p.mirrored {
+            continue;
+        }
+        p.mirrored = host.is_some();
+        for i in 0..p.modes.len() {
+            let held = host.and_then(|bodies| bodies.iter().find(|b| usize::from(b.body) == i));
+            let mode = match (host, held) {
+                (None, _) | (Some(_), Some(_)) => BodyMode::Kinematic,
+                (Some(_), None) => BodyMode::Limp,
+            };
+            if p.modes[i] != mode && phys.world.set_ragdoll_body_mode(id, i, phys_mode(mode)) {
+                p.modes[i] = mode;
+            }
+            if let Some(b) = held {
+                phys.world.set_ragdoll_kinematic_pose(id, i, &body_iso(b));
+            }
+        }
+    }
     // Kinematic bodies to their bones; the states for the mods; who is stunned.
     frame.stunned.clear();
     frame.own_reactions = rigs.rigs.iter().filter(|(_, p)| !p.engine_reactions).map(|(&id, _)| id).collect();
     let gravity = phys.world.params.gravity;
     for (&id, p) in &mut rigs.rigs {
+        if p.mirrored {
+            frame.stunned.insert(id);
+        }
         for (i, &b) in p.corpse.body_bones().iter().enumerate() {
-            if p.modes.get(i) != Some(&BodyMode::Kinematic) {
+            if p.mirrored || p.modes.get(i) != Some(&BodyMode::Kinematic) {
                 continue;
             }
             if let Some(g) = p.rig.nodes.get(b).and_then(|&e| globals.get(e).ok()) {
@@ -410,12 +475,13 @@ fn stand_up(phys: &mut PhysState, player: Option<&mut Player>, actor: u32, root:
 /// Bones of bodies that are not kinematic, where the bodies are drawn.
 fn pose_rigs(rigs: Res<PoweredRigs>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>) {
     for (&id, p) in &rigs.rigs {
-        if p.modes.iter().all(|m| *m == BodyMode::Kinematic) {
+        if !p.mirrored && p.modes.iter().all(|m| *m == BodyMode::Kinematic) {
             continue;
         }
         let Some(mut bodies) = phys.world.drawn_ragdoll_nodes(id, phys.draw_alpha()) else { continue };
         for (i, b) in bodies.iter_mut().enumerate() {
-            if p.modes.get(i) == Some(&BodyMode::Kinematic) {
+            // A mirror's held bodies are the host's: drawn as well.
+            if !p.mirrored && p.modes.get(i) == Some(&BodyMode::Kinematic) {
                 *b = None;
             }
         }
@@ -460,7 +526,7 @@ mod tests {
 
     #[test]
     fn stunned_follows_the_root_body() {
-        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, last_root_vel: None };
+        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, last_root_vel: None, mirrored: false };
         assert!(!p.stunned());
         p.modes[0] = BodyMode::Powered;
         assert!(!p.stunned(), "an arm powered: still on its feet");
@@ -487,6 +553,28 @@ mod tests {
         // The fall that lands at that speed: v²/2g; 600 units (fJumpFallHeightMin) at about 907.
         assert!((impact_height((2.0 * g * 600.0f32).sqrt(), g) - 600.0).abs() < 1e-2);
         assert_eq!(impact_height(900.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_guest_mirrors_the_host_s_physical_rigs() {
+        use nvf_coop::motion_net::{mode, MotionBody, MotionEntry};
+        use nvf_play::codemod_p4a::{CoopMotion, CoopRole, HEARD_MOTION_FOR};
+        let body = MotionBody { body: 1, pos: [1.0, 2.0, 3.0], rot: [0.0, 0.0, 0.0, 1.0] };
+        let entry = |m: u8| MotionEntry { reference: 7, mode: m, bodies: vec![body], ..Default::default() };
+        let mut coop = CoopMotion { role: CoopRole::Guest, ..Default::default() };
+        coop.heard.insert(("a".into(), 7), (10.0, entry(mode::PHYSICAL)));
+        coop.heard.insert(("a".into(), 8), (10.0, entry(mode::ANIMATED)));
+        let m = mirrored_rigs(&coop, 10.2);
+        assert_eq!(m.keys().copied().collect::<Vec<_>>(), vec![7], "only the physical one");
+        assert!(mirrored_rigs(&coop, 10.1 + HEARD_MOTION_FOR).is_empty(), "rounds stopped coming");
+        coop.role = CoopRole::Host;
+        assert!(mirrored_rigs(&coop, 10.2).is_empty(), "the host mirrors nothing");
+        // 90° about Z, as quat_of reads it back.
+        let turned = MotionBody { rot: [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2], ..body };
+        let iso = body_iso(&turned);
+        assert_eq!(iso.translation, [1.0, 2.0, 3.0]);
+        let back = quat_of(&iso.rotation);
+        assert!(back.iter().zip(turned.rot).all(|(a, b)| (a - b).abs() < 1e-5), "{back:?}");
     }
 
     fn test_rig() -> ActorRig {

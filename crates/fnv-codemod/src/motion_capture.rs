@@ -211,6 +211,10 @@ impl Phase4aHost for TapeHost {
         self.inner.write_cache_file(mod_id, name, bytes)
     }
 
+    fn read_game_clip(&self, path: &str) -> Result<crate::phase4a::GameClip, String> {
+        self.inner.read_game_clip(path)
+    }
+
     fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
         use crate::runtime::motion_workers::{brokered, Query, Reply};
         if let Some(Reply::Rays(hits)) = brokered(Query::Rays(rays.to_vec())) {

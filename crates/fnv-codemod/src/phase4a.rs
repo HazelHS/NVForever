@@ -641,6 +641,12 @@ pub trait Phase4aHost: Send + Sync {
         None
     }
 
+    /// The game clip at `path` (already checked by [`validate_game_clip_path`]),
+    /// decoded and sampled (design §25).
+    fn read_game_clip(&self, _path: &str) -> Result<GameClip, String> {
+        Err("this engine reads no game clips".into())
+    }
+
     /// `actor`'s rig bodies after the last physics step.
     fn rig_body_states(&self, _actor: u32) -> Option<Vec<RigBodyState>> {
         None
@@ -709,6 +715,67 @@ pub fn validate_package_path(path: &str) -> Result<(), String> {
         return Err("the manifest and component are not readable as data".into());
     }
     Ok(())
+}
+
+/// Samples a second of a game clip as `read-game-clip` returns it (design §25).
+pub const GAME_CLIP_RATE: f32 = 30.0;
+/// The longest game clip `read-game-clip` samples, seconds.
+pub const MAX_GAME_CLIP_SECONDS: f32 = 60.0;
+/// The most bone tracks `read-game-clip` returns.
+pub const MAX_GAME_CLIP_TRACKS: usize = 256;
+/// The longest game clip path, bytes.
+pub const MAX_GAME_CLIP_PATH_BYTES: usize = 260;
+
+/// One bone's track of a game clip, sampled at the clip's rate from its start:
+/// local rotations `[x, y, z, w]` and positions, game axes, as the bone's
+/// parent holds it. Either list is empty when the clip does not move it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GameClipTrack {
+    pub bone: String,
+    pub rotations: Vec<[f32; 4]>,
+    pub positions: Vec<[f32; 3]>,
+}
+
+/// A vanilla `.kf` clip from the player's install, decoded and sampled by the
+/// engine (`read-game-clip`, design §6.6, §25).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GameClip {
+    /// The sequence's name.
+    pub name: String,
+    /// Seconds from the first sample to the last.
+    pub length: f32,
+    /// Samples a second ([`GAME_CLIP_RATE`]).
+    pub rate: f32,
+    /// The clip loops (its cycle type is loop).
+    pub looping: bool,
+    pub tracks: Vec<GameClipTrack>,
+    /// Text keys, seconds from the start, as the clip has them.
+    pub text_keys: Vec<(f32, String)>,
+}
+
+/// A game clip path as the virtual file system knows it: relative, under
+/// `meshes\`, ending in `.kf`, either slash; returned lower-case with
+/// backslashes. Never a drive, a scheme or a `..`.
+pub fn validate_game_clip_path(path: &str) -> Result<String, String> {
+    if path.is_empty() || path.len() > MAX_GAME_CLIP_PATH_BYTES {
+        return Err(format!("path must be 1..={MAX_GAME_CLIP_PATH_BYTES} bytes"));
+    }
+    let norm = path.replace('/', "\\").to_ascii_lowercase();
+    if norm.contains(':') || norm.starts_with('\\') {
+        return Err("path must be relative to the game's Data, with no drive or scheme".into());
+    }
+    for segment in norm.split('\\') {
+        if segment.is_empty()
+            || matches!(segment, "." | "..")
+            || segment.chars().any(|c| c.is_control() || "<>\"|?*".contains(c))
+        {
+            return Err("path contains an invalid segment".into());
+        }
+    }
+    if !norm.starts_with("meshes\\") || !norm.ends_with(".kf") {
+        return Err("a game clip is a .kf file under meshes\\".into());
+    }
+    Ok(norm)
 }
 
 pub fn validate_ray(ray: &Ray) -> Result<(), String> {

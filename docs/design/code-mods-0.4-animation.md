@@ -715,7 +715,7 @@ mod's files are kept in `<cache>\codemods\mods\<mod id>\` under the engine's cac
 `A-Z a-z 0-9 . _ -` not starting with a dot, at most 64 MiB a file and 512 MiB a mod;
 every open is anchored to the folder and a write replaces its file whole
 (`fnv_codemod::mod_cache`). A motion replay reads and writes the same folder, so it finds
-what the game built. `read-game-clip` is not built yet. [design]
+what the game built. `read-game-clip`: §25. [design]
 
 ## 19. M5 motion workers as built (2026-12-09)
 
@@ -766,10 +766,8 @@ what the game built. `read-game-clip` is not built yet. [design]
   host's rig is physical; its root motion is not used, as the host's actor stream
   (`Msg::Actors`) moves the NPC. The pose stage runs as before on the guest's own copy.
   [design]
-- **Limits.** The guest does not yet build a rig of its own from the bodies sent (they
-  reach `MotionFrame::coop.heard` for that); an NPC's sends are not yet thinned by its
-  distance from each guest, as the actor stream's are. Not run in a two-game co-op
-  session yet. [hypothesis]
+- **Limits.** Guests' rigs from the bodies sent and thinning by distance: §26. Not run
+  in a two-game co-op session yet. [hypothesis]
 
 ## 21. M6 creatures as built (2026-12-09)
 
@@ -860,3 +858,53 @@ what the game built. `read-game-clip` is not built yet. [design]
   not checked]
 - **Checked.** Unit tests `a_stunned_player_cannot_fire_or_reload` and
   `impacts_are_the_speed_lost_beyond_gravity`. Not yet seen in game. [design]
+
+## 25. `read-game-clip` as built (2026-12-09)
+
+- **The call.** `anim-assets.read-game-clip(path)` (capability `anim.assets`, gameplay and
+  motion tiers) returns a vanilla `.kf` clip from the player's install. `path` is relative
+  to the game's Data, under `meshes\`, ending in `.kf`, with either slash, at most 260
+  bytes and never a drive or `..` (`phase4a::validate_game_clip_path`). The engine reads it
+  through the game's virtual file system (archives and loose files, the load order's
+  winner), so nothing of the game ships with a mod. A file the game does not have is a
+  `not-found` error. [design]
+- **What comes back** (`game-clip`): the first controller sequence's name, its length
+  (stop minus start, at most 60 s), the sample rate (30 a second), whether it loops (cycle
+  type loop), its text keys (seconds from the start) and up to 256 bone tracks. Each
+  track is sampled at the rate from the start to the stop, both ends, by the engine's own
+  playback (`TransformTrack::rotation_at`, `Channel::sample`): local rotations `[x, y, z,
+  w]` and positions in the parent's space, as the engine sets the bone when it plays the
+  clip, so they match the skeleton's rest pose the mod is sent (§6.1). A part the track
+  does not key is an empty list. Scale and the visibility, emitter and material tracks
+  are not returned. [design]
+- **Cost.** Decoding is done in the guest's call (on the motion tier, inside its budget):
+  read clips in `init` or once on the gameplay tier and keep them. The engine keeps the
+  last 64 clips it sampled, shared by every mod, and forgets them when the game's files
+  are mounted again (`codemod_motion::lend_game_files`). [design]
+- **Replay.** A motion capture does not tape it: a replay without a game has no clips
+  (§17). [design]
+- **Checked.** Unit test `game_clips_are_sampled_from_their_start`; the
+  `motion-creatures` example reads `meshes/characters/_male/locomotion/mtforward.kf` once
+  and the smoke scenario `codemod-motion-creatures` expects its line. [design]
+
+## 26. Co-op: thinning by distance and guests' rigs (2026-12-09)
+
+- **Thinning.** The host sends each guest an NPC's motion as often as the NPC's distance
+  from that guest's feet (its newest player state) asks, in the motion tier's own bands
+  (§5.3): every round (15 Hz) within 1,024 units, every 2nd within 2,048, every 4th within
+  4,096, never farther (`coop::motion_sync::rounds_between`). Rounds are staggered by
+  reference, so far NPCs do not all go in the same round. Every 4th round is 3.75 Hz, a
+  round every 0.27 s, inside the guest's 0.5 s hold (§20). A guest not heard from yet
+  gets every NPC every round. [design]
+- **Guests mirror physical rigs.** For an NPC whose host round says its rig is physical,
+  the guest builds the same rig from the NPC's skeleton and armour (§16) and holds the
+  bodies the host sent (its root and up to three children) kinematic where the host has
+  them; the other bodies go limp under the guest's physics, so the limbs fall from the
+  host's pelvis and chest. The guest's mods' rig commands for it are not applied (the
+  host decides). The NPC is flagged `ragdolled` and its bones follow every body. When
+  the host's rounds say animated, or stop for 0.5 s, the rig goes back to kinematic and is
+  dropped unless the guest's own mod holds it (`codemod_rig::mirrored_rigs`). A mirror
+  takes no impact damage: the host's game deals it. [design]
+- **Checked.** Unit tests `far_npcs_go_to_a_guest_less_often` and
+  `a_guest_mirrors_the_host_s_physical_rigs`. Not run in a two-game session. [hypothesis:
+  that four bodies hold the rest of the body close enough to the host's]
