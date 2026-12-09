@@ -75,13 +75,16 @@ pub mod bindings {
     });
 }
 
+pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, motion_kernels, motion_types, movement_control, pose_control, spatial_batch,
+    anim_assets, anim_events, motion_kernels, motion_types, movement_control, pose_control,
+    spatial_batch,
 };
 pub use motion_kernels::{FeatureMatrix, IndexKind, RowRange};
 pub use motion_types::{
-    ActionFlags, ActorFrameIn, ActorPost, BonePose, FrameFlags, GroundSample, Intent, MotionOut,
-    PoseOut, RootTransform, SkeletonInfo, SpeedClass, Stance,
+    ActionFlags, ActorFrameIn, ActorPost, AnimEvent, BonePose, Foot, FrameFlags, GroundSample,
+    HitInfo, Intent, MotionOut, PoseOut, RootTransform, SkeletonInfo, SpeedClass, Stance,
+    SuspendReason,
 };
 pub use movement_control::{MovementClaim, RootMotionMode};
 pub use pose_control::{ClaimBones, ClaimSpec, PoseClaim};

@@ -11,8 +11,8 @@
 
 use super::{contain_host_panic, v04, Host, RetireReason, Tier, VisualLog, EPOCH_PERIOD};
 use crate::phase4a::{
-    validate_motion_outputs, validate_pose_outputs, ActorFrameIn, ActorPost, MotionOut,
-    OutputError, PoseOut,
+    validate_motion_outputs, validate_pose_outputs, ActorFrameIn, ActorPost, AnimKey, KeyBuffer,
+    MotionOut, OutputError, PoseOut,
 };
 use std::time::Duration;
 
@@ -44,6 +44,8 @@ impl std::error::Error for MotionCallError {}
 pub struct MotionPrepared {
     pub outputs: Vec<MotionOut>,
     pub refused: Vec<OutputError>,
+    /// `anim-events.emit` keys from this call, in order.
+    pub keys: Vec<(u32, AnimKey)>,
 }
 
 /// Validated `on-pose-finalize` results for one mod.
@@ -51,6 +53,8 @@ pub struct MotionPrepared {
 pub struct PoseFinalized {
     pub poses: Vec<PoseOut>,
     pub refused: Vec<OutputError>,
+    /// `anim-events.emit` keys from this call, in order.
+    pub keys: Vec<(u32, AnimKey)>,
 }
 
 impl Host {
@@ -75,7 +79,7 @@ impl Host {
     ) -> Result<MotionPrepared, MotionCallError> {
         let sent: Vec<u32> = frames.iter().map(|f| f.actor).collect();
         let frames: Vec<_> = frames.into_iter().map(v04::to_wit_frame).collect();
-        let raw = self.call_motion(mod_id, budget, move |tier| {
+        let (raw, keys) = self.call_motion(mod_id, budget, sent.clone(), move |tier| {
             let func = tier
                 .on_motion_prepare
                 .ok_or_else(|| wasmtime::Error::msg("on-motion-prepare is not exported"))?;
@@ -85,7 +89,11 @@ impl Host {
         })?;
         let raw = raw.into_iter().map(v04::from_wit_motion_out).collect();
         let (outputs, refused) = validate_motion_outputs(&sent, raw);
-        Ok(MotionPrepared { outputs, refused })
+        Ok(MotionPrepared {
+            outputs,
+            refused,
+            keys,
+        })
     }
 
     /// Call `on-pose-finalize` on `mod_id`'s motion instance with its claimed
@@ -100,7 +108,8 @@ impl Host {
     ) -> Result<PoseFinalized, MotionCallError> {
         let sent: Vec<(u32, usize)> = posts.iter().map(|p| (p.actor, p.bone_count)).collect();
         let posts: Vec<_> = posts.into_iter().map(v04::to_wit_post).collect();
-        let raw = self.call_motion(mod_id, budget, move |tier| {
+        let actors = sent.iter().map(|&(a, _)| a).collect();
+        let (raw, keys) = self.call_motion(mod_id, budget, actors, move |tier| {
             let func = tier
                 .on_pose_finalize
                 .ok_or_else(|| wasmtime::Error::msg("on-pose-finalize is not exported"))?;
@@ -110,15 +119,20 @@ impl Host {
         })?;
         let raw = raw.into_iter().map(v04::from_wit_pose_out).collect();
         let (poses, refused) = validate_pose_outputs(&sent, raw);
-        Ok(PoseFinalized { poses, refused })
+        Ok(PoseFinalized {
+            poses,
+            refused,
+            keys,
+        })
     }
 
     fn call_motion<T>(
         &mut self,
         mod_id: &str,
         budget: Duration,
+        actors: Vec<u32>,
         call: impl FnOnce(&mut Tier) -> wasmtime::Result<T>,
-    ) -> Result<T, MotionCallError> {
+    ) -> Result<(T, Vec<(u32, AnimKey)>), MotionCallError> {
         let time = self.time;
         let Some(ticker) = &self.ticker else {
             return Err(MotionCallError::NoMotionTier);
@@ -138,6 +152,7 @@ impl Host {
             *log.lock().unwrap() = VisualLog::default();
         }
         tier.store.data().scope.begin();
+        tier.store.data_mut().keys = Some(KeyBuffer::for_call(actors));
         let result = {
             let _epoch = ticker.enter();
             contain_host_panic(|| {
@@ -146,10 +161,17 @@ impl Host {
                 Ok(call(tier)?)
             })
         };
+        let keys = tier
+            .store
+            .data_mut()
+            .keys
+            .take()
+            .map(|b| b.keys)
+            .unwrap_or_default();
         match result {
             Ok(value) => {
                 tier.store.data().scope.commit();
-                Ok(value)
+                Ok((value, keys))
             }
             Err(e) => {
                 let message = format!("{e:#}");

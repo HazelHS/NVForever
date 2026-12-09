@@ -294,7 +294,7 @@ fn pose_finalize(
     } = &mut *actors;
     last_writes.retain(|a, _| posed.contains_key(a) || frame.held.contains(a));
     for (actor, writes) in last_writes.iter() {
-        if posed.contains_key(actor) {
+        if posed.contains_key(actor) || frame.suspended.contains(actor) {
             continue;
         }
         for w in writes {
@@ -340,6 +340,10 @@ fn pose_finalize(
             let took = started.elapsed();
             frame.spent += took;
             frame.record_finalize(&mod_id, took);
+            let result = result.map(|mut f| {
+                frame.take_keys(&mod_id, std::mem::take(&mut f.keys));
+                f
+            });
             match result {
                 Ok(finalized) => {
                     frame.fallbacks += finalized.refused.len() as u64;

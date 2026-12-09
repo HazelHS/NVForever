@@ -23,9 +23,10 @@ pub use fnv_codemod;
 use fnv_codemod::modifiers::{OwnerScope, TierKind};
 use fnv_codemod::owned_handles::{HandleKind, HandleToken};
 use fnv_codemod::phase4a::{
-    ActionFlags, ActorFrameIn, CapsuleSweep, ClaimSpec, FrameFlags, GroundSample, Intent,
-    Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit, RootMotionMode, RootTransform,
-    SkeletonInfo, SpeedClass, Stance, SweepHit, MAX_PACKAGE_FILE_BYTES,
+    ActionFlags, ActorFrameIn, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
+    GroundSample, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit, RootMotionMode,
+    RootTransform, SkeletonInfo, SpeedClass, Stance, SuspendReason, SweepHit,
+    MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::{read_bounded_handle, ScopeEvent};
 use fnv_sim::FormId;
@@ -285,6 +286,8 @@ pub struct MotionStats {
     pub peak_us: f32,
     /// Frames measured.
     pub frames: u64,
+    /// Animation keys taken from this mod since start.
+    pub keys: u64,
 }
 
 impl MotionStats {
@@ -327,6 +330,12 @@ pub struct MotionFrame {
     /// Actors in range that LOD skipped this frame: they keep their last
     /// root motion and pose (design §5.3).
     pub held: HashSet<u32>,
+    /// What each actor in range looked like last frame, for its events.
+    seen: HashMap<u32, Seen>,
+    /// Events not yet sent (the actor is held by LOD).
+    pending: HashMap<u32, Vec<AnimEvent>>,
+    /// Keys mods emitted this frame, for the engine's consumers.
+    pub keys: Vec<(String, u32, AnimKey)>,
     /// Actors the engine owns this frame (dead, out cold, in conversation):
     /// still sent, flagged `suspended`, but their root motion and pose are
     /// not used (design §6.2 Suspension).
@@ -352,6 +361,20 @@ impl MotionFrame {
         }
         self.sent_skeleton.insert(key, id);
         (id, Some(info.clone()))
+    }
+
+    /// Keep a call's emitted keys, except for actors the engine owns now.
+    pub fn take_keys(&mut self, mod_id: &str, keys: Vec<(u32, AnimKey)>) {
+        let before = self.keys.len();
+        for (actor, key) in keys {
+            if self.suspended.contains(&actor) {
+                continue;
+            }
+            debug!("codemod[{mod_id}]: anim key {key:?} for {actor:#x}");
+            self.keys.push((mod_id.to_owned(), actor, key));
+        }
+        let taken = (self.keys.len() - before) as u64;
+        self.stats.entry(mod_id.to_owned()).or_default().keys += taken;
     }
 
     /// Record a mod's prepare call this frame.
@@ -492,6 +515,81 @@ pub fn lod_runs(lod: u8, tick: u64, actor: u32) -> bool {
     (tick + u64::from(actor)).is_multiple_of(step)
 }
 
+/// An actor's state as of its last frame, for [`derive_events`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    flags: u8,
+    stance: Option<Stance>,
+    grounded: bool,
+    vertical_speed: f32,
+    actions: u8,
+    weapon_drawn: bool,
+}
+
+/// Events from the change between an actor's last frame and this one
+/// (design §6.7): rising action flags, the weapon drawn or put away, sneak,
+/// landing, death and suspension. The first frame seen sends none.
+pub fn derive_events(prev: Option<&Seen>, now: &ActorFrameIn) -> (Vec<AnimEvent>, Seen) {
+    let seen = Seen {
+        flags: now.flags.0,
+        stance: Some(now.intent.stance),
+        grounded: now.ground.grounded,
+        vertical_speed: now.velocity[2],
+        actions: now.intent.actions.0,
+        weapon_drawn: now.intent.weapon_drawn,
+    };
+    let Some(prev) = prev else {
+        return (Vec::new(), seen);
+    };
+    let mut events = Vec::new();
+    let rose = |bit: u8| seen.actions & bit != 0 && prev.actions & bit == 0;
+    let flag_rose = |bit: u8| seen.flags & bit != 0 && prev.flags & bit == 0;
+    if flag_rose(FrameFlags::SUSPENDED) {
+        events.push(AnimEvent::PoseSuspended(
+            if seen.flags & FrameFlags::DEAD != 0 {
+                SuspendReason::Dead
+            } else if seen.flags & FrameFlags::RAGDOLLED != 0 {
+                SuspendReason::OutCold
+            } else {
+                SuspendReason::Dialogue
+            },
+        ));
+    } else if prev.flags & FrameFlags::SUSPENDED != 0 && seen.flags & FrameFlags::SUSPENDED == 0 {
+        events.push(AnimEvent::PoseResumed);
+    }
+    if flag_rose(FrameFlags::DEAD) {
+        events.push(AnimEvent::Death);
+    }
+    if seen.weapon_drawn && !prev.weapon_drawn {
+        events.push(AnimEvent::Equip(now.intent.weapon_type.clone()));
+    } else if !seen.weapon_drawn && prev.weapon_drawn {
+        events.push(AnimEvent::Unequip);
+    }
+    if rose(ActionFlags::JUMP) {
+        events.push(AnimEvent::Jump);
+    }
+    if seen.grounded && !prev.grounded {
+        events.push(AnimEvent::Land(-prev.vertical_speed));
+    }
+    let sneak = |s: Option<Stance>| s == Some(Stance::Sneak);
+    if sneak(seen.stance) && !sneak(prev.stance) {
+        events.push(AnimEvent::SneakOn);
+    } else if !sneak(seen.stance) && sneak(prev.stance) {
+        events.push(AnimEvent::SneakOff);
+    }
+    if rose(ActionFlags::FIRE) {
+        events.push(AnimEvent::Fire);
+    }
+    if rose(ActionFlags::RELOAD) {
+        // No reload length is known here yet [design: M3 limit].
+        events.push(AnimEvent::ReloadStart(0.0));
+    }
+    if rose(ActionFlags::MELEE) {
+        events.push(AnimEvent::MeleeStart);
+    }
+    (events, seen)
+}
+
 /// Frame flags for an actor the engine owns: dead, out cold (ragdolled) or
 /// in a conversation [design §6.2; scripted idles, furniture and VATS are not
 /// yet detected].
@@ -629,6 +727,7 @@ pub fn motion_prepare(
     root.npcs.clear();
     frame.tick = frame.tick.wrapping_add(1);
     frame.held.clear();
+    frame.keys.clear();
     frame.suspended.clear();
     frame.spent = Duration::ZERO;
     frame.dt = time.delta_secs();
@@ -653,8 +752,8 @@ pub fn motion_prepare(
         if inputs.contains_key(&actor) {
             continue;
         }
-        let input = if actor == PLAYER {
-            player_input.clone()
+        let (mut input, runs) = if actor == PLAYER {
+            (player_input.clone(), true)
         } else {
             let Some(body) = phys.npcs.get(&actor) else {
                 continue;
@@ -664,28 +763,47 @@ pub fn motion_prepare(
             let Some(lod) = lod_for(d) else {
                 continue;
             };
-            if !lod_runs(lod, frame.tick, actor) {
-                frame.held.insert(actor);
-                continue;
-            }
-            npc_frame(actor, body, lod)
+            (
+                npc_frame(actor, body, lod),
+                lod_runs(lod, frame.tick, actor),
+            )
         };
-        let mut input = input;
         let suspension = actor_suspension(script.as_deref(), actor);
         input.flags.0 |= suspension;
         if suspension & FrameFlags::SUSPENDED != 0 {
             frame.suspended.insert(actor);
         }
+        // Events are seen every frame and wait while LOD holds the actor.
+        let (events, seen) = derive_events(frame.seen.get(&actor), &input);
+        frame.seen.insert(actor, seen);
+        let pending = frame.pending.entry(actor).or_default();
+        pending.extend(events);
+        if !runs {
+            frame.held.insert(actor);
+            continue;
+        }
+        input.events = std::mem::take(pending);
         frame.prepared_root.insert(actor, input.root.pos);
         inputs.insert(actor, input);
     }
     // Held actors keep last frame's root motion; actors gone out of range
     // forget theirs.
     let MotionFrame {
-        last_root, held, ..
+        last_root,
+        held,
+        seen,
+        pending,
+        suspended,
+        ..
     } = &mut *frame;
-    last_root.retain(|a, _| inputs.contains_key(a) || held.contains(a));
+    let in_range = |a: &u32| inputs.contains_key(a) || held.contains(a);
+    last_root.retain(|a, _| in_range(a));
+    seen.retain(|a, _| in_range(a));
+    pending.retain(|a, _| in_range(a));
     for &actor in held.iter() {
+        if suspended.contains(&actor) {
+            continue;
+        }
         if let Some(&v) = last_root.get(&actor) {
             root.npcs.insert(actor, v);
         }
@@ -738,6 +856,7 @@ pub fn motion_prepare(
                         displacements.insert((mod_id.clone(), out.actor), out.displacement);
                         frame.states.insert((mod_id.clone(), out.actor), out.state);
                     }
+                    frame.take_keys(&mod_id, prepared.keys);
                 }
                 Err(fnv_codemod::MotionCallError::NoMotionTier) => {}
                 Err(e) => {
@@ -928,12 +1047,67 @@ mod tests {
         frame.record_prepare("m", 4, Duration::from_micros(300));
         frame.record_finalize("m", Duration::from_micros(100));
         let s = &frame.stats["m"];
-        assert_eq!((s.avg_us.round(), s.peak_us.round(), s.frames), (400.0, 400.0, 1));
+        assert_eq!(
+            (s.avg_us.round(), s.peak_us.round(), s.frames),
+            (400.0, 400.0, 1)
+        );
         assert_eq!(s.per_actor_us().round(), 100.0);
         frame.record_prepare("m", 4, Duration::from_micros(100));
         frame.record_finalize("m", Duration::from_micros(100));
         let s = &frame.stats["m"];
         assert_eq!((s.avg_us.round(), s.peak_us.round()), (390.0, 400.0));
+    }
+
+    #[test]
+    fn events_follow_changes_between_frames() {
+        let mut f = ActorFrameIn::default();
+        let (none, seen) = derive_events(None, &f);
+        assert!(none.is_empty(), "the first frame sends none");
+        // Airborne and falling, then landed, crouched, drawn and jumping.
+        f.ground.grounded = false;
+        f.velocity[2] = -400.0;
+        let (_, seen) = derive_events(Some(&seen), &f);
+        f.ground.grounded = true;
+        f.velocity[2] = 0.0;
+        f.intent.stance = Stance::Sneak;
+        f.intent.weapon_drawn = true;
+        f.intent.weapon_type = "Pistol".into();
+        f.intent.actions = ActionFlags(ActionFlags::JUMP);
+        let (events, seen) = derive_events(Some(&seen), &f);
+        assert_eq!(
+            events,
+            [
+                AnimEvent::Equip("Pistol".into()),
+                AnimEvent::Jump,
+                AnimEvent::Land(400.0),
+                AnimEvent::SneakOn,
+            ]
+        );
+        // Held flags do not repeat.
+        let (events, seen) = derive_events(Some(&seen), &f);
+        assert!(events.is_empty(), "{events:?}");
+        // Killed: suspended for death, then the death itself.
+        f.flags = FrameFlags(suspension_flags(true, false, false));
+        let (events, seen) = derive_events(Some(&seen), &f);
+        assert_eq!(
+            events,
+            [
+                AnimEvent::PoseSuspended(SuspendReason::Dead),
+                AnimEvent::Death
+            ]
+        );
+        f.flags = FrameFlags(0);
+        let (events, _) = derive_events(Some(&seen), &f);
+        assert_eq!(events, [AnimEvent::PoseResumed]);
+    }
+
+    #[test]
+    fn keys_of_suspended_actors_are_dropped() {
+        let mut frame = MotionFrame::default();
+        frame.suspended.insert(2);
+        frame.take_keys("m", vec![(1, AnimKey::Land), (2, AnimKey::Land)]);
+        assert_eq!(frame.keys, [("m".to_string(), 1, AnimKey::Land)]);
+        assert_eq!(frame.stats["m"].keys, 1);
     }
 
     #[test]

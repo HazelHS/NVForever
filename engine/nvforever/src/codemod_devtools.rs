@@ -796,7 +796,7 @@ fn draw_motion_section(ui: &mut egui::Ui, motion: &MotionSummary) {
         .striped(true)
         .spacing([10.0, 4.0])
         .show(ui, |ui| {
-            for heading in ["Mod", "Actors", "Prepare us", "Finalize us", "Avg us", "Peak us", "Per actor us"] {
+            for heading in ["Mod", "Actors", "Prepare us", "Finalize us", "Avg us", "Peak us", "Per actor us", "Keys"] {
                 ui.strong(heading);
             }
             ui.end_row();
@@ -808,6 +808,7 @@ fn draw_motion_section(ui: &mut egui::Ui, motion: &MotionSummary) {
                 ui.monospace(format!("{:.1}", s.avg_us));
                 ui.monospace(format!("{:.1}", s.peak_us));
                 ui.monospace(format!("{:.1}", s.per_actor_us()));
+                ui.monospace(s.keys.to_string());
                 ui.end_row();
             }
         });

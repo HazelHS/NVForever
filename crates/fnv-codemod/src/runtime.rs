@@ -269,6 +269,8 @@ struct Data {
     scope: ownership::TierScope,
     /// `motion-kernels` matrices this instance uploaded.
     kernels: crate::motion_kernels::Matrices,
+    /// `anim-events` keys of the motion call running now; `None` outside one.
+    keys: Option<crate::phase4a::KeyBuffer>,
 }
 
 impl types::Host for Data {}
@@ -1449,6 +1451,7 @@ impl Host {
                     .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
                 motion: tier == TierKind::Motion,
                 kernels: Default::default(),
+                keys: None,
                 rng,
                 loaded: Arc::clone(&self.loaded),
                 loaded_api: Arc::clone(&self.loaded_api),
@@ -1868,6 +1871,7 @@ impl Host {
                 visual_state: None,
                 motion: false,
                 kernels: Default::default(),
+                keys: None,
                 rng,
                 loaded: Arc::clone(&self.loaded),
                 loaded_api: Arc::clone(&self.loaded_api),

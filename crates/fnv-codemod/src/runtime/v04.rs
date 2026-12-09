@@ -75,7 +75,8 @@ mod wit_v04 {
     });
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, motion_kernels, motion_types, movement_control, pose_control, spatial_batch,
+    anim_assets, anim_events, motion_kernels, motion_types, movement_control, pose_control,
+    spatial_batch,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -552,6 +553,34 @@ impl motion_kernels::Host for Data {
     }
 }
 
+impl anim_events::Host for Data {
+    fn emit(&mut self, actor: u32, key: anim_events::AnimKey) -> Result<(), types::Error> {
+        self.v04_api("anim-events")?;
+        self.check_permission("anim.pose")?;
+        let Some(buffer) = self.keys.as_mut() else {
+            return Err(wrong_stage(
+                "anim-events.emit runs only inside on-motion-prepare or on-pose-finalize",
+            ));
+        };
+        use anim_events::AnimKey as W;
+        use phase4a::AnimKey as K;
+        let key = match key {
+            W::WeaponAttach => K::WeaponAttach,
+            W::WeaponDetach => K::WeaponDetach,
+            W::MeleeHitWindow(open) => K::MeleeHitWindow(open),
+            W::ThrowRelease => K::ThrowRelease,
+            W::ReloadStage(s) => K::ReloadStage(s),
+            W::Footstep(motion_types::Foot::Left) => K::Footstep(phase4a::Foot::Left),
+            W::Footstep(motion_types::Foot::Right) => K::Footstep(phase4a::Foot::Right),
+            W::Land => K::Land,
+            W::Sound(name) => K::Sound(name),
+        };
+        buffer
+            .push(actor, key)
+            .map_err(|e| invalid_arg(e.to_string()))
+    }
+}
+
 // ---- motion tier export conversions ----
 
 fn to_pose(p: BonePose) -> motion_types::BonePose {
@@ -670,6 +699,48 @@ pub(super) fn to_wit_frame(f: ActorFrameIn) -> motion_types::ActorFrameIn {
         speed_mult: f.speed_mult,
         flags: to_frame_flags(f.flags),
         state: f.state,
+        events: f
+            .events
+            .into_iter()
+            .rev()
+            .take(phase4a::MAX_EVENTS_PER_ACTOR)
+            .rev()
+            .map(to_event)
+            .collect(),
+    }
+}
+
+fn to_event(e: phase4a::AnimEvent) -> motion_types::AnimEvent {
+    use motion_types::AnimEvent as W;
+    use phase4a::AnimEvent as E;
+    match e {
+        E::Equip(t) => W::Equip(t),
+        E::Unequip => W::Unequip,
+        E::Fire => W::Fire,
+        E::ReloadStart(s) => W::ReloadStart(s),
+        E::MeleeStart => W::MeleeStart,
+        E::Jump => W::Jump,
+        E::Land(v) => W::Land(v),
+        E::SneakOn => W::SneakOn,
+        E::SneakOff => W::SneakOff,
+        E::HitTaken(h) => W::HitTaken(motion_types::HitInfo {
+            point: to_vec3(h.point),
+            direction: to_vec3(h.direction),
+            force: h.force,
+            body_part: h.body_part,
+            weapon_type: h.weapon_type,
+            crippled: h.crippled,
+        }),
+        E::LimbCrippled(l) => W::LimbCrippled(l),
+        E::Death => W::Death,
+        E::PoseSuspended(r) => W::PoseSuspended(match r {
+            phase4a::SuspendReason::Dialogue => motion_types::SuspendReason::Dialogue,
+            phase4a::SuspendReason::Dead => motion_types::SuspendReason::Dead,
+            phase4a::SuspendReason::OutCold => motion_types::SuspendReason::OutCold,
+            phase4a::SuspendReason::Scripted => motion_types::SuspendReason::Scripted,
+            phase4a::SuspendReason::Other => motion_types::SuspendReason::Other,
+        }),
+        E::PoseResumed => W::PoseResumed,
     }
 }
 

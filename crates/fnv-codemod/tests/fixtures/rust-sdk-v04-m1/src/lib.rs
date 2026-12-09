@@ -4,13 +4,16 @@
 //! Gameplay init claims pose and movement on actor 0x14 and reads a package
 //! file. The motion instance moves each claimed actor by its desired velocity,
 //! counts frames in its per-actor state, casts one ray per actor and writes
-//! bone 0. A negative `dt` spins forever so the host's epoch budget fires.
+//! bone 0. It stores how many events each frame carried, emits a left
+//! footstep for an actor whose frame had events (and checks a key for an
+//! actor not sent is refused), and emits `land` from finalize. A negative `dt`
+//! spins forever so the host's epoch budget fires.
 use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::types::Vec3;
 use nvforever_codemod::v04::{
-    anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActorFrameIn,
-    ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, MotionOut, PoseOut, QueryMask, Ray,
-    RootMotionMode,
+    anim_assets, anim_events, motion_types, movement_control, pose_control, spatial_batch,
+    ActorFrameIn, ActorPost, AnimKey, BonePose, ClaimBones, ClaimSpec, CodeModV04, Foot, MotionOut,
+    PoseOut, QueryMask, Ray, RootMotionMode,
 };
 
 const PLAYER: u32 = 0x14;
@@ -81,7 +84,13 @@ impl CodeModV04 for M1Fixture {
             .map(|(f, hit)| {
                 let mut state = f.state.clone();
                 let count = state.first().copied().unwrap_or(0).wrapping_add(1);
-                state = vec![count, u8::from(hit.is_some())];
+                state = vec![count, u8::from(hit.is_some()), f.events.len() as u8];
+                if !f.events.is_empty() {
+                    let _ = anim_events::emit(f.actor, &AnimKey::Footstep(Foot::Left));
+                    if anim_events::emit(0x99, &AnimKey::Land).is_ok() {
+                        let _ = anim_events::emit(f.actor, &AnimKey::Sound("wrong".into()));
+                    }
+                }
                 let v = f.intent.desired_velocity;
                 MotionOut {
                     actor: f.actor,
@@ -110,6 +119,9 @@ impl CodeModV04 for M1Fixture {
     }
 
     fn on_pose_finalize(_dt: f32, posts: Vec<ActorPost>) -> Vec<PoseOut> {
+        for p in &posts {
+            let _ = anim_events::emit(p.actor, &AnimKey::Land);
+        }
         posts
             .into_iter()
             .map(|p| {

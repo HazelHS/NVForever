@@ -22,6 +22,42 @@ interface motion-types {
 
     flags frame-flags { first-person, in-combat, suspended, ragdolled, dead }
 
+    enum foot { left, right }
+
+    // Why the engine took the actor's pose back.
+    enum suspend-reason { dialogue, dead, out-cold, scripted, other }
+
+    record hit-info {
+        point: vec3,
+        direction: vec3,
+        force: f32,
+        body-part: string,
+        weapon-type: string,
+        crippled: bool,
+    }
+
+    // What happened to the actor since its last frame (engine to mod).
+    variant anim-event {
+        // A weapon was drawn or equipped: its type.
+        equip(string),
+        unequip,
+        fire,
+        // A reload began: the engine's reload time in seconds. Fit the clip
+        // to it; the engine keeps its own timing.
+        reload-start(f32),
+        melee-start,
+        jump,
+        // Landed: vertical speed at impact, units per second.
+        land(f32),
+        sneak-on,
+        sneak-off,
+        hit-taken(hit-info),
+        limb-crippled(string),
+        death,
+        pose-suspended(suspend-reason),
+        pose-resumed,
+    }
+
     // What the actor wants to do this frame. The player's comes from input; an
     // NPC's from its AI and path following.
     record intent {
@@ -67,6 +103,8 @@ interface motion-types {
         intent: intent,
         speed-mult: f32,
         %flags: frame-flags,
+        // Since this actor's last frame, oldest first (at most 32).
+        events: list<anim-event>,
     }
 
     record motion-out {
@@ -177,6 +215,30 @@ interface anim-assets {
     read-package-file: func(path: string) -> result<list<u8>, error>;
 }
 
+// Gated by `anim.pose` (api = "0.4"). Motion tier only, inside
+// on-motion-prepare or on-pose-finalize. Keys a mod emits in place of vanilla
+// clips' text keys (docs/design/code-mods-0.4-animation.md §6.7). The engine
+// keeps its own timings and uses a key only inside its window around them.
+interface anim-events {
+    use nvforever:api/types@0.1.0.{error};
+    use motion-types.{foot};
+
+    variant anim-key {
+        weapon-attach,
+        weapon-detach,
+        melee-hit-window(bool),
+        throw-release,
+        reload-stage(u8),
+        footstep(foot),
+        land,
+        // A sound by editor id, 1..=128 bytes.
+        sound(string),
+    }
+
+    // For an actor sent in the current call; at most 256 keys a call.
+    emit: func(actor: u32, key: anim-key) -> result<_, error>;
+}
+
 // Gated by `anim.pose` (api = "0.4"). Gameplay and motion tiers. Feature
 // matrices held by the host and an exact weighted nearest-row search
 // (docs/design/code-mods-0.4-animation.md §7, §15). A matrix belongs to the
@@ -217,6 +279,7 @@ world code-mod-host-v04 {
     import spatial-batch;
     import anim-assets;
     import motion-kernels;
+    import anim-events;
 }
 
 world code-mod-v04 {
@@ -227,6 +290,7 @@ world code-mod-v04 {
     import spatial-batch;
     import anim-assets;
     import motion-kernels;
+    import anim-events;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     // Motion tier (docs/design/code-mods-0.4-animation.md §4-5). Only called on
     // the motion instance, with every actor the mod holds a pose claim on.

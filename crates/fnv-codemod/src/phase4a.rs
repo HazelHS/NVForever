@@ -34,6 +34,132 @@ pub const MAX_POSE_BONES: usize = 512;
 pub const MAX_FRAME_DISPLACEMENT: f32 = 2048.0;
 /// Default motion tier budget per frame for all mods (design §5.2).
 pub const DEFAULT_MOTION_BUDGET_MS: u64 = 4;
+/// Animation keys one motion call may emit (design §6.7).
+pub const MAX_KEYS_PER_CALL: usize = 256;
+/// Events sent with one actor's frame.
+pub const MAX_EVENTS_PER_ACTOR: usize = 32;
+/// A `sound` key's name.
+pub const MAX_SOUND_NAME_BYTES: usize = 128;
+
+/// A foot, for footstep keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foot {
+    Left,
+    Right,
+}
+
+/// Why the engine took an actor's pose back (design §6.2 Suspension).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuspendReason {
+    Dialogue,
+    Dead,
+    OutCold,
+    Scripted,
+    Other,
+}
+
+/// A hit an actor took.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HitInfo {
+    pub point: [f32; 3],
+    pub direction: [f32; 3],
+    pub force: f32,
+    pub body_part: String,
+    pub weapon_type: String,
+    pub crippled: bool,
+}
+
+/// What happened to an actor since its last frame, sent with the frame
+/// (design §6.7, engine to mod).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnimEvent {
+    /// A weapon was drawn or equipped; its type.
+    Equip(String),
+    Unequip,
+    Fire,
+    /// A reload began; the engine's reload time, seconds.
+    ReloadStart(f32),
+    MeleeStart,
+    Jump,
+    /// Landed; the vertical speed at impact, units per second.
+    Land(f32),
+    SneakOn,
+    SneakOff,
+    HitTaken(HitInfo),
+    LimbCrippled(String),
+    Death,
+    PoseSuspended(SuspendReason),
+    PoseResumed,
+}
+
+/// A key a mod emits for an actor in place of a vanilla clip's text key
+/// (design §6.7, mod to engine).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnimKey {
+    WeaponAttach,
+    WeaponDetach,
+    MeleeHitWindow(bool),
+    ThrowRelease,
+    ReloadStage(u8),
+    Footstep(Foot),
+    Land,
+    Sound(String),
+}
+
+/// Why an emitted key was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyError {
+    /// The actor was not sent in this call.
+    UnknownActor(u32),
+    TooMany,
+    BadSound,
+}
+
+impl std::fmt::Display for KeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownActor(a) => write!(f, "actor {a:#x} was not sent in this call"),
+            Self::TooMany => write!(f, "more than {MAX_KEYS_PER_CALL} keys in one call"),
+            Self::BadSound => write!(
+                f,
+                "a sound key needs a name of 1..={MAX_SOUND_NAME_BYTES} bytes"
+            ),
+        }
+    }
+}
+
+/// Keys emitted during one motion call, checked as they arrive.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeyBuffer {
+    actors: Vec<u32>,
+    pub keys: Vec<(u32, AnimKey)>,
+}
+
+impl KeyBuffer {
+    /// A buffer for a call sending `actors`.
+    pub fn for_call(actors: Vec<u32>) -> Self {
+        Self {
+            actors,
+            keys: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, actor: u32, key: AnimKey) -> Result<(), KeyError> {
+        if !self.actors.contains(&actor) {
+            return Err(KeyError::UnknownActor(actor));
+        }
+        if self.keys.len() >= MAX_KEYS_PER_CALL {
+            return Err(KeyError::TooMany);
+        }
+        if let AnimKey::Sound(name) = &key {
+            if name.is_empty() || name.len() > MAX_SOUND_NAME_BYTES {
+                return Err(KeyError::BadSound);
+            }
+        }
+        self.keys.push((actor, key));
+        Ok(())
+    }
+}
 
 /// A bone's pose, local to its parent: unit quaternion `[x, y, z, w]` and translation.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -174,6 +300,9 @@ pub struct ActorFrameIn {
     pub intent: Intent,
     pub speed_mult: f32,
     pub flags: FrameFlags,
+    /// Since this actor's last frame, oldest first; at most
+    /// [`MAX_EVENTS_PER_ACTOR`] (older ones are dropped).
+    pub events: Vec<AnimEvent>,
 }
 
 /// One actor's result of `on-motion-prepare`, validated.

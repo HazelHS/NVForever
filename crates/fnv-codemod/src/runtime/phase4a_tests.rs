@@ -7,8 +7,8 @@
 use super::gameplay_tests::WorldFixture;
 use super::*;
 use crate::phase4a::{
-    ActorFrameIn, ActorPost, BonePose, CapsuleSweep, Intent, OutputError, Phase4aAction,
-    Phase4aCommand, Phase4aHost, Ray, RayHit, RootTransform, SweepHit,
+    ActorFrameIn, ActorPost, AnimEvent, AnimKey, BonePose, CapsuleSweep, Foot, Intent, OutputError,
+    Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit, RootTransform, SweepHit,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -200,21 +200,23 @@ fn claims_reach_the_bridge_and_both_stages_round_trip() {
     ));
     assert_eq!(host.motion_mods(), ["m1-main"]);
 
+    let mut first = frame(0x14, [100.0, 0.0, -4.0]);
+    first.events = vec![AnimEvent::Jump, AnimEvent::Land(300.0)];
     let prepared = host
-        .motion_prepare(
-            "m1-main",
-            0.5,
-            vec![frame(0x14, [100.0, 0.0, -4.0])],
-            BUDGET,
-        )
+        .motion_prepare("m1-main", 0.5, vec![first], BUDGET)
         .unwrap();
+    assert_eq!(
+        prepared.keys,
+        [(0x14, AnimKey::Footstep(Foot::Left))],
+        "the key for an actor not sent is refused"
+    );
     assert_eq!(prepared.refused, [OutputError::UnknownActor(0x99)]);
     assert_eq!(prepared.outputs.len(), 1);
     let out = &prepared.outputs[0];
     assert_eq!(out.actor, 0x14);
     assert_eq!(out.displacement, [50.0, 0.0, -2.0]);
     assert_eq!(out.facing, Some(1.25));
-    assert_eq!(out.state, [1, 1], "frame counter and ray hit");
+    assert_eq!(out.state, [1, 1, 2], "frame counter, ray hit, events");
     let rays = rec.rays.lock().unwrap().clone();
     assert_eq!(rays.len(), 1);
     assert_eq!(rays[0].ignore_actor, 0x14);
@@ -226,7 +228,8 @@ fn claims_reach_the_bridge_and_both_stages_round_trip() {
     let prepared = host
         .motion_prepare("m1-main", 0.5, vec![next], BUDGET)
         .unwrap();
-    assert_eq!(prepared.outputs[0].state, [2, 1]);
+    assert_eq!(prepared.outputs[0].state, [2, 1, 0]);
+    assert!(prepared.keys.is_empty());
 
     let vanilla = vec![
         BonePose {
@@ -251,6 +254,7 @@ fn claims_reach_the_bridge_and_both_stages_round_trip() {
         )
         .unwrap();
     assert!(finalized.refused.is_empty(), "{:?}", finalized.refused);
+    assert_eq!(finalized.keys, [(0x14, AnimKey::Land)]);
     assert_eq!(finalized.poses.len(), 1);
     assert_eq!(
         finalized.poses[0].bones.len(),

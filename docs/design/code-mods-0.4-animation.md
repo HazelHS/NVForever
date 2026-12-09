@@ -314,7 +314,7 @@ interface anim-assets {
 - `read-game-clip` returns decoded tracks of a vanilla `.kf` through the virtual file
   system; nothing of the game is shipped with the mod. [design]
 
-### 6.7 `anim-events` (capability `events`, api 0.4)
+### 6.7 `anim-events` (capability `anim.pose`, api 0.4)
 
 Mod → engine, replacing what vanilla reads from clip text keys (attach/detach, hits,
 sounds [observed: animation.md §9.3, §9.10]):
@@ -325,10 +325,17 @@ variant anim-key { weapon-attach, weapon-detach, melee-hit-window(bool), throw-r
                    reload-stage(u8), footstep(foot), land, sound(string) }
 ```
 
-Engine → mod (through `on-event-v03`, new kinds): equip, unequip, fire, reload-start
-(with the engine's reload time), melee-start, jump, land, sneak-on/off, hit-taken (with
-body part, point, direction, force, weapon type, crippled), limb-crippled, death,
-actor-3d-loaded/unloaded, cell-changed, time-scale-changed, pose-suspended/resumed.
+Engine → mod, as built: each actor's `actor-frame-in.events` lists what happened to it
+since its last frame (an actor held by LOD gets the ones it missed): equip, unequip,
+fire, reload-start (with the engine's reload time), melee-start, jump, land, sneak-on/off,
+hit-taken (with body part, point, direction, force, weapon type, crippled),
+limb-crippled, death, pose-suspended/resumed. They are in the frame, not new
+`on-event-v03` kinds as first proposed: the 0.3 package is frozen, and the motion
+instance, which needs them, has no game events. actor-3d-loaded/unloaded, cell-changed
+and time-scale-changed are not events: a changed `skeleton-id` and the frame's `dt`
+carry them. `emit` runs only in the motion stages, for an actor sent in that call; the
+keys come back with the call's result. The token is `anim.pose`, not `events`: the
+interface is only of use to a mod that poses actors.
 
 **Timing rule** [design]: the engine keeps its own timings (reload length, equip time,
 attack windows). The mod stretches or picks clips to fit, and the engine accepts
@@ -525,7 +532,14 @@ and its tests named here]
   detected, and there are no `pose-suspended`/`pose-resumed` events yet.
 - NPC intent is only the walking system's velocity; their facing is taken from it, and
   their stance from the physics body and the companion crouch (no aim or path corners).
-  No attach/detach events yet.
+- `anim-events`: the engine derives events from what changed between an actor's frames
+  (rising action flags, weapon drawn, stance, grounded, the suspension flags), so today
+  jump, land, sneak-on/off, death and pose-suspended/resumed arrive; equip, fire, reload
+  and melee arrive once the frame's intent carries them (the player's carries only jump),
+  and hit-taken and limb-crippled have no source yet. Emitted keys are checked, dropped
+  for suspended actors, counted (F9) and kept in `MotionFrame::keys`; nothing in the
+  engine consumes them yet (no footstep sounds, no weapon attach), so the timing windows
+  are not built.
 - The player's `facing` is not applied (the heading stays the camera's); root motion
   applies on the ground only, and only its horizontal part.
 - `lower-body` / `upper-body` split the skeleton by `Bip01` bone names [hypothesis:
