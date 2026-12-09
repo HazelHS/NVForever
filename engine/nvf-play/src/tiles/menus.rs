@@ -727,7 +727,6 @@ pub fn write_text_sizes(ui: &mut Ui, menu: TileId, last: &mut SizesWritten, size
 /// for the fonts and the sizes both).
 pub fn write_text_sizes_of(ui: &mut Ui, tiles: &[TileId], last: &mut SizesWritten, size: &Size<'_>) -> usize {
     last.retain(|t, _| tiles.contains(t));
-    let title = ui.find_tile(&format!("{MAIN}/MM_Title"));
     let mut written = 0;
     for &t in tiles {
         let tile = ui.tile(t);
@@ -746,10 +745,13 @@ pub fn write_text_sizes_of(ui: &mut Ui, tiles: &[TileId], last: &mut SizesWritte
                 continue;
             }
         }
-        // The box's empty title is measured (one space wide, one line high: it keeps its
-        // room) [observed: hud_menus capture 2026-10-31, 14 x 38]; another empty text
-        // (the files', a mod's) measures nothing, as before [design: not captured].
-        let measured = if string.is_empty() && Some(t) != title { (0.0, 0.0) } else { size(font, &string, wrap) };
+        // Every empty `<text>` tile is measured via `size(font, "", wrap)` (one space wide,
+        // one line high) [observed: Fallout: New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 +
+        // JohnnyGuitar 5.28, 2026-12-08, GSDocMitchellHouse, pure vanilla FalloutNV.esm, isolated
+        // staging copy, `tools/capture/text_metrics_probe.py`: `P6856_EmptyText` (font 3, empty
+        // string) `w=14.000000 h=31.000000`, matching `P6856_FullText` (`A`, font 3)
+        // `w=14.000000 h=31.000000`, and `MM_Title` (font 6) `14 x 38` in hud_menus 2026-10-31].
+        let measured = size(font, &string, wrap);
         if own_width {
             ui.set_trait(t, "width", Value::Num(measured.0));
         }
@@ -1170,10 +1172,10 @@ mod tests {
         write_text_sizes(&mut ui, menu, &mut SizesWritten::new(), &sized);
         ui.update();
         assert_eq!((f(&ui, "MM_Title/width"), f(&ui, "MM_Title/height"), f(&ui, "MM_Title/visible")), (14.0, 38.0, 0.0));
-        // Another empty text (here the message's own, emptied) measures nothing.
+        // Every empty `<text>` tile is measured via `size` (not only `MM_Title`).
         ui.set_string("MessageMenu/NOGLOW_BRANCH/MM_MainRect/MM_MessageText/string", "");
         write_text_sizes(&mut ui, menu, &mut SizesWritten::new(), &sized);
-        assert_eq!((f(&ui, "MM_MessageText/width"), f(&ui, "MM_MessageText/height")), (0.0, 0.0));
+        assert_eq!((f(&ui, "MM_MessageText/width"), f(&ui, "MM_MessageText/height")), (0.0, 30.0));
         // The row's text, font 2: set out on font 2's line, 16 under its tile's top
         // [observed: hud_menus capture 2026-10-31, "Ok" 16.5 under ListItemText's y].
         let (set, _) = pieces(&ui, menu, &sized, Select::Whole { kept: &[], strip: None }, true);
@@ -1219,6 +1221,61 @@ mod tests {
         assert_eq!(quantity_tile(&ui, tile("QM_AmountMeter/Fill")), Some(QuantityTile::Meter));
         assert_eq!(quantity_tile(&ui, tile("QM_DecreaseArrow")), Some(QuantityTile::Decrease));
         assert_eq!(quantity_tile(&ui, tile("QM_AmountChosen")), None);
+    }
+
+    #[test]
+    fn non_title_empty_text_uses_measured_size() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="M">
+                <text name="EmptyLabel"><string></string><font>3</font></text>
+                <text name="FilledLabel"><string>A</string><font>3</font></text>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        let measure_like_written = |font: f64, text: &str, wrap: Option<f64>| {
+            if font == 3.0 && (text.is_empty() || text == "A") {
+                (14.0, 31.0)
+            } else {
+                size(font, text, wrap)
+            }
+        };
+        let mut last = SizesWritten::new();
+        assert_eq!(write_text_sizes(&mut ui, menu, &mut last, &measure_like_written), 2);
+        assert_eq!(ui.get_float("M/EmptyLabel/width"), Some(14.0));
+        assert_eq!(ui.get_float("M/EmptyLabel/height"), Some(31.0));
+        assert_eq!(ui.get_float("M/FilledLabel/width"), Some(14.0));
+        assert_eq!(ui.get_float("M/FilledLabel/height"), Some(31.0));
+    }
+
+    #[test]
+    fn sibling_rect_inherits_empty_text_height_via_copy() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="M">
+                <text name="EmptyLabel"><string></string><font>3</font></text>
+                <rect name="Frame"><height><copy src="sibling" trait="height"/></height></rect>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        assert_eq!(ui.get_float("M/Frame/height"), Some(0.0));
+        let measure_like_written = |font: f64, text: &str, wrap: Option<f64>| {
+            if font == 3.0 && text.is_empty() {
+                (14.0, 31.0)
+            } else {
+                size(font, text, wrap)
+            }
+        };
+        let mut last = SizesWritten::new();
+        assert_eq!(write_text_sizes(&mut ui, menu, &mut last, &measure_like_written), 1);
+        ui.update();
+        assert_eq!(ui.get_float("M/EmptyLabel/width"), Some(14.0));
+        assert_eq!(ui.get_float("M/EmptyLabel/height"), Some(31.0));
+        assert_eq!(ui.get_float("M/Frame/height"), Some(31.0));
     }
 }
 
