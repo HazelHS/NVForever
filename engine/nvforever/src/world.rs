@@ -3662,7 +3662,7 @@ pub(crate) mod tests {
     fn same_grid_read_ahead_is_invalidated_on_world_switch() {
         let grid = (-1, -6);
         let mut ahead = ReadAhead { world: 1, ..Default::default() };
-        ahead.listed.insert(grid, CellAhead { models: Vec::new(), terrain: None, ready: true });
+        ahead.listed.insert(grid, CellAhead { models: Vec::new(), terrain: None, warm: None, ready: true });
         ahead.waiting.insert(grid, 1.0);
         ahead.switch_world(1);
         assert!(ahead.listed.contains_key(&grid));

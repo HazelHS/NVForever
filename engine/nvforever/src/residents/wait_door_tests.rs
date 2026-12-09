@@ -197,12 +197,13 @@ fn wait_started_sandbox_walk_through_a_load_door_emits_no_door_passed() {
         (&end, Some(CELL), Some(SPACE)),
     ];
     let mut nav = crate::nav::NavState::without_graph();
-    nav.graph = NavGraph::assemble(&input);
-    nav.graph.join_doors(&input, |door| match door {
+    let mut graph = NavGraph::assemble(&input);
+    graph.join_doors(&input, |door| match door {
         DOOR => Some((OTHER_DOOR, LANDING, 0.0, SPACE)),
         OTHER_DOOR => Some((DOOR, START, 0.0, SPACE)),
         _ => None,
     });
+    nav.graph = std::sync::Arc::new(graph);
 
     residents
         .core
