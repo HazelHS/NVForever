@@ -76,8 +76,9 @@ pub mod bindings {
 }
 
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, motion_types, movement_control, pose_control, spatial_batch,
+    anim_assets, motion_kernels, motion_types, movement_control, pose_control, spatial_batch,
 };
+pub use motion_kernels::{FeatureMatrix, IndexKind, RowRange};
 pub use motion_types::{
     ActionFlags, ActorFrameIn, ActorPost, BonePose, FrameFlags, GroundSample, Intent, MotionOut,
     PoseOut, RootTransform, SkeletonInfo, SpeedClass, Stance,

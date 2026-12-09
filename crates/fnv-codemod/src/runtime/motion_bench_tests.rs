@@ -92,6 +92,35 @@ fn frames(kind: u8, actors: u32, t: f32) -> Vec<ActorFrameIn> {
 
 const BUDGET: Duration = Duration::from_secs(10);
 
+/// The native side of [`kernels::KERNEL_SEARCH`]: the host's own indexed search.
+struct Native {
+    bench: kernels::Bench,
+    matrix: crate::motion_kernels::Matrix,
+}
+
+impl Native {
+    fn new() -> Self {
+        let bench = kernels::Bench::new();
+        let mut matrix = crate::motion_kernels::Matrix::new(
+            kernels::DB_FRAMES as u32,
+            kernels::DB_DIMS as u32,
+            bench.db.clone(),
+        )
+        .unwrap();
+        matrix.build_index(crate::motion_kernels::IndexKind::AabbTree);
+        Self { bench, matrix }
+    }
+
+    fn run(&self, kind: u8, t: f32) -> f32 {
+        if kind == kernels::KERNEL_SEARCH {
+            let q = kernels::query(&self.bench.db, t);
+            self.matrix.nearest(&q, &[], &[], 1).unwrap()[0].0 as f32
+        } else {
+            self.bench.run(kind, t)
+        }
+    }
+}
+
 /// One guest call's results for `kind` over `actors` actors.
 fn guest(host: &mut Host, kind: u8, actors: u32, t: f32) -> Vec<f32> {
     let prepared = host
@@ -109,18 +138,26 @@ fn guest(host: &mut Host, kind: u8, actors: u32, t: f32) -> Vec<f32> {
 fn guest_and_native_kernels_agree() {
     let tmp = tempdir().unwrap();
     let (mut host, _fixture) = load_bench(tmp.path());
-    let bench = kernels::Bench::new();
+    let bench = Native::new();
     for kind in [
         kernels::SAMPLE,
         kernels::BLEND,
         kernels::FK,
         kernels::SEARCH,
         kernels::ALL,
+        kernels::KERNEL_SEARCH,
     ] {
         let got = guest(&mut host, kind, 4, 0.37);
         let want: Vec<f32> = (0..4u32)
             .map(|i| bench.run(kind, 0.37 + (0x100 + i) as f32 * 0.01))
             .collect();
+        if kind == kernels::KERNEL_SEARCH {
+            // The indexed search finds what the brute-force one finds.
+            let brute: Vec<f32> = (0..4u32)
+                .map(|i| bench.run(kernels::SEARCH, 0.37 + (0x100 + i) as f32 * 0.01))
+                .collect();
+            assert_eq!(want, brute);
+        }
         for (g, w) in got.iter().zip(&want) {
             assert!(
                 (g - w).abs() <= 1e-4 * w.abs().max(1.0),
@@ -142,7 +179,7 @@ fn motion_bench_wasm_vs_native() {
     const RUNS: usize = 41;
     let tmp = tempdir().unwrap();
     let (mut host, _fixture) = load_bench(tmp.path());
-    let bench = kernels::Bench::new();
+    let bench = Native::new();
     println!("| Workload | Actors | Wasm us/actor | Native us/actor | Ratio |");
     println!("|---|---|---|---|---|");
     for kind in [
@@ -151,6 +188,7 @@ fn motion_bench_wasm_vs_native() {
         kernels::BLEND,
         kernels::FK,
         kernels::SEARCH,
+        kernels::KERNEL_SEARCH,
         kernels::ALL,
     ] {
         for actors in [1u32, 20, 64] {

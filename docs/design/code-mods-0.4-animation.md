@@ -1,7 +1,8 @@
 # Code Mods 0.4 (proposal): the character motion tier
 
-Status: **proposal; the M1 runtime and engine slice are built** (2026-12-09, branch
-`feat/anim-overhaul-design`; what exists and its limits: §14).
+Status: **proposal; M1, parts of M2 and M3 and the `motion-kernels` search are built**
+(2026-12-09, branch `feat/anim-overhaul-design`; what exists and its limits: §14, the M2
+measurement and the kernels: §15).
 Companion: the mod this tier exists to host, [docs/codemods/anim-overhaul-mod.md](../codemods/anim-overhaul-mod.md).
 Related roadmaps: [Code Mods 0.4 frontier systems](../codemods/roadmap-0.4.md),
 [0.3.1 audio and raycast batches](../codemods/roadmap-0.3.1-audio.md).
@@ -580,5 +581,31 @@ Reading [hypothesis, from these numbers]:
   motion-matching implementations use [design]) cut more than native code does.
 - So for open question 3 (§13): `motion-kernels` is not needed for sampling, blending or
   FK. Its search kernel is worth having, and it should be an accelerated search over a
-  host-held database, not a native copy of the brute-force loop. Mods can spread searches
-  over frames meanwhile.
+  host-held database, not a native copy of the brute-force loop.
+
+**Built from this** (`crates/fnv-codemod/src/motion_kernels.rs`, WIT `motion-kernels`,
+gated by `anim.pose`, gameplay and motion tiers): `upload-matrix`, `build-index`
+(`none` or `aabb-tree`), `nearest` (weighted, `k` ≤ 32, up to 64 excluded row ranges),
+`release-matrix`. The index groups rows in blocks of 16 inside blocks of 128, each with
+per-column bounds, and skips a block whose closest possible point is farther than the
+`k`-th best so far; its results equal the brute-force ones (tested), ties going to the
+lower row. Matrices belong to the instance that uploaded them; caps: 256 columns, 16 Mi
+values a matrix, 32 Mi values and 64 matrices an instance. Clip banks
+(`upload-clip-bank`, `sample-blend`) and `forward-kinematics` are not built: the
+measurement does not call for them.
+
+The motion tier's canonical transfer limit is now the 4 MiB of §5.2 (it had the visual
+tier's 16 KiB, too small for a pose batch of 64 actors or a matrix upload).
+
+Measured as above with a database shaped like a real one (clips of 300 frames whose
+features change a little per frame) and queries near a database frame, one search per
+actor [observed 2026-12-09, same machine]:
+
+| Search | 1 actor | 64 actors | Native |
+|---|---|---|---|
+| Brute force in Wasm | 1043 | 1060 | 260 |
+| `motion-kernels.nearest`, `aabb-tree`, from Wasm | 84 | 56 | 52 |
+
+With the kernel, 20 actors re-planning every 0.2 s cost ~0.1 ms a frame on average.
+How much the index prunes depends on the data; uniformly random features would prune
+far less [hypothesis].

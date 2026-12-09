@@ -25,13 +25,17 @@ pub const SEARCH: u8 = 3;
 pub const ALL: u8 = 4;
 /// No work: the cost of the call itself (lifting and lowering the batch).
 pub const NONE: u8 = 5;
-pub const NAMES: [&str; 6] = [
+/// The same search through the host's `motion-kernels` (an indexed matrix);
+/// run by the guest and by fnv-codemod's `motion_kernels`, not here.
+pub const KERNEL_SEARCH: u8 = 6;
+pub const NAMES: [&str; 7] = [
     "sample (60 bones)",
     "blend (60 bones)",
     "FK (60 bones)",
     "search (30k x 27)",
     "all four",
     "none (call only)",
+    "kernel search (30k x 27, indexed)",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -199,9 +203,37 @@ pub fn fk(parents: &[i32; BONES], local: &[Pose; BONES], world: &mut [Pose; BONE
 }
 
 /// A motion database of [`DB_FRAMES`] × [`DB_DIMS`] features.
+/// Shaped like a real one: clips of [`DB_CLIP`] frames whose features change
+/// a little from frame to frame (a random walk), each clip starting anew.
 pub fn database(seed: u64) -> Vec<f32> {
     let mut rng = Rng::new(seed);
-    (0..DB_FRAMES * DB_DIMS).map(|_| rng.next_f32()).collect()
+    let mut row = [0.0f32; DB_DIMS];
+    let mut db = Vec::with_capacity(DB_FRAMES * DB_DIMS);
+    for f in 0..DB_FRAMES {
+        for v in row.iter_mut() {
+            *v = if f % DB_CLIP == 0 {
+                rng.next_f32()
+            } else {
+                (*v + rng.next_f32() * 0.02).clamp(-1.0, 1.0)
+            };
+        }
+        db.extend_from_slice(&row);
+    }
+    db
+}
+
+/// Frames per clip in [`database`].
+pub const DB_CLIP: usize = 300;
+
+/// A search query near database frame `t`'s features, as a motion-matching
+/// query is near the current trajectory.
+pub fn query(db: &[f32], t: f32) -> [f32; DB_DIMS] {
+    let frame = ((t.abs() * 997.0) as usize) % DB_FRAMES;
+    let mut q = [0.0; DB_DIMS];
+    for (k, v) in q.iter_mut().enumerate() {
+        *v = db[frame * DB_DIMS + k] + 0.05 * (t * (k as f32 + 1.0)).sin();
+    }
+    q
 }
 
 /// Brute-force nearest frame to `query` (squared distance), the search a
@@ -270,13 +302,7 @@ impl Bench {
                 fk(&self.parents, &p, &mut q);
                 q[BONES - 1].pos[2]
             }
-            SEARCH => {
-                let mut query = [0.0; DB_DIMS];
-                for (k, v) in query.iter_mut().enumerate() {
-                    *v = (t * (k as f32 + 1.0)).sin();
-                }
-                search(&self.db, &query) as f32
-            }
+            SEARCH => search(&self.db, &query(&self.db, t)) as f32,
             ALL => {
                 sample(&self.a, t, &mut p);
                 sample(&self.b, t, &mut q);

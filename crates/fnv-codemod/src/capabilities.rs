@@ -181,7 +181,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
     v04(
         "anim.pose",
         "Animate characters in place of the game",
-        &["pose-control"],
+        &["pose-control", "motion-kernels"],
     ),
     v04(
         "anim.movement",
@@ -290,6 +290,7 @@ const V04_GATED: &[&str] = &[
     "movement-control",
     "spatial-batch",
     "anim-assets",
+    "motion-kernels",
 ];
 
 /// How preflight treats one `nvforever:api/<interface>@<version>` import.
@@ -409,6 +410,7 @@ pub(crate) fn import_permission(interface: &str, function: Option<&str>) -> Opti
         "movement-control" => Some("anim.movement"),
         "spatial-batch" => Some("game.read"),
         "anim-assets" => Some("anim.assets"),
+        "motion-kernels" => Some("anim.pose"),
         _ => None,
     }
 }

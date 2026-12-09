@@ -10,8 +10,8 @@
 use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::types::Vec3;
 use nvforever_codemod::v04::{
-    anim_assets, motion_types, pose_control, ActorFrameIn, ActorPost, ClaimBones, ClaimSpec,
-    CodeModV04, MotionOut, PoseOut,
+    anim_assets, motion_kernels, motion_types, pose_control, ActorFrameIn, ActorPost, ClaimBones,
+    ClaimSpec, CodeModV04, FeatureMatrix, IndexKind, MotionOut, PoseOut,
 };
 use std::sync::OnceLock;
 
@@ -25,11 +25,34 @@ fn bench() -> &'static kernels::Bench {
     BENCH.get_or_init(kernels::Bench::new)
 }
 
+/// The database uploaded to the host's `motion-kernels`, indexed.
+static MATRIX: OnceLock<FeatureMatrix> = OnceLock::new();
+
+fn kernel_search(t: f32) -> f32 {
+    let Some(m) = MATRIX.get() else {
+        return -1.0;
+    };
+    let q = kernels::query(&bench().db, t);
+    motion_kernels::nearest(*m, &q, &[], &[], 1)
+        .ok()
+        .and_then(|r| r.first().map(|&(row, _)| row as f32))
+        .unwrap_or(-1.0)
+}
+
 impl CodeModV04 for MotionBench {
     fn init() -> Result<(), String> {
         if motion_types::in_motion_tier() {
-            // Build the clips and database before the first measured call.
-            let _ = bench();
+            // Build the clips and database before the first measured call,
+            // and hand the database to the host.
+            let db = &bench().db;
+            let m = motion_kernels::upload_matrix(
+                kernels::DB_FRAMES as u32,
+                kernels::DB_DIMS as u32,
+                db,
+            )
+            .map_err(|e| e.message)?;
+            motion_kernels::build_index(m, IndexKind::AabbTree).map_err(|e| e.message)?;
+            let _ = MATRIX.set(m);
             return Ok(());
         }
         let text = anim_assets::read_package_file("data/actors.txt").map_err(|e| e.message)?;
@@ -58,7 +81,12 @@ impl CodeModV04 for MotionBench {
             .into_iter()
             .map(|f| {
                 let kind = f.state.first().copied().unwrap_or(kernels::ALL);
-                let v = bench.run(kind, f.root.pos.x + f.actor as f32 * 0.01);
+                let t = f.root.pos.x + f.actor as f32 * 0.01;
+                let v = if kind == kernels::KERNEL_SEARCH {
+                    kernel_search(t)
+                } else {
+                    bench.run(kind, t)
+                };
                 let mut state = vec![kind];
                 state.extend_from_slice(&v.to_le_bytes());
                 MotionOut {

@@ -75,7 +75,7 @@ mod wit_v04 {
     });
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, motion_types, movement_control, pose_control, spatial_batch,
+    anim_assets, motion_kernels, motion_types, movement_control, pose_control, spatial_batch,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -481,6 +481,74 @@ impl anim_assets::Host for Data {
             )));
         }
         Ok(bytes)
+    }
+}
+
+fn kernel_error(err: crate::motion_kernels::KernelError) -> types::Error {
+    match err {
+        crate::motion_kernels::KernelError::Invalid(m) => invalid_arg(m),
+        crate::motion_kernels::KernelError::Limit(m) => failed(m),
+    }
+}
+
+impl motion_kernels::Host for Data {
+    fn upload_matrix(
+        &mut self,
+        rows: u32,
+        cols: u32,
+        data: Vec<f32>,
+    ) -> Result<motion_kernels::FeatureMatrix, types::Error> {
+        self.v04_read_stage("motion-kernels", "anim.pose")?;
+        let token = self
+            .kernels
+            .upload(rows, cols, data)
+            .map_err(kernel_error)?;
+        Ok(motion_kernels::FeatureMatrix { token })
+    }
+
+    fn build_index(
+        &mut self,
+        m: motion_kernels::FeatureMatrix,
+        kind: motion_kernels::IndexKind,
+    ) -> Result<(), types::Error> {
+        self.v04_read_stage("motion-kernels", "anim.pose")?;
+        let kind = match kind {
+            motion_kernels::IndexKind::None => crate::motion_kernels::IndexKind::None,
+            motion_kernels::IndexKind::AabbTree => crate::motion_kernels::IndexKind::AabbTree,
+        };
+        self.kernels
+            .get_mut(m.token)
+            .map_err(kernel_error)?
+            .build_index(kind);
+        Ok(())
+    }
+
+    fn nearest(
+        &mut self,
+        m: motion_kernels::FeatureMatrix,
+        query: Vec<f32>,
+        weights: Vec<f32>,
+        exclude: Vec<motion_kernels::RowRange>,
+        k: u8,
+    ) -> Result<Vec<(u32, f32)>, types::Error> {
+        self.v04_read_stage("motion-kernels", "anim.pose")?;
+        let exclude: Vec<crate::motion_kernels::RowRange> = exclude
+            .into_iter()
+            .map(|r| crate::motion_kernels::RowRange {
+                start: r.start,
+                end: r.end,
+            })
+            .collect();
+        self.kernels
+            .get(m.token)
+            .map_err(kernel_error)?
+            .nearest(&query, &weights, &exclude, k)
+            .map_err(kernel_error)
+    }
+
+    fn release_matrix(&mut self, m: motion_kernels::FeatureMatrix) -> Result<(), types::Error> {
+        self.v04_read_stage("motion-kernels", "anim.pose")?;
+        self.kernels.release(m.token).map_err(kernel_error)
     }
 }
 

@@ -238,8 +238,9 @@ only clips tagged for it, mirrored ones included. [design]
   AABB hierarchy if it is too slow. Frames within ±0.2 s of the current one, and frames
   near a clip's end, are excluded. Skip the transition if the best match is the current
   clip within 0.05 s of the current time. [design]
-- **Where**: in Wasm first; `motion-kernels.nearest` if phase M2 shows Wasm cannot keep
-  20 actors in budget (T§7, T§11).
+- **Where**: `motion-kernels.nearest` over the uploaded feature matrix with the
+  `aabb-tree` index: M2 measured a brute-force search at ~1 ms in Wasm and the indexed
+  kernel at ~55 µs (T§15). The exclusions above map to its `exclude` ranges.
 
 ### 7.4 Transitions: inertialization
 

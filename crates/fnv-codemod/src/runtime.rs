@@ -90,6 +90,9 @@ pub const FRAME_FUEL: u64 = 20_000_000;
 pub const VISUAL_HOSTCALL_FUEL: usize = 16 * 1024;
 /// Per canonical transfer, with room for the full code-mod storage budget.
 const GAMEPLAY_HOSTCALL_FUEL: usize = 2 * 1024 * 1024;
+/// Per canonical transfer on the 0.4 motion tier: batches of actor poses and
+/// uploaded feature matrices (docs/design/code-mods-0.4-animation.md §5.2).
+pub const MOTION_HOSTCALL_FUEL: usize = 4 * 1024 * 1024;
 pub const EPOCH_PERIOD: Duration = Duration::from_micros(500);
 const VISUAL_EPOCHS: u64 = 2;
 
@@ -264,6 +267,8 @@ struct Data {
     in_shutdown: bool,
     api: ApiVersion,
     scope: ownership::TierScope,
+    /// `motion-kernels` matrices this instance uploaded.
+    kernels: crate::motion_kernels::Matrices,
 }
 
 impl types::Host for Data {}
@@ -1443,6 +1448,7 @@ impl Host {
                 visual_state: visual
                     .then(|| visual::State::new(self.visual_host.clone(), id.clone())),
                 motion: tier == TierKind::Motion,
+                kernels: Default::default(),
                 rng,
                 loaded: Arc::clone(&self.loaded),
                 loaded_api: Arc::clone(&self.loaded_api),
@@ -1461,10 +1467,10 @@ impl Host {
         );
         store.limiter(|data| &mut data.limits);
         store.set_epoch_deadline(u64::MAX / 2);
-        store.set_hostcall_fuel(if side {
-            VISUAL_HOSTCALL_FUEL
-        } else {
-            GAMEPLAY_HOSTCALL_FUEL
+        store.set_hostcall_fuel(match tier {
+            TierKind::Gameplay => GAMEPLAY_HOSTCALL_FUEL,
+            TierKind::Motion => MOTION_HOSTCALL_FUEL,
+            TierKind::Visual => VISUAL_HOSTCALL_FUEL,
         });
         store.set_fuel(INIT_FUEL)?;
         let instance = bridge.drive(
@@ -1861,6 +1867,7 @@ impl Host {
                 visual_log: None,
                 visual_state: None,
                 motion: false,
+                kernels: Default::default(),
                 rng,
                 loaded: Arc::clone(&self.loaded),
                 loaded_api: Arc::clone(&self.loaded_api),

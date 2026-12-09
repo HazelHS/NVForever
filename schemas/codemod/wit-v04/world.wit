@@ -177,6 +177,37 @@ interface anim-assets {
     read-package-file: func(path: string) -> result<list<u8>, error>;
 }
 
+// Gated by `anim.pose` (api = "0.4"). Gameplay and motion tiers. Feature
+// matrices held by the host and an exact weighted nearest-row search
+// (docs/design/code-mods-0.4-animation.md §7, §15). A matrix belongs to the
+// instance that uploaded it.
+interface motion-kernels {
+    use nvforever:api/types@0.1.0.{error};
+
+    record feature-matrix { token: u64 }
+
+    enum index-kind {
+        // Every search scans all rows.
+        none,
+        // Per-block bounding boxes; same results, fewer rows scanned.
+        aabb-tree,
+    }
+
+    // Rows start..end (end excluded).
+    record row-range { start: u32, end: u32 }
+
+    // Row-major values, rows * cols of them, finite. At most 256 columns and
+    // 16 Mi values per matrix, 32 Mi values and 64 matrices per instance.
+    upload-matrix: func(rows: u32, cols: u32, data: list<f32>) -> result<feature-matrix, error>;
+    build-index: func(m: feature-matrix, kind: index-kind) -> result<_, error>;
+    // The k (1..=32) rows nearest to query by weighted squared distance,
+    // nearest first, ties to the lower row. Empty weights: all 1. Rows in
+    // exclude (at most 64 ranges) are skipped.
+    nearest: func(m: feature-matrix, query: list<f32>, weights: list<f32>,
+                  exclude: list<row-range>, k: u8) -> result<list<tuple<u32, f32>>, error>;
+    release-matrix: func(m: feature-matrix) -> result<_, error>;
+}
+
 // Host link surface. Optional exports are resolved separately.
 world code-mod-host-v04 {
     include nvforever:api/code-mod-host-v03@0.3.0;
@@ -185,6 +216,7 @@ world code-mod-host-v04 {
     import movement-control;
     import spatial-batch;
     import anim-assets;
+    import motion-kernels;
 }
 
 world code-mod-v04 {
@@ -194,6 +226,7 @@ world code-mod-v04 {
     import movement-control;
     import spatial-batch;
     import anim-assets;
+    import motion-kernels;
     use motion-types.{actor-frame-in, motion-out, actor-post, pose-out};
     // Motion tier (docs/design/code-mods-0.4-animation.md §4-5). Only called on
     // the motion instance, with every actor the mod holds a pose claim on.
