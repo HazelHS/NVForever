@@ -155,6 +155,9 @@ pub enum RigCommand {
         point: [f32; 3],
         impulse: [f32; 3],
     },
+    /// Whether the engine plays its own hit reactions (staggers) on the actor
+    /// while the rig exists (on at the start).
+    HitReactions { actor: u32, engine: bool },
 }
 
 /// A rig's bodies: their bones' names and each one's joint parent body
@@ -262,6 +265,7 @@ impl CallBuffer {
                 }
                 *actor
             }
+            RigCommand::HitReactions { actor, .. } => *actor,
         };
         if !self.actors.contains(&actor) {
             return Err(KeyError::UnknownActor(actor));
@@ -851,6 +855,34 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_claim_spec(7, &bad).is_err());
+    }
+
+    #[test]
+    fn rig_commands_are_checked_as_they_arrive() {
+        let mut buf = CallBuffer::for_call(vec![7]);
+        buf.push_rig(RigCommand::HitReactions {
+            actor: 7,
+            engine: false,
+        })
+        .unwrap();
+        assert_eq!(
+            buf.push_rig(RigCommand::HitReactions {
+                actor: 8,
+                engine: false
+            }),
+            Err(KeyError::UnknownActor(8))
+        );
+        let huge = RigCommand::Impulse {
+            actor: 7,
+            body: 0,
+            point: [0.0; 3],
+            impulse: [MAX_RIG_IMPULSE * 2.0, 0.0, 0.0],
+        };
+        assert!(matches!(
+            buf.push_rig(huge),
+            Err(KeyError::BadRigCommand(_))
+        ));
+        assert_eq!(buf.rig.len(), 1);
     }
 
     #[test]

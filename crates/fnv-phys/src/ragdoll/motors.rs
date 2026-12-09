@@ -14,8 +14,9 @@
 //! `sin(target_pos / 2)`]. Motors run at every physics step; the caller sets
 //! targets once a frame.
 
-use super::{frame, loose_pose, JOINT_DAMPING};
-use crate::world::PhysWorld;
+use super::{frame, loose_pose, RagdollReport, RagdollStart, JOINT_DAMPING};
+use crate::layers;
+use crate::world::{Owner, PhysWorld};
 use fnv_collide::ragdoll::JointKind;
 use fnv_collide::Iso;
 use rapier3d::math::Rotation;
@@ -60,6 +61,62 @@ pub fn axis_angles(q: Rotation) -> [f32; 3] {
 }
 
 impl PhysWorld {
+    /// Build living actor `s.form_id`'s ragdoll for a code mod's rig: as
+    /// [`PhysWorld::add_ragdoll`] (awake, no starting velocity), then every body
+    /// kinematic, to follow the pose the engine gives, and its colliders on the
+    /// living actors' hit layer (BIPED), not a corpse's: rays find the actor
+    /// alive there, and characters do not take it for a corpse. Its death
+    /// builds the ragdoll again as a corpse's.
+    pub fn add_living_ragdoll(&mut self, s: &RagdollStart) -> RagdollReport {
+        let report = self.add_ragdoll(&RagdollStart { velocity: [0.0; 3], asleep: false, ..*s });
+        let Some(r) = self.ragdolls.get(&s.form_id) else { return report };
+        let handles: Vec<RigidBodyHandle> = r.bodies.iter().flatten().copied().collect();
+        for h in handles {
+            let Some(b) = self.w.bodies.get_mut(h) else { continue };
+            b.set_body_type(RigidBodyType::KinematicPositionBased, true);
+            let colliders = b.colliders().to_vec();
+            for c in colliders {
+                let Some(co) = self.w.colliders.get_mut(c) else { continue };
+                if let Some(Owner::Actor { form_id, part, .. }) = Owner::decode(co.user_data) {
+                    co.user_data = Owner::Actor { form_id, layer: layers::BIPED, part }.encode();
+                }
+            }
+        }
+        report
+    }
+
+    /// Each body's spin now (radians a second, game axes), in the ragdoll's
+    /// body order; `None` for a body that was not built.
+    pub fn ragdoll_spins(&self, form_id: u32) -> Option<Vec<Option<[f32; 3]>>> {
+        let r = self.ragdolls.get(&form_id)?;
+        Some(r.bodies.iter().map(|b| self.w.bodies.get((*b)?).map(|b| b.angvel().to_array())).collect())
+    }
+
+    /// Apply `impulse` (mass × game units a second) at `point` (game units) to
+    /// body `body` of actor `form_id`'s ragdoll. False unless that body is
+    /// dynamic (powered or limp) or the values are not finite.
+    pub fn ragdoll_impulse(&mut self, form_id: u32, body: usize, point: [f32; 3], impulse: [f32; 3]) -> bool {
+        let k = self.k;
+        let Some(Some(h)) = self.ragdolls.get(&form_id).and_then(|r| r.bodies.get(body)).copied() else { return false };
+        let (j, p) = (Vector::from(impulse) * k, Vector::from(point) * k);
+        if !j.is_finite() || !p.is_finite() {
+            return false;
+        }
+        let Some(b) = self.w.bodies.get_mut(h) else { return false };
+        if !b.is_dynamic() {
+            return false;
+        }
+        b.apply_impulse_at_point(j, p, true);
+        true
+    }
+
+    /// Whether body `body` of actor `form_id`'s ragdoll is kinematic.
+    pub fn ragdoll_body_kinematic(&self, form_id: u32, body: usize) -> Option<bool> {
+        let r = self.ragdolls.get(&form_id)?;
+        let h = (*r.bodies.get(body)?)?;
+        Some(self.w.bodies.get(h)?.is_kinematic())
+    }
+
     /// Set body `body` of actor `form_id`'s ragdoll to `mode`. A kinematic body
     /// moves to the pose [`PhysWorld::set_ragdoll_kinematic_pose`] gives it; a
     /// limp one has its joint's motors put back to damping. False without that

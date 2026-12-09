@@ -1602,6 +1602,7 @@ pub(crate) fn fight(
     mut sim: ResMut<SimState>,
     player: Option<Res<Player>>,
     (blocks, mut phys): (Option<Res<ActorBlocks>>, Option<ResMut<PhysState>>),
+    motion: Option<Res<nvf_play::codemod_p4a::MotionFrame>>,
     (nav, location, mut battle, residents): Where,
     actors: Query<Fought>,
     (held, body, body_melee): (Query<&HeldWeapon>, Query<&BodyWeapon>, Query<&ActorRig, With<BodyMelee>>),
@@ -2789,8 +2790,12 @@ pub(crate) fn fight(
             // flagged No Combat in Water while it swims ("will not perform attacks in
             // water" [documented: GECK wiki Animation Tab]).
             let in_water_hold = g.no_combat_in_water(me) && g.motion(me).swimming;
+            // Off its feet in a code mod's physical rig (`codemod_rig.rs`): no attack
+            // until it stands again (code-mods-0.4-animation.md §6.5) [design].
+            let rig_stunned = motion.as_deref().is_some_and(|m| m.stunned.contains(&id));
             let ready = sees
                 && !in_water_hold
+                && !rig_stunned
                 && facing
                 && !hold_fire
                 && staggering.is_none()

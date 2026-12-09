@@ -24,9 +24,9 @@ use fnv_codemod::modifiers::{OwnerScope, TierKind};
 use fnv_codemod::owned_handles::{HandleKind, HandleToken};
 use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
-    GroundSample, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit, RigBodyState,
-    RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass, Stance,
-    SuspendReason, SweepHit, MAX_PACKAGE_FILE_BYTES,
+    GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit,
+    RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
+    Stance, SuspendReason, SweepHit, MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::{read_bounded_handle, ScopeEvent};
 use fnv_sim::FormId;
@@ -394,6 +394,14 @@ pub struct MotionFrame {
     /// still sent, flagged `suspended`, but their root motion and pose are
     /// not used (design §6.2 Suspension).
     pub suspended: HashSet<u32>,
+    /// Actors whose physical rig has its root body out of the animation's
+    /// hands (powered or limp), set by the engine's rig system: flagged
+    /// `ragdolled` to mods, their walking held still and their attacks held
+    /// (design §6.5).
+    pub stunned: HashSet<u32>,
+    /// Actors whose rig's mod turned the engine's hit reactions off
+    /// (`set-hit-reactions`), set by the engine's rig system.
+    pub own_reactions: HashSet<u32>,
 }
 
 impl MotionFrame {
@@ -437,7 +445,8 @@ impl MotionFrame {
             let actor = match &c {
                 RigCommand::SetModes { actor, .. }
                 | RigCommand::SetTargets { actor, .. }
-                | RigCommand::Impulse { actor, .. } => *actor,
+                | RigCommand::Impulse { actor, .. }
+                | RigCommand::HitReactions { actor, .. } => *actor,
             };
             if !self.suspended.contains(&actor) {
                 self.rig.push((mod_id.to_owned(), c));
@@ -669,6 +678,41 @@ pub struct CombatCounts {
 /// Fire or melee-start for each attack and reload-start for each reload
 /// combat started since `prev` (none on the first frame). The reload time is
 /// the reload clip's length at its rate, 0 when the clip is not known yet.
+/// The events of the hits actors took this frame: `hit-taken` for each, with
+/// the shove of the hit when there is one (its point, direction and speed
+/// change, game units a second), and `limb-crippled` when it crippled one.
+/// The weapon type is not sent (empty).
+pub fn hit_events(
+    hits: &[crate::combat::ActorHit],
+    pushes: &[crate::combat::ActorPush],
+) -> HashMap<u32, Vec<AnimEvent>> {
+    let mut out: HashMap<u32, Vec<AnimEvent>> = HashMap::new();
+    for hit in hits.iter().filter(|h| !h.died) {
+        let part = usize::try_from(hit.location)
+            .ok()
+            .and_then(|l| fnv_combat::data::BODY_LOCATIONS.get(l))
+            .map_or(String::new(), |n| (*n).to_owned());
+        let push = pushes.iter().find(|p| p.form_id == hit.form_id);
+        let force = push.map_or(0.0, |p| p.dv.iter().map(|v| v * v).sum::<f32>().sqrt());
+        let direction = push
+            .filter(|_| force > 0.0)
+            .map_or([0.0; 3], |p| p.dv.map(|v| v / force));
+        let events = out.entry(hit.form_id).or_default();
+        events.push(AnimEvent::HitTaken(HitInfo {
+            point: push.map_or([0.0; 3], |p| p.point),
+            direction,
+            force,
+            body_part: part.clone(),
+            weapon_type: String::new(),
+            crippled: hit.part_crippled,
+        }));
+        if hit.crippled && !part.is_empty() {
+            events.push(AnimEvent::LimbCrippled(part));
+        }
+    }
+    out
+}
+
 pub fn combat_events(
     prev: Option<CombatCounts>,
     anim: &crate::combat::WeaponAnim,
@@ -831,6 +875,10 @@ pub fn motion_prepare(
     player: Res<Player>,
     control: Option<Res<crate::control::PlayerControl>>,
     weapon: Option<Res<crate::combat::WeaponAnim>>,
+    (mut hits, mut pushes): (
+        MessageReader<crate::combat::ActorHit>,
+        MessageReader<crate::combat::ActorPush>,
+    ),
     (mut phys, mut frame, mut root): (
         ResMut<PhysState>,
         ResMut<MotionFrame>,
@@ -839,6 +887,9 @@ pub fn motion_prepare(
 ) {
     root.player = None;
     root.npcs.clear();
+    let hits: Vec<_> = hits.read().copied().collect();
+    let pushes: Vec<_> = pushes.read().copied().collect();
+    let mut hit_events = hit_events(&hits, &pushes);
     frame.tick = frame.tick.wrapping_add(1);
     frame.held.clear();
     frame.keys.clear();
@@ -894,6 +945,9 @@ pub fn motion_prepare(
         };
         let suspension = actor_suspension(script.as_deref(), actor);
         input.flags.0 |= suspension;
+        if frame.stunned.contains(&actor) {
+            input.flags.0 |= FrameFlags::RAGDOLLED;
+        }
         if suspension & FrameFlags::SUSPENDED != 0 {
             frame.suspended.insert(actor);
         }
@@ -905,6 +959,7 @@ pub fn motion_prepare(
         if actor == PLAYER {
             pending.extend(player_combat.iter().cloned());
         }
+        pending.extend(hit_events.remove(&actor).unwrap_or_default());
         if !runs {
             frame.held.insert(actor);
             continue;
@@ -1015,6 +1070,22 @@ pub fn motion_prepare(
     }
 }
 
+/// Stunned actors ([`MotionFrame::stunned`]) do not walk: their root motion
+/// is held at zero, whoever asked for it.
+pub fn hold_stunned(frame: Res<MotionFrame>, mut root: ResMut<RootMotionOverride>) {
+    hold_still(&frame.stunned, &mut root);
+}
+
+fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
+    for &actor in stunned {
+        if actor == PLAYER {
+            root.player = Some([0.0, 0.0]);
+        } else {
+            root.npcs.insert(actor, [0.0, 0.0]);
+        }
+    }
+}
+
 /// Register the 0.4 resources and the prepare stage. Called by the launch
 /// when a 0.4 bridge is attached.
 pub fn install(app: &mut App) {
@@ -1022,7 +1093,8 @@ pub fn install(app: &mut App) {
         .init_resource::<RootMotionOverride>()
         .add_systems(
             Update,
-            motion_prepare
+            (motion_prepare, hold_stunned)
+                .chain()
                 .after(crate::PlaySet::Input)
                 .before(crate::PlaySet::Physics),
         );
@@ -1322,6 +1394,64 @@ mod tests {
         bridge.set_rig_layout(7, None);
         assert_eq!(bridge.rig_info(7), None);
         assert_eq!(bridge.rig_body_states(7), None, "states go with the layout");
+    }
+
+    #[test]
+    fn hits_become_events_with_their_shove() {
+        use crate::combat::{ActorHit, ActorPush};
+        let hit = |form_id, location, crippled, died| ActorHit {
+            form_id,
+            died,
+            knocked_out: false,
+            location,
+            crippled,
+            part_crippled: crippled,
+            torso_crippled: false,
+            by: None,
+            share: 0.1,
+            guard_broken: false,
+            weapon: None,
+        };
+        let pushes = [ActorPush {
+            form_id: 7,
+            point: [1.0, 2.0, 3.0],
+            dv: [0.0, 30.0, 40.0],
+            projectile: true,
+        }];
+        let out = hit_events(
+            &[
+                hit(7, 7, true, false),
+                hit(8, -1, false, false),
+                hit(9, 0, false, true),
+            ],
+            &pushes,
+        );
+        let AnimEvent::HitTaken(info) = &out[&7][0] else {
+            panic!("{:?}", out[&7])
+        };
+        assert_eq!(info.body_part, "Left Leg 1");
+        assert_eq!(info.point, [1.0, 2.0, 3.0]);
+        assert!((info.force - 50.0).abs() < 1e-4);
+        assert!((info.direction[2] - 0.8).abs() < 1e-5);
+        assert_eq!(out[&7][1], AnimEvent::LimbCrippled("Left Leg 1".into()));
+        let AnimEvent::HitTaken(none) = &out[&8][0] else {
+            panic!()
+        };
+        assert_eq!((none.body_part.as_str(), none.force), ("", 0.0));
+        assert_eq!(out[&8].len(), 1);
+        assert!(!out.contains_key(&9), "a killing hit is the death event's");
+    }
+
+    #[test]
+    fn stunned_actors_are_held_still() {
+        let mut root = RootMotionOverride {
+            player: Some([50.0, 0.0]),
+            npcs: HashMap::from([(7, [10.0, 0.0]), (8, [3.0, 3.0])]),
+        };
+        hold_still(&HashSet::from([PLAYER, 7]), &mut root);
+        assert_eq!(root.player, Some([0.0, 0.0]));
+        assert_eq!(root.npcs[&7], [0.0, 0.0]);
+        assert_eq!(root.npcs[&8], [3.0, 3.0], "others walk on");
     }
 
     #[test]

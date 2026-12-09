@@ -581,7 +581,7 @@ fn iso_of(b: &BodyState) -> Iso {
 
 /// The body part each ragdoll body reports when hit: the part whose bone chain holds the
 /// body's bone or the nearest bone above it, else the torso's, else none.
-fn body_parts(rig: &ActorRig, corpse: &Corpse, limbs: Option<&LimbRig>) -> Vec<u8> {
+pub(crate) fn body_parts(rig: &ActorRig, corpse: &Corpse, limbs: Option<&LimbRig>) -> Vec<u8> {
     let Some(limbs) = limbs else { return Vec::new() };
     let part_of = |node: usize| limbs.chains.iter().find(|(_, _, chain, _)| chain.contains(&rig.nodes[node])).map(|c| c.0);
     let torso = limbs.chains.iter().find(|c| c.1 == Limb::Torso).map(|c| c.0);
@@ -1277,7 +1277,7 @@ fn probe(phys: &PhysState, ragdolls: &mut Ragdolls, c: &Corpse, id: u32, how: &'
 /// Set the local transforms of the bones that have a body so that they stand where their
 /// bodies are. Nodes are in parent-first order; a node without a body keeps its local
 /// transform under its parent.
-fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], globals: &Query<&GlobalTransform>, transforms: &mut Query<&mut Transform>) {
+pub(crate) fn write_bones(rig: &ActorRig, c: &Corpse, bodies: &[Option<BodyState>], globals: &Query<&GlobalTransform>, transforms: &mut Query<&mut Transform>) {
     let Ok(root) = globals.get(rig.nodes[0]).map(|g| g.affine()) else { return };
     let scale = root.matrix3.x_axis.length();
     let n = rig.nodes.len().min(rig.skel.parents.len());

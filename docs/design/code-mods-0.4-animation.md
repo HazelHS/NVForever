@@ -297,6 +297,8 @@ interface physical-rig {
 - **Getting up.** `pose-from-bodies` then a get-up clip chosen by the mod; the engine
   moves the capsule to the pelvis's ground point when the rig returns to kinematic. [design]
 
+The interface as built differs from this sketch: §16.
+
 ### 6.6 `anim-assets` (capability `anim.assets`)
 
 ```wit
@@ -537,9 +539,12 @@ and its tests named here]
   land, sneak-on/off, death and pose-suspended/resumed for every actor; for the player
   also equip/unequip (`PlayerControl::weapon_out`) and fire, melee-start and
   reload-start from the counts combat raises when an attack or reload starts
-  (`WeaponAnim`), the reload with its clip's length at its rate. The player's weapon
-  type is not sent (empty). NPCs' attacks and reloads, hit-taken and limb-crippled
-  have no source yet. Emitted keys are checked, dropped
+  (`WeaponAnim`), the reload with its clip's length at its rate. Every actor's hits
+  that do not kill it give `hit-taken` (the body part by `GetHitLocation`'s number, as
+  the data's part types name it; the point, direction and speed change of the hit's
+  shove when it has one; whether the part is crippled) and `limb-crippled` when the hit
+  crippled it. Weapon types are not sent (empty). NPCs' attacks and reloads have no
+  source yet. Emitted keys are checked, dropped
   for suspended actors, counted (F9) and kept in `MotionFrame::keys`; nothing in the
   engine consumes them yet (no footstep sounds, no weapon attach), so the timing windows
   are not built.
@@ -626,3 +631,51 @@ actor [observed 2026-12-09, same machine]:
 With the kernel, 20 actors re-planning every 0.2 s cost ~0.1 ms a frame on average.
 How much the index prunes depends on the data; uniformly random features would prune
 far less [hypothesis].
+
+## 16. M4 as built (2026-12-09)
+
+**Interface** (`physical-rig`, capability `physics.rig`, label "Drive physical bodies on
+living characters"). `create-rig(actor)` and `destroy-rig` run in the gameplay tier and
+make an owned handle (`physical-rig`; at most 16 per mod), released with the mod's other
+handles. From the motion tier, for an actor sent in the current call: `set-modes`,
+`set-targets` (a body's bone rotation relative to its joint parent's bone, with
+stiffness, damping and a torque cap) and `impulse-at` travel with the call's keys and
+are applied by the engine after the call; `layout` (bone names, joint parents) and
+`body-states` (position, rotation, linear and angular velocity after the last step) are
+read back. `set-hit-reactions(actor, engine)` turns the engine's own staggers on the
+actor off (the mod reacts) or on again: the hit-reaction hook of §6.7, as a switch
+rather than a call per hit, since the 0.1 `hooks` enum is frozen. No profile (limits and masses from the mod), no `center-of-mass`, no
+contacts and no `pose-from-bodies` yet: `body-states` gives the bodies' poses. [design]
+
+**Engine** (`engine/nvforever/src/codemod_rig.rs`, `fnv-phys` `ragdoll/motors.rs`):
+- The rig is the skeleton's own ragdoll with the worn armour's Ragdoll Templates, as the
+  actor's corpse would have, built with every body kinematic and its colliders on the
+  living hit layer (BIPED): rays find the actor alive there; ragdoll bodies do not touch
+  characters or hit volumes, so the actor's own capsule does not fight it. While the
+  rig exists it is the actor's hit volume (the capsule volume is dropped for actors with
+  a ragdoll, `hitvol.rs`), its bodies reporting their limb's body part. [design]
+- Each frame after the transforms are propagated: the frame's commands in order, then
+  each kinematic body to its bone (the animated pose with the mods' poses on it). They
+  take effect at the next physics step, a frame late. Motors run at every physics step
+  (rapier's joint motors; a target's per-axis angle is `2·asin(q_i)` of the joint-frame
+  rotation, rapier 0.36.1 measuring `sin(angle/2)` [documented: `motor_angular_generic`]).
+- Bones of bodies that are not kinematic are written where the bodies are drawn, after
+  the bone overrides and before propagation: physics wins over a mod's pose for them.
+- **Stunned** while the root body (the pelvis, else the first body without a joint parent)
+  is not kinematic: mods see the actor `ragdolled` (not `suspended`: their output still
+  applies), its root motion is held at zero (`RootMotionOverride`) and an NPC does not
+  attack (`npc_combat.rs`). Powering only an arm leaves the actor on its feet. Setting
+  the root body kinematic again moves the character under the pelvis (the ground below
+  it, checked as `npc_spot` checks a spot; for the player `place_player`); the get-up
+  clip is the mod's to play.
+- Death and knock-outs: an actor that gets a corpse leaves its rig to the engine's
+  ragdoll, built again from the bones' pose then (the bodies' velocity is not carried
+  over). After a knock-out the rig is built again while the mod holds it. Nothing of a
+  rig is saved: a game saved during it loads the actor standing.
+
+**M4 limits (each is later work).** The player is not stopped from firing while
+stunned; impacts do not damage the actor (no contact impulses are read); there is no
+hit-reaction hook (a mod reacts to `hit-taken` events, §14, alongside the engine's own
+stagger); the
+velocity is not handed over to a corpse; rigs are not replicated in co-op.
+

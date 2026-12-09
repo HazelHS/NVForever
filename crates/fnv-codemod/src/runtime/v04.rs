@@ -655,6 +655,10 @@ impl physical_rig::Host for Data {
         })
     }
 
+    fn set_hit_reactions(&mut self, actor: u32, engine: bool) -> Result<(), types::Error> {
+        self.rig_command(phase4a::RigCommand::HitReactions { actor, engine })
+    }
+
     fn layout(&mut self, actor: u32) -> Result<physical_rig::RigLayout, types::Error> {
         let info = self
             .rig_read()?

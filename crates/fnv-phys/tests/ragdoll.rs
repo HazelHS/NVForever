@@ -1276,3 +1276,47 @@ fn a_kinematic_body_follows_the_pose_it_is_given() {
     assert!(nodes(&w, id)[0].translation[2] < 140.0);
     assert!(!w.set_ragdoll_body_mode(42, 0, BodyMode::Limp), "no such ragdoll");
 }
+
+#[test]
+fn a_living_ragdoll_starts_kinematic_on_the_living_layer() {
+    let (mut w, id) = (ground(), 11);
+    let rag = Arc::new(Ragdoll {
+        bodies: vec![body("block", Shape::Box { half_extents: [10.0, 10.0, 10.0] }, 50.0, [0.0, 0.0, 100.0])],
+        joints: vec![],
+        problems: vec![],
+    });
+    let rest: Vec<Iso> = rag.bodies.iter().map(|b| b.rest()).collect();
+    assert_eq!(w.add_living_ragdoll(&start(id, &rag, &rest)).bodies, 1);
+    assert_eq!(w.ragdoll_body_kinematic(id, 0), Some(true));
+    for _ in 0..30 {
+        assert!(w.set_ragdoll_kinematic_pose(id, 0, &at([0.0, 0.0, 100.0])));
+        w.step();
+    }
+    assert!((nodes(&w, id)[0].translation[2] - 100.0).abs() < 0.5, "held, not fallen");
+    let hit = w.queries().ray([0.0, 0.0, 300.0], [0.0, 0.0, -1.0], 400.0, &Filter::default()).unwrap();
+    assert!(matches!(hit.owner, Owner::Actor { form_id: 11, layer: layers::BIPED, .. }), "alive: {:?}", hit.owner);
+    let spins = w.ragdoll_spins(id).unwrap();
+    assert_eq!(spins.len(), 1);
+    assert!(w.set_ragdoll_body_mode(id, 0, BodyMode::Limp));
+    assert_eq!(w.ragdoll_body_kinematic(id, 0), Some(false));
+}
+
+#[test]
+fn an_impulse_moves_only_a_dynamic_body() {
+    let (mut w, id) = (ground(), 12);
+    let rag = Arc::new(Ragdoll {
+        bodies: vec![body("block", Shape::Box { half_extents: [10.0, 10.0, 10.0] }, 50.0, [0.0, 0.0, 100.0])],
+        joints: vec![],
+        problems: vec![],
+    });
+    let rest: Vec<Iso> = rag.bodies.iter().map(|b| b.rest()).collect();
+    w.add_living_ragdoll(&start(id, &rag, &rest));
+    assert!(!w.ragdoll_impulse(id, 0, [0.0, 0.0, 100.0], [5000.0, 0.0, 0.0]), "kinematic");
+    assert!(w.set_ragdoll_body_mode(id, 0, BodyMode::Powered));
+    assert!(!w.ragdoll_impulse(id, 0, [0.0, 0.0, 100.0], [f32::NAN, 0.0, 0.0]));
+    assert!(w.ragdoll_impulse(id, 0, [0.0, 0.0, 100.0], [5000.0, 0.0, 0.0]));
+    w.step();
+    let v = w.ragdoll_nodes(id).unwrap()[0].unwrap().linvel;
+    assert!(v[0] > 1.0, "pushed along x: {v:?}");
+    assert!(!w.ragdoll_impulse(id, 3, [0.0; 3], [1.0, 0.0, 0.0]), "no such body");
+}

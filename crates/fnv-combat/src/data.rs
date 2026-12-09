@@ -579,16 +579,18 @@ pub struct BodyPart {
     pub gore_rotate: [f32; 3],
 }
 
+/// The body part types by `GetHitLocation` number, 0 to 14 (see [`BodyPart::location`]).
+pub const BODY_LOCATIONS: [&str; 15] = [
+    "Torso", "Head 1", "Head 2", "Left Arm 1", "Left Arm 2", "Right Arm 1", "Right Arm 2", "Left Leg 1", "Left Leg 2", "Left Leg 3", "Right Leg 1",
+    "Right Leg 2", "Right Leg 3", "Brain", "Weapon",
+];
+
 impl BodyPart {
     /// The part's location as `GetHitLocation` numbers it (the BodyLocation enum: −1 none,
     /// 0 torso, 1–2 head, 3–4 left arm, 5–6 right arm, 7–9 left leg, 10–12 right leg, 13
     /// brain, 14 weapon) [documented: xEdit wbBodyLocationEnum; GECK wiki GetHitLocation].
     pub fn location(&self) -> i32 {
-        const NAMES: [&str; 15] = [
-            "Torso", "Head 1", "Head 2", "Left Arm 1", "Left Arm 2", "Right Arm 1", "Right Arm 2", "Left Leg 1", "Left Leg 2", "Left Leg 3", "Right Leg 1",
-            "Right Leg 2", "Right Leg 3", "Brain", "Weapon",
-        ];
-        self.part_type.as_deref().and_then(|t| NAMES.iter().position(|n| *n == t)).map_or(-1, |i| i as i32)
+        self.part_type.as_deref().and_then(|t| BODY_LOCATIONS.iter().position(|n| *n == t)).map_or(-1, |i| i as i32)
     }
 
     /// What kind of limb the part is, from its location.

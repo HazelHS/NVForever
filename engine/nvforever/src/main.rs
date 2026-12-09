@@ -55,6 +55,7 @@ mod nif_mirror;
 mod codemod_anim;
 mod codemod_anim_ik;
 mod codemod_motion;
+mod codemod_rig;
 mod codemod_ui_menus;
 mod codemod_devtools;
 mod codemod_world_sim;
@@ -3687,6 +3688,7 @@ fn install_code_mods(
         launch.set_phase4a_bridge(bridge4a.clone());
         app.insert_resource(bridge4a);
         app.add_plugins(codemod_motion::CodemodMotionPlugin);
+        app.add_plugins(codemod_rig::CodemodRigPlugin);
         codemod_visual::install(app, &mut launch);
         app.insert_resource(launch);
     }

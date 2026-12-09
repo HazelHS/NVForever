@@ -1,0 +1,411 @@
+//! Code Mods 0.4 `physical-rig` on the engine side (powered bodies on living
+//! actors). docs/design/code-mods-0.4-animation.md §6.5, §14.
+//!
+//! - **Built** for every actor a mod holds a rig on
+//!   ([`Phase4aBridge::rig_actors`]): the skeleton's own ragdoll with the worn
+//!   armour's Ragdoll Templates laid over it, as its corpse would have
+//!   ([`Ragdolls::corpse`]), every body kinematic and on the living hit layer
+//!   (`PhysWorld::add_living_ragdoll`). Its layout (bones, joint parents) is
+//!   published for the mod's `layout` read.
+//! - **Each frame, after the transforms are propagated**: the frame's rig
+//!   commands ([`MotionFrame::rig`]) are applied in order (modes, motor
+//!   targets, impulses), then every kinematic body is moved to its bone as the
+//!   animation (and the mods' poses) left it. They take effect at the next
+//!   physics step: a frame late [design]. The bodies' states after the step
+//!   are published for `body-states`.
+//! - **Bones follow the bodies that are not kinematic**: after the bone
+//!   overrides are written and before the transforms are propagated, each such
+//!   body's bone is set where the body is drawn.
+//! - **Stunned** while the rig's root body (the pelvis) is not kinematic: the
+//!   mods see the actor `ragdolled`, it does not walk and it does not attack
+//!   ([`MotionFrame::stunned`]). When the root body is made kinematic again the
+//!   actor's character is moved under the pelvis (the get-up's place; the clip
+//!   is the mod's).
+//! - **Handed over**: an actor that gets a corpse (dies, is knocked out) leaves
+//!   its rig to the engine's ragdoll, which is built again from the pose its
+//!   bones have then; a released or destroyed rig leaves the physics world.
+//!   Nothing of a rig is saved: a save made during it loads the actor standing.
+
+use std::collections::{HashMap, HashSet};
+
+use bevy::prelude::*;
+use fnv_collide::Iso;
+use fnv_phys::{BodyMode as PhysMode, MotorTarget as PhysTarget, RagdollStart};
+use nvf_assets::bone_overrides::BoneOverrideSystems;
+use nvf_assets::data::GameData;
+use nvf_play::codemod_p4a::fnv_codemod::phase4a::{BodyMode, RigBodyState, RigCommand, RigInfo};
+use nvf_play::codemod_p4a::{MotionFrame, Phase4aBridge, PLAYER};
+use nvf_play::phys::PhysState;
+use nvf_play::player::Player;
+use nvf_play::DrawOnly;
+
+use crate::limbs::{ActorRig, LimbRig};
+use crate::player_body::PlayerBody;
+use crate::ragdoll::{body_parts, game_iso, worn_templates, write_bones, Corpse, Ragdolls};
+
+pub struct CodemodRigPlugin;
+
+impl Plugin for CodemodRigPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PoweredRigs>()
+            .add_systems(
+                PostUpdate,
+                drive_rigs
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .run_if(resource_exists::<PhysState>),
+            )
+            .add_systems(
+                PostUpdate,
+                pose_rigs
+                    .after(BoneOverrideSystems::Apply)
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .run_if(resource_exists::<PhysState>),
+            );
+    }
+}
+
+/// The living actors' rigs in the physics world, by reference.
+#[derive(Resource, Default)]
+pub struct PoweredRigs {
+    rigs: HashMap<u32, Powered>,
+    /// Actors whose rig could not be built (no ragdoll for the skeleton, no
+    /// body built): not tried again while the mod holds the rig.
+    failed: HashSet<u32>,
+    pub built: usize,
+    pub handed_over: usize,
+}
+
+struct Powered {
+    rig: ActorRig,
+    /// The skeleton's ragdoll and its bones, as a corpse holds them.
+    corpse: Corpse,
+    modes: Vec<BodyMode>,
+    /// The body with no joint parent the actor stands on: the pelvis.
+    root: usize,
+    /// The engine plays its hit reactions on the actor (`set-hit-reactions`).
+    engine_reactions: bool,
+}
+
+impl Powered {
+    fn stunned(&self) -> bool {
+        self.modes.get(self.root).is_some_and(|m| *m != BodyMode::Kinematic)
+    }
+}
+
+/// Each body's bone name and its joint parent body (-1 for none).
+pub(crate) fn layout_of(ragdoll: &fnv_collide::ragdoll::Ragdoll) -> RigInfo {
+    let names = ragdoll.bodies.iter().map(|b| b.object.node.clone().unwrap_or_default()).collect();
+    let joints: Vec<(usize, usize)> = ragdoll.joints.iter().map(|j| (j.a, j.b)).collect();
+    layout(names, &joints)
+}
+
+/// [`layout_of`] from the bodies' bone names and the joints' (body, parent).
+fn layout(bodies: Vec<String>, joints: &[(usize, usize)]) -> RigInfo {
+    let parents = (0..bodies.len())
+        .map(|i| joints.iter().find(|j| j.0 == i).map_or(-1, |j| j.1 as i32))
+        .collect();
+    RigInfo { bodies, parents }
+}
+
+/// The body the actor stands on: the pelvis's, else the first with no parent.
+pub(crate) fn root_body(layout: &RigInfo) -> usize {
+    let parentless = |i: &usize| layout.parents.get(*i) == Some(&-1);
+    (0..layout.bodies.len())
+        .find(|i| parentless(i) && layout.bodies[*i].eq_ignore_ascii_case("Bip01 Pelvis"))
+        .or_else(|| (0..layout.bodies.len()).find(parentless))
+        .unwrap_or(0)
+}
+
+fn phys_mode(m: BodyMode) -> PhysMode {
+    match m {
+        BodyMode::Kinematic => PhysMode::Kinematic,
+        BodyMode::Powered => PhysMode::Powered,
+        BodyMode::Limp => PhysMode::Limp,
+    }
+}
+
+/// A game-space row-major rotation as a quaternion `[x, y, z, w]`.
+pub(crate) fn quat_of(r: &[f32; 9]) -> [f32; 4] {
+    Quat::from_mat3(&Mat3::from_cols_array(r).transpose()).normalize().to_array()
+}
+
+/// The data a rig is built from: the game's files, the armour, the player's body.
+type Sources<'w> = (
+    Option<Res<'w, GameData>>,
+    Option<Res<'w, crate::actors::ActorWorld>>,
+    Option<Res<'w, PlayerBody>>,
+    Option<ResMut<'w, Player>>,
+);
+
+type Living<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static ActorRig, Option<&'static crate::outfits::Dressed>, Has<Corpse>),
+    Without<DrawOnly>,
+>;
+
+/// Build, drop, command and move the rigs (module notes).
+#[allow(clippy::too_many_arguments)]
+fn drive_rigs(
+    bridge: Option<Res<Phase4aBridge>>,
+    frame: Option<ResMut<MotionFrame>>,
+    mut phys: ResMut<PhysState>,
+    mut rigs: ResMut<PoweredRigs>,
+    mut ragdolls: ResMut<Ragdolls>,
+    (data, actor_world, body, mut player): Sources,
+    actors: Living,
+    player_corpse: Query<(), With<Corpse>>,
+    limbs: Query<&LimbRig>,
+    globals: Query<&GlobalTransform>,
+) {
+    let Some(mut frame) = frame else { return };
+    let wanted: HashSet<u32> = bridge.as_deref().map(|b| b.rig_actors().into_iter().collect()).unwrap_or_default();
+    if wanted.is_empty() && rigs.rigs.is_empty() {
+        frame.stunned.clear();
+        frame.own_reactions.clear();
+        rigs.failed.clear();
+        return;
+    }
+    // Who each wanted actor is now: its rig, armour and whether it is a corpse.
+    let mut found: HashMap<u32, (ActorRig, Vec<fnv_sim::FormId>, bool)> = HashMap::new();
+    for (_, rig, dressed, corpse) in &actors {
+        if wanted.contains(&rig.reference) {
+            found.insert(rig.reference, (rig.clone(), dressed.map(|d| d.worn.clone()).unwrap_or_default(), corpse));
+        }
+    }
+    if wanted.contains(&PLAYER) {
+        if let Some((root, rig)) = body.as_deref().and_then(PlayerBody::third_rig) {
+            let worn = body.as_deref().map(|b| b.worn().to_vec()).unwrap_or_default();
+            found.insert(PLAYER, (rig, worn, player_corpse.contains(root)));
+        }
+    }
+    // Drop rigs no longer wanted, handed over, or taken out of the world.
+    let ids: Vec<u32> = rigs.rigs.keys().copied().collect();
+    for id in ids {
+        let state = found.get(&id);
+        let same_body = state.is_some_and(|(rig, _, _)| rigs.rigs[&id].rig.nodes.first() == rig.nodes.first());
+        let corpse = state.is_some_and(|s| s.2);
+        if wanted.contains(&id) && same_body && !corpse && phys.world.has_ragdoll(id) {
+            continue;
+        }
+        rigs.rigs.remove(&id);
+        if corpse {
+            // The engine's ragdoll takes over from the bones' pose (`ragdoll.rs`).
+            rigs.handed_over += 1;
+        } else {
+            phys.world.remove_ragdoll(id);
+        }
+        if let Some(b) = bridge.as_deref() {
+            b.set_rig_layout(id, None);
+        }
+    }
+    rigs.failed.retain(|id| wanted.contains(id));
+    // Build the new ones.
+    for &id in &wanted {
+        if rigs.rigs.contains_key(&id) || rigs.failed.contains(&id) {
+            continue;
+        }
+        let Some((rig, worn, false)) = found.get(&id) else { continue };
+        // Another system's ragdoll (a corpse being handed back): not ours to replace.
+        if phys.world.has_ragdoll(id) {
+            continue;
+        }
+        let Some(data) = data.as_deref() else { continue };
+        let templates = worn_templates(actor_world.as_deref(), worn);
+        let Some(corpse) = ragdolls.corpse(data, rig, &templates) else {
+            info!("codemod rig: actor {id:08X}: its skeleton has no ragdoll; no rig");
+            rigs.failed.insert(id);
+            continue;
+        };
+        let Some(root_global) = globals.get(rig.nodes[0]).ok() else { continue };
+        let scale = root_global.affine().matrix3.x_axis.length();
+        let nodes: Option<Vec<Iso>> = corpse.body_bones().iter().map(|&b| globals.get(rig.nodes[b]).ok().map(|g| game_iso(&g.affine()))).collect();
+        let Some(nodes) = nodes.filter(|n| !n.is_empty()) else { continue };
+        if !phys.ready_at(nodes[0].translation) {
+            continue;
+        }
+        let parts = body_parts(rig, &corpse, limbs.get(rig.nodes[0]).ok());
+        let start = RagdollStart { form_id: id, ragdoll: &corpse.data, scale, nodes: &nodes, velocity: [0.0; 3], parts: &parts, asleep: false };
+        let report = phys.world.add_living_ragdoll(&start);
+        if report.bodies == 0 {
+            phys.world.remove_ragdoll(id);
+            warn!("codemod rig: actor {id:08X}: no body built ({} shape errors); no rig", report.errors.len());
+            rigs.failed.insert(id);
+            continue;
+        }
+        let layout = layout_of(&corpse.data);
+        let root = root_body(&layout);
+        info!("codemod rig: actor {id:08X}: {} bodies, {} joints, kinematic", report.bodies, report.joints);
+        if let Some(b) = bridge.as_deref() {
+            b.set_rig_layout(id, Some(layout));
+        }
+        let modes = vec![BodyMode::Kinematic; corpse.data.bodies.len()];
+        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true });
+        rigs.built += 1;
+    }
+    // The frame's commands, in order.
+    for (_, command) in std::mem::take(&mut frame.rig) {
+        match command {
+            RigCommand::SetModes { actor, modes } => {
+                let Some(p) = rigs.rigs.get_mut(&actor) else { continue };
+                let was_stunned = p.stunned();
+                for (body, mode) in modes {
+                    let body = usize::from(body);
+                    if body < p.modes.len() && phys.world.set_ragdoll_body_mode(actor, body, phys_mode(mode)) {
+                        p.modes[body] = mode;
+                    }
+                }
+                if was_stunned && !p.stunned() {
+                    stand_up(&mut phys, player.as_deref_mut(), actor, p.root);
+                }
+            }
+            RigCommand::SetTargets { actor, targets } => {
+                if !rigs.rigs.contains_key(&actor) {
+                    continue;
+                }
+                let targets: Vec<PhysTarget> = targets
+                    .iter()
+                    .map(|t| PhysTarget { body: usize::from(t.body), rel: t.rot, stiffness: t.stiffness, damping: t.damping, max_torque: t.max_torque })
+                    .collect();
+                phys.world.set_ragdoll_motors(actor, &targets);
+            }
+            RigCommand::Impulse { actor, body, point, impulse } => {
+                if rigs.rigs.contains_key(&actor) {
+                    phys.world.ragdoll_impulse(actor, usize::from(body), point, impulse);
+                }
+            }
+            RigCommand::HitReactions { actor, engine } => {
+                if let Some(p) = rigs.rigs.get_mut(&actor) {
+                    p.engine_reactions = engine;
+                }
+            }
+        }
+    }
+    // Kinematic bodies to their bones; the states for the mods; who is stunned.
+    frame.stunned.clear();
+    frame.own_reactions = rigs.rigs.iter().filter(|(_, p)| !p.engine_reactions).map(|(&id, _)| id).collect();
+    for (&id, p) in &rigs.rigs {
+        for (i, &b) in p.corpse.body_bones().iter().enumerate() {
+            if p.modes.get(i) != Some(&BodyMode::Kinematic) {
+                continue;
+            }
+            if let Some(g) = p.rig.nodes.get(b).and_then(|&e| globals.get(e).ok()) {
+                phys.world.set_ragdoll_kinematic_pose(id, i, &game_iso(&g.affine()));
+            }
+        }
+        if p.stunned() {
+            frame.stunned.insert(id);
+        }
+        if let (Some(b), Some(nodes)) = (bridge.as_deref(), phys.world.ragdoll_nodes(id)) {
+            let spins = phys.world.ragdoll_spins(id).unwrap_or_default();
+            b.set_rig_body_states(id, body_states(&nodes, &spins));
+        }
+    }
+}
+
+/// The published state of each built body.
+pub(crate) fn body_states(nodes: &[Option<fnv_phys::BodyState>], spins: &[Option<[f32; 3]>]) -> Vec<RigBodyState> {
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| {
+            let n = n.as_ref()?;
+            Some(RigBodyState {
+                body: u16::try_from(i).ok()?,
+                pos: n.translation,
+                rot: quat_of(&n.rotation),
+                lin_vel: n.linvel,
+                ang_vel: spins.get(i).copied().flatten().unwrap_or([0.0; 3]),
+            })
+        })
+        .collect()
+}
+
+/// The root body is the animation's again: the character stands under it.
+fn stand_up(phys: &mut PhysState, player: Option<&mut Player>, actor: u32, root: usize) {
+    let Some(pelvis) = phys.world.ragdoll_nodes(actor).and_then(|n| n.get(root).copied().flatten()).map(|b| b.translation) else { return };
+    let Some(ground) = phys.ground_below(pelvis, 0.0, 256.0) else { return };
+    let spot = [pelvis[0], pelvis[1], ground.point[2]];
+    if actor == PLAYER {
+        let Some(player) = player else { return };
+        phys.place_player(spot, 32.0, 64.0);
+        player.feet = phys.player.as_ref().map_or(spot, |c| c.feet);
+    } else if let Ok(feet) = phys.npc_spot(actor, spot) {
+        phys.place_npc(actor, feet);
+    }
+    info!("codemod rig: actor {actor:08X} stands up at ({:.0}, {:.0}, {:.0})", spot[0], spot[1], spot[2]);
+}
+
+/// Bones of bodies that are not kinematic, where the bodies are drawn.
+fn pose_rigs(rigs: Res<PoweredRigs>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>) {
+    for (&id, p) in &rigs.rigs {
+        if p.modes.iter().all(|m| *m == BodyMode::Kinematic) {
+            continue;
+        }
+        let Some(mut bodies) = phys.world.drawn_ragdoll_nodes(id, phys.draw_alpha()) else { continue };
+        for (i, b) in bodies.iter_mut().enumerate() {
+            if p.modes.get(i) == Some(&BodyMode::Kinematic) {
+                *b = None;
+            }
+        }
+        write_bones(&p.rig, &p.corpse, &bodies, &globals, &mut transforms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ragdoll(names: &[&str], joints: &[(usize, usize)]) -> RigInfo {
+        layout(names.iter().map(|n| (*n).to_owned()).collect(), joints)
+    }
+
+    #[test]
+    fn the_layout_follows_the_joints_and_the_pelvis_is_the_root() {
+        let r = ragdoll(&["Bip01 Spine", "Bip01 Pelvis", "Bip01 Head"], &[(0, 1), (2, 0)]);
+        let l = r;
+        assert_eq!(l.bodies, vec!["Bip01 Spine", "Bip01 Pelvis", "Bip01 Head"]);
+        assert_eq!(l.parents, vec![1, -1, 0]);
+        assert_eq!(root_body(&l), 1);
+        let loose = ragdoll(&["A", "B"], &[(1, 0)]);
+        assert_eq!(root_body(&loose), 0, "no pelvis: the first without a parent");
+    }
+
+    #[test]
+    fn rotations_become_quaternions_in_game_space() {
+        // 90° about +Z, row-major: x → y.
+        let r = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let q = quat_of(&r);
+        let v = Quat::from_array(q) * Vec3::X;
+        assert!((v - Vec3::Y).length() < 1e-5, "{v:?}");
+        let states = body_states(
+            &[None, Some(fnv_phys::BodyState { translation: [1.0, 2.0, 3.0], rotation: r, linvel: [4.0, 0.0, 0.0], sleeping: false })],
+            &[None, Some([0.0, 0.0, 2.0])],
+        );
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].body, 1);
+        assert_eq!(states[0].ang_vel, [0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn stunned_follows_the_root_body() {
+        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true };
+        assert!(!p.stunned());
+        p.modes[0] = BodyMode::Powered;
+        assert!(!p.stunned(), "an arm powered: still on its feet");
+        p.modes[1] = BodyMode::Limp;
+        assert!(p.stunned());
+    }
+
+    fn test_rig() -> ActorRig {
+        ActorRig {
+            reference: 7,
+            base: 0,
+            body: 0,
+            skeleton: String::new(),
+            skel: std::sync::Arc::new(Default::default()),
+            nodes: Vec::new(),
+            base_scale: 1.0,
+        }
+    }
+}

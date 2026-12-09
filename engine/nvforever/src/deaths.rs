@@ -82,7 +82,10 @@ fn show_hits_and_deaths(
     mut actors: Query<Living, Without<Dying>>,
     world: Option<Res<WorldData>>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
+    motion: Option<Res<nvf_play::codemod_p4a::MotionFrame>>,
 ) {
+    // Actors whose code mod's rig reacts to hits in place of the engine (`codemod_rig.rs`).
+    let mod_reacts = |id: u32| motion.as_deref().is_some_and(|m| m.own_reactions.contains(&id));
     let fresh: Vec<ActorHit> = hits.read().copied().collect();
     let forcing: Vec<ForcedHitReaction> = forced.read().copied().collect();
     let now = time.elapsed_secs();
@@ -132,7 +135,7 @@ fn show_hits_and_deaths(
                 c.laid_out = !falls;
                 ec.insert(c);
             }
-        } else if let Some(lo) = lo {
+        } else if let Some(lo) = lo.filter(|_| !mod_reacts(r.0)) {
             // Of this frame's hits (a shotgun's pellets), the crippling one comes first.
             let mine = || fresh.iter().rev().filter(|h| h.form_id == r.0);
             let since = flinch.map(|f| now - f.at - f.clip.clip.length());

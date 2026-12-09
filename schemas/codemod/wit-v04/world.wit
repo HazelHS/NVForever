@@ -308,6 +308,9 @@ interface physical-rig {
     set-modes: func(actor: u32, modes: list<tuple<u16, body-mode>>) -> result<_, error>;
     set-targets: func(actor: u32, targets: list<motor-target>) -> result<_, error>;
     impulse-at: func(actor: u32, body: u16, point: vec3, impulse: vec3) -> result<_, error>;
+    // Whether the engine plays its own hit reactions (staggers) on the actor
+    // while the rig exists (on at the start): off, the mod reacts.
+    set-hit-reactions: func(actor: u32, engine: bool) -> result<_, error>;
 
     // Motion tier. Not found until the engine has built the rig.
     layout: func(actor: u32) -> result<rig-layout, error>;
