@@ -154,7 +154,27 @@ not visible in the data and stays **[hypothesis]** until the in-game captures of
   returns 0 and reads back; hypothesis: session-only lifetime, like `base_edits`]
   and are read by `World::reset_containers` (timed cell respawn and `ResetInterior`)
   as well as `World::restocks` (merchant container restocking) [hypothesis: live
-  container-respawn consumers read the updated `CONT` Respawns flag].
+  container-respawn consumers read the updated `CONT` Respawns flag]. `GetRespawn`
+  (`5388` / `0x150C`, built-in xNVSE / NVSE command, `nvse_gaps.rs`, not JIP LN) is
+  absent from JIP LN (`57.30`) and JohnnyGuitar (`5.28`) `RegisterCommand` lines in
+  `nvse.log`, compiles with zero or one optional `baseForm` argument, returns `1`
+  only on a placed actor reference (`ref.GetRespawn`) whose actor base has the Respawn
+  flag, and returns `0` for containers (both `CONT` Respawns `0`/`1` and after
+  `SetContainerRespawns 1`), base-form calls (`GetRespawn baseForm` even on a
+  respawning `CREA`), and non-actor forms (`MISC`/`WEAP`) [observed: FalloutNV.exe
+  `1.4.0.525` (`040020D0`) + `xNVSE 6.4.9` + `JIP LN 57.30` + `JohnnyGuitar 5.28`,
+  `2026-12-08`, `GSDocMitchellHouse`, pure vanilla `FalloutNV.esm` only, isolated
+  clean-room staging copy, committed probe `w4_p6850_get_respawn` in
+  `tools/capture/nvse/catalogs/wave4_get_respawn.json`: `GetRespawn_dec=5388
+  GetRespawn_hex=0x150C GetPaired_dec=5387 GetPaired_hex=0x150B GetPermanent_dec=5390
+  GetPermanent_hex=0x150E`, `cont0_base=0 cont0_ref=0`, `cont1_base=0 cont1_ref=0`,
+  `cont0_after_set1_base=0 cont0_after_set1_ref=0`, `npc_base=0 npc_ref=0`,
+  `crea_base=0 crea_ref=1`, `misc_caps_base=0 weap_9mm_base=0`; no DLL, PDB, or
+  third-party source consulted]. Unprobed cases — leveled/templated actor refs
+  (`LVLN`/`LVLC`), live `SetActorBaseFlagsLow` overrides, placed non-actor refs,
+  `ref.GetRespawn arg` with both a reference and an argument, and no calling target —
+  route through `Game::respawns(subject)` when `subject` is present, returning `0`
+  without a target [hypothesis / design].
 - **Respawn**: when a cell is loaded again after staying unloaded for at least the
   respawn delay, its containers whose base has the Respawns flag return to their
   authored state (new leveled roll, anything left inside lost; lock restored
