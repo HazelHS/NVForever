@@ -361,3 +361,66 @@ fn older_api_and_missing_permissions_are_refused() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("anim.pose"), "{err:#}");
 }
+
+/// The `examples/codemods/motion-lean` component end to end. Build it, then set
+/// `NVF_MOTION_LEAN_COMPONENT` to its `motion_lean.wasm` (see its README).
+#[test]
+#[ignore = "needs NVF_MOTION_LEAN_COMPONENT"]
+fn motion_lean_example_moves_and_leans_the_player() {
+    let wasm = std::fs::read(std::env::var("NVF_MOTION_LEAN_COMPONENT").unwrap()).unwrap();
+    let tmp = tempdir().unwrap();
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/codemods/motion-lean/codemod.toml");
+    let mod_dir = tmp.path().join("CodeMods").join("motion-lean");
+    std::fs::create_dir_all(&mod_dir).unwrap();
+    std::fs::copy(example, mod_dir.join("codemod.toml")).unwrap();
+    std::fs::write(mod_dir.join("mod.wasm"), wasm).unwrap();
+    let pkg = Package::open(&mod_dir).unwrap();
+    let (mut host, rec, _fixture) = load(tmp.path(), &pkg);
+    assert_eq!(rec.commands().len(), 2, "pose and movement claims");
+
+    let names = [
+        "Bip01",
+        "Bip01 Pelvis",
+        "Bip01 Spine",
+        "Bip01 Spine1",
+        "Bip01 Head",
+    ];
+    let mut first = frame(0x14, [0.0, 300.0, 0.0]);
+    first.skeleton = Some(crate::phase4a::SkeletonInfo {
+        skeleton_id: 1,
+        names: names.iter().map(|n| n.to_string()).collect(),
+        parents: vec![-1, 0, 1, 2, 3],
+        rest: vec![BonePose::IDENTITY; 5],
+        ..Default::default()
+    });
+    let out = host
+        .motion_prepare("motion-lean", 0.1, vec![first], BUDGET)
+        .unwrap();
+    assert_eq!(out.outputs[0].displacement, [0.0, 30.0, 0.0]);
+    // A sharp turn to the side: the lean grows.
+    let mut turn = frame(0x14, [300.0, 0.0, 0.0]);
+    turn.state = out.outputs[0].state.clone();
+    host.motion_prepare("motion-lean", 0.1, vec![turn], BUDGET)
+        .unwrap();
+    let posed = host
+        .pose_finalize(
+            "motion-lean",
+            0.1,
+            vec![ActorPost {
+                actor: 0x14,
+                vanilla_pose: Some(vec![BonePose::IDENTITY; 5]),
+                bone_count: 5,
+                ..Default::default()
+            }],
+            BUDGET,
+        )
+        .unwrap();
+    assert!(posed.refused.is_empty(), "{:?}", posed.refused);
+    let bones: Vec<u32> = posed.poses[0].bones.iter().map(|(i, _)| *i).collect();
+    assert_eq!(bones, [2, 3], "only the spine bones");
+    assert!(
+        posed.poses[0].bones[0].1.rot[0].abs() > 1e-4,
+        "the spine leans"
+    );
+}

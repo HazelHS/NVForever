@@ -1,6 +1,7 @@
 # Code Mods 0.4 (proposal): the character motion tier
 
-Status: **proposal, nothing built** (2026-12-09, branch `feat/anim-overhaul-design`).
+Status: **proposal; the M1 runtime and engine slice are built** (2026-12-09, branch
+`feat/anim-overhaul-design`; what exists and its limits: §14).
 Companion: the mod this tier exists to host, [docs/codemods/anim-overhaul-mod.md](../codemods/anim-overhaul-mod.md).
 Related roadmaps: [Code Mods 0.4 frontier systems](../codemods/roadmap-0.4.md),
 [0.3.1 audio and raycast batches](../codemods/roadmap-0.3.1-audio.md).
@@ -96,7 +97,7 @@ world code-mod-motion {
 |---|---|---|
 | Motion tier time per frame, all mods | 4 ms, `[CodeMods] MotionBudgetMs` | Measured like the visual tier: epoch interruption, not fuel, unless §5.5 picks determinism |
 | Per-actor fallback | Over budget, trap or invalid output → that actor gets vanilla pose and movement this frame | The mod stays loaded; a counter shows in F9 |
-| Mod stopped | Only after repeated whole-call traps (same rule as the visual tier) | |
+| Mod stopped | The motion instance stops on its first trap or overrun, as the visual tier does; the gameplay instance and its claims stay | A component instance that trapped cannot be entered again [observed: wasmtime refuses the next call with "cannot enter component instance", `phase4a_tests.rs`]. Restarting it from its prepared component, with per-actor state kept host-side, is later work |
 | Memory | Up to 512 MiB for a mod declaring `motion` (raised from 256 MiB) | Clip banks; §7 lets most of it live host-side instead |
 | Canonical lift per call | 4 MiB | A packed pose is ~1.7 KB per actor (60 bones × 7 f32) |
 
@@ -468,3 +469,60 @@ references lean on visualising features and costs to tune.
 4. Licence exception for code mods ([code-mods.md §17 item 1](code-mods.md#L938)) is
    still open; an animation mod porting MIT code is unaffected, but its own licence choice
    depends on it.
+
+## 14. M1 as built (2026-12-09)
+
+What exists on the branch, and where it stops short of §6 and §11. [observed: the code
+and its tests named here]
+
+**Runtime (`crates/fnv-codemod`).**
+- `schemas/codemod/wit-v04/world.wit`: `motion-types`, `pose-control`, `movement-control`,
+  `spatial-batch`, `anim-assets` (`read-package-file` only), the two motion exports. The
+  0.1–0.3 packages are frozen copies under `deps/`; a test keeps them and the SDK mirror
+  byte-identical.
+- `motion-types` gained `in-motion-tier() -> bool`: a motion mod's `init` runs in both
+  instances, and claims can only be made from the gameplay one.
+- Manifest `api = "0.4"`, compiled components only (the script hosts stop at 0.3).
+  Tokens `anim.pose`, `anim.movement`, `anim.assets`; `spatial-batch` follows `game.read`.
+- Claims are owned handles (`pose-claim`, `movement-claim`, backend = actor ref), at most
+  one of each per mod and actor, 64 per mod, made in the gameplay transaction and
+  delivered to `Phase4aHost` on commit; retire drops them.
+- A third store per mod (`TierKind::Motion`) exists when the mod has `anim.pose` and
+  exports the motion stages: epoch-budgeted, no game access, shares the mod's memory
+  budget. `Host::motion_prepare` / `Host::pose_finalize` take one mod's actors, a budget,
+  and return validated outputs; bad output is refused per actor
+  (`phase4a::validate_motion_outputs`, `validate_pose_outputs`).
+- `spatial-batch` and `anim-assets` run on the gameplay and motion instances, never the
+  visual one.
+
+**SDK.** `nvforever_codemod::v04`: `CodeModV04`, `export_codemod_v04!`, `PoseOut::full` /
+`PoseOut::masked`. Test guest: `crates/fnv-codemod/tests/fixtures/rust-sdk-v04-m1`.
+
+**Engine.**
+- `engine/nvf-play/src/codemod_p4a.rs`: the bridge (claims, package reads anchored in the
+  mod's folder, batch rays and sweeps through the live queries lent for code-mod calls),
+  `motion_prepare` before `PlaySet::Physics`, and `RootMotionOverride`, which replaces the
+  keys' ground velocity in `player::step` while the best pose owner of the player also
+  holds a `mod-displacement` movement claim.
+- `engine/nvforever/src/codemod_motion.rs`: tracks the player's third-person skeleton,
+  publishes its names, parents and rest pose (sent with the next prepare whenever the
+  skeleton changes), runs `on-pose-finalize` in `BoneOverrideSystems::Visual` with the
+  recorded vanilla pose, and writes the returned bones under the key `<mod>#motion`;
+  higher claim priority takes a bone first.
+
+**M1 limits (each is later work).**
+- The player only; claims on other actors are kept but nothing is sent for them (M3).
+- The player's `facing` is not applied (the heading stays the camera's); root motion
+  applies on the ground only, and only its horizontal part.
+- `lower-body` / `upper-body` split the skeleton by `Bip01` bone names [hypothesis:
+  naming of the human skeleton; a skeleton-independent split needs the skeleton's own
+  data].
+- Ray and sweep masks are not honoured: rays hit statics and terrain and skip actors'
+  bodies; sweeps skip the player.
+- Intent: velocity, facing, stance, walk/run and jump only; no aim, look, weapon or
+  path corners yet. Ground normal is always up.
+- One fixed 4 ms budget for both stages and all mods; no `MotionBudgetMs` setting, no LOD,
+  no F9 counter (fallbacks are counted in `MotionFrame::fallbacks` and logged at debug).
+- The example mod of §11's M1 row (retargeted glTF clips) is mod work, not engine work;
+  `examples/codemods/motion-lean` exercises the whole path with the vanilla pose instead.
+

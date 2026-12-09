@@ -39,5 +39,5 @@ under [§17 item 1](../design/code-mods.md#17-owner-decisions-items-1-7-ruled-20
 
 - [Code Mods 0.3.1 — Audio Control, Live Acoustics & Raycast-Batch Plan](./roadmap-0.3.1-audio.md)
 - [Code Mods 0.4 — Frontier Systems Roadmap](./roadmap-0.4.md)
-- [Code Mods 0.4 (proposal) — Character Motion Tier](../design/code-mods-0.4-animation.md)
+- [Code Mods 0.4 (proposal) — Character Motion Tier](../design/code-mods-0.4-animation.md) (M1 built on the `feat/anim-overhaul-design` branch; example: [motion-lean](../../examples/codemods/motion-lean/README.md))
   and the [Motion Overhaul mod design](./anim-overhaul-mod.md) it would host

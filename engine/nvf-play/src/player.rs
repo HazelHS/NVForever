@@ -17,6 +17,8 @@
 //! reference can be activated, looking at it.
 
 mod jump_event;
+#[cfg(test)]
+mod root_motion_tests;
 pub mod safe;
 
 #[cfg(test)]
@@ -1137,6 +1139,14 @@ type LookHolds<'w> = (
     Option<Res<'w, crate::codemod_p3f::Phase3fBridge>>,
     Option<Res<'w, crate::codemod_p3g::Phase3gBridge>>,
 );
+/// The seat, landings, code-mod movement hooks and code-mod root motion (Code Mods 0.4).
+type StepHooks<'w> = (
+    ResMut<'w, crate::furniture::PlayerSeat>,
+    MessageWriter<'w, crate::rumble::Landed>,
+    Option<ResMut<'w, crate::codemod_p2b::Phase2bEventQueue>>,
+    Option<Res<'w, crate::codemod_p4a::RootMotionOverride>>,
+);
+
 type StepSettings<'w> = (Option<Res<'w, crate::tweaks::TweakSettings>>, Option<ResMut<'w, PlayerControl>>, Option<Res<'w, crate::coop_hold::CoopHold>>);
 
 /// What slows or speeds the player's steps: crippled legs, a two-handed weapon's run, the
@@ -1775,7 +1785,7 @@ fn step(
     mut status: ResMut<Status>,
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
-    (mut seat, mut landed, mut p2b_hooks): (ResMut<crate::furniture::PlayerSeat>, MessageWriter<crate::rumble::Landed>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
+    (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold): StepSettings,
@@ -1978,6 +1988,9 @@ fn step(
             // On the ground the velocity speeds up and slows down (`crate::inertia`); in
             // the air the controller's own rules take the keys' velocity.
             let [x, y] = if inertia.ground() && c.grounded { inertia.step(key, intent.walk && sprint.0 < crate::sprint::RUN_GAIT_FROM, dt) } else { key };
+            // A code mod's root motion on the ground (Code Mods 0.4 `movement-control`,
+            // docs/design/code-mods-0.4-animation.md §6.3) replaces the keys' speed.
+            let [x, y] = root_motion.as_deref().and_then(|r| r.player).filter(|_| c.grounded).unwrap_or([x, y]);
             // An attack's clip carries the player (`Lunge`).
             if lunge.carrying && lunge.from.is_none() {
                 lunge.from = Some(c.feet);

@@ -2258,6 +2258,16 @@ pub fn with_live_phase2b_queries<R>(
     f()
 }
 
+/// A ray through the queries lent for this code-mod call (Code Mods 0.4 `spatial-batch`).
+pub(crate) fn lent_raycast(from: [f32; 3], to: [f32; 3]) -> Option<HostRayHit> {
+    with_lent_queries(|q| q.raycast(from, to)).flatten()
+}
+
+/// A capsule sweep through the queries lent for this code-mod call (Code Mods 0.4 `spatial-batch`).
+pub(crate) fn lent_sweep_capsule(from: [f32; 3], to: [f32; 3], radius: f32, height: f32) -> Option<HostSweepHit> {
+    with_lent_queries(|q| q.sweep_capsule(from, to, radius, height)).flatten()
+}
+
 fn with_lent_queries<R>(f: impl FnOnce(&dyn LivePhase2bQueries) -> R) -> Option<R> {
     LIVE_P2B_QUERIES.with(|c| {
         c.get().map(|ptr| {
