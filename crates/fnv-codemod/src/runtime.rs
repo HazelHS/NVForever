@@ -2961,6 +2961,8 @@ mod phase3g_tests;
 mod phase3h_tests;
 #[cfg(test)]
 mod phase4a_tests;
+#[cfg(test)]
+mod motion_bench_tests;
 
 #[cfg(test)]
 mod tests;

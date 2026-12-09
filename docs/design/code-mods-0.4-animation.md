@@ -537,9 +537,48 @@ and its tests named here]
 - The budget is `[CodeMods] MotionBudgetMs` (default 4 ms), shared by both stages and all
   mods; it is read at launch, not live. The F9 profiler tab shows the frame's spend against
   it, held and suspended actors, fallbacks and, per mod, actors, each stage's time, a
-  running average, the peak and the average per actor (`MotionStats`). The M2 report
-  (Wasm vs native cost of sampling, blending, FK and a motion-database search) needs a
-  game-data run and is not written yet.
+  running average, the peak and the average per actor (`MotionStats`). The M2 cost
+  measurement is §15.
 - The example mod of §11's M1 row (retargeted glTF clips) is mod work, not engine work;
   `examples/codemods/motion-lean` exercises the whole path with the vanilla pose instead.
 
+## 15. M2 measurement: Wasm vs native (2026-12-09)
+
+What a motion mod's own work costs in the motion tier, against the same code built
+natively. The guest `crates/fnv-codemod/tests/fixtures/motion-bench` (Rust SDK,
+`wasm32-wasip2`, `opt-level = 3`, Wasm SIMD on) and the native side compile the same file,
+`kernels.rs`; the data is synthetic (seeded), nothing of the game is read. A test checks the
+two builds give the same results (`guest_and_native_kernels_agree`); the measurement is
+`cargo test --release -p fnv-codemod --lib motion_bench -- --ignored --nocapture`.
+The Wasm side is a real `on-motion-prepare` call through `Host::motion_prepare` (epoch
+interruption, the batch lifted and lowered), so it includes the call. Median of 41 calls,
+microseconds per actor [observed 2026-12-09: AMD Ryzen 9 5900X, Windows 10, rustc 1.100,
+wasmtime 51.0.1, release build]:
+
+| Workload | 1 actor, Wasm | 64 actors, Wasm | Native | Ratio at 64 |
+|---|---|---|---|---|
+| Call only (no work) | 13.6 | 1.0 | 0.1 | — |
+| Sample a clip, 60 bones | 15.0 | 1.7 | 0.4 | 4.0 |
+| Blend two poses, 60 bones | 14.9 | 1.7 | 0.4 | 4.2 |
+| Forward kinematics, 60 bones | 16.5 | 2.7 | 0.6 | 4.6 |
+| Brute-force search, 30,000 frames × 27 features | 1078 | 1041 | 254 | 4.1 |
+
+Without Wasm SIMD the guest was 20–40% slower (sample 2.9, FK 2.8, search 1360 per actor
+at 64) [observed, same run].
+
+Reading [hypothesis, from these numbers]:
+
+- **A call costs ~14 µs**, then ~1 µs per actor to lift and lower. Two stages per mod per
+  frame are ~30 µs, small against the 4 ms budget. Batching actors into one call (as
+  built) matters; one call per actor would not scale.
+- **Pose work fits easily.** Two samples, a blend and FK for one actor are ~8 µs in Wasm;
+  20 NPCs ~160 µs plus the calls, about 5% of the budget.
+- **A brute-force search does not.** ~1 ms per search in Wasm: a mod re-planning 20
+  actors every 0.2 s (every 12th frame at 60 fps) spends ~1.7 ms a frame on average, with
+  spikes when searches fall on one frame. Native is ~4× faster, but still ~0.25 ms per
+  search; acceleration structures (the bounding-box tree and clustering
+  motion-matching implementations use [design]) cut more than native code does.
+- So for open question 3 (§13): `motion-kernels` is not needed for sampling, blending or
+  FK. Its search kernel is worth having, and it should be an accelerated search over a
+  host-held database, not a native copy of the brute-force loop. Mods can spread searches
+  over frames meanwhile.
