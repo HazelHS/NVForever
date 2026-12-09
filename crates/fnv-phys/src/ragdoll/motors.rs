@@ -1,0 +1,167 @@
+//! Powered ragdolls of living actors (code mods 0.4 `physical-rig`,
+//! docs/design/code-mods-0.4-animation.md §6.5): each body of a ragdoll is
+//! **kinematic** (moved to a pose the engine gives, as animation has it),
+//! **powered** (dynamic, its joint's motors turning it towards a target) or
+//! **limp** (dynamic, the joint's own damping only, as a corpse's).
+//!
+//! A target is the rotation of a body's bone relative to the bone of the body
+//! its joint attaches to (its joint parent), as an animation pose gives it. It
+//! becomes the rotation of the joint's frame on the body relative to the
+//! frame on the parent, and each free angular axis's motor is set to that
+//! rotation's angle about it as rapier measures it: the axis's component of the
+//! rotation's quaternion is `sin(angle / 2)` [documented: rapier3d 0.36.1
+//! `motor_angular_generic` compares `ang_err.xyz()[axis]` with
+//! `sin(target_pos / 2)`]. Motors run at every physics step; the caller sets
+//! targets once a frame.
+
+use super::{frame, loose_pose, JOINT_DAMPING};
+use crate::world::PhysWorld;
+use fnv_collide::ragdoll::JointKind;
+use fnv_collide::Iso;
+use rapier3d::math::Rotation;
+use rapier3d::prelude::*;
+
+/// How one body of a living actor's ragdoll moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyMode {
+    Kinematic,
+    Powered,
+    Limp,
+}
+
+/// A powered body's target for this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotorTarget {
+    /// The body, by index in the ragdoll's bodies.
+    pub body: usize,
+    /// Its bone's rotation relative to its joint parent's bone, `[x, y, z, w]`.
+    pub rel: [f32; 4],
+    /// Motor stiffness and damping per angular axis, and the most torque each
+    /// axis may apply (rapier's units; `f32::INFINITY` for no cap).
+    pub stiffness: f32,
+    pub damping: f32,
+    pub max_torque: f32,
+}
+
+/// The joint frames (`fa` on the body, `fb` on its parent) of a stored
+/// constraint, in each body's space; `None` for a ball or spring joint.
+fn joint_frames(kind: &JointKind) -> Option<(Rotation, Rotation)> {
+    match *kind {
+        JointKind::Ragdoll { twist_a, plane_a, twist_b, plane_b, .. } => Some((frame(twist_a, plane_a)?, frame(twist_b, plane_b)?)),
+        JointKind::Hinge { axis_a, perp_a, axis_b, perp_b, .. } => Some((frame(axis_a, perp_a)?, frame(axis_b, perp_b)?)),
+        _ => None,
+    }
+}
+
+/// Per angular axis, the motor angle for a joint-frame rotation `q`.
+pub fn axis_angles(q: Rotation) -> [f32; 3] {
+    let q = if q.w < 0.0 { -q } else { q };
+    [q.x, q.y, q.z].map(|s| 2.0 * s.clamp(-1.0, 1.0).asin())
+}
+
+impl PhysWorld {
+    /// Set body `body` of actor `form_id`'s ragdoll to `mode`. A kinematic body
+    /// moves to the pose [`PhysWorld::set_ragdoll_kinematic_pose`] gives it; a
+    /// limp one has its joint's motors put back to damping. False without that
+    /// ragdoll or body, or for one held at rest.
+    pub fn set_ragdoll_body_mode(&mut self, form_id: u32, body: usize, mode: BodyMode) -> bool {
+        let Some(r) = self.ragdolls.get(&form_id) else { return false };
+        if r.at_rest {
+            return false;
+        }
+        let Some(Some(handle)) = r.bodies.get(body).copied() else { return false };
+        let joints = joints_of(r, body);
+        let kind = match mode {
+            BodyMode::Kinematic => RigidBodyType::KinematicPositionBased,
+            BodyMode::Powered | BodyMode::Limp => RigidBodyType::Dynamic,
+        };
+        let Some(b) = self.w.bodies.get_mut(handle) else { return false };
+        if b.body_type() != kind {
+            b.set_body_type(kind, true);
+        }
+        if mode == BodyMode::Limp {
+            for h in joints {
+                if let Some(j) = self.w.impulse_joints.get_mut(h, true) {
+                    let g = &mut j.data;
+                    for axis in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ] {
+                        if g.motor(axis).is_some() {
+                            g.set_motor(axis, 0.0, 0.0, 0.0, JOINT_DAMPING);
+                            g.set_motor_max_force(axis, f32::MAX);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Move a kinematic body of actor `form_id`'s ragdoll so that its bone is
+    /// at `node` (game units) after the next step. False when it is not
+    /// kinematic.
+    pub fn set_ragdoll_kinematic_pose(&mut self, form_id: u32, body: usize, node: &Iso) -> bool {
+        let Some(r) = self.ragdolls.get(&form_id) else { return false };
+        let (Some(Some(handle)), Some(local)) = (r.bodies.get(body).copied(), r.local.get(body)) else { return false };
+        let Some(pose) = loose_pose(&node.compose(local), self.k) else { return false };
+        let Some(b) = self.w.bodies.get_mut(handle) else { return false };
+        if !b.is_kinematic() {
+            return false;
+        }
+        b.set_next_kinematic_position(pose);
+        true
+    }
+
+    /// Turn powered bodies towards their targets: set the motors of each
+    /// target body's joint to its parent. Returns how many joints were set.
+    /// Bodies that are not dynamic, joints that are cut and ball or spring
+    /// joints (no frames to measure against) are skipped.
+    pub fn set_ragdoll_motors(&mut self, form_id: u32, targets: &[MotorTarget]) -> usize {
+        let Some(r) = self.ragdolls.get(&form_id) else { return 0 };
+        if r.at_rest {
+            return 0;
+        }
+        let k = self.k;
+        let mut set = Vec::new();
+        for t in targets {
+            let Some((ji, j)) = r.data.joints.iter().enumerate().find(|(_, j)| j.a == t.body) else { continue };
+            let (Some(&Some(handle)), Some(local_a), Some(local_b)) = (r.bodies.get(t.body), r.local.get(j.a), r.local.get(j.b)) else { continue };
+            if !self.w.bodies.get(handle).is_some_and(|b| b.is_dynamic()) {
+                continue;
+            }
+            let Some(&main) = r.joints.get(ji).and_then(|v| v.first()) else { continue };
+            let Some((fa, fb)) = joint_frames(&j.kind) else { continue };
+            let (Some(la), Some(lb)) = (loose_pose(local_a, k), loose_pose(local_b, k)) else { continue };
+            let rel = Rotation::from_xyzw(t.rel[0], t.rel[1], t.rel[2], t.rel[3]);
+            if !rel.is_finite() || rel.length_squared() < 1e-6 {
+                continue;
+            }
+            // body b's frame to body a's frame: fb⁻¹ · Lb⁻¹ · rel · La · fa.
+            let q = (fb.inverse() * lb.rotation.inverse() * rel.normalize() * la.rotation * fa).normalize();
+            set.push((main, axis_angles(q), *t));
+        }
+        let mut n = 0;
+        for (handle, angles, t) in set {
+            let Some(j) = self.w.impulse_joints.get_mut(handle, true) else { continue };
+            let g = &mut j.data;
+            for (axis, mask, angle) in [(JointAxis::AngX, JointAxesMask::ANG_X, angles[0]), (JointAxis::AngY, JointAxesMask::ANG_Y, angles[1]), (JointAxis::AngZ, JointAxesMask::ANG_Z, angles[2])] {
+                if g.locked_axes.contains(mask) {
+                    continue;
+                }
+                g.set_motor(axis, angle, 0.0, t.stiffness.max(0.0), t.damping.max(0.0));
+                g.set_motor_max_force(axis, if t.max_torque.is_finite() { t.max_torque.max(0.0) } else { f32::MAX });
+            }
+            n += 1;
+        }
+        n
+    }
+}
+
+/// The world joints holding `body` to its joint parent.
+fn joints_of(r: &super::RagdollBodies, body: usize) -> Vec<ImpulseJointHandle> {
+    r.data
+        .joints
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j.a == body)
+        .flat_map(|(ji, _)| r.joints.get(ji).into_iter().flatten().copied())
+        .collect()
+}

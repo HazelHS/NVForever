@@ -36,6 +36,9 @@ use rapier3d::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+mod motors;
+pub use motors::{axis_angles, BodyMode, MotorTarget};
+
 /// Largest friction given to a ragdoll collider [design: some stored values (10 on the
 /// human pelvis) would glue a body to a slope].
 pub const MAX_FRICTION: f32 = 1.0;

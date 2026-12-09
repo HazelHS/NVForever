@@ -1209,3 +1209,70 @@ fn a_ragdoll_reports_what_it_touches_by_kind() {
     }
     assert!(held, "the lower figure held at rest is still met, as a ragdoll at rest");
 }
+
+/// [`arm_on_block`] with the arm's joint powered towards `target` (the arm
+/// bone's rotation relative to the block's, `None`: limp) at every step.
+fn arm_powered(target: Option<[f32; 4]>, stiffness: f32, seconds: f32) -> fnv_collide::ragdoll::JointAngles {
+    let mut w = ground();
+    let hinge = JointKind::Hinge { axis_a: X, perp_a: Y, axis_b: X, perp_b: Y, limits: Some([-1.5, 1.5]) };
+    let rag = Arc::new(Ragdoll {
+        bodies: vec![
+            body("arm", Shape::Capsule { a: [0.0, 4.0, 0.0], b: [0.0, 30.0, 0.0], radius: 3.0 }, 1.0, [0.0, 25.0, 39.0]),
+            body("block", Shape::Box { half_extents: [20.0, 20.0, 20.0] }, 2000.0, [0.0, 0.0, 24.0]),
+        ],
+        joints: vec![joint(0, 1, [0.0; 3], [0.0, 25.0, 15.0], hinge)],
+        problems: vec![],
+    });
+    let rest: Vec<Iso> = rag.bodies.iter().map(|b| b.rest()).collect();
+    w.add_ragdoll(&start(7, &rag, &rest));
+    let mode = if target.is_some() { BodyMode::Powered } else { BodyMode::Limp };
+    assert!(w.set_ragdoll_body_mode(7, 0, mode));
+    for _ in 0..(seconds * 60.0) as usize {
+        if let Some(rel) = target {
+            let t = MotorTarget { body: 0, rel, stiffness, damping: stiffness * 0.1, max_torque: f32::INFINITY };
+            assert_eq!(w.set_ragdoll_motors(7, &[t]), 1);
+        }
+        w.step();
+    }
+    let n = nodes(&w, 7);
+    rag.joints[0].angles(&n[0], &n[1])
+}
+
+#[test]
+fn a_powered_joint_holds_its_target_against_gravity() {
+    let limp = arm_powered(None, 0.0, 3.0);
+    assert!(limp.twist < -1.3, "limp, the arm falls to its limit: {limp:?}");
+    let held = arm_powered(Some([0.0, 0.0, 0.0, 1.0]), 2000.0, 3.0);
+    assert!(held.twist.abs() < 0.1, "powered, it stays level: {held:?}");
+    // Raised half a radian about x.
+    let (s, c) = (0.25f32.sin(), 0.25f32.cos());
+    let raised = arm_powered(Some([s, 0.0, 0.0, c]), 2000.0, 3.0);
+    assert!((raised.twist - 0.5).abs() < 0.1, "powered to 0.5 rad: {raised:?}");
+}
+
+#[test]
+fn a_kinematic_body_follows_the_pose_it_is_given() {
+    let (mut w, id) = (ground(), 9);
+    let rag = Arc::new(Ragdoll {
+        bodies: vec![body("block", Shape::Box { half_extents: [10.0, 10.0, 10.0] }, 50.0, [0.0, 0.0, 100.0])],
+        joints: vec![],
+        problems: vec![],
+    });
+    let rest: Vec<Iso> = rag.bodies.iter().map(|b| b.rest()).collect();
+    w.add_ragdoll(&start(id, &rag, &rest));
+    assert!(!w.set_ragdoll_kinematic_pose(id, 0, &at([0.0, 0.0, 150.0])), "not kinematic yet");
+    assert!(w.set_ragdoll_body_mode(id, 0, BodyMode::Kinematic));
+    for _ in 0..30 {
+        assert!(w.set_ragdoll_kinematic_pose(id, 0, &at([0.0, 0.0, 150.0])));
+        w.step();
+    }
+    let z = nodes(&w, id)[0].translation[2];
+    assert!((z - 150.0).abs() < 0.5, "held in the air where it was put: {z}");
+    // Limp again, it falls.
+    assert!(w.set_ragdoll_body_mode(id, 0, BodyMode::Limp));
+    for _ in 0..60 {
+        w.step();
+    }
+    assert!(nodes(&w, id)[0].translation[2] < 140.0);
+    assert!(!w.set_ragdoll_body_mode(42, 0, BodyMode::Limp), "no such ragdoll");
+}
