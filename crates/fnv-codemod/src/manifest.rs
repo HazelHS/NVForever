@@ -112,7 +112,7 @@ impl std::fmt::Display for ApiVersion {
 const DEFAULT_MEMORY_MB: u32 = 32;
 const MAX_MEMORY_MB: u32 = 256;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Manifest {
     pub id: String,
@@ -170,7 +170,7 @@ impl DependencySpec {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Load {
     pub after: Vec<String>,
@@ -178,14 +178,14 @@ pub struct Load {
     pub plugins: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requirement {
     pub id: String,
     pub version: VersionReq,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Limits {
     memory_mb: u32,

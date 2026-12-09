@@ -98,7 +98,7 @@ world code-mod-motion {
 |---|---|---|
 | Motion tier time per frame, all mods | 4 ms, `[CodeMods] MotionBudgetMs` | Measured like the visual tier: epoch interruption, not fuel, unless §5.5 picks determinism |
 | Per-actor fallback | Over budget, trap or invalid output → that actor gets vanilla pose and movement this frame | The mod stays loaded; a counter shows in F9 |
-| Mod stopped | The motion instance stops on its first trap or overrun, as the visual tier does; the gameplay instance and its claims stay | A component instance that trapped cannot be entered again [observed: wasmtime refuses the next call with "cannot enter component instance", `phase4a_tests.rs`]. Restarting it from its prepared component, with per-actor state kept host-side, is later work |
+| Mod stopped | The motion instance stops on its first trap or overrun, as the visual tier does; the gameplay instance and its claims stay | A component instance that trapped cannot be entered again [observed: wasmtime refuses the next call with "cannot enter component instance", `phase4a_tests.rs`]. As built, the next call starts a new instance from the prepared component (its init runs again), at most 3 times per generation; the engine resends skeletons and starts per-actor state anew, in case the state caused the trap |
 | Memory | Up to 512 MiB for a mod declaring `motion` (raised from 256 MiB) | Clip banks; §7 lets most of it live host-side instead |
 | Canonical lift per call | 4 MiB | A packed pose is ~1.7 KB per actor (60 bones × 7 f32) |
 

@@ -394,6 +394,7 @@ fn engine() -> Result<&'static Engine> {
 /// A linked, export-checked component for one manifest API version.
 /// Each variant comes from its own linker; the 0.1 legacy void
 /// `storage.remove` shim exists only on the `V01` path.
+#[derive(Clone)]
 enum Prepared {
     V01(CodeModHostPre<Data>),
     V02(v02::CodeModHostV02Pre<Data>),
@@ -1337,7 +1338,15 @@ impl Host {
             }
         }
         let mut motion = None;
+        let mut motion_start = None;
         if wants_motion && ticker_ready {
+            motion_start = Some(MotionStart {
+                pre: pre.clone(),
+                manifest: Arc::new(manifest.clone()),
+                total: Arc::clone(&total),
+                index,
+                generation,
+            });
             let start = || -> Result<Tier> {
                 self.instantiate(
                     &pre,
@@ -1380,6 +1389,8 @@ impl Host {
             gameplay: Some(gameplay),
             visual,
             motion,
+            motion_start,
+            motion_restarts: 0,
             frame_fuel: existing.map_or(FRAME_FUEL, |i| self.mods[i].frame_fuel),
             frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].frame_time),
             last_frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].last_frame_time),
@@ -2904,6 +2915,16 @@ impl Tier {
     }
 }
 
+/// The inputs of a motion instance's start, kept for a restart.
+#[derive(Clone)]
+struct MotionStart {
+    pre: Prepared,
+    manifest: Arc<Manifest>,
+    total: Arc<MemoryBudget>,
+    index: usize,
+    generation: InstanceGeneration,
+}
+
 struct RunningMod {
     id: String,
     name: String,
@@ -2915,6 +2936,10 @@ struct RunningMod {
     visual: Arc<VisualSlot>,
     /// The 0.4 motion instance, when the mod exports the motion stages.
     motion: Option<Tier>,
+    /// What started the motion instance, to start it again after it stopped.
+    motion_start: Option<MotionStart>,
+    /// Motion instances started again for this generation ([`MAX_MOTION_RESTARTS`]).
+    motion_restarts: u32,
     frame_fuel: u64,
     frame_time: Duration,
     last_frame_time: Duration,

@@ -282,25 +282,37 @@ fn claims_reach_the_bridge_and_both_stages_round_trip() {
 }
 
 #[test]
-fn an_overrun_stops_only_the_motion_instance() {
+fn an_overrun_stops_only_the_motion_instance_and_it_restarts() {
     let tmp = tempdir().unwrap();
     let pkg = write_m1_package(tmp.path(), "m1-spin", "0.4", ALL_PERMS);
     let (mut host, rec, _fixture) = load(tmp.path(), &pkg);
     let before = rec.scope_events();
     host.motion_prepare("m1-spin", 0.1, vec![frame(0x14, [0.0; 3])], BUDGET)
         .unwrap();
-    let err = host
-        .motion_prepare(
+    let spin = |host: &mut Host| {
+        host.motion_prepare(
             "m1-spin",
             -1.0,
             vec![frame(0x14, [0.0; 3])],
             Duration::from_millis(2),
         )
-        .unwrap_err();
+        .unwrap_err()
+    };
+    let err = spin(&mut host);
     assert!(matches!(err, MotionCallError::Stopped(_)), "{err}");
+    assert!(host.motion_mods().is_empty());
+    // The next call starts a new instance, up to MAX_MOTION_RESTARTS times.
+    for restart in 1..=super::motion::MAX_MOTION_RESTARTS {
+        let prepared = host
+            .motion_prepare("m1-spin", 0.1, vec![frame(0x14, [0.0; 3])], BUDGET)
+            .unwrap_or_else(|e| panic!("restart {restart}: {e}"));
+        assert_eq!(prepared.outputs[0].state, [1, 1, 0], "state starts anew");
+        assert!(matches!(spin(&mut host), MotionCallError::Stopped(_)));
+    }
     assert_eq!(
         host.motion_prepare("m1-spin", 0.1, vec![], BUDGET),
-        Err(MotionCallError::NoMotionTier)
+        Err(MotionCallError::NoMotionTier),
+        "no restarts left"
     );
     assert!(host.motion_mods().is_empty());
     assert_eq!(rec.scope_events(), before + 1, "motion scope retired once");

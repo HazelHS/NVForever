@@ -7,7 +7,9 @@
 //! that actor only (it falls back to vanilla this frame). A trap or an overrun
 //! stops the motion instance, as on the visual tier: a component instance that
 //! trapped cannot be entered again [observed: wasmtime "cannot enter component
-//! instance" after an epoch trap, phase4a_tests.rs].
+//! instance" after an epoch trap, phase4a_tests.rs]. The next call starts a new
+//! instance from the same component, at most [`MAX_MOTION_RESTARTS`] times per
+//! generation; the engine resends skeletons and starts each actor's state anew.
 
 use super::{contain_host_panic, v04, Host, RetireReason, Tier, VisualLog, EPOCH_PERIOD};
 use crate::phase4a::{
@@ -15,6 +17,10 @@ use crate::phase4a::{
     MotionOut, OutputError, PoseOut,
 };
 use std::time::Duration;
+
+/// Times a stopped motion instance is started again before the mod's motion
+/// tier stays off until it is reloaded.
+pub const MAX_MOTION_RESTARTS: u32 = 3;
 
 /// Why a motion-tier call produced nothing; the engine uses vanilla this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +132,58 @@ impl Host {
         })
     }
 
+    /// Start `mod_id`'s motion instance again if it stopped and restarts are
+    /// left. Its init runs as at load; a failing init uses up the restart.
+    fn restart_motion(&mut self, mod_id: &str) {
+        let Some(i) = self.mods.iter().position(|m| m.id == mod_id) else {
+            return;
+        };
+        let m = &self.mods[i];
+        if m.motion.is_some() || m.motion_restarts >= MAX_MOTION_RESTARTS {
+            return;
+        }
+        let (Some(start), Some(gameplay)) = (m.motion_start.clone(), m.gameplay.as_ref()) else {
+            return;
+        };
+        let extensions = gameplay.store.data().extensions.visual_config();
+        self.mods[i].motion_restarts += 1;
+        let attempt = self.mods[i].motion_restarts;
+        let result = contain_host_panic(|| {
+            self.instantiate(
+                &start.pre,
+                &start.manifest,
+                super::Limits {
+                    used: 0,
+                    total: start.total.clone(),
+                    reclaim: None,
+                },
+                None,
+                extensions,
+                super::script_host::GuestStart {
+                    identity: super::InstanceIdentity {
+                        index: start.index,
+                        id: super::next_instance_id()?,
+                    },
+                    scripts: None,
+                    check_only: false,
+                    generation: start.generation,
+                    tier: crate::modifiers::TierKind::Motion,
+                },
+            )
+        });
+        match result {
+            Ok(tier) => {
+                tracing::info!(
+                    "codemod[{mod_id}]: motion tier started again ({attempt} of {MAX_MOTION_RESTARTS})"
+                );
+                self.mods[i].motion = Some(tier);
+            }
+            Err(e) => {
+                tracing::warn!("codemod[{mod_id}]: motion tier restart {attempt} failed: {e:?}")
+            }
+        }
+    }
+
     fn call_motion<T>(
         &mut self,
         mod_id: &str,
@@ -133,6 +191,7 @@ impl Host {
         actors: Vec<u32>,
         call: impl FnOnce(&mut Tier) -> wasmtime::Result<T>,
     ) -> Result<(T, Vec<(u32, AnimKey)>), MotionCallError> {
+        self.restart_motion(mod_id);
         let time = self.time;
         let Some(ticker) = &self.ticker else {
             return Err(MotionCallError::NoMotionTier);
