@@ -558,7 +558,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_in_wit_order() {
-        assert_eq!(HandleKind::ALL.len(), 21);
+        assert_eq!(HandleKind::ALL.len(), 29);
         for kind in HandleKind::ALL {
             assert_eq!(HandleKind::from_name(kind.name()), Some(kind));
         }
