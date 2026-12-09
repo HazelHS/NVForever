@@ -4398,7 +4398,7 @@ End
             tx.send(Ok((data, 0.0))).unwrap();
             script.loader = Some(Mutex::new(rx));
             if restore {
-                script.pending_game = Some(PendingGame(Box::new(runtime.game.snapshot()), PathBuf::from("startup-fixture.fos")));
+                script.pending_game = Some(PendingGame(Box::new(runtime.game.snapshot()), PathBuf::from("startup-fixture.fos"), Default::default()));
             } else {
                 script.new_game = true;
             }
