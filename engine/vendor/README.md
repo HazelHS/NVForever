@@ -1048,6 +1048,7 @@ draws avoid unnecessary bind-group layout churn, while keeping morph-target draw
 off the unified model bind-group fast path (selected from the mesh morph key and
 skipped while their morph groups are unavailable). Devices that do not meet the
 storage-buffer limits fall back to upstream's separate layouts unchanged.
+Note: morph `Skip` replaces upstream's `Failure` in `mesh.rs` when morph bind groups are unavailable.
 
 Per-view bind-group caches and cluster buffer reuse ([design, #5873 / #5969]):
 `src/render/mesh_view_bindings.rs` adds `MeshViewBindGroupCache` with a 4-slot
