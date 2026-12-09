@@ -75,6 +75,13 @@ pub struct PoweredRigs {
     pub handed_over: usize,
 }
 
+impl PoweredRigs {
+    /// Whether `actor`'s ragdoll is a living rig of this system's (no corpse's).
+    pub fn holds(&self, actor: u32) -> bool {
+        self.rigs.contains_key(&actor)
+    }
+}
+
 struct Powered {
     rig: ActorRig,
     /// The skeleton's ragdoll and its bones, as a corpse holds them.
@@ -185,9 +192,22 @@ fn drive_rigs(
         let state = found.get(&id);
         let same_body = state.is_some_and(|(rig, _, _)| rigs.rigs[&id].rig.nodes.first() == rig.nodes.first());
         let corpse = state.is_some_and(|s| s.2);
-        if wanted.contains(&id) && same_body && !corpse && phys.world.has_ragdoll(id) {
+        let has_ragdoll = phys.world.has_ragdoll(id);
+        if wanted.contains(&id) && same_body && !corpse && has_ragdoll {
             continue;
         }
+        let why = if !wanted.contains(&id) {
+            "released"
+        } else if corpse {
+            "a corpse now"
+        } else if state.is_none() {
+            "out of the world"
+        } else if !same_body {
+            "its body was built again"
+        } else {
+            "its ragdoll was taken out of the physics world"
+        };
+        info!("codemod rig: actor {id:08X}: dropped, {why}");
         rigs.rigs.remove(&id);
         if corpse {
             // The engine's ragdoll takes over from the bones' pose (`ragdoll.rs`).

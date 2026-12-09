@@ -12,15 +12,15 @@ Tags follow the charter: **[observed]** and **[documented]** cite their source,
 
 ## 1. Purpose
 
-Let a code mod replace how humanoid actors (the player in third person and NPCs) move and
-are posed: its own clips retargeted from other skeletons, its own blending, motion
+Let a code mod replace how actors (the player in third person, NPCs and, since M6,
+creatures, §21) move and are posed: its own clips retargeted from other skeletons, its own blending, motion
 matching, procedural IK and physics-driven hit reactions. The mod holds all the animation
 logic and data. The engine adds only **generic primitives**: owning an actor's pose and
 movement, moving pose data in bulk, live physical bodies with engine-run motors, batched
 world queries, coupling events, and a budgeted place in the frame to run. [design]
 
 Out of scope for this proposal: AI decisions (cover selection, combat tactics), facial
-animation, creatures (their skeletons can use the same API later), first-person arms (the
+animation, first-person arms (the
 mod can leave them to vanilla, §6.3).
 
 ## 2. Why 0.1–0.3 cannot host it
@@ -434,6 +434,7 @@ Each phase is usable on its own and ends with an example mod, smoke scenarios an
 | **M3 NPCs** | Intent for NPCs, LOD, suspension events, `anim-events` | 20 NPCs in Goodsprings animated by the example mod within budget; scripted idles and dialogue still play |
 | **M4 Physical** | `physical-rig`, hit-reaction hook, get-up | An NPC hit in the leg staggers physically and recovers; death hands over cleanly |
 | **M5 Scale** | Workers, cache files, record/replay, co-op channel | Two co-op peers see the same NPC motion; replay reproduces a capture |
+| **M6 Creatures** | Creatures served as NPCs are: claims, skeletons, poses, rigs; the `motion-creatures` example | A mod poses a gecko's head and gets a rig from its ragdoll (smoke `codemod-motion-creatures`) |
 
 ## 12. Research notes: motion matching references
 
@@ -769,3 +770,37 @@ what the game built. `read-game-clip` is not built yet. [design]
   reach `MotionFrame::coop.heard` for that); an NPC's sends are not yet thinned by its
   distance from each guest, as the actor stream's are. Not run in a two-game co-op
   session yet. [hypothesis]
+
+## 21. M6 creatures as built (2026-12-09)
+
+- **Nothing in the engine was humanoid-only.** Creatures are built by the same
+  `spawn_actor` as people, sit in the same physics table of walked actors and can be
+  claimed by reference like any NPC, so they get the same frames, skeleton info, pose
+  stage and root motion. The engine knows no creature's anatomy: a mod finds bones by
+  name in the skeleton it is sent, and tells a gecko from a person by
+  `skeleton-info.skeleton-path` (`meshes\creatures\nvgecko\skeleton.nif`, 88 bones,
+  `Bip01 Head` [observed 2026-12-09, smoke `codemod-motion-creatures`]). [design]
+- **Rigs.** A creature's physical rig is built from its skeleton's ragdoll as a person's
+  is (a gecko's: 25 bodies, 24 joints [observed, same run]); its root body is the
+  pelvis when there is one, else the first body with no parent. A creature with no
+  ragdoll (turrets, some robots) gets no rig: it is logged once and `rig-info` stays
+  empty. Hit events name a creature's body parts by the same hit locations as a person's.
+  [design]
+- **Fliers.** No vertical root motion was added: in this engine fliers (cazadors,
+  bloatflies, eyebots) walk on the same character capsule as everyone else and their
+  height in the air is their animation's, which a mod sets through the bones it writes
+  (`creature_pace.rs`). [design]
+- **Creature states.** The engine has no creature-only states (burrowing, asleep) to
+  mark as the engine's own; dead, out cold and in conversation apply to creatures as to
+  people (§6.2). [design]
+- **Fixed on the way (M4).** The corpse system's sweep set aside every ragdoll whose
+  actor was no corpse of its own, so a living rig was taken out of the physics world
+  and built again every frame (about 60 times a second per rig) and its pose was kept as
+  a corpse's rest pose. Living rigs (`codemod_rig::PoweredRigs::holds`) are left out of
+  the sweep now; the smoke scenario forbids the drop. [observed 2026-12-09]
+- **Example.** `examples/codemods/motion-creatures` claims the pose of every actor within
+  2,000 units of the player, asks for its rig and nods the first bone named `Head` on top
+  of the game's pose. [design]
+- **Limits.** Creature attack events wait on the NPC attack and reload events (not built
+  yet, §14). Not yet checked in game: a creature without a ragdoll, a flier, and a
+  creature stunned by its powered rig. [hypothesis]

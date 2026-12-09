@@ -910,6 +910,7 @@ pub(crate) fn pose(
     mut corpses: Query<(AnyRig, &mut Corpse, &InheritedVisibility)>,
     globals: Query<&GlobalTransform>,
     mut transforms: Query<&mut Transform>,
+    living: Option<Res<crate::codemod_rig::PoweredRigs>>,
 ) {
     // The physics time stepped since the last frame: none while a menu or a message box
     // holds the world. Counting the frame's time instead, a body killed just before a
@@ -1195,8 +1196,10 @@ pub(crate) fn pose(
         }
         c.settled = asleep;
     }
-    // Ragdolls whose actor is no longer drawn: remember where they lie.
-    let gone: Vec<u32> = phys.world.ragdolls().filter(|&id| !seen.contains(&id) && !phys.world.is_object_ragdoll(id)).collect();
+    // Ragdolls whose actor is no longer drawn: remember where they lie. A living actor's
+    // rig (a code mod's, `codemod_rig`) is no corpse's and is left to its own system.
+    let living = |id: u32| living.as_deref().is_some_and(|r| r.holds(id));
+    let gone: Vec<u32> = phys.world.ragdolls().filter(|&id| !seen.contains(&id) && !phys.world.is_object_ragdoll(id) && !living(id)).collect();
     for id in gone {
         if let Some(nodes) = phys.world.ragdoll_nodes(id) {
             ragdolls.rest.insert(id, nodes.iter().map(|b| b.as_ref().map(iso_of)).collect());
