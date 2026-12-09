@@ -334,6 +334,8 @@ pub struct MotionFrame {
     seen: HashMap<u32, Seen>,
     /// Events not yet sent (the actor is held by LOD).
     pending: HashMap<u32, Vec<AnimEvent>>,
+    /// The player's attack and reload counts last frame ([`combat_events`]).
+    player_counts: Option<CombatCounts>,
     /// Keys mods emitted this frame, for the engine's consumers.
     pub keys: Vec<(String, u32, AnimKey)>,
     /// Actors the engine owns this frame (dead, out cold, in conversation):
@@ -590,6 +592,51 @@ pub fn derive_events(prev: Option<&Seen>, now: &ActorFrameIn) -> (Vec<AnimEvent>
     (events, seen)
 }
 
+/// The counts combat raises when the player's attack or reload starts
+/// ([`crate::combat::WeaponAnim`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CombatCounts {
+    attacks: u32,
+    reloads: u32,
+}
+
+/// Fire or melee-start for each attack and reload-start for each reload
+/// combat started since `prev` (none on the first frame). The reload time is
+/// the reload clip's length at its rate, 0 when the clip is not known yet.
+pub fn combat_events(
+    prev: Option<CombatCounts>,
+    anim: &crate::combat::WeaponAnim,
+) -> (Vec<AnimEvent>, CombatCounts) {
+    let now = CombatCounts {
+        attacks: anim.attacks,
+        reloads: anim.reloads,
+    };
+    let Some(prev) = prev else {
+        return (Vec::new(), now);
+    };
+    let mut events = Vec::new();
+    // A few per frame at most; a counter that jumped further was reset.
+    let attacks = now.attacks.wrapping_sub(prev.attacks).min(4);
+    for _ in 0..attacks {
+        events.push(if anim.swing.is_some() {
+            AnimEvent::MeleeStart
+        } else {
+            AnimEvent::Fire
+        });
+    }
+    let reloads = now.reloads.wrapping_sub(prev.reloads).min(4);
+    let rate = if anim.reload_rate > 0.0 {
+        anim.reload_rate
+    } else {
+        1.0
+    };
+    let time = anim.timing.reload_len.map_or(0.0, |len| len / rate);
+    for _ in 0..reloads {
+        events.push(AnimEvent::ReloadStart(time));
+    }
+    (events, now)
+}
+
 /// Frame flags for an actor the engine owns: dead, out cold (ragdolled) or
 /// in a conversation [design §6.2; scripted idles, furniture and VATS are not
 /// yet detected].
@@ -717,6 +764,7 @@ pub fn motion_prepare(
     speeds: Res<MoveSpeeds>,
     player: Res<Player>,
     control: Option<Res<crate::control::PlayerControl>>,
+    weapon: Option<Res<crate::combat::WeaponAnim>>,
     (mut phys, mut frame, mut root): (
         ResMut<PhysState>,
         ResMut<MotionFrame>,
@@ -745,7 +793,16 @@ pub fn motion_prepare(
     let claims = bridge.pose_claims();
     let movement = bridge.movement_claims();
     let first_person = !control.as_deref().is_some_and(|c| c.own_third_person());
-    let player_input = player_frame(&intent, *speeds, &player, &phys, first_person);
+    let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person);
+    player_input.intent.weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    let player_combat = weapon
+        .as_deref()
+        .map(|w| {
+            let (events, counts) = combat_events(frame.player_counts, w);
+            frame.player_counts = Some(counts);
+            events
+        })
+        .unwrap_or_default();
     // Every claimed actor in range, once.
     let mut inputs: HashMap<u32, ActorFrameIn> = HashMap::new();
     for actor in claims.iter().map(|c| c.actor) {
@@ -778,6 +835,9 @@ pub fn motion_prepare(
         frame.seen.insert(actor, seen);
         let pending = frame.pending.entry(actor).or_default();
         pending.extend(events);
+        if actor == PLAYER {
+            pending.extend(player_combat.iter().cloned());
+        }
         if !runs {
             frame.held.insert(actor);
             continue;
@@ -1099,6 +1159,30 @@ mod tests {
         f.flags = FrameFlags(0);
         let (events, _) = derive_events(Some(&seen), &f);
         assert_eq!(events, [AnimEvent::PoseResumed]);
+    }
+
+    #[test]
+    fn combat_counts_become_events() {
+        let mut anim = crate::combat::WeaponAnim::default();
+        let (events, counts) = combat_events(None, &anim);
+        assert!(events.is_empty());
+        anim.attacks = 2;
+        anim.reloads = 1;
+        anim.reload_rate = 2.0;
+        anim.timing.reload_len = Some(3.0);
+        let (events, counts) = combat_events(Some(counts), &anim);
+        assert_eq!(
+            events,
+            [
+                AnimEvent::Fire,
+                AnimEvent::Fire,
+                AnimEvent::ReloadStart(1.5)
+            ]
+        );
+        anim.attacks = 3;
+        anim.swing = Some("attackleft_b".into());
+        let (events, _) = combat_events(Some(counts), &anim);
+        assert_eq!(events, [AnimEvent::MeleeStart]);
     }
 
     #[test]

@@ -533,10 +533,13 @@ and its tests named here]
 - NPC intent is only the walking system's velocity; their facing is taken from it, and
   their stance from the physics body and the companion crouch (no aim or path corners).
 - `anim-events`: the engine derives events from what changed between an actor's frames
-  (rising action flags, weapon drawn, stance, grounded, the suspension flags), so today
-  jump, land, sneak-on/off, death and pose-suspended/resumed arrive; equip, fire, reload
-  and melee arrive once the frame's intent carries them (the player's carries only jump),
-  and hit-taken and limb-crippled have no source yet. Emitted keys are checked, dropped
+  (rising action flags, weapon drawn, stance, grounded, the suspension flags): jump,
+  land, sneak-on/off, death and pose-suspended/resumed for every actor; for the player
+  also equip/unequip (`PlayerControl::weapon_out`) and fire, melee-start and
+  reload-start from the counts combat raises when an attack or reload starts
+  (`WeaponAnim`), the reload with its clip's length at its rate. The player's weapon
+  type is not sent (empty). NPCs' attacks and reloads, hit-taken and limb-crippled
+  have no source yet. Emitted keys are checked, dropped
   for suspended actors, counted (F9) and kept in `MotionFrame::keys`; nothing in the
   engine consumes them yet (no footstep sounds, no weapon attach), so the timing windows
   are not built.
