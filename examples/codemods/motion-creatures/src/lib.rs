@@ -38,8 +38,8 @@ static GAMEPLAY: Mutex<Gameplay> = Mutex::new(Gameplay {
 });
 
 /// A vanilla clip read once through `read-game-clip`, to show the call: the
-/// male walk forward (the engine's own locomotion clip).
-const GAME_CLIP: &str = "meshes/characters/_male/locomotion/mtforward.kf";
+/// gecko's idle, beside its skeleton (as the engine loads it).
+const GAME_CLIP: &str = "meshes/creatures/nvgecko/mtidle.kf";
 
 fn read_game_clip_once() {
     match anim_assets::read_game_clip(GAME_CLIP) {

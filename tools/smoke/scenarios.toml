@@ -347,7 +347,7 @@ expect = [
   { re = 'codemod\[motion-creatures\]: motion-creatures: posing the head of [0-9A-F]{8}', label = "on-pose-finalize writes a head bone" },
   { re = 'codemod rig: actor 00157B3[DE]: [1-9]\d* bodies, [0-9]+ joints, kinematic', label = "a gecko's rig is built from its ragdoll" },
   { re = 'codemod\[motion-creatures\]: motion-creatures: [0-9A-F]{8}: melee-start', label = "a gecko's bite reaches the motion tier as melee-start (the engine's NPC attacks, §22)" },
-  { re = 'codemod\[motion-creatures\]: motion-creatures: game clip \S+mtforward\.kf: \d+\.\d\d s, [1-9]\d* tracks \([1-9]\d* turning\), [1-9]\d* samples', label = "read-game-clip decodes a vanilla clip through the game's files (§25)" },
+  { re = 'codemod\[motion-creatures\]: motion-creatures: game clip \S+nvgecko/mtidle\.kf: \d+\.\d\d s, [1-9]\d* tracks \([1-9]\d* turning\), [1-9]\d* samples', label = "read-game-clip decodes a vanilla clip through the game's files (§25)" },
 ]
 forbid = [{ re = 'codemod\[motion-creatures\]: .*?(stopped|init failed)' }, { re = 'codemod rig: actor [0-9A-F]{8}: dropped, its ragdoll was taken out', label = "the corpse system leaves living rigs alone (they were set aside and built again every frame)" }]
 

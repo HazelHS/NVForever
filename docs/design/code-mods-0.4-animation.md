@@ -884,8 +884,8 @@ what the game built. `read-game-clip`: §25. [design]
 - **Replay.** A motion capture does not tape it: a replay without a game has no clips
   (§17). [design]
 - **Checked.** Unit test `game_clips_are_sampled_from_their_start`; the
-  `motion-creatures` example reads `meshes/characters/_male/locomotion/mtforward.kf` once
-  and the smoke scenario `codemod-motion-creatures` expects its line. [design]
+  `motion-creatures` example reads `meshes/creatures/nvgecko/mtidle.kf` once
+  and the smoke scenario `codemod-motion-creatures` expects its line: 13.33 s, 84 tracks (78 turning), 402 samples, 2 text keys [observed 2026-12-09].
 
 ## 26. Co-op: thinning by distance and guests' rigs (2026-12-09)
 
