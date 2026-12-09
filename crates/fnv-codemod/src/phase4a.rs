@@ -628,6 +628,15 @@ pub trait Phase4aHost: Send + Sync {
     }
 
     /// `actor`'s rig layout, once the engine has built it.
+    /// A cache file of `mod_id` (`mod_cache`); `None` when it is not there.
+    fn read_cache_file(&self, _mod_id: &str, _name: &str) -> Result<Option<Vec<u8>>, String> {
+        Err("this engine keeps no code-mod cache".into())
+    }
+
+    fn write_cache_file(&self, _mod_id: &str, _name: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("this engine keeps no code-mod cache".into())
+    }
+
     fn rig_info(&self, _actor: u32) -> Option<RigInfo> {
         None
     }

@@ -82,11 +82,27 @@ struct Inner {
 pub struct Phase4aBridge {
     inner: Arc<Mutex<Inner>>,
     package_roots: Arc<RwLock<BTreeMap<String, PathBuf>>>,
+    /// Where mods' cache files go (`anim-assets` cache, `fnv_codemod::mod_cache`).
+    cache: Arc<RwLock<Option<fnv_codemod::mod_cache::ModCache>>>,
 }
 
 impl Phase4aBridge {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keep mods' cache files under `root` (`<root>\<mod id>\`).
+    pub fn set_cache_root(&self, root: PathBuf) {
+        *self.cache.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(fnv_codemod::mod_cache::ModCache { root });
+    }
+
+    fn mod_cache(&self) -> Result<fnv_codemod::mod_cache::ModCache, String> {
+        self.cache
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| "no code-mod cache folder".to_owned())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -258,6 +274,14 @@ impl Phase4aHost for Phase4aBridge {
             .map_err(|e| format!("could not open {path:?} in {mod_id}: {e}"))?;
         read_bounded_handle(file, meta, MAX_PACKAGE_FILE_BYTES)
             .map_err(|e| format!("could not read {path:?} in {mod_id}: {e}"))
+    }
+
+    fn read_cache_file(&self, mod_id: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.mod_cache()?.read(mod_id, name)
+    }
+
+    fn write_cache_file(&self, mod_id: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.mod_cache()?.write(mod_id, name, bytes)
     }
 
     fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
@@ -1483,6 +1507,25 @@ mod tests {
         assert_eq!((none.body_part.as_str(), none.force), ("", 0.0));
         assert_eq!(out[&8].len(), 1);
         assert!(!out.contains_key(&9), "a killing hit is the death event's");
+    }
+
+    #[test]
+    fn cache_files_need_a_folder() {
+        let bridge = Phase4aBridge::new();
+        assert!(
+            bridge.read_cache_file("my-mod", "a.bin").is_err(),
+            "no folder set"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        bridge.set_cache_root(tmp.path().to_owned());
+        bridge.write_cache_file("my-mod", "a.bin", b"xyz").unwrap();
+        assert_eq!(
+            bridge
+                .read_cache_file("my-mod", "a.bin")
+                .unwrap()
+                .as_deref(),
+            Some(&b"xyz"[..])
+        );
     }
 
     #[test]

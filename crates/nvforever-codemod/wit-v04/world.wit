@@ -213,6 +213,11 @@ interface anim-assets {
 
     // A file inside the mod's own package, at most 64 MiB.
     read-package-file: func(path: string) -> result<list<u8>, error>;
+    // The mod's own cache files, kept between runs in the engine's cache
+    // (never the game folder): plain names (A-Z a-z 0-9 . _ -, at most 64),
+    // at most 64 MiB a file and 512 MiB a mod. None: not there (yet).
+    read-cache-file: func(name: string) -> result<option<list<u8>>, error>;
+    write-cache-file: func(name: string, bytes: list<u8>) -> result<_, error>;
 }
 
 // Gated by `anim.pose` (api = "0.4"). Motion tier only, inside

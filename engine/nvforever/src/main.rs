@@ -3685,6 +3685,9 @@ fn install_code_mods(
             .get_resource::<nvf_play::codemod_p4a::Phase4aBridge>()
             .cloned()
             .unwrap_or_default();
+        if let Some(home) = fnv_install::EngineHome::user() {
+            bridge4a.set_cache_root(home.cache_root.join("codemods").join("mods"));
+        }
         launch.set_phase4a_bridge(bridge4a.clone());
         app.insert_resource(bridge4a);
         app.add_plugins(codemod_motion::CodemodMotionPlugin);

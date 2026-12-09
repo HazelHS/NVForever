@@ -483,6 +483,28 @@ impl anim_assets::Host for Data {
         }
         Ok(bytes)
     }
+
+    fn read_cache_file(&mut self, name: String) -> Result<Option<Vec<u8>>, types::Error> {
+        self.v04_read_stage("anim-assets", "anim.assets")?;
+        crate::mod_cache::validate_cache_name(&name).map_err(invalid_arg)?;
+        self.phase4a_host()?
+            .read_cache_file(&self.id, &name)
+            .map_err(failed)
+    }
+
+    fn write_cache_file(&mut self, name: String, bytes: Vec<u8>) -> Result<(), types::Error> {
+        self.v04_read_stage("anim-assets", "anim.assets")?;
+        crate::mod_cache::validate_cache_name(&name).map_err(invalid_arg)?;
+        if bytes.len() > crate::mod_cache::MAX_CACHE_FILE_BYTES {
+            return Err(invalid_arg(format!(
+                "a cache file is at most {} bytes",
+                crate::mod_cache::MAX_CACHE_FILE_BYTES
+            )));
+        }
+        self.phase4a_host()?
+            .write_cache_file(&self.id, &name, &bytes)
+            .map_err(failed)
+    }
 }
 
 fn kernel_error(err: crate::motion_kernels::KernelError) -> types::Error {

@@ -133,10 +133,14 @@ fn motion_replay(folder: &Path, capture: &Path, budget: Duration, home: &HomeArg
         .with_context(|| format!("{} is not a motion capture", capture.display()))?;
     let package = Package::open(folder)?;
     let mut host = Host::new(None, 0, Duration::ZERO)?;
+    let home = home_from(home)?;
     host.set_phase4a_host(std::sync::Arc::new(fnv_codemod::motion_capture::PackageFiles {
         root: package.folder().to_owned(),
+        cache: Some(fnv_codemod::mod_cache::ModCache {
+            root: home.cache_root.join("codemods").join("mods"),
+        }),
     }))?;
-    host.load_package(&package, &home_from(home)?.root)?;
+    host.load_package(&package, &home.root)?;
     let id = package.manifest.id.clone();
     ensure!(host.motion_mods().contains(&id), "{id} has no motion tier");
     let report = host.replay_motion(&capture, budget);

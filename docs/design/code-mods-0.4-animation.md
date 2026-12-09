@@ -704,3 +704,14 @@ velocity is not handed over to a corpse; rigs are not replicated in co-op.
   load), memory its motion instance built up before the capture began (a fresh instance
   replays it), and game reads outside the motion host's calls. Replay compares; it does
   not yet show the poses.
+
+## 18. M5 cache files as built (2026-12-09)
+
+`anim-assets` gains `read-cache-file(name)` (`none` when it is not there) and
+`write-cache-file(name, bytes)`, on the gameplay and motion tiers with `anim.assets`. A
+mod's files are kept in `<cache>\codemods\mods\<mod id>\` under the engine's cache
+(`EngineHome::cache_root`, never the game folder): plain names of 1 to 64 of
+`A-Z a-z 0-9 . _ -` not starting with a dot, at most 64 MiB a file and 512 MiB a mod;
+every open is anchored to the folder and a write replaces its file whole
+(`fnv_codemod::mod_cache`). A motion replay reads and writes the same folder, so it finds
+what the game built. `read-game-clip` is not built yet. [design]

@@ -3026,3 +3026,8 @@ mod script_host_tests;
 
 #[cfg(test)]
 mod visual_tests;
+#[cfg(test)]
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<Tier>();
+};

@@ -33,6 +33,17 @@ impl CodeModV04 for M1Fixture {
             nvforever_codemod::log::Level::Info,
             &format!("clip bytes {}", bytes.len()),
         );
+        // Built once, kept in the cache: written the first time, read after.
+        match anim_assets::read_cache_file("m1-index.bin") {
+            Ok(None) => anim_assets::write_cache_file("m1-index.bin", &bytes[..4])
+                .map_err(|e| e.message)?,
+            Ok(Some(cached)) if cached.len() != 4 => return Err("cache file changed".into()),
+            Ok(Some(_)) => {}
+            Err(e) => return Err(format!("cache: {}", e.message)),
+        }
+        if anim_assets::write_cache_file("../escape", b"x").is_ok() {
+            return Err("a cache name with a path must be refused".into());
+        }
         pose_control::claim_pose(
             PLAYER,
             &ClaimSpec {

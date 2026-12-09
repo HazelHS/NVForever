@@ -18,6 +18,7 @@ use tempfile::tempdir;
 struct RecordingPhase4aHost {
     actions: Mutex<Vec<Phase4aAction>>,
     rays: Mutex<Vec<Ray>>,
+    cache: Mutex<std::collections::HashMap<(String, String), Vec<u8>>>,
 }
 
 impl RecordingPhase4aHost {
@@ -46,6 +47,23 @@ impl RecordingPhase4aHost {
 impl Phase4aHost for RecordingPhase4aHost {
     fn apply_actions(&self, actions: &[Phase4aAction]) {
         self.actions.lock().unwrap().extend_from_slice(actions);
+    }
+
+    fn read_cache_file(&self, mod_id: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .cache
+            .lock()
+            .unwrap()
+            .get(&(mod_id.to_owned(), name.to_owned()))
+            .cloned())
+    }
+
+    fn write_cache_file(&self, mod_id: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.cache
+            .lock()
+            .unwrap()
+            .insert((mod_id.to_owned(), name.to_owned()), bytes.to_vec());
+        Ok(())
     }
 
     fn read_package_file(&self, mod_id: &str, path: &str) -> Result<Vec<u8>, String> {
@@ -510,11 +528,17 @@ fn a_capture_replays_on_a_fresh_instance_without_a_game() {
     let (mut host, _rec, _fixture) = load(tmp.path(), &pkg);
     assert!(host.start_motion_capture());
     let first = host
-        .motion_prepare("m1-replay", 0.5, vec![frame(0x14, [100.0, 0.0, -4.0])], BUDGET)
+        .motion_prepare(
+            "m1-replay",
+            0.5,
+            vec![frame(0x14, [100.0, 0.0, -4.0])],
+            BUDGET,
+        )
         .unwrap();
     let mut next = frame(0x14, [0.0; 3]);
     next.state = first.outputs[0].state.clone();
-    host.motion_prepare("m1-replay", 0.5, vec![next], BUDGET).unwrap();
+    host.motion_prepare("m1-replay", 0.5, vec![next], BUDGET)
+        .unwrap();
     host.pose_finalize(
         "m1-replay",
         0.5,
@@ -531,14 +555,16 @@ fn a_capture_replays_on_a_fresh_instance_without_a_game() {
     assert!(!host.motion_capturing());
     assert_eq!(capture.calls.len(), 3);
     assert_eq!(capture.calls[0].answers.len(), 1, "the ray batch's answer");
-    let capture =
-        crate::motion_capture::Capture::from_bytes(&capture.to_bytes().unwrap()).unwrap();
+    let capture = crate::motion_capture::Capture::from_bytes(&capture.to_bytes().unwrap()).unwrap();
 
     let replay = |capture: &crate::motion_capture::Capture| {
         let mut fresh = Host::new(None, 7, Duration::ZERO).unwrap();
         fresh
             .set_phase4a_host(Arc::new(crate::motion_capture::PackageFiles {
                 root: pkg.folder().to_owned(),
+                cache: Some(crate::mod_cache::ModCache {
+                    root: tmp.path().join("cache"),
+                }),
             }))
             .unwrap();
         fresh.load_package(&pkg, tmp.path()).unwrap();
@@ -554,4 +580,18 @@ fn a_capture_replays_on_a_fresh_instance_without_a_game() {
     let report = replay(&changed);
     assert_eq!(report.differed, vec![0], "{report:?}");
     assert!(!report.reproduced());
+}
+
+#[test]
+fn a_mod_keeps_its_cache_files_through_the_host() {
+    let tmp = tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-cache", "0.4", ALL_PERMS);
+    let (_host, rec, _fixture) = load(tmp.path(), &pkg);
+    let cache = rec.cache.lock().unwrap().clone();
+    assert_eq!(
+        cache.get(&("m1-cache".to_owned(), "m1-index.bin".to_owned())),
+        Some(&vec![7u8; 4]),
+        "written at its first load; a name with a path is refused (else init fails)"
+    );
+    assert_eq!(cache.len(), 1);
 }

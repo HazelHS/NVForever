@@ -203,6 +203,14 @@ impl Phase4aHost for TapeHost {
         self.inner.read_package_file(mod_id, path)
     }
 
+    fn read_cache_file(&self, mod_id: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.inner.read_cache_file(mod_id, name)
+    }
+
+    fn write_cache_file(&self, mod_id: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.inner.write_cache_file(mod_id, name, bytes)
+    }
+
     fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
         self.answer(
             || self.inner.raycast_batch(rays),
@@ -252,10 +260,12 @@ impl Phase4aHost for TapeHost {
     }
 }
 
-/// A motion host for a replay: package files from the package's folder,
-/// nothing else.
+/// A motion host for a replay: package files from the package's folder and
+/// the mod's cache files from `cache` (the engine's, so a replay finds what
+/// the game built), nothing else.
 pub struct PackageFiles {
     pub root: std::path::PathBuf,
+    pub cache: Option<crate::mod_cache::ModCache>,
 }
 
 impl Phase4aHost for PackageFiles {
@@ -269,6 +279,20 @@ impl Phase4aHost for PackageFiles {
             return Err("file too large".into());
         }
         std::fs::read(&full).map_err(|e| e.to_string())
+    }
+
+    fn read_cache_file(&self, mod_id: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.cache
+            .as_ref()
+            .ok_or("no cache folder")?
+            .read(mod_id, name)
+    }
+
+    fn write_cache_file(&self, mod_id: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+        self.cache
+            .as_ref()
+            .ok_or("no cache folder")?
+            .write(mod_id, name, bytes)
     }
 }
 
