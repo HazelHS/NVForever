@@ -595,3 +595,65 @@ fn a_mod_keeps_its_cache_files_through_the_host() {
     );
     assert_eq!(cache.len(), 1);
 }
+
+#[test]
+fn motion_workers_split_a_call_and_match_one_instance() {
+    let tmp = tempdir().unwrap();
+    let frames = || {
+        (0..7u32)
+            .map(|i| frame(0x20 + i, [10.0 * i as f32, 1.0, -4.0]))
+            .collect::<Vec<_>>()
+    };
+    let run = |id: &str, workers: usize| {
+        let pkg = write_m1_package(tmp.path(), id, "0.4", ALL_PERMS);
+        let toml = pkg.folder().join("codemod.toml");
+        let mut text = std::fs::read_to_string(&toml).unwrap();
+        text.push_str("\n[limits]\nmotion-workers = 3\n");
+        std::fs::write(&toml, text).unwrap();
+        let pkg = Package::open(pkg.folder()).unwrap();
+        let fixture = WorldFixture::new();
+        let mut game = fixture.game();
+        let rec = Arc::new(RecordingPhase4aHost::default());
+        let mut host = Host::new(None, 7, Duration::ZERO).unwrap();
+        host.set_motion_workers(workers);
+        host.set_phase4a_host(Arc::clone(&rec) as Arc<dyn Phase4aHost>)
+            .unwrap();
+        host.load_package_in_game(&pkg, tmp.path(), None, &mut game)
+            .unwrap();
+        let instances = host.motion_instances(id);
+        let out = host.motion_prepare(id, 0.5, frames(), BUDGET).unwrap();
+        let posts = (0..7u32)
+            .map(|i| ActorPost {
+                actor: 0x20 + i,
+                vanilla_pose: Some(vec![BonePose::IDENTITY; 3]),
+                bone_count: 3,
+                ..Default::default()
+            })
+            .collect();
+        let pose = host.pose_finalize(id, 0.5, posts, BUDGET).unwrap();
+        let rays = rec.rays.lock().unwrap().len();
+        (
+            instances,
+            format!("{:?}", out.outputs),
+            format!("{:?}", pose.poses),
+            rays,
+        )
+    };
+    let one = run("m1-single", 1);
+    let split = run("m1-split", 3);
+    assert_eq!(
+        (one.0, split.0),
+        (1, 3),
+        "the engine's cap and the mod's limit"
+    );
+    assert_eq!(
+        one.1, split.1,
+        "motion results in actor order, as one instance gives them"
+    );
+    assert_eq!(one.2, split.2, "poses in actor order");
+    assert_eq!(
+        one.3, split.3,
+        "every worker's rays answered on the calling thread"
+    );
+    assert!(one.3 >= 7);
+}

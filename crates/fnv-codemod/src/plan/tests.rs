@@ -158,6 +158,19 @@ fn ini_reserved_keys_do_not_hide_valid_ids() {
         Settings::parse("[CodeMods]\nMotionBudgetMs=-1\n").motion_budget(),
         std::time::Duration::from_millis(4)
     );
+    assert_eq!(Settings::parse("").motion_workers, 2);
+    assert_eq!(
+        Settings::parse("[CodeMods]\nMotionWorkers=3\n").motion_workers,
+        3
+    );
+    assert_eq!(
+        Settings::parse("[CodeMods]\nMotionWorkers=99\n").motion_workers,
+        4
+    );
+    assert_eq!(
+        Settings::parse("[CodeMods]\nMotionWorkers=0\n").motion_workers,
+        1
+    );
 }
 
 #[test]

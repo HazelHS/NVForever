@@ -212,6 +212,10 @@ impl Phase4aHost for TapeHost {
     }
 
     fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
+        use crate::runtime::motion_workers::{brokered, Query, Reply};
+        if let Some(Reply::Rays(hits)) = brokered(Query::Rays(rays.to_vec())) {
+            return hits;
+        }
         self.answer(
             || self.inner.raycast_batch(rays),
             Answer::Rays,
@@ -224,6 +228,10 @@ impl Phase4aHost for TapeHost {
     }
 
     fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
+        use crate::runtime::motion_workers::{brokered, Query, Reply};
+        if let Some(Reply::Sweeps(hits)) = brokered(Query::Sweeps(sweeps.to_vec())) {
+            return hits;
+        }
         self.answer(
             || self.inner.sweep_batch(sweeps),
             Answer::Sweeps,

@@ -110,7 +110,7 @@ the mod can lower but not raise it. Actors skipped in a frame keep their last po
 advanced by the engine's playback of the mod's last clip choice when the mod returns one
 (§6.2 `clip-hint`).
 
-### 5.4 Parallel workers (later phase) [design]
+### 5.4 Parallel workers (built in M5, §19) [design]
 
 The host may instantiate a motion mod K times on a thread pool and split actors between
 them. Per-actor state lives in a host-held blob (`actor-frame-in.state`, returned in
@@ -715,3 +715,30 @@ mod's files are kept in `<cache>\codemods\mods\<mod id>\` under the engine's cac
 every open is anchored to the folder and a write replaces its file whole
 (`fnv_codemod::mod_cache`). A motion replay reads and writes the same folder, so it finds
 what the game built. `read-game-clip` is not built yet. [design]
+
+## 19. M5 motion workers as built (2026-12-09)
+
+- **Asking.** A mod that keeps no per-actor state in its instance (§5.4) declares
+  `[limits] motion-workers = K` (1 by default, at most 4). The engine runs
+  `min(K, [CodeMods] MotionWorkers)` motion instances of it (`MotionWorkers` in
+  `NVForever.ini`, default 2, 1 to 4); the extra ones start after the main one at load,
+  and one that fails to start is left out with a warning. [design]
+- **A call.** A motion-prepare or pose-finalize call with two actors or more is split in
+  contiguous runs of nearly equal size, one per instance, each on its own thread at once
+  (`runtime::motion_workers`). Results, keys and rig commands come back in actor order,
+  so the engine sees the same thing as from one instance
+  (`motion_workers_split_a_call_and_match_one_instance`). All instances share the one
+  epoch budget: the call stops when the frame's budget runs out, whichever instance is
+  running. [design]
+- **Owners.** Each instance is its own owner (`OwnerScope::worker`, shown `+w1` …): an
+  instance that traps or runs out of time is rolled back and dropped alone, its actors
+  get no result that frame, and the others go on. A stopped main instance is started
+  again as before (§14); workers are not. [design]
+- **Spatial queries.** The engine lends its physics queries to the calling thread only,
+  so a worker's ray and sweep batches go to the calling thread, which answers them while
+  it waits; rig reads take a lock and are read from any thread. [design]
+- **Limits.** While a capture records (§17) calls are not split: the tape keeps one
+  call's answers in order. Memory: each instance has its own linear memory, charged
+  against the mod's one memory budget, so K instances share `memory-mb`; large data
+  belongs in kernels (§7). Not yet measured in game: whether the split pays for its
+  threads at the actor counts the game has (a few dozen in a busy cell). [hypothesis]

@@ -514,6 +514,7 @@ end
         mod_id: std::sync::Arc::from("quota-mod"),
         tier: crate::modifiers::TierKind::Gameplay,
         generation: crate::modifiers::InstanceGeneration(1),
+        worker: 0,
     };
     scope.begin(&owner);
     for i in 0..crate::phase3a::MAX_REPLICATED_ENTRIES_PER_MOD {

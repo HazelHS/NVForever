@@ -189,17 +189,26 @@ pub struct Requirement {
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Limits {
     memory_mb: u32,
+    /// Motion instances the mod may run at once (its instances keep no
+    /// per-actor state); 1 by default (code-mods-0.4-animation.md §19).
+    motion_workers: u8,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             memory_mb: DEFAULT_MEMORY_MB,
+            motion_workers: 1,
         }
     }
 }
 
 impl Limits {
+    /// Motion instances the mod allows, 1 to `MAX_MOTION_WORKERS`.
+    pub fn motion_workers(&self) -> usize {
+        usize::from(self.motion_workers).clamp(1, crate::runtime::MAX_MOTION_WORKERS)
+    }
+
     pub fn memory_bytes(&self) -> usize {
         self.memory_mb.clamp(1, MAX_MEMORY_MB) as usize * 1024 * 1024
     }

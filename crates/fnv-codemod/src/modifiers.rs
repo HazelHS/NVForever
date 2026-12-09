@@ -44,6 +44,9 @@ pub struct OwnerScope {
     pub mod_id: Arc<str>,
     pub generation: InstanceGeneration,
     pub tier: TierKind,
+    /// Which of the mod's parallel motion instances (code-mods-0.4-animation.md
+    /// §5.4, §19); 0 for every other store.
+    pub worker: u8,
 }
 
 impl OwnerScope {
@@ -58,6 +61,15 @@ impl OwnerScope {
             mod_id: mod_id.into(),
             generation,
             tier,
+            worker: 0,
+        }
+    }
+
+    /// The same owner as motion worker `worker`.
+    pub fn with_worker(&self, worker: u8) -> Self {
+        Self {
+            worker,
+            ..self.clone()
         }
     }
 
@@ -74,8 +86,16 @@ impl fmt::Display for OwnerScope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}#{}@{}/{:?}",
-            self.mod_id, self.generation.0, self.session.0, self.tier
+            "{}#{}@{}/{:?}{}",
+            self.mod_id,
+            self.generation.0,
+            self.session.0,
+            self.tier,
+            if self.worker > 0 {
+                format!("+w{}", self.worker)
+            } else {
+                String::new()
+            }
         )
     }
 }

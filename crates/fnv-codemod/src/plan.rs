@@ -15,12 +15,17 @@ pub const DEFAULT_VISUAL_BUDGET_MS: f64 = 2.0;
 /// Default motion-tier budget per frame, both stages and all mods
 /// (docs/design/code-mods-0.4-animation.md §5.2).
 pub const DEFAULT_MOTION_BUDGET_MS: f64 = crate::phase4a::DEFAULT_MOTION_BUDGET_MS as f64;
+/// Default for the most motion instances a mod that asks for them runs
+/// (code-mods-0.4-animation.md §19).
+pub const DEFAULT_MOTION_WORKERS: usize = 2;
 
 #[derive(Debug)]
 pub struct Settings {
     pub enabled: bool,
     pub visual_budget_ms: f64,
     pub motion_budget_ms: f64,
+    /// `MotionWorkers`: 1 to `MAX_MOTION_WORKERS`.
+    pub motion_workers: usize,
     pub mods: BTreeMap<String, bool>,
 }
 
@@ -30,6 +35,7 @@ impl Default for Settings {
             enabled: true,
             visual_budget_ms: DEFAULT_VISUAL_BUDGET_MS,
             motion_budget_ms: DEFAULT_MOTION_BUDGET_MS,
+            motion_workers: DEFAULT_MOTION_WORKERS,
             mods: BTreeMap::new(),
         }
     }
@@ -68,6 +74,10 @@ impl Settings {
                         settings.motion_budget_ms = ms;
                     }
                 }
+            } else if key == "MotionWorkers" {
+                if let Ok(n) = value.parse::<usize>() {
+                    settings.motion_workers = n.clamp(1, crate::runtime::MAX_MOTION_WORKERS);
+                }
             } else if validate_id(key).is_ok() && matches!(value, "0" | "1") {
                 settings.mods.insert(key.to_owned(), value == "1");
             }
@@ -98,10 +108,11 @@ impl Settings {
             }
         }
         text.push_str(&format!(
-            "\n[CodeMods]\nEnabled={}\nVisualBudgetMs={}\nMotionBudgetMs={}\n",
+            "\n[CodeMods]\nEnabled={}\nVisualBudgetMs={}\nMotionBudgetMs={}\nMotionWorkers={}\n",
             u8::from(self.enabled),
             self.visual_budget_ms,
             self.motion_budget_ms,
+            self.motion_workers,
         ));
         for (id, enabled) in &self.mods {
             validate_id(id)?;

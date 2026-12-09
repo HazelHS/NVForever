@@ -11,7 +11,10 @@
 //! instance from the same component, at most [`MAX_MOTION_RESTARTS`] times per
 //! generation; the engine resends skeletons and starts each actor's state anew.
 
-use super::{contain_host_panic, v04, Host, RetireReason, Tier, VisualLog, EPOCH_PERIOD};
+use super::{
+    contain_host_panic, motion_workers, v04, Host, RetireReason, Tier, VisualLog, EPOCH_PERIOD,
+    MAX_MOTION_WORKERS,
+};
 use crate::motion_capture::{
     digest, Answer, CallInput, Capture, CapturedCall, ReplayReport, MAX_CAPTURED_CALLS,
 };
@@ -107,14 +110,19 @@ impl Host {
     ) -> Result<MotionPrepared, MotionCallError> {
         let sent: Vec<u32> = frames.iter().map(|f| f.actor).collect();
         let frames: Vec<_> = frames.into_iter().map(v04::to_wit_frame).collect();
-        let (raw, buffer) = self.call_motion(mod_id, budget, sent.clone(), move |tier| {
+        let call = move |tier: &mut Tier, frames| {
             let func = tier
                 .on_motion_prepare
                 .ok_or_else(|| wasmtime::Error::msg("on-motion-prepare is not exported"))?;
             let (out,) =
                 super::Bridge::without_game(func.call_async(&mut tier.store, (dt, frames)))?;
             Ok(out)
-        })?;
+        };
+        let (raw, buffer) = if self.splits(mod_id, frames.len()) {
+            self.call_split(mod_id, budget, frames, |f| f.actor, call)?
+        } else {
+            self.call_motion(mod_id, budget, sent.clone(), move |tier| call(tier, frames))?
+        };
         let raw = raw.into_iter().map(v04::from_wit_motion_out).collect();
         let (outputs, refused) = validate_motion_outputs(&sent, raw);
         Ok(MotionPrepared {
@@ -153,14 +161,19 @@ impl Host {
         let sent: Vec<(u32, usize)> = posts.iter().map(|p| (p.actor, p.bone_count)).collect();
         let posts: Vec<_> = posts.into_iter().map(v04::to_wit_post).collect();
         let actors = sent.iter().map(|&(a, _)| a).collect();
-        let (raw, buffer) = self.call_motion(mod_id, budget, actors, move |tier| {
+        let call = move |tier: &mut Tier, posts| {
             let func = tier
                 .on_pose_finalize
                 .ok_or_else(|| wasmtime::Error::msg("on-pose-finalize is not exported"))?;
             let (out,) =
                 super::Bridge::without_game(func.call_async(&mut tier.store, (dt, posts)))?;
             Ok(out)
-        })?;
+        };
+        let (raw, buffer) = if self.splits(mod_id, posts.len()) {
+            self.call_split(mod_id, budget, posts, |p| p.actor, call)?
+        } else {
+            self.call_motion(mod_id, budget, actors, move |tier| call(tier, posts))?
+        };
         let raw = raw.into_iter().map(v04::from_wit_pose_out).collect();
         let (poses, refused) = validate_pose_outputs(&sent, raw);
         Ok(PoseFinalized {
@@ -312,6 +325,7 @@ impl Host {
                     check_only: false,
                     generation: start.generation,
                     tier: crate::modifiers::TierKind::Motion,
+                    worker: 0,
                 },
             )
         });
@@ -350,34 +364,237 @@ impl Host {
         if epochs == 0 {
             return Err(MotionCallError::NoBudget);
         }
-        tier.set_time(time);
-        if let Some(log) = &tier.store.data().visual_log {
-            *log.lock().unwrap() = VisualLog::default();
-        }
-        tier.store.data().scope.begin();
-        tier.store.data_mut().keys = Some(CallBuffer::for_call(actors));
-        let result = {
+        let (result, buffer) = {
             let _epoch = ticker.enter();
-            contain_host_panic(|| {
-                tier.store.set_fuel(u64::MAX)?;
-                tier.store.set_epoch_deadline(epochs);
-                Ok(call(tier)?)
-            })
+            run_on_tier(tier, time, epochs, actors, call)
         };
-        let buffer = tier.store.data_mut().keys.take().unwrap_or_default();
         match result {
-            Ok(value) => {
-                tier.store.data().scope.commit();
-                Ok((value, buffer))
-            }
-            Err(e) => {
-                let message = format!("{e:#}");
+            Ok(value) => Ok((value, buffer)),
+            Err(message) => {
                 tracing::error!("codemod[{}]: motion tier stopped: {message}", module.id);
-                // Rolls back the staged call, then retires the motion scope only.
-                tier.store.data().scope.retire(RetireReason::MotionFault);
                 module.motion = None;
                 Err(MotionCallError::Stopped(message))
             }
+        }
+    }
+
+    /// The most motion instances a mod runs (`[CodeMods] MotionWorkers`),
+    /// 1 to [`MAX_MOTION_WORKERS`]. Applies to mods loaded after it.
+    pub fn set_motion_workers(&mut self, workers: usize) {
+        self.motion_workers = workers.clamp(1, MAX_MOTION_WORKERS);
+    }
+
+    /// Motion instances `mod_id` runs now (1 with no workers; 0 with none).
+    pub fn motion_instances(&self, mod_id: &str) -> usize {
+        self.mods.iter().find(|m| m.id == mod_id).map_or(0, |m| {
+            usize::from(m.motion.is_some()) + m.motion_workers.len()
+        })
+    }
+
+    /// Start mod `i`'s motion workers, as many as both it and the engine
+    /// allow; one that fails to start is left out.
+    pub(super) fn start_motion_workers(&mut self, i: usize) {
+        let m = &self.mods[i];
+        let (Some(start), Some(_), true) = (
+            m.motion_start.clone(),
+            m.gameplay.as_ref(),
+            m.motion.is_some(),
+        ) else {
+            return;
+        };
+        let wanted = start
+            .manifest
+            .limits
+            .motion_workers()
+            .min(self.motion_workers);
+        let id = m.id.clone();
+        for worker in 1..wanted {
+            let result = contain_host_panic(|| {
+                self.instantiate(
+                    &start.pre,
+                    &start.manifest,
+                    super::Limits {
+                        used: 0,
+                        total: start.total.clone(),
+                        reclaim: None,
+                    },
+                    None,
+                    self.mods[i]
+                        .gameplay
+                        .as_ref()
+                        .map(|g| g.store.data().extensions.visual_config())
+                        .unwrap_or_default(),
+                    super::script_host::GuestStart {
+                        identity: super::InstanceIdentity {
+                            index: start.index,
+                            id: super::next_instance_id()?,
+                        },
+                        scripts: None,
+                        check_only: false,
+                        generation: start.generation,
+                        tier: crate::modifiers::TierKind::Motion,
+                        worker: worker as u8,
+                    },
+                )
+            });
+            match result {
+                Ok(tier) => self.mods[i].motion_workers.push(tier),
+                Err(e) => {
+                    tracing::warn!("codemod[{id}]: motion worker {worker} not started: {e:?}");
+                    break;
+                }
+            }
+        }
+        let n = self.mods[i].motion_workers.len();
+        if n > 0 {
+            tracing::info!("codemod[{id}]: {} motion instances", n + 1);
+        }
+    }
+
+    /// Whether a call with `n` actors for `mod_id` is split between its
+    /// instances: it has workers, two actors or more, and no capture runs
+    /// (a capture's tape keeps one call's answers in order).
+    fn splits(&self, mod_id: &str, n: usize) -> bool {
+        n >= 2
+            && self.capture.is_none()
+            && self
+                .mods
+                .iter()
+                .find(|m| m.id == mod_id)
+                .is_some_and(|m| m.motion.is_some() && !m.motion_workers.is_empty())
+    }
+
+    /// [`Host::call_motion`] split between the mod's instances, each on its
+    /// own thread; results and the buffers' keys and rig commands in actor
+    /// order. An instance that stops is dropped alone (the main one is
+    /// started again as a stopped one is); its actors get no result.
+    fn call_split<I: Send, O: Send>(
+        &mut self,
+        mod_id: &str,
+        budget: Duration,
+        mut items: Vec<I>,
+        actor_of: impl Fn(&I) -> u32 + Sync,
+        call: impl Fn(&mut Tier, Vec<I>) -> wasmtime::Result<Vec<O>> + Sync,
+    ) -> Result<(Vec<O>, CallBuffer), MotionCallError> {
+        let time = self.time;
+        let (Some(ticker), Some(host)) = (&self.ticker, self.tape.clone()) else {
+            return Err(MotionCallError::NoMotionTier);
+        };
+        let Some(module) = self.mods.iter_mut().find(|m| m.id == mod_id) else {
+            return Err(MotionCallError::NoMotionTier);
+        };
+        let epochs = (budget.as_micros() / EPOCH_PERIOD.as_micros()) as u64;
+        if epochs == 0 {
+            return Err(MotionCallError::NoBudget);
+        }
+        let Some(main) = module.motion.as_mut() else {
+            return Err(MotionCallError::NoMotionTier);
+        };
+        let mut tiers: Vec<&mut Tier> = std::iter::once(main)
+            .chain(module.motion_workers.iter_mut())
+            .collect();
+        let runs = motion_workers::split(items.len(), tiers.len());
+        let mut chunks: Vec<Vec<I>> = Vec::with_capacity(runs.len());
+        for &(start, _) in runs.iter().rev() {
+            chunks.push(items.split_off(start));
+        }
+        chunks.reverse();
+        tiers.truncate(chunks.len());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let results: Vec<(Result<Vec<O>, String>, CallBuffer)> = {
+            let _epoch = ticker.enter();
+            std::thread::scope(|s| {
+                let (call, actor_of) = (&call, &actor_of);
+                let handles: Vec<_> = tiers
+                    .into_iter()
+                    .zip(chunks)
+                    .map(|(tier, chunk)| {
+                        let tx = tx.clone();
+                        s.spawn(move || {
+                            motion_workers::with_broker(tx, || {
+                                let actors = chunk.iter().map(actor_of).collect();
+                                run_on_tier(tier, time, epochs, actors, |t| call(t, chunk))
+                            })
+                        })
+                    })
+                    .collect();
+                drop(tx);
+                motion_workers::serve(&*host, rx);
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            (
+                                Err("motion worker thread panicked".into()),
+                                CallBuffer::default(),
+                            )
+                        })
+                    })
+                    .collect()
+            })
+        };
+        let mut outputs = Vec::new();
+        let mut buffer = CallBuffer::default();
+        let mut stopped: Vec<(usize, String)> = Vec::new();
+        for (i, (result, b)) in results.into_iter().enumerate() {
+            match result {
+                Ok(v) => {
+                    outputs.extend(v);
+                    buffer.keys.extend(b.keys);
+                    buffer.rig.extend(b.rig);
+                }
+                Err(e) => stopped.push((i, e)),
+            }
+        }
+        let all_stopped = stopped.len() == runs.len();
+        for (i, message) in stopped.iter().rev() {
+            tracing::error!(
+                "codemod[{}]: motion instance {i} stopped: {message}",
+                module.id
+            );
+            if *i == 0 {
+                module.motion = None;
+            } else {
+                module.motion_workers.remove(i - 1);
+            }
+        }
+        if all_stopped {
+            return Err(MotionCallError::Stopped(stopped.swap_remove(0).1));
+        }
+        Ok((outputs, buffer))
+    }
+}
+
+/// One call on one motion instance, as a transaction of its owner: its value
+/// (or why it stopped; its owner is then retired) and what it emitted.
+fn run_on_tier<T>(
+    tier: &mut Tier,
+    time: super::GameTime,
+    epochs: u64,
+    actors: Vec<u32>,
+    call: impl FnOnce(&mut Tier) -> wasmtime::Result<T>,
+) -> (Result<T, String>, CallBuffer) {
+    tier.set_time(time);
+    if let Some(log) = &tier.store.data().visual_log {
+        *log.lock().unwrap() = VisualLog::default();
+    }
+    tier.store.data().scope.begin();
+    tier.store.data_mut().keys = Some(CallBuffer::for_call(actors));
+    let result = contain_host_panic(|| {
+        tier.store.set_fuel(u64::MAX)?;
+        tier.store.set_epoch_deadline(epochs);
+        Ok(call(tier)?)
+    });
+    let buffer = tier.store.data_mut().keys.take().unwrap_or_default();
+    match result {
+        Ok(value) => {
+            tier.store.data().scope.commit();
+            (Ok(value), buffer)
+        }
+        Err(e) => {
+            // Rolls back the staged call, then retires this instance's owner only.
+            tier.store.data().scope.retire(RetireReason::MotionFault);
+            (Err(format!("{e:#}")), buffer)
         }
     }
 }

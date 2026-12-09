@@ -124,6 +124,7 @@ plugins  = ["MyCapes.esp"]             # ESPs it expects; a warning if not loade
 
 [limits]                               # requests, capped by the engine (§6.2)
 memory-mb = 32
+motion-workers = 1                     # API 0.4 motion instances (code-mods-0.4-animation.md §19)
 ```
 
 ## 5. Discovery, load order, enabling
@@ -190,6 +191,7 @@ memory-mb = 32
 | Time per visual tick | 1 ms target per mod | Cooperative **epoch interruption**. One shared thread advances the engine epoch every 0.5 ms during active ticks. The thread shuts down and joins when its last host lease ends. |
 | Visual scheduling budget per frame | 2 ms, `[CodeMods] VisualBudgetMs` in `NVForever.ini` | Start a tick when its full slot fits. Rotate the starting mod each frame. |
 | Motion budget per frame (API 0.4) | 4 ms, `[CodeMods] MotionBudgetMs` in `NVForever.ini` | Both motion stages and all motion mods together (code-mods-0.4-animation.md §5.2) |
+| Motion instances per mod (API 0.4) | 2, `[CodeMods] MotionWorkers` in `NVForever.ini` (1–4) | Only for a mod that asks with `motion-workers`; calls are split between them (code-mods-0.4-animation.md §19) |
 | Script-function call depth across mods | 8 | §9.2 |
 | Save data | 1 MB per mod | §10.3 |
 | Native resources | 64 instances, memories and tables per store, 100,000 elements per table | WASI has 1,024 resource handles per store and an 8,192-byte random request cap. |

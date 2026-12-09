@@ -22,6 +22,8 @@ pub(super) struct GuestStart<'a> {
     pub generation: InstanceGeneration,
     /// Which store this is: gameplay, visual or motion.
     pub tier: TierKind,
+    /// The motion worker it is (0: the main instance, and every other store).
+    pub worker: u8,
 }
 
 pub(super) enum PackageSource {

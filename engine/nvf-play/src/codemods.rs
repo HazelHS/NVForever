@@ -449,6 +449,7 @@ impl Launch {
             enabled: self.legacy.enabled,
             visual_budget_ms: self.legacy.visual_budget_ms,
             motion_budget_ms: self.legacy.motion_budget_ms,
+            motion_workers: self.legacy.motion_workers,
         };
         self.plan = fnv_codemod::resolve(
             &self.discovery,
@@ -795,6 +796,7 @@ impl Session {
                             host.set_phase3h_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
                         }
+                        host.set_motion_workers(launch.legacy.motion_workers);
                         if let Some(bridge) = &launch.phase4a {
                             host.set_phase4a_host(Arc::new(bridge.clone()))
                                 .expect("fresh code-mod host has no guests");
