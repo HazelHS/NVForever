@@ -2017,7 +2017,8 @@ fn step(
         let blocks_span = info_span!("phys::blocks").entered();
         let mut listed = None;
         let mut go = [vx, vy];
-        let mut walking: Vec<[f32; 2]> = p.npcs.values().map(|b| b.velocity).collect();
+        // A code mod's root motion (Code Mods 0.4) replaces the velocity the walking system asked for.
+        let mut walking: Vec<[f32; 2]> = p.npcs.iter().map(|(id, b)| root_motion.as_deref().and_then(|r| r.npcs.get(id).copied()).filter(|_| b.ch.grounded).unwrap_or(b.velocity)).collect();
         let mut pushed = [0.0f32; 2];
         c.passes_characters = blocks.is_some();
         for n in p.npcs.values_mut() {

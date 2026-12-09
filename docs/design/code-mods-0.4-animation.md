@@ -470,7 +470,7 @@ references lean on visualising features and costs to tune.
    still open; an animation mod porting MIT code is unaffected, but its own licence choice
    depends on it.
 
-## 14. M1 as built (2026-12-09)
+## 14. M1 and an M3 start as built (2026-12-09)
 
 What exists on the branch, and where it stops short of §6 and §11. [observed: the code
 and its tests named here]
@@ -501,17 +501,24 @@ and its tests named here]
 **Engine.**
 - `engine/nvf-play/src/codemod_p4a.rs`: the bridge (claims, package reads anchored in the
   mod's folder, batch rays and sweeps through the live queries lent for code-mod calls),
-  `motion_prepare` before `PlaySet::Physics`, and `RootMotionOverride`, which replaces the
-  keys' ground velocity in `player::step` while the best pose owner of the player also
-  holds a `mod-displacement` movement claim.
-- `engine/nvforever/src/codemod_motion.rs`: tracks the player's third-person skeleton,
-  publishes its names, parents and rest pose (sent with the next prepare whenever the
-  skeleton changes), runs `on-pose-finalize` in `BoneOverrideSystems::Visual` with the
+  `motion_prepare` before `PlaySet::Physics` (one call per mod with all its claimed
+  actors: the player and the actors another system walks, within 4096 units of the
+  player), and `RootMotionOverride`, which replaces the ground velocity in `player::step`:
+  the keys' for the player, the walking system's (`NpcBody::velocity`) for others. An
+  actor's root motion comes from its best pose owner that also holds a
+  `mod-displacement` movement claim on it.
+- `engine/nvforever/src/codemod_motion.rs`: tracks each claimed actor's skeleton (the
+  player's third-person body, NPCs by `ActorRig::reference`), publishes its names,
+  parents, rest pose and skeleton path (sent with the next prepare whenever the skeleton
+  changes), runs `on-pose-finalize` once per mod in `BoneOverrideSystems::Visual` with the
   recorded vanilla pose, and writes the returned bones under the key `<mod>#motion`;
-  higher claim priority takes a bone first.
+  per actor, higher claim priority takes a bone first.
 
 **M1 limits (each is later work).**
-- The player only; claims on other actors are kept but nothing is sent for them (M3).
+- LOD is in range or not (4096 units); no every-2nd/4th-frame levels, no on-screen size.
+- NPC intent is only the walking system's velocity; their facing is taken from it, and
+  their stance from the physics body (no sneak, aim or path corners). No suspension or
+  attach/detach events yet.
 - The player's `facing` is not applied (the heading stays the camera's); root motion
   applies on the ground only, and only its horizontal part.
 - `lower-body` / `upper-body` split the skeleton by `Bip01` bone names [hypothesis:

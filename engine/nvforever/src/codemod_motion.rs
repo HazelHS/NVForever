@@ -12,7 +12,7 @@
 //!
 //! `nvf_play::codemod_p4a` holds the claims and runs `on-motion-prepare`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use bevy::prelude::*;
@@ -21,11 +21,15 @@ use nvf_assets::bone_overrides::{BoneOverridePlugin, BoneOverrideSystems, BoneOv
 use nvf_play::codemod_p4a::fnv_codemod::phase4a::{
     ActorPost, BonePose, ClaimBones, GroundSample, RootTransform, SkeletonInfo,
 };
-use nvf_play::codemod_p4a::{pose_owners, MotionFrame, Phase4aBridge, PoseClaimInfo, PLAYER};
+use nvf_play::codemod_p4a::{
+    claims_by_mod, pose_owners, MotionFrame, Phase4aBridge, PoseClaimInfo, PLAYER,
+};
 use nvf_play::phys::PhysState;
 use nvf_play::player::Player;
 use nvf_play::script::ScriptState;
+use nvf_play::DrawOnly;
 
+use crate::limbs::ActorRig;
 use crate::player_body::PlayerBody;
 
 pub struct CodemodMotionPlugin;
@@ -52,8 +56,8 @@ impl Plugin for CodemodMotionPlugin {
 
 #[derive(Resource, Default)]
 struct MotionActors {
-    /// The player's tracked skeleton root.
-    player: Option<Entity>,
+    /// Claimed actors' tracked skeleton roots, by reference.
+    roots: HashMap<u32, Entity>,
     /// Override keys written last frame, cleared before this frame's writes.
     written: HashSet<String>,
 }
@@ -69,12 +73,12 @@ fn skeleton_id(root: Entity, bones: usize) -> u32 {
     (mixed.rotate_left(7) ^ bones as u32).max(1)
 }
 
-fn skeleton_info(root: Entity, skeleton: &LiveSkeleton) -> SkeletonInfo {
+fn skeleton_info(root: Entity, skeleton: &LiveSkeleton, path: &str) -> SkeletonInfo {
     let bones: Vec<_> = skeleton.bones().collect();
     let index_of = |i: u32| bones.iter().position(|(b, _)| *b == i);
     SkeletonInfo {
         skeleton_id: skeleton_id(root, bones.len()),
-        skeleton_path: String::new(),
+        skeleton_path: path.to_owned(),
         names: bones
             .iter()
             .map(|(_, b)| b.name.clone().unwrap_or_default())
@@ -95,38 +99,57 @@ fn skeleton_info(root: Entity, skeleton: &LiveSkeleton) -> SkeletonInfo {
     }
 }
 
+type LiveRigs<'w, 's> =
+    Query<'w, 's, (Entity, &'static ActorRig), (With<LiveSkeleton>, Without<DrawOnly>)>;
+
 fn track_claimed(
     bridge: Option<Res<Phase4aBridge>>,
     body: Option<Res<PlayerBody>>,
+    rigs: LiveRigs,
     skeletons: Query<&LiveSkeleton>,
     mut actors: ResMut<MotionActors>,
     mut overrides: ResMut<BoneOverrides>,
     frame: Option<ResMut<MotionFrame>>,
 ) {
     let Some(mut frame) = frame else { return };
-    let claimed = bridge
+    let claimed: HashSet<u32> = bridge
         .as_deref()
-        .is_some_and(|b| b.pose_claims().iter().any(|c| c.actor == PLAYER));
-    let root = body
-        .as_deref()
-        .and_then(PlayerBody::third_person_root)
-        .filter(|&root| claimed && skeletons.contains(root));
-    actors.player = root;
-    match root.and_then(|r| Some((r, skeletons.get(r).ok()?))) {
-        Some((root, skeleton)) => {
-            overrides.track_actor(root);
-            let count = skeleton.bones().count();
-            let id = skeleton_id(root, count);
-            if frame.skeletons.get(&PLAYER).map(|s| s.skeleton_id) != Some(id) {
-                frame
-                    .skeletons
-                    .insert(PLAYER, skeleton_info(root, skeleton));
-            }
-        }
-        None => {
-            frame.skeletons.remove(&PLAYER);
+        .map(|b| b.pose_claims().iter().map(|c| c.actor).collect())
+        .unwrap_or_default();
+    actors.roots.clear();
+    if claimed.is_empty() {
+        frame.skeletons.clear();
+        return;
+    }
+    let mut found: Vec<(u32, Entity, String)> = rigs
+        .iter()
+        .filter(|(_, rig)| claimed.contains(&rig.reference))
+        .map(|(root, rig)| (rig.reference, root, rig.skeleton.clone()))
+        .collect();
+    if claimed.contains(&PLAYER) {
+        if let Some(root) = body
+            .as_deref()
+            .and_then(PlayerBody::third_person_root)
+            .filter(|&root| skeletons.contains(root))
+        {
+            found.push((PLAYER, root, String::new()));
         }
     }
+    for (actor, root, path) in found {
+        let Ok(skeleton) = skeletons.get(root) else {
+            continue;
+        };
+        overrides.track_actor(root);
+        actors.roots.insert(actor, root);
+        let id = skeleton_id(root, skeleton.bones().count());
+        if frame.skeletons.get(&actor).map(|s| s.skeleton_id) != Some(id) {
+            frame
+                .skeletons
+                .insert(actor, skeleton_info(root, skeleton, &path));
+        }
+    }
+    let roots = &actors.roots;
+    frame.skeletons.retain(|actor, _| roots.contains_key(actor));
 }
 
 /// Lower body: pelvis and legs [hypothesis: the human skeleton's `Bip01`
@@ -152,6 +175,29 @@ fn claim_covers(claim: &PoseClaimInfo, index: u32, name: &str) -> bool {
     by_group || claim.spec.extra.iter().any(|extra| extra == name)
 }
 
+/// One claimed actor's skeleton and engine state at finalize.
+struct Posed {
+    root: Entity,
+    bones: Vec<(u32, String)>,
+    vanilla: Option<Vec<BonePose>>,
+    post: ActorPost,
+}
+
+fn actor_state(actor: u32, player: &Player, phys: &PhysState) -> Option<([f32; 3], f32, bool)> {
+    if actor == PLAYER {
+        let grounded = phys.player.as_ref().is_none_or(|c| c.grounded);
+        return Some((player.feet, player.heading, grounded));
+    }
+    let body = phys.npcs.get(&actor)?;
+    let [vx, vy] = body.velocity;
+    let yaw = if vx.hypot(vy) > 1.0 {
+        vx.atan2(vy)
+    } else {
+        0.0
+    };
+    Some((body.ch.feet, yaw, body.ch.grounded))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pose_finalize(
     bridge: Option<Res<Phase4aBridge>>,
@@ -171,114 +217,142 @@ fn pose_finalize(
     else {
         return;
     };
-    let Some(root) = actors.player else { return };
     let Some(host) = script.as_deref().and_then(nvf_play::codemods::visual_host) else {
         return;
     };
     let dt = frame.dt;
-    if dt <= 0.0 {
+    if dt <= 0.0 || actors.roots.is_empty() {
         return;
     }
-    let Ok(skeleton) = skeletons.get(root) else {
-        return;
-    };
-    let bones: Vec<(u32, String)> = skeleton
-        .bones()
-        .map(|(i, b)| (i, b.name.clone().unwrap_or_default()))
-        .collect();
-    let owners = pose_owners(&bridge.pose_claims(), PLAYER);
-    if owners.is_empty() {
-        return;
-    }
-    let vanilla: Option<Vec<BonePose>> = bones
-        .iter()
-        .map(|&(i, _)| {
-            let t = overrides.local_transform(root, i)?;
-            Some(BonePose {
-                rot: t.rotation.to_array(),
-                pos: t.translation.to_array(),
+    // The actors prepared this frame that have a tracked skeleton.
+    let mut posed: HashMap<u32, Posed> = HashMap::new();
+    for (&actor, &root) in &actors.roots {
+        let Some(&from) = frame.prepared_root.get(&actor) else {
+            continue;
+        };
+        let Some((feet, yaw, grounded)) = actor_state(actor, &player, &phys) else {
+            continue;
+        };
+        let Ok(skeleton) = skeletons.get(root) else {
+            continue;
+        };
+        let bones: Vec<(u32, String)> = skeleton
+            .bones()
+            .map(|(i, b)| (i, b.name.clone().unwrap_or_default()))
+            .collect();
+        let vanilla: Option<Vec<BonePose>> = bones
+            .iter()
+            .map(|&(i, _)| {
+                let t = overrides.local_transform(root, i)?;
+                Some(BonePose {
+                    rot: t.rotation.to_array(),
+                    pos: t.translation.to_array(),
+                })
             })
-        })
-        .collect();
-    let from = frame
-        .prepared_root
-        .get(&PLAYER)
-        .copied()
-        .unwrap_or(player.feet);
-    let actual = [
-        player.feet[0] - from[0],
-        player.feet[1] - from[1],
-        player.feet[2] - from[2],
-    ];
-    let grounded = phys.player.as_ref().is_none_or(|c| c.grounded);
-    let skeleton_id = frame.skeletons.get(&PLAYER).map_or(0, |s| s.skeleton_id);
-    let phys_cell = std::cell::RefCell::new(&mut *phys);
-    let queries = nvf_play::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
-    let mut host = host
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let order: Vec<String> = host.motion_mods();
-    let mut taken: HashSet<u32> = HashSet::new();
-    for owner in owners {
-        let mod_id = owner.owner.mod_id.to_string();
+            .collect();
         let post = ActorPost {
-            actor: PLAYER,
-            skeleton_id,
-            actual_displacement: actual,
-            root: RootTransform {
-                pos: player.feet,
-                yaw: player.heading,
-            },
+            actor,
+            skeleton_id: frame.skeletons.get(&actor).map_or(0, |s| s.skeleton_id),
+            actual_displacement: [feet[0] - from[0], feet[1] - from[1], feet[2] - from[2]],
+            root: RootTransform { pos: feet, yaw },
             ground: GroundSample {
                 grounded,
                 ..Default::default()
             },
-            vanilla_pose: owner
-                .spec
-                .vanilla_as_input
-                .then(|| vanilla.clone())
-                .flatten(),
+            vanilla_pose: None,
             bone_count: bones.len(),
         };
-        let started = Instant::now();
-        let budget = frame.remaining();
-        let result = nvf_play::codemod_p2b::with_live_phase2b_queries(&queries, || {
-            host.pose_finalize(&mod_id, dt, vec![post], budget)
-        });
-        frame.spent += started.elapsed();
-        let finalized = match result {
-            Ok(finalized) => finalized,
-            Err(nvf_play::codemod_p4a::fnv_codemod::MotionCallError::NoMotionTier) => continue,
-            Err(e) => {
-                frame.fallbacks += 1;
-                if matches!(
-                    e,
-                    nvf_play::codemod_p4a::fnv_codemod::MotionCallError::Stopped(_)
-                ) {
-                    frame.forget_mod(&mod_id);
-                }
-                debug!("codemod[{mod_id}]: pose finalize: {e}");
+        posed.insert(
+            actor,
+            Posed {
+                root,
+                bones,
+                vanilla,
+                post,
+            },
+        );
+    }
+    if posed.is_empty() {
+        return;
+    }
+    let claims = bridge.pose_claims();
+    let mut results: HashMap<(String, u32), Vec<(u32, BonePose)>> = HashMap::new();
+    let order: Vec<String>;
+    {
+        let phys_cell = std::cell::RefCell::new(&mut *phys);
+        let queries =
+            nvf_play::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
+        let mut host = host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        order = host.motion_mods();
+        for (mod_id, claimed) in claims_by_mod(&claims) {
+            let posts: Vec<ActorPost> = claimed
+                .iter()
+                .filter_map(|actor| {
+                    let p = posed.get(actor)?;
+                    let wants_vanilla = claims.iter().any(|c| {
+                        c.actor == *actor && *c.owner.mod_id == *mod_id && c.spec.vanilla_as_input
+                    });
+                    let mut post = p.post.clone();
+                    post.vanilla_pose = wants_vanilla.then(|| p.vanilla.clone()).flatten();
+                    Some(post)
+                })
+                .collect();
+            if posts.is_empty() {
                 continue;
             }
-        };
-        frame.fallbacks += finalized.refused.len() as u64;
-        let key = motion_key(&mod_id);
-        let load_order = order.iter().position(|m| *m == mod_id).unwrap_or(0);
-        for pose in finalized.poses {
-            for (bone, local) in pose.bones {
-                let Some((_, name)) = bones.iter().find(|(i, _)| *i == bone) else {
+            let started = Instant::now();
+            let budget = frame.remaining();
+            let result = nvf_play::codemod_p2b::with_live_phase2b_queries(&queries, || {
+                host.pose_finalize(&mod_id, dt, posts, budget)
+            });
+            frame.spent += started.elapsed();
+            match result {
+                Ok(finalized) => {
+                    frame.fallbacks += finalized.refused.len() as u64;
+                    for pose in finalized.poses {
+                        results.insert((mod_id.clone(), pose.actor), pose.bones);
+                    }
+                }
+                Err(nvf_play::codemod_p4a::fnv_codemod::MotionCallError::NoMotionTier) => {}
+                Err(e) => {
+                    frame.fallbacks += 1;
+                    if matches!(
+                        e,
+                        nvf_play::codemod_p4a::fnv_codemod::MotionCallError::Stopped(_)
+                    ) {
+                        frame.forget_mod(&mod_id);
+                    }
+                    debug!("codemod[{mod_id}]: pose finalize: {e}");
+                }
+            }
+        }
+    }
+    // Per actor, the best claim takes a bone first.
+    for (&actor, p) in &posed {
+        let mut taken: HashSet<u32> = HashSet::new();
+        for owner in pose_owners(&claims, actor) {
+            let mod_id = owner.owner.mod_id.to_string();
+            let Some(bones) = results.get(&(mod_id.clone(), actor)) else {
+                continue;
+            };
+            let key = motion_key(&mod_id);
+            let load_order = order.iter().position(|m| *m == mod_id).unwrap_or(0);
+            for &(bone, local) in bones {
+                let Some((_, name)) = p.bones.iter().find(|(i, _)| *i == bone) else {
                     continue;
                 };
                 if !claim_covers(&owner, bone, name) || !taken.insert(bone) {
                     continue;
                 }
                 let scale = overrides
-                    .local_transform(root, bone)
+                    .local_transform(p.root, bone)
                     .map_or(Vec3::ONE, |t| t.scale);
                 overrides.set_local_override(
                     &key,
                     load_order,
-                    root,
+                    p.root,
                     bone,
                     Transform {
                         translation: Vec3::from_array(local.pos),

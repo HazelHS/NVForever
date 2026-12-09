@@ -250,11 +250,14 @@ impl Phase4aHost for Phase4aBridge {
 
 /// Root motion for this frame's player step, from the mod holding a movement
 /// claim on the player in `mod-displacement` mode. Read by `player::step`.
-#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+#[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct RootMotionOverride {
     /// Horizontal velocity, game units per second, replacing the keys' speed
     /// on the ground.
     pub player: Option<[f32; 2]>,
+    /// Walked actors' horizontal velocity by reference, replacing the one
+    /// their walking system asked for (`NpcBody::velocity`).
+    pub npcs: HashMap<u32, [f32; 2]>,
 }
 
 /// The motion tier's per-frame state shared by both stages.
@@ -381,10 +384,95 @@ fn player_frame(
     }
 }
 
-/// `on-motion-prepare` for the player, before the movement step. M1: one
-/// frame per mod that holds a pose claim on the player; the root motion of
-/// the best mod that also holds a `mod-displacement` movement claim drives
-/// the player's step this frame.
+/// Actors farther than this from the player are not sent (design §5.3, LOD 3);
+/// they move and are posed by the engine alone [design; value hypothesis].
+pub const MOTION_RANGE: f32 = 4096.0;
+
+/// Each mod's claimed actors, by mod id.
+pub fn claims_by_mod(claims: &[PoseClaimInfo]) -> BTreeMap<String, Vec<u32>> {
+    let mut out: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    for claim in claims.iter().filter(|c| c.owner.tier == TierKind::Gameplay) {
+        let actors = out.entry(claim.owner.mod_id.to_string()).or_default();
+        if !actors.contains(&claim.actor) {
+            actors.push(claim.actor);
+        }
+    }
+    out
+}
+
+/// A walked actor's frame. Its wanted velocity is what its walking system
+/// asked for this step; its facing follows that velocity [design: NPC
+/// headings are not in the physics state].
+fn npc_frame(actor: u32, body: &crate::phys::NpcBody, lod: u8) -> ActorFrameIn {
+    let [vx, vy] = body.velocity;
+    let moving = vx.hypot(vy) > 1.0;
+    let yaw = if moving { vx.atan2(vy) } else { 0.0 };
+    let ch = &body.ch;
+    let stance = if ch.swimming {
+        Stance::Swim
+    } else if !ch.grounded {
+        Stance::Airborne
+    } else {
+        Stance::Stand
+    };
+    let mut actions = 0;
+    if body.jump {
+        actions |= ActionFlags::JUMP;
+    }
+    ActorFrameIn {
+        actor,
+        lod,
+        root: RootTransform { pos: ch.feet, yaw },
+        velocity: [ch.velocity[0], ch.velocity[1], ch.vertical_speed],
+        ground: GroundSample {
+            grounded: ch.grounded,
+            ..Default::default()
+        },
+        intent: Intent {
+            desired_velocity: [vx, vy, 0.0],
+            desired_facing: yaw,
+            stance,
+            speed_class: if moving {
+                SpeedClass::Walk
+            } else {
+                SpeedClass::Idle
+            },
+            actions: ActionFlags(actions),
+            ..Default::default()
+        },
+        speed_mult: 1.0,
+        ..Default::default()
+    }
+}
+
+/// The root motion to use for `actor`: from its best pose owner that also
+/// holds a `mod-displacement` movement claim on it and returned an output.
+fn pick_root_motion(
+    claims: &[PoseClaimInfo],
+    movement: &[MovementClaimInfo],
+    outputs: &HashMap<(String, u32), [f32; 3]>,
+    actor: u32,
+) -> Option<[f32; 3]> {
+    pose_owners(claims, actor).into_iter().find_map(|owner| {
+        let moves = movement.iter().any(|m| {
+            m.owner.mod_id == owner.owner.mod_id
+                && m.actor == actor
+                && m.mode == RootMotionMode::ModDisplacement
+        });
+        moves
+            .then(|| {
+                outputs
+                    .get(&(owner.owner.mod_id.to_string(), actor))
+                    .copied()
+            })
+            .flatten()
+    })
+}
+
+/// `on-motion-prepare`, before the movement step: one call per mod with every
+/// claimed actor in range (the player, and actors another system walks), then
+/// each actor's root motion from its best owner goes to the step through
+/// [`RootMotionOverride`].
 #[allow(clippy::too_many_arguments)]
 pub fn motion_prepare(
     time: Res<Time>,
@@ -401,8 +489,10 @@ pub fn motion_prepare(
     ),
 ) {
     root.player = None;
+    root.npcs.clear();
     frame.spent = Duration::ZERO;
     frame.dt = time.delta_secs();
+    frame.prepared_root.clear();
     let Some(bridge) = bridge.filter(|b| b.has_claims()) else {
         return;
     };
@@ -413,60 +503,97 @@ pub fn motion_prepare(
         return;
     }
     let claims = bridge.pose_claims();
-    let owners = pose_owners(&claims, PLAYER);
-    if owners.is_empty() {
-        return;
-    }
     let movement = bridge.movement_claims();
     let first_person = !control.as_deref().is_some_and(|c| c.own_third_person());
-    let base = player_frame(&intent, *speeds, &player, &phys, first_person);
-    frame.prepared_root.insert(PLAYER, player.feet);
+    let player_input = player_frame(&intent, *speeds, &player, &phys, first_person);
+    // Every claimed actor in range, once.
+    let mut inputs: HashMap<u32, ActorFrameIn> = HashMap::new();
+    for actor in claims.iter().map(|c| c.actor) {
+        if inputs.contains_key(&actor) {
+            continue;
+        }
+        let input = if actor == PLAYER {
+            player_input.clone()
+        } else {
+            let Some(body) = phys.npcs.get(&actor) else {
+                continue;
+            };
+            let f = body.ch.feet;
+            let d = (f[0] - player.feet[0]).hypot(f[1] - player.feet[1]);
+            if d > MOTION_RANGE {
+                continue;
+            }
+            npc_frame(actor, body, 0)
+        };
+        frame.prepared_root.insert(actor, input.root.pos);
+        inputs.insert(actor, input);
+    }
+    if inputs.is_empty() {
+        return;
+    }
     let dt = frame.dt;
-    let phys_cell = std::cell::RefCell::new(&mut *phys);
-    let queries = crate::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
-    let mut host = host.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut driven = false;
-    for owner in owners {
-        let mod_id = owner.owner.mod_id.to_string();
-        let mut input = base.clone();
-        let key = (mod_id.clone(), PLAYER);
-        input.state = frame.states.get(&key).cloned().unwrap_or_default();
-        let (skeleton_id, skeleton) = frame.skeleton_for(&mod_id, PLAYER);
-        input.skeleton_id = skeleton_id;
-        input.skeleton = skeleton;
-        let started = Instant::now();
-        let budget = frame.remaining();
-        let result = crate::codemod_p2b::with_live_phase2b_queries(&queries, || {
-            host.motion_prepare(&mod_id, dt, vec![input], budget)
-        });
-        frame.spent += started.elapsed();
-        match result {
-            Ok(prepared) => {
-                frame.fallbacks += prepared.refused.len() as u64;
-                for refused in &prepared.refused {
-                    debug!("codemod[{mod_id}]: motion output refused: {refused}");
-                }
-                for out in prepared.outputs {
-                    frame.states.insert((mod_id.clone(), out.actor), out.state);
-                    let moves = movement.iter().any(|m| {
-                        m.owner.mod_id == owner.owner.mod_id
-                            && m.actor == out.actor
-                            && m.mode == RootMotionMode::ModDisplacement
-                    });
-                    if moves && !driven && out.actor == PLAYER {
-                        driven = true;
-                        root.player = Some([out.displacement[0] / dt, out.displacement[1] / dt]);
+    let mut displacements: HashMap<(String, u32), [f32; 3]> = HashMap::new();
+    {
+        let phys_cell = std::cell::RefCell::new(&mut *phys);
+        let queries = crate::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
+        let mut host = host.lock().unwrap_or_else(PoisonError::into_inner);
+        for (mod_id, actors) in claims_by_mod(&claims) {
+            let mut batch = Vec::new();
+            for actor in actors {
+                let Some(base) = inputs.get(&actor) else {
+                    continue;
+                };
+                let mut input = base.clone();
+                input.state = frame
+                    .states
+                    .get(&(mod_id.clone(), actor))
+                    .cloned()
+                    .unwrap_or_default();
+                let (skeleton_id, skeleton) = frame.skeleton_for(&mod_id, actor);
+                input.skeleton_id = skeleton_id;
+                input.skeleton = skeleton;
+                batch.push(input);
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            let started = Instant::now();
+            let budget = frame.remaining();
+            let result = crate::codemod_p2b::with_live_phase2b_queries(&queries, || {
+                host.motion_prepare(&mod_id, dt, batch, budget)
+            });
+            frame.spent += started.elapsed();
+            match result {
+                Ok(prepared) => {
+                    frame.fallbacks += prepared.refused.len() as u64;
+                    for refused in &prepared.refused {
+                        debug!("codemod[{mod_id}]: motion output refused: {refused}");
+                    }
+                    for out in prepared.outputs {
+                        displacements.insert((mod_id.clone(), out.actor), out.displacement);
+                        frame.states.insert((mod_id.clone(), out.actor), out.state);
                     }
                 }
-            }
-            Err(fnv_codemod::MotionCallError::NoMotionTier) => {}
-            Err(e) => {
-                frame.fallbacks += 1;
-                if matches!(e, fnv_codemod::MotionCallError::Stopped(_)) {
-                    frame.forget_mod(&mod_id);
+                Err(fnv_codemod::MotionCallError::NoMotionTier) => {}
+                Err(e) => {
+                    frame.fallbacks += 1;
+                    if matches!(e, fnv_codemod::MotionCallError::Stopped(_)) {
+                        frame.forget_mod(&mod_id);
+                    }
+                    debug!("codemod[{mod_id}]: motion prepare: {e}");
                 }
-                debug!("codemod[{mod_id}]: motion prepare: {e}");
             }
+        }
+    }
+    for &actor in inputs.keys() {
+        let Some(d) = pick_root_motion(&claims, &movement, &displacements, actor) else {
+            continue;
+        };
+        let v = [d[0] / dt, d[1] / dt];
+        if actor == PLAYER {
+            root.player = Some(v);
+        } else {
+            root.npcs.insert(actor, v);
         }
     }
 }
@@ -554,6 +681,49 @@ mod tests {
             released: Vec::new(),
         })]);
         assert!(!bridge.has_claims());
+    }
+
+    #[test]
+    fn batches_and_root_motion_follow_the_best_owner() {
+        let bridge = Phase4aBridge::new();
+        let (a, b) = (owner("mod-a"), owner("mod-b"));
+        const NPC: u32 = 0x801;
+        bridge.apply_actions(&[
+            Phase4aAction::Command {
+                owner: a.clone(),
+                command: claim(1, PLAYER, 1),
+            },
+            Phase4aAction::Command {
+                owner: a.clone(),
+                command: claim(2, NPC, 1),
+            },
+            Phase4aAction::Command {
+                owner: b.clone(),
+                command: claim(3, NPC, 9),
+            },
+            Phase4aAction::Command {
+                owner: a.clone(),
+                command: Phase4aCommand::ClaimMovement {
+                    token: HandleToken::new(4).unwrap(),
+                    actor: NPC,
+                    mode: RootMotionMode::ModDisplacement,
+                },
+            },
+        ]);
+        let claims = bridge.pose_claims();
+        let by_mod = claims_by_mod(&claims);
+        assert_eq!(by_mod["mod-a"], [PLAYER, NPC]);
+        assert_eq!(by_mod["mod-b"], [NPC]);
+        let movement = bridge.movement_claims();
+        let mut outputs = HashMap::new();
+        outputs.insert(("mod-a".to_string(), NPC), [1.0, 2.0, 0.0]);
+        outputs.insert(("mod-b".to_string(), NPC), [9.0, 9.0, 0.0]);
+        // mod-b poses the NPC first but holds no movement claim: mod-a moves it.
+        assert_eq!(
+            pick_root_motion(&claims, &movement, &outputs, NPC),
+            Some([1.0, 2.0, 0.0])
+        );
+        assert_eq!(pick_root_motion(&claims, &movement, &outputs, PLAYER), None);
     }
 
     #[test]
