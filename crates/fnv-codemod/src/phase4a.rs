@@ -603,6 +603,25 @@ pub enum Phase4aCommand {
     DestroyRig {
         token: HandleToken,
     },
+    /// How the third-person camera and the body's turn go for the actor of
+    /// a movement claim (WIT `movement-control.set-turn`).
+    SetTurn {
+        token: HandleToken,
+        mode: TurnMode,
+    },
+}
+
+/// WIT `turn-mode`: who decides how the player's body turns under the
+/// third-person camera.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum TurnMode {
+    /// The player's settings (the detached camera's rows).
+    #[default]
+    Settings,
+    /// The camera turns freely about the player, the weapon out too; the
+    /// body turns to the way it is pushed and faces where the camera looks
+    /// only while aiming.
+    FreeAim,
 }
 
 /// Delivered to [`Phase4aHost`] in commit order.

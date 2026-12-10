@@ -25,3 +25,17 @@ default = 0.5
 min = 0.0
 max = 1.0
 description = "With a weapon drawn: how much of the game's aim bend the spine takes (0 keeps the walk's spine, 1 turns the chest fully into the aim); the arms reach the rest of the way."
+
+[aim_spine_aiming]
+type = "float"
+default = 0.85
+min = 0.0
+max = 1.0
+description = "While aiming: how much of the aim's bend the spine takes, the chest turning into the camera's way (0 to 1)."
+
+[aim_ahead]
+type = "float"
+default = 8.0
+min = 0.0
+max = 30.0
+description = "With a weapon drawn: how far (game units) the hands are moved out ahead of the body at a sprint, so a body leaning into the run does not swallow the weapon; less at slower paces, none at a walk."

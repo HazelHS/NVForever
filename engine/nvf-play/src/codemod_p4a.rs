@@ -26,7 +26,7 @@ use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
     GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit,
     RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
-    Stance, SuspendReason, SweepHit, MAX_PACKAGE_FILE_BYTES,
+    Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::phase4a::{
     GameClip, GameClipTrack, GAME_CLIP_RATE, MAX_GAME_CLIP_SECONDS, MAX_GAME_CLIP_TRACKS,
@@ -69,6 +69,8 @@ pub struct MovementClaimInfo {
 struct Inner {
     pose: BTreeMap<(OwnerScope, HandleToken), (u32, ClaimSpec)>,
     movement: BTreeMap<(OwnerScope, HandleToken), (u32, RootMotionMode)>,
+    /// `movement-control.set-turn`, by movement claim.
+    turn: BTreeMap<(OwnerScope, HandleToken), TurnMode>,
     finished: Vec<(OwnerScope, HandleToken)>,
     /// `[CodeMods] MotionBudgetMs`; `None`: [`MOTION_BUDGET`].
     budget: Option<Duration>,
@@ -244,6 +246,19 @@ impl Phase4aBridge {
             .collect()
     }
 
+    /// The turn mode a mod holding the player's movement asked for (the
+    /// first claim, in (mod, generation, token) order, that asked for other
+    /// than the settings).
+    pub fn player_turn(&self) -> TurnMode {
+        let inner = self.lock();
+        inner
+            .movement
+            .iter()
+            .filter(|(_, (actor, _))| *actor == PLAYER)
+            .find_map(|(key, _)| inner.turn.get(key).copied().filter(|m| *m != TurnMode::Settings))
+            .unwrap_or_default()
+    }
+
     pub fn has_claims(&self) -> bool {
         let inner = self.lock();
         !inner.pose.is_empty() || !inner.movement.is_empty()
@@ -255,6 +270,7 @@ impl Phase4aBridge {
         let mut inner = self.lock();
         inner.pose.remove(&(owner.clone(), token));
         inner.movement.remove(&(owner.clone(), token));
+        inner.turn.remove(&(owner.clone(), token));
         inner.finished.push((owner, token));
     }
 }
@@ -280,6 +296,13 @@ impl Phase4aHost for Phase4aBridge {
                     }
                     Phase4aCommand::ReleaseMovement { token } => {
                         inner.movement.remove(&(owner.clone(), *token));
+                        inner.turn.remove(&(owner.clone(), *token));
+                    }
+                    Phase4aCommand::SetTurn { token, mode } => {
+                        let key = (owner.clone(), *token);
+                        if inner.movement.contains_key(&key) {
+                            inner.turn.insert(key, *mode);
+                        }
                     }
                     Phase4aCommand::CreateRig { token, actor } => {
                         inner.rigs.insert((owner.clone(), *token), *actor);
@@ -297,6 +320,7 @@ impl Phase4aHost for Phase4aBridge {
                                 }
                                 HandleKind::MovementClaim => {
                                     inner.movement.remove(&(owner.clone(), *token));
+                                    inner.turn.remove(&(owner.clone(), *token));
                                 }
                                 HandleKind::PhysicalRig => {
                                     inner.rigs.remove(&(owner.clone(), *token));
@@ -308,6 +332,7 @@ impl Phase4aHost for Phase4aBridge {
                     ScopeEvent::OwnerRetired { owner, .. } => {
                         inner.pose.retain(|(o, _), _| o != owner);
                         inner.movement.retain(|(o, _), _| o != owner);
+                        inner.turn.retain(|(o, _), _| o != owner);
                         inner.rigs.retain(|(o, _), _| o != owner);
                     }
                     ScopeEvent::LayersCleared { .. } => {}
@@ -812,6 +837,26 @@ fn player_frame(
     }
 }
 
+/// How far along the view the player's look and aim points are put (game
+/// units) [engineering choice: far enough that the direction is the view's
+/// from anywhere on the body].
+pub const VIEW_REACH: f32 = 4096.0;
+
+/// The player's look and aim points for the intent: where the view looks, and
+/// the same while aiming with the weapon out (`aim-target` stays empty
+/// otherwise), along the camera's heading (the detached camera's too) and
+/// pitch from the eye.
+fn view_targets(c: &crate::control::PlayerControl, player: &Player) -> (Option<[f32; 3]>, Option<[f32; 3]>) {
+    let d = crate::space::look_dir(c.view_heading(player.heading), player.pitch);
+    let eye = player.eye();
+    let at = [
+        eye[0] + d[0] * VIEW_REACH,
+        eye[1] + d[1] * VIEW_REACH,
+        eye[2] + d[2] * VIEW_REACH,
+    ];
+    (Some(at), (c.aiming && c.weapon_out).then_some(at))
+}
+
 /// Actors farther than this from the player are not sent (design §5.3, LOD 3);
 /// they move and are posed by the engine alone [design; value hypothesis].
 pub const MOTION_RANGE: f32 = 4096.0;
@@ -1203,6 +1248,10 @@ pub fn motion_prepare(
         .map_or((0.0, 1.0), |(s, t)| (s.sprint_share, t.speed));
     let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person, sprint);
     player_input.intent.weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    if let Some(c) = control.as_deref() {
+        (player_input.intent.look_target, player_input.intent.aim_target) =
+            view_targets(c, &player);
+    }
     if let Some(c) = combat.as_deref() {
         player_input.intent.weapon_type = weapon_prefix(&c.forms, c.player_weapon()).to_owned();
     }
@@ -1472,6 +1521,23 @@ fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
     }
 }
 
+/// Tells the detached camera whether a mod holding the player's movement
+/// took its turn over (`movement-control.set-turn`).
+fn publish_turn(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<crate::control::TurnByMod>) {
+    let free = bridge.is_some_and(|b| b.player_turn() == TurnMode::FreeAim);
+    if by_mod.free_aim != free {
+        info!(
+            "code mods: {}",
+            if free {
+                "a mod holding the player's movement sets the camera free, the body facing it only to aim"
+            } else {
+                "the detached camera follows the player's settings again"
+            }
+        );
+        by_mod.free_aim = free;
+    }
+}
+
 /// Register the 0.4 resources and the prepare stage. Called by the launch
 /// when a 0.4 bridge is attached.
 pub fn install(app: &mut App) {
@@ -1484,6 +1550,8 @@ pub fn install(app: &mut App) {
         ..Default::default()
     })
     .init_resource::<RootMotionOverride>()
+    .init_resource::<crate::control::TurnByMod>()
+    .add_systems(Update, publish_turn.before(crate::PlaySet::Input))
     .add_systems(
         Update,
         (motion_prepare, hold_stunned)
@@ -1516,6 +1584,72 @@ mod tests {
                 priority,
                 ..Default::default()
             },
+        }
+    }
+
+    #[test]
+    fn a_turn_mode_holds_only_on_a_held_player_movement_claim() {
+        let bridge = Phase4aBridge::new();
+        let a = owner("mod-a");
+        let tok = |t| HandleToken::new(t).unwrap();
+        let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
+        let set = |t| Phase4aCommand::SetTurn { token: tok(t), mode: TurnMode::FreeAim };
+        // No claim yet: nothing held.
+        bridge.apply_actions(&[cmd(set(1))]);
+        assert_eq!(bridge.player_turn(), TurnMode::Settings);
+        // An NPC's claim does not set the player's camera.
+        bridge.apply_actions(&[
+            cmd(Phase4aCommand::ClaimMovement { token: tok(2), actor: 0x1234, mode: RootMotionMode::ModDisplacement }),
+            cmd(set(2)),
+        ]);
+        assert_eq!(bridge.player_turn(), TurnMode::Settings);
+        bridge.apply_actions(&[
+            cmd(Phase4aCommand::ClaimMovement { token: tok(1), actor: PLAYER, mode: RootMotionMode::ModDisplacement }),
+            cmd(set(1)),
+        ]);
+        assert_eq!(bridge.player_turn(), TurnMode::FreeAim);
+        bridge.apply_actions(&[cmd(Phase4aCommand::SetTurn { token: tok(1), mode: TurnMode::Settings })]);
+        assert_eq!(bridge.player_turn(), TurnMode::Settings);
+        bridge.apply_actions(&[cmd(set(1))]);
+        // Released: the settings again, and a new claim starts with them.
+        bridge.apply_actions(&[cmd(Phase4aCommand::ReleaseMovement { token: tok(1) })]);
+        assert_eq!(bridge.player_turn(), TurnMode::Settings);
+        bridge.apply_actions(&[cmd(Phase4aCommand::ClaimMovement { token: tok(1), actor: PLAYER, mode: RootMotionMode::ModDisplacement })]);
+        assert_eq!(bridge.player_turn(), TurnMode::Settings);
+        bridge.apply_actions(&[cmd(set(1)), Phase4aAction::Scope(ScopeEvent::OwnerRetired {
+            owner: a.clone(),
+            reason: fnv_codemod::RetireReason::Unload,
+            targets: Vec::new(),
+            released: Vec::new(),
+        })]);
+        assert_eq!(bridge.player_turn(), TurnMode::Settings);
+    }
+
+    #[test]
+    fn the_player_aims_at_the_view_only_while_aiming_with_the_weapon_out() {
+        let mut c = crate::control::PlayerControl::default();
+        let player = Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: 64.0,
+            feet: [10.0, 20.0, 30.0],
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        };
+        let (look, aim) = view_targets(&c, &player);
+        assert!(look.is_some());
+        assert_eq!(aim, None);
+        c.aiming = true;
+        assert_eq!(view_targets(&c, &player).1, None, "aiming with the weapon away");
+        c.weapon_out = true;
+        let (look, aim) = view_targets(&c, &player);
+        assert_eq!(aim, look);
+        let eye = player.eye();
+        let d = crate::space::look_dir(0.0, 0.0);
+        let at = aim.unwrap();
+        for i in 0..3 {
+            assert!((at[i] - (eye[i] + d[i] * VIEW_REACH)).abs() < 1e-2);
         }
     }
 

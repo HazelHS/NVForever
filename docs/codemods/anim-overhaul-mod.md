@@ -409,6 +409,14 @@ Both model spaces take the mod's root, so the engine's root motion does not turn
 the aim. The bones under the hands (the fingers' grip, the weapon) stay the game's.
 The aim eases in and out over 0.25 s.
 
+While aiming (`intent.aim-target` set) the spine takes `aim_spine_aiming` (default
+0.85) of the turn instead. The hands are moved out ahead of the body along its
+heading, by `aim_ahead` (default 8 units) at a sprint, eased in from 150 units/s and
+full at 550: a body leaning into a sprint took the handgun behind the chest
+[observed: owner, 2026-12-10]. The mod asks for `movement-control.set-turn`
+`free-aim`: the camera turns freely about the body, the weapon out too, and the body
+faces the camera's way only while aiming (§6.3 of the API design).
+
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon
 right, but the owner found the spine too rigid in play [observed, 2026-12-10].
 

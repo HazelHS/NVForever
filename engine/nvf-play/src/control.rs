@@ -1066,6 +1066,32 @@ pub struct DetachedCamera {
     pub face_turn: f32,
 }
 
+/// A code mod's say over the detached camera (`movement-control.set-turn`,
+/// published by `crate::codemod_p4a`): with `free_aim`, the camera is
+/// detached and turns freely in third person, the weapon out too, and the body
+/// faces where it looks only while aiming, whatever the rows say; the page
+/// shows the rows it sets as set by a code mod [design: owner 2026-12-10, the
+/// motion overhaul's camera].
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnByMod {
+    pub free_aim: bool,
+}
+
+impl DetachedCamera {
+    /// The rows as the camera applies them under a mod's say.
+    pub fn under(self, by_mod: Option<&TurnByMod>) -> DetachedCamera {
+        if by_mod.is_some_and(|m| m.free_aim) {
+            DetachedCamera { on: true, weapon_out: true, sneak: SneakTurn::Full, ..self }
+        } else {
+            self
+        }
+    }
+}
+
+fn by_mod(w: &World) -> bool {
+    w.get_resource::<TurnByMod>().is_some_and(|m| m.free_aim)
+}
+
 impl Default for DetachedCamera {
     fn default() -> Self {
         DetachedCamera { on: false, sneak: SneakTurn::Full, weapon_out: false, pause_for_idles: true, turn: TRAVEL_SHARE, face_turn: FACE_SHARE }
@@ -1347,6 +1373,7 @@ pub fn detach_camera(
     time: Res<Time>,
     state: Res<State<PlayState>>,
     settings: Res<DetachedCamera>,
+    by_mod: Option<Res<TurnByMod>>,
     seat: Res<crate::furniture::PlayerSeat>,
     driven: Option<Res<crate::player::ViewDriven>>,
     script: Option<Res<crate::script::ScriptState>>,
@@ -1359,6 +1386,7 @@ pub fn detach_camera(
     if *state.get() != PlayState::Playing {
         return;
     }
+    let settings = settings.under(by_mod.as_deref());
     let c = *control;
     let applies = settings.on && c.pov == Pov::Third && c.portrait.is_none() && !c.cinematic && seat.hold.is_none() && !driven.is_some_and(|d| d.0);
     let want = if applies { free_mode(&settings, &c, settings.pause_for_idles && special_idle(script.as_deref())) } else { FreeMode::Behind };
@@ -1527,6 +1555,11 @@ pub(crate) fn add_detached_camera(app: &mut App) {
             share(|w| w.resource::<DetachedCamera>().face_turn, |w, v| w.resource_mut::<DetachedCamera>().face_turn = v),
         ),
     );
+    // A code mod holding the player's movement can set these
+    // (`movement-control.set-turn`, [`TurnByMod`]).
+    crate::settings::set_disabled_status(app, "detached-camera", |w| by_mod(w).then_some("On (set by a code mod)"));
+    crate::settings::set_disabled_status(app, "detached-camera-weapon-out", |w| by_mod(w).then_some("On (set by a code mod)"));
+    crate::settings::set_disabled_status(app, "detached-camera-sneak", |w| by_mod(w).then_some("Full (set by a code mod)"));
 }
 
 /// The camera: at the eye in first person; behind the shoulder in third person (turned by
@@ -1758,6 +1791,26 @@ mod tests {
     use super::*;
     include!("control/toggle_pov_tests.rs");
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn a_mod_sets_the_camera_free_with_the_weapon_out_whatever_the_rows() {
+        let rows = DetachedCamera { on: false, weapon_out: false, sneak: SneakTurn::Off, turn: 0.3, ..default() };
+        assert_eq!(rows.under(None), rows);
+        assert_eq!(rows.under(Some(&TurnByMod { free_aim: false })), rows);
+        let set = rows.under(Some(&TurnByMod { free_aim: true }));
+        assert!(set.on && set.weapon_out);
+        assert_eq!(set.sneak, SneakTurn::Full);
+        assert_eq!(set.turn, 0.3, "the turn speeds stay the player's");
+        // Weapon out: the body travels; aiming: it faces the camera.
+        let mut c = PlayerControl { weapon_out: true, ..default() };
+        assert_eq!(free_mode(&set, &c, false), FreeMode::Travel);
+        c.aiming = true;
+        assert_eq!(free_mode(&set, &c, false), FreeMode::Face);
+        c.sneak = true;
+        assert_eq!(free_mode(&set, &c, false), FreeMode::Face);
+        c.aiming = false;
+        assert_eq!(free_mode(&set, &c, false), FreeMode::Travel);
+    }
 
     #[test]
     fn the_view_heading_follows_the_detached_camera() {

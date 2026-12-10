@@ -158,7 +158,17 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   
   The spine bends `aim_spine` of the way into the game's aim (`config.toml`,
   default 0.5; 0 keeps the walk's spine), spread over `Bip01 Spine`, `Spine1`
-  and `Spine2`. The aim eases in and out over a quarter second.
+  and `Spine2`; while aiming, `aim_spine_aiming` of it (default 0.85). The
+  hands are moved `aim_ahead` units out ahead of the body at a sprint
+  (default 8; less at a run, none at a walk), so a body leaning into the run
+  does not swallow the weapon. The aim eases in and out over a quarter second.
+
+  The camera: the mod asks the engine for a free camera
+  (`movement-control.set-turn`). In third person the camera turns freely
+  about the player, the weapon drawn too, and the body turns to the way you
+  push. Aiming turns the body to face where the camera looks, and the spine
+  and arms aim there; sprinting stops while aiming. The settings page shows
+  the detached camera's rows as set by a code mod while the mod is on.
 
 ## Bake a bank
 

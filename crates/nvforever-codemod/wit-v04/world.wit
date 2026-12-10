@@ -195,6 +195,20 @@ interface movement-control {
 
     claim-movement: func(actor: u32, mode: root-motion-mode) -> result<movement-claim, error>;
     release-movement: func(claim: movement-claim) -> result<_, error>;
+
+    // Who decides how the player's body turns under the third-person camera
+    // while the claim is held. Only the player's claim does anything.
+    enum turn-mode {
+        // The player's settings (the detached camera's rows).
+        settings,
+        // The camera turns freely about the player, the weapon out too: the
+        // body turns to the way it is pushed, and to face where the camera
+        // looks only while aiming. The settings page shows the rows as set
+        // by a code mod.
+        free-aim,
+    }
+
+    set-turn: func(claim: movement-claim, mode: turn-mode) -> result<_, error>;
 }
 
 // Gated by `game.read` (api = "0.4"). Gameplay and motion tiers.

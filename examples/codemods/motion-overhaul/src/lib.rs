@@ -33,6 +33,7 @@ use nvforever_codemod::v04::{
     anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActionFlags,
     ActorFrameIn, ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
     PoseOut, QueryMask, Ray, RootMotionMode, SkeletonInfo, SpeedClass, Stance as GameStance,
+    TurnMode,
 };
 
 /// The player's reference.
@@ -87,8 +88,18 @@ const AIM_ARMS: [[&str; 3]; 2] = [
 /// Seconds to ease the aim in on a draw and out on a holster.
 const AIM_EASE: f32 = 0.25;
 /// The default share of the game's aim bend the spine takes (config
-/// `aim_spine`): 0 keeps the gait's spine, 1 is the game's chest.
+/// `aim_spine`): 0 keeps the gait's spine, 1 is the game's chest; and while
+/// aiming (`aim_spine_aiming`), when the chest turns into the camera's way.
 const AIM_SPINE: f32 = 0.5;
+const AIM_SPINE_AIMING: f32 = 0.85;
+/// How far the hands are moved out ahead of the body at a sprint (config
+/// `aim_ahead`, game units), from nothing at [`AHEAD_FROM`] units/s to all of
+/// it at [`AHEAD_FULL`], so a body leaning into a run does not swallow the
+/// weapon [design: owner 2026-12-10, a handgun looked behind the chest at a
+/// sprint].
+const AIM_AHEAD: f32 = 8.0;
+const AHEAD_FROM: f32 = 150.0;
+const AHEAD_FULL: f32 = 550.0;
 
 /// Airborne: a rise faster than this (units/s) is a jump, not a step off a ledge.
 const JUMP_RISE: f32 = 60.0;
@@ -214,6 +225,10 @@ struct Pending {
     adjust: Adjust,
     /// The capsule move asked for this frame (world x, y).
     planned: [f32; 2],
+    /// The ground speed (units/s), for the hands' reach out from the body.
+    speed: f32,
+    /// Aiming (the intent's aim point).
+    aiming: bool,
 }
 
 /// A frame's asked and real capsule moves (world x, y) and its seconds.
@@ -397,8 +412,12 @@ struct Motion {
     /// The stick's pace curve (config.toml), and the seconds since it was read.
     curve: Curve,
     curve_age: Option<f32>,
-    /// The share of the game's aim bend the spine takes (config).
+    /// The share of the game's aim bend the spine takes (config): with the
+    /// weapon out, and aiming.
     aim_spine: f32,
+    aim_spine_aiming: f32,
+    /// The hands' reach out ahead at a sprint (config, units).
+    aim_ahead: f32,
     /// How far the weapon aim has eased in, per actor (0 to 1).
     aim: HashMap<u32, f32>,
     /// Seconds since the aim's reach was reported, per actor.
@@ -468,12 +487,19 @@ impl Motion {
             ));
         }
         let aim_spine = get("aim_spine", AIM_SPINE).clamp(0.0, 1.0);
-        if self.curve_age.is_none() || aim_spine != self.aim_spine {
+        let aim_spine_aiming = get("aim_spine_aiming", AIM_SPINE_AIMING).clamp(0.0, 1.0);
+        let aim_ahead = get("aim_ahead", AIM_AHEAD).clamp(0.0, 30.0);
+        if self.curve_age.is_none()
+            || (aim_spine, aim_spine_aiming, aim_ahead)
+                != (self.aim_spine, self.aim_spine_aiming, self.aim_ahead)
+        {
             info(&format!(
-                "motion-overhaul: with a weapon drawn the hands reach for the game's grip, the spine taking {aim_spine:.2} of the aim's bend"
+                "motion-overhaul: with a weapon drawn the hands reach for the game's grip, the spine taking {aim_spine:.2} of the aim's bend ({aim_spine_aiming:.2} aiming), the hands {aim_ahead:.1} units out at a sprint"
             ));
         }
         self.aim_spine = aim_spine;
+        self.aim_spine_aiming = aim_spine_aiming;
+        self.aim_ahead = aim_ahead;
         self.curve = curve;
         self.curve_age = Some(0.0);
     }
@@ -784,9 +810,16 @@ impl CodeModV04 for MotionOverhaul {
             },
         )
         .map_err(|e| e.message)?;
-        movement_control::claim_movement(PLAYER, RootMotionMode::ModDisplacement)
+        let movement = movement_control::claim_movement(PLAYER, RootMotionMode::ModDisplacement)
             .map_err(|e| e.message)?;
         info("motion-overhaul: claimed the player's pose and movement");
+        // The camera turns freely about the body in third person, the weapon
+        // out too; the body faces where it looks only to aim (the aim then
+        // laid on by IK).
+        match movement_control::set_turn(movement, TurnMode::FreeAim) {
+            Ok(()) => info("motion-overhaul: the camera is free of the body's turn; aiming faces it"),
+            Err(e) => warn(&format!("motion-overhaul: the camera's turn stays the settings': {}", e.message)),
+        }
         Ok(())
     }
 
@@ -1020,6 +1053,8 @@ impl CodeModV04 for MotionOverhaul {
                             ground: feet,
                             adjust,
                             planned: moved,
+                            speed: sim.speed(),
+                            aiming: frame.intent.aim_target.is_some(),
                         },
                     );
                     let crouch_note = if motion.db.is_some() {
@@ -1171,7 +1206,18 @@ impl CodeModV04 for MotionOverhaul {
                 // where the game's weapon clips hold them, the arms reaching
                 // by IK from our shoulders.
                 let mut aimed = local.clone();
-                if let Some(reach) = target.rig.aim(&mut aimed, game, set, motion.aim_spine) {
+                let spine = if pending.aiming {
+                    motion.aim_spine_aiming
+                } else {
+                    motion.aim_spine
+                };
+                // Out ahead with the pace, along the body's heading.
+                let pace = ((pending.speed - AHEAD_FROM) / (AHEAD_FULL - AHEAD_FROM)).clamp(0.0, 1.0);
+                let pace = pace * pace * (3.0 - 2.0 * pace);
+                let ahead = Q::from_axis_angle(V3 { x: 0.0, y: 0.0, z: 1.0 }, pending.adjust.yaw)
+                    .rotate(target.rig.frame.rotate(V3 { x: 0.0, y: 1.0, z: 0.0 }))
+                    * (motion.aim_ahead * pace);
+                if let Some(reach) = target.rig.aim(&mut aimed, game, set, spine, ahead) {
                     for (mine, theirs) in local.iter_mut().zip(&aimed) {
                         if mine.0 != theirs.0 {
                             mine.0 = mine.0.nlerp(theirs.0, share);
@@ -1185,10 +1231,12 @@ impl CodeModV04 for MotionOverhaul {
                         *said = 0.0;
                         let reach: Vec<String> = reach.iter().map(|r| format!("{r:.2}")).collect();
                         info(&format!(
-                            "motion-overhaul: {:08X}: weapon drawn: the hands reach for the game's grip, reach {} of the arms{}",
+                            "motion-overhaul: {:08X}: weapon drawn{}: the hands reach for the game's grip, reach {} of the arms{}, {:.1} units out",
                             post.actor,
+                            if pending.aiming { ", aiming" } else { "" },
                             reach.join(", "),
-                            if far > 1.0 { " (short of it)" } else { "" }
+                            if far > 1.0 { " (short of it)" } else { "" },
+                            ahead.length()
                         ));
                     }
                 }

@@ -237,6 +237,8 @@ interface movement-control {
     }
     claim-movement: func(actor: u32, spec: movement-claim-spec) -> result<owned-handle, error>;
     release-movement: func(handle: owned-handle) -> result<_, error>;
+    enum turn-mode { settings, free-aim }
+    set-turn: func(claim: movement-claim, mode: turn-mode) -> result<_, error>;
 }
 ```
 
@@ -256,6 +258,18 @@ interface movement-control {
   of a walk and of a full push in that direction (a walk when the Run key asks for one),
   so a mod that moves the capsule can shape the pace itself (the motion overhaul's curve
   is the mod's own setting, not the engine's). Keys and NPCs send none. [design]
+- **Look and aim points.** For the player, `look-target` is a point far along the view
+  (the camera's heading, the detached camera's too, and pitch, from the eye) and
+  `aim-target` the same point while aiming with the weapon out (none otherwise), so a
+  mod can tell aiming from holding and turn the body and the aim to the camera. [design]
+- **The camera's turn** (`set-turn`, on a held movement claim; only the player's does
+  anything). `free-aim` takes the detached camera's rows over while the claim is held:
+  in third person the camera turns freely about the player, the weapon out too, the
+  body turns to the way it is pushed, and it faces where the camera looks only while
+  aiming. Sprinting already stops while aiming. The settings page shows the three rows
+  it sets (Detached third-person camera, 360 with the weapon out, 360 while sneaking) as
+  set by a code mod; the turn speeds stay the player's. Releasing the claim, or
+  `settings`, gives the rows back. [design: owner 2026-12-10, for the motion overhaul]
 
 ### 6.4 `spatial-batch` (capability `game.read`)
 

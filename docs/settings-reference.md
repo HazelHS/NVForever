@@ -174,7 +174,9 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   clips, and a jump turns in the air too. Drawing your weapon or aiming turns you to face
   where the camera looks (the rows below say when and how quickly), and the camera is behind
   you again until you put it away. Off by default: the camera stays behind you, as in the
-  original.
+  original. A code mod that moves the player can set this row, 360 while sneaking and 360
+  with the weapon out (`movement-control.set-turn`): the rows then show "set by a code mod"
+  and cannot be changed until the mod lets go.
 - Registered in `engine/nvf-play/src/control.rs`
 
 ### `detached-camera-sneak`: 360 while sneaking
