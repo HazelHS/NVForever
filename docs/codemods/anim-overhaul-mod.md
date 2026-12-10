@@ -153,6 +153,10 @@ bank serves every skeleton a profile names.
     parent's.
   - Locals are `G_parent⁻¹ · G`.
   - The pelvis offset is scaled by the ratio of the leg lengths (hip to ankle).
+  - It moves the nearest bone that every mapped bone hangs from (on the New Vegas
+    skeleton `Bip01 NonAccum`), not the pelvis alone: `Bip01 Spine` is the pelvis's
+    sibling there [observed: the male skeleton's parents, 2026-12-10], so moving only
+    the pelvis left the torso at rest height and stretched the skin between them.
   - The skeleton's root is never written: the engine places it in the world.
 - **Measured on the male skeleton** (offline preview against the rest pose and in
   game):

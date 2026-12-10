@@ -12,8 +12,11 @@
 //!   bone's rest direction onto the source bone's (an A-pose arm onto a T-pose
 //!   arm, say); a bone without an aim inherits its nearest mapped ancestor's.
 //!
-//! Unmapped bones keep their rest pose relative to their parent. The pelvis
-//! bone also takes the bank's pelvis offset, scaled by the leg-length ratio.
+//! Unmapped bones keep their rest pose relative to their parent. The bank's
+//! pelvis offset, scaled by the leg-length ratio, moves the hips carrier: the
+//! nearest bone every mapped bone hangs from (not a root), else the pelvis. On a
+//! Biped the spine is the pelvis's sibling, not its child, so moving the pelvis
+//! alone would leave the torso behind and stretch the skin between them.
 
 use crate::bank::Bank;
 use crate::math::{v3, Q, V3};
@@ -40,7 +43,8 @@ pub struct Rig {
     mapped: Vec<Option<usize>>,
     /// Per track: the rest-shape correction.
     shape: Vec<Q>,
-    pelvis_bone: Option<usize>,
+    /// The bone that carries the pelvis offset (see the module notes).
+    hips: Option<usize>,
     /// Thigh, calf and foot of each leg (left, right).
     legs: [Option<[usize; 3]>; 2],
     /// Canonical frame to model frame.
@@ -49,6 +53,33 @@ pub struct Rig {
     pub scale: f32,
     /// Tracks the skeleton has a bone for.
     pub tracks_found: usize,
+}
+
+/// The deepest bone that is `bones` or an ancestor of each of them.
+fn common_ancestor(parents: &[i32], bones: impl IntoIterator<Item = usize>) -> Option<usize> {
+    let n = parents.len();
+    let chain = |b: usize| {
+        let mut out = vec![b];
+        while let Some(p) = usize::try_from(parents[*out.last()?])
+            .ok()
+            .filter(|&p| p < n)
+        {
+            if out.contains(&p) {
+                break;
+            }
+            out.push(p);
+        }
+        Some(out)
+    };
+    let mut common: Option<Vec<usize>> = None;
+    for b in bones {
+        let path = chain(b)?;
+        common = Some(match common {
+            None => path,
+            Some(c) => c.into_iter().filter(|x| path.contains(x)).collect(),
+        });
+    }
+    common?.first().copied()
 }
 
 /// Parents before children; bones in a parent loop or with a bad parent last.
@@ -168,10 +199,12 @@ impl Rig {
             parents: skeleton.parents.clone(),
             rest: skeleton.rest.clone(),
             rest_world,
-            pelvis_bone: track_bones
-                .get(bank.pelvis_track as usize)
-                .copied()
-                .flatten(),
+            hips: common_ancestor(&skeleton.parents, track_bones.iter().flatten().copied())
+                .filter(|&b| skeleton.parents[b] >= 0)
+                .or(track_bones
+                    .get(bank.pelvis_track as usize)
+                    .copied()
+                    .flatten()),
             tracks_found: track_bones.iter().flatten().count(),
             mapped,
             shape,
@@ -227,7 +260,7 @@ impl Rig {
                 }
                 None => pr * lr,
             };
-            let pos = if Some(b) == self.pelvis_bone {
+            let pos = if Some(b) == self.hips {
                 let p = self.rest_world[b].1 + to_model.rotate(pelvis * self.scale);
                 local[b].1 = pr.conj().rotate(p - pp);
                 p
@@ -486,6 +519,44 @@ mod tests {
         let swing = Q::from_axis_angle(v3(1.0, 0.0, 0.0), std::f32::consts::FRAC_PI_2);
         let (_, world) = rig.pose(&[Q::IDENTITY, swing], V3::ZERO);
         assert!(close(world[2].1 - world[1].1, v3(40.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn the_offset_moves_a_spine_that_is_the_pelvis_sibling() {
+        // Root > Hub > (Pelvis > Thigh > Calf > Foot > Toe, Spine): a Biped's shape.
+        let skeleton = Skeleton {
+            names: [
+                "Root", "Hub", "Pelvis", "Thigh", "Calf", "Foot", "Toe", "Spine",
+            ]
+            .map(String::from)
+            .to_vec(),
+            parents: vec![-1, 0, 1, 2, 3, 4, 5, 1],
+            rest: vec![
+                (Q::IDENTITY, V3::ZERO),
+                (Q::IDENTITY, v3(0.0, 0.0, 90.0)),
+                (Q::IDENTITY, V3::ZERO),
+                (Q::IDENTITY, V3::ZERO),
+                (Q::IDENTITY, v3(0.0, 0.0, -40.0)),
+                (Q::IDENTITY, v3(0.0, 0.0, -40.0)),
+                (Q::IDENTITY, v3(0.0, 10.0, -10.0)),
+                (Q::IDENTITY, v3(0.0, 0.0, 10.0)),
+            ],
+        };
+        let mut bank = leg_bank(v3(0.0, 0.0, -1.0));
+        bank.tracks[0].target = "Pelvis".into();
+        bank.tracks.push(Track {
+            target: "Spine".into(),
+            source: "spine".into(),
+            target_aim: String::new(),
+            source_dir: None,
+            region: Region::Body,
+        });
+        let rig = Rig::new(&skeleton, &bank).unwrap();
+        let (local, world) = rig.pose(&[Q::IDENTITY; 3], v3(0.0, 0.0, -0.1));
+        assert!(close(world[2].1, v3(0.0, 0.0, 80.0)));
+        assert!(close(world[7].1, v3(0.0, 0.0, 90.0)));
+        assert!(close(local[2].1, V3::ZERO));
+        assert_eq!(rig.written(|_| true), vec![1, 2, 3, 7]);
     }
 
     #[test]
