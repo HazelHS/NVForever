@@ -25,6 +25,7 @@ use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
 use motion_core::retarget::{Adjust, AimSet, Rig, Skeleton};
 use motion_core::sim::{self, Sim};
 use motion_core::stick::Curve;
+use motion_core::traverse::{self, Beyond, Crossing, Kind, Sight, Timing};
 use nvforever_codemod::config;
 use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::log::{self, Level};
@@ -292,6 +293,182 @@ fn slide_step(
             (Some([slide.dir[0] * slide.speed, slide.dir[1] * slide.speed]), None)
         }
     }
+}
+
+/// Traversal (core `traverse`): jumping at an obstacle crosses it (a hurdle, a
+/// vault, a mantle onto a ledge), and a sprint hurdles or vaults one by itself
+/// [design: owner 2026-12-10].
+/// A sprint this fast (units/s) crosses with no jump [design].
+const CROSS_AUTO_FROM: f32 = 430.0;
+/// Walking from this pace, running from this (units/s): the clip's gait.
+const CROSS_GAIT: [f32; 2] = [40.0, 250.0];
+/// A jump crosses a face this much (source metres) farther than the clip's
+/// whole run-up, the run-up stretched.
+const CROSS_EXTRA: f32 = 0.6;
+/// How long the clip holds once over (hurdle, vault, mantle), seconds.
+const CROSS_HOLD: [f32; 3] = [0.25, 0.2, 0.35];
+/// After a crossing, a sprint crosses nothing for this long (seconds).
+const CROSS_REST: f32 = 0.15;
+const KINDS: [Kind; 3] = [Kind::Hurdle, Kind::Vault, Kind::Mantle];
+
+/// The traversal clips: by kind (hurdle, vault, mantle), by gait (standing,
+/// walking, running).
+#[derive(Default)]
+struct CrossClips {
+    clips: [[Option<(u32, Timing)>; 3]; 3],
+}
+
+impl CrossClips {
+    fn new(bank: &Bank) -> CrossClips {
+        let find = |kind: Kind, gait: &str| {
+            let part = format!(
+                "Traversal_{}_1_0_{gait}",
+                match kind {
+                    Kind::Hurdle => "Hurdle",
+                    Kind::Vault => "Vault",
+                    Kind::Mantle => "Mantle",
+                }
+            );
+            bank.clips
+                .iter()
+                .position(|c| c.gait == Gait::Air && c.name.contains(&part))
+                .and_then(|i| traverse::timing(&bank.clips[i], kind).map(|t| (i as u32, t)))
+        };
+        CrossClips {
+            clips: KINDS.map(|k| ["stand", "walk", "run"].map(|g| find(k, g))),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.clips.iter().flatten().flatten().count()
+    }
+
+    /// The clip for `kind` at `gait`, else the nearest gait's.
+    fn get(&self, kind: Kind, gait: usize) -> Option<(u32, Timing)> {
+        let by = &self.clips[kind as usize];
+        by[gait]
+            .or(by[gait.saturating_sub(1)])
+            .or(by[(gait + 1).min(2)])
+            .or(by[0])
+    }
+}
+
+/// A crossing under way.
+struct Cross {
+    clip: u32,
+    x: Crossing,
+    /// The world direction (x, y) it goes.
+    dir: [f32; 2],
+    started: f32,
+}
+
+/// What a probe found ahead: the crossing, the top's height over the feet, the
+/// face's distance and the landing's height (source metres).
+struct Found {
+    kind: Kind,
+    top: f32,
+    face: f32,
+    land: f32,
+}
+
+/// Casts the rays ahead of `frame`'s feet along `dir` (`reach` source metres)
+/// and sorts what they find (`mantles`: a ledge is climbed).
+fn probe(
+    frame: &ActorFrameIn,
+    dir: [f32; 2],
+    scale: f32,
+    reach: f32,
+    clips: &CrossClips,
+    gait: usize,
+    mantles: bool,
+) -> Option<Found> {
+    let o = frame.root.pos;
+    let at = |ahead: f32, up: f32| Vec3 {
+        x: o.x + dir[0] * ahead * scale,
+        y: o.y + dir[1] * ahead * scale,
+        z: o.z + up * scale,
+    };
+    let ray = |from: Vec3, to: Vec3| Ray {
+        from,
+        to,
+        mask: QueryMask::STATICS | QueryMask::TERRAIN,
+        ignore_actor: frame.actor,
+    };
+    let ahead_of = |p: Vec3| ((p.x - o.x) * dir[0] + (p.y - o.y) * dir[1]) / scale;
+    let height_of = |p: Vec3| (p.z - o.z) / scale;
+    // The face, and a wall over a head.
+    let mut rays: Vec<Ray> = traverse::FACE_AT
+        .iter()
+        .map(|&h| ray(at(0.0, h), at(reach, h)))
+        .collect();
+    let tall_to = reach + 1.0;
+    rays.push(ray(at(0.0, traverse::TALL_AT), at(tall_to, traverse::TALL_AT)));
+    let hits = spatial_batch::raycast_batch(&rays);
+    let mut sight = Sight::default();
+    for hit in hits.iter().take(traverse::FACE_AT.len()).flatten() {
+        let d = ahead_of(hit.point);
+        if sight.face.is_none_or(|f| d < f) {
+            let n = length([hit.normal.x, hit.normal.y]).max(1e-4);
+            sight.face = Some(d);
+            sight.square = -(hit.normal.x * dir[0] + hit.normal.y * dir[1]) / n;
+        }
+    }
+    sight.tall = hits.last().copied().flatten().map(|h| ahead_of(h.point));
+    let d = sight.face()?;
+    // The top, how deep it goes, and the ground where a hurdle comes down.
+    let land_at = clips.get(Kind::Hurdle, gait).map_or(1.2, |(_, t)| t.beyond());
+    let downs = [
+        traverse::TOP_AT,
+        traverse::DEEP_AT[0],
+        traverse::DEEP_AT[1],
+        land_at,
+    ];
+    let rays: Vec<Ray> = downs
+        .iter()
+        .map(|&a| ray(at(d + a, traverse::DOWN_FROM), at(d + a, -traverse::DOWN_TO)))
+        .collect();
+    let found: Vec<Option<f32>> = spatial_batch::raycast_batch(&rays)
+        .into_iter()
+        .map(|h| h.map(|h| height_of(h.point)))
+        .collect();
+    let beyond = Beyond {
+        top: found[0],
+        deep: [found[1], found[2]],
+        land: found[3],
+    };
+    let (kind, top) = traverse::shape(&beyond, mantles)?;
+    // Room: to stand on top, or to go over and land (a hurdle on the ground
+    // it found, a vault at the start's height, to fall on from there).
+    let land = match kind {
+        Kind::Hurdle => beyond.land.unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let rays = match kind {
+        Kind::Mantle => {
+            let on = d + traverse::DEEP_AT[0];
+            vec![
+                ray(at(on, top + 0.05), at(on, top + traverse::STAND_ROOM)),
+                ray(at(0.0, top + 0.9), at(on, top + 0.9)),
+            ]
+        }
+        Kind::Hurdle | Kind::Vault => {
+            let past = d + clips.get(kind, gait).map_or(land_at, |(_, t)| t.beyond());
+            let over = top + traverse::OVER_ROOM;
+            vec![
+                ray(at(0.0, over), at(past, over)),
+                ray(at(past, land + 0.05), at(past, land + traverse::STAND_ROOM)),
+            ]
+        }
+    };
+    if spatial_batch::raycast_batch(&rays).iter().any(Option::is_some) {
+        return None;
+    }
+    Some(Found {
+        kind,
+        top,
+        face: d,
+        land,
+    })
 }
 
 /// The jump clips the bank has, found by name (README.md, "Jumps").
@@ -576,6 +753,10 @@ struct Motion {
     air: HashMap<u32, Air>,
     slide_clips: SlideClips,
     slides: HashMap<u32, Slide>,
+    cross_clips: CrossClips,
+    crossings: HashMap<u32, Cross>,
+    /// Seconds left before a sprint crosses again, per actor.
+    cross_rest: HashMap<u32, f32>,
     /// The stick's pace curve (config.toml), and the seconds since it was read.
     curve: Curve,
     curve_age: Option<f32>,
@@ -713,6 +894,13 @@ impl Motion {
                             self.db = Some(db);
                             self.air_clips = AirClips::new(&bank);
                             self.slide_clips = SlideClips::new(&bank);
+                            self.cross_clips = CrossClips::new(&bank);
+                            if self.cross_clips.count() > 0 {
+                                info(&format!(
+                                    "motion-overhaul: traversal: {} hurdle, vault and mantle clips",
+                                    self.cross_clips.count()
+                                ));
+                            }
                             if self.slide_clips.ready() {
                                 info("motion-overhaul: slides: a way in, a loop and 4 ways out");
                             }
@@ -1045,7 +1233,10 @@ impl CodeModV04 for MotionOverhaul {
             let mut feet = feet;
             // A slide carries the capsule at its own speed.
             let mut sliding = None;
-            if let (true, Some(bank), Some(_)) = (posing, &motion.bank, &motion.db) {
+            let was_crossing = motion.crossings.contains_key(&frame.actor);
+            if let (true, false, Some(bank), Some(_)) =
+                (posing, was_crossing, &motion.bank, &motion.db)
+            {
                 let player = motion.players.entry(frame.actor).or_default();
                 let slide = motion.slides.entry(frame.actor).or_default();
                 let (v, line) = slide_step(
@@ -1064,13 +1255,125 @@ impl CodeModV04 for MotionOverhaul {
                 }
                 sliding = v;
             }
+            // A crossing carries the capsule through the obstacle (up, over),
+            // the engine's jump and gravity held off while it does.
+            let mut crossing: Option<[f32; 3]> = None;
+            if let (true, Some(bank), Some(_), Some(target)) =
+                (posing, &motion.bank, &motion.db, target)
+            {
+                let scale = target.rig.scale;
+                let rest = motion.cross_rest.entry(frame.actor).or_insert(0.0);
+                *rest = (*rest - dt).max(0.0);
+                let resting = *rest > 0.0;
+                let jumped = frame.intent.actions.contains(ActionFlags::JUMP);
+                let speed = sim.speed();
+                let auto = frame.intent.speed_class == SpeedClass::Sprint
+                    && speed >= CROSS_AUTO_FROM
+                    && !resting;
+                let slide_idle = motion
+                    .slides
+                    .get(&frame.actor)
+                    .is_none_or(|s| s.phase == SlidePhase::None);
+                if !was_crossing
+                    && frame.actor == PLAYER
+                    && (jumped || auto)
+                    && !airborne
+                    && !sneaking
+                    && sliding.is_none()
+                    && slide_idle
+                    && motion.cross_clips.count() > 0
+                {
+                    let gait = CROSS_GAIT.iter().filter(|&&g| speed >= g).count();
+                    // Along the way it moves, else the way it faces.
+                    let dir = if speed > CROSS_GAIT[0] {
+                        [sim.vel[0] / speed, sim.vel[1] / speed]
+                    } else {
+                        let (s, c) = heading.sin_cos();
+                        [s, c]
+                    };
+                    // How far ahead to look: a jump reaches a little past the
+                    // clips' whole run-ups; a sprint, its latest start's.
+                    let kinds: &[Kind] = if jumped { &KINDS } else { &KINDS[..2] };
+                    let reach = kinds
+                        .iter()
+                        .filter_map(|&k| motion.cross_clips.get(k, gait))
+                        .map(|(c, t)| {
+                            let clip = &bank.clips[c as usize];
+                            let from = if jumped { 0.0 } else { t.latest };
+                            t.face - traverse::forward_at(clip, from)
+                                + if jumped { CROSS_EXTRA } else { 0.0 }
+                        })
+                        .fold(0.0, f32::max);
+                    let found = probe(&frame, dir, scale, reach, &motion.cross_clips, gait, jumped);
+                    if let Some(f) = found {
+                        if let Some((c, timing)) = motion.cross_clips.get(f.kind, gait) {
+                            let clip = &bank.clips[c as usize];
+                            let (from, warp) = timing.start(clip, f.face);
+                            let whole = timing.face - traverse::forward_at(clip, 0.0);
+                            let fits = if jumped {
+                                f.face <= whole + CROSS_EXTRA
+                            } else {
+                                warp <= 1.0 + 1e-3
+                            };
+                            if fits {
+                                let player = motion.players.entry(frame.actor).or_default();
+                                player.play(bank, c, from, f32::MAX);
+                                motion.crossings.insert(
+                                    frame.actor,
+                                    Cross {
+                                        clip: c,
+                                        x: Crossing::new(timing, from, warp, f.top, f.land),
+                                        dir,
+                                        started: from,
+                                    },
+                                );
+                                info(&format!(
+                                    "motion-overhaul: {:08X}: {} over {:.2} m, {:.2} m ahead{}: {} from {from:.2} s (run-up x{warp:.2})",
+                                    frame.actor,
+                                    f.kind.name(),
+                                    f.top,
+                                    f.face,
+                                    if jumped { "" } else { " (at a sprint)" },
+                                    clip.name
+                                ));
+                            }
+                        }
+                    }
+                }
+                if let Some(c) = motion.crossings.get_mut(&frame.actor) {
+                    let clip = &bank.clips[c.clip as usize];
+                    let ([ahead, up], done) = c.x.step(clip, dt);
+                    crossing = Some([
+                        c.dir[0] * ahead * scale,
+                        c.dir[1] * ahead * scale,
+                        up * scale,
+                    ]);
+                    if done {
+                        let kind = c.x.timing.kind;
+                        let took = c.x.time - c.started;
+                        if let Some(p) = motion.players.get_mut(&frame.actor) {
+                            p.hold(CROSS_HOLD[kind as usize]);
+                        }
+                        motion.crossings.remove(&frame.actor);
+                        motion.cross_rest.insert(frame.actor, CROSS_REST);
+                        info(&format!(
+                            "motion-overhaul: {:08X}: {} over after {took:.2} s",
+                            frame.actor,
+                            kind.name()
+                        ));
+                    }
+                }
+            }
             // The capsule moves as the simulation says while the mod poses the
             // body, else as the player asks (the game's own movement).
             let last_move = motion.moved.remove(&frame.actor);
             let mut moved = if posing {
                 // Something stopped the capsule last frame: the body slows with
                 // it (and slides along a wall as the capsule did).
-                if let Some(m) = last_move.filter(|m| m.dt > 0.0 && m.dt <= BLOCKED_DT) {
+                if let Some(m) = last_move
+                    .filter(|m| m.dt > 0.0 && m.dt <= BLOCKED_DT)
+                    .filter(|_| crossing.is_none() && !was_crossing)
+                {
                     let (asked, got) = (length(m.planned), length(m.actual));
                     let watch = motion.watches.entry(frame.actor).or_default();
                     if asked > BLOCKED_FROM && got < asked * BLOCKED_SHARE {
@@ -1088,7 +1391,18 @@ impl CodeModV04 for MotionOverhaul {
                     }
                 }
                 let scale = target.map_or(DEFAULT_SCALE, |t| t.rig.scale);
-                if airborne {
+                if let Some(m) = crossing {
+                    // The body faces the way it crosses, at the pace it does.
+                    let v = [m[0] / dt.max(1e-4), m[1] / dt.max(1e-4)];
+                    let (s, c) = (v[0], v[1]);
+                    let yaw = if s.hypot(c) > 1.0 { s.atan2(c) } else { sim.yaw };
+                    sim.step(dt, v, yaw, false, scale);
+                    sim.vel = v;
+                    sim.acc = [0.0, 0.0];
+                    let fade = (FOOT_FOLLOW * dt).min(1.0);
+                    feet = feet.map(|f| f * (1.0 - fade));
+                    [m[0], m[1]]
+                } else if airborne {
                     // The game carries the capsule through the air; the body
                     // keeps its momentum and turns with the heading.
                     let flying = [frame.velocity.x, frame.velocity.y];
@@ -1135,17 +1449,22 @@ impl CodeModV04 for MotionOverhaul {
                         let player = motion.players.entry(frame.actor).or_default();
                         let air = motion.air.entry(frame.actor).or_default();
                         let jumped = frame.intent.actions.contains(ActionFlags::JUMP);
-                        let lines =
-                            air_step(air, player, bank, &motion.air_clips, &frame, dt, jumped);
+                        // A crossing's clip is its own: no jump, no fall.
+                        let lines = if crossing.is_some() {
+                            Vec::new()
+                        } else {
+                            air_step(air, player, bank, &motion.air_clips, &frame, dt, jumped)
+                        };
                         for line in lines {
                             info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
                         }
                         // The clip plays at the capsule's pace (its stride meets
                         // the ground it covers); in the air at its own.
                         let body_before = player.body_yaw;
-                        player.pace = (!airborne).then(|| sim.speed() / scale.max(1e-3));
+                        player.pace = (!airborne && crossing.is_none())
+                            .then(|| sim.speed() / scale.max(1e-3));
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
-                        if !airborne && sliding.is_none() {
+                        if !airborne && sliding.is_none() && crossing.is_none() {
                             // Slow, the clip's own root carries part of the
                             // capsule: a start's first moments, a slow walk, a
                             // tight turn, so the capsule does not move ahead of
@@ -1215,7 +1534,7 @@ impl CodeModV04 for MotionOverhaul {
                     // Where the clip puts the ankles in the world: the model's +X
                     // is the actor's right, +Y its heading (clockwise from north).
                     let (s, c) = frame.root.yaw.sin_cos();
-                    if frame.ground.grounded {
+                    if frame.ground.grounded && crossing.is_none() {
                         let (_, world) =
                             target.rig.pose_adjusted(&blend.rot, blend.pelvis, &adjust);
                         let z = frame.root.pos.z;
@@ -1304,18 +1623,20 @@ impl CodeModV04 for MotionOverhaul {
                     motion.watches.remove(&frame.actor);
                     motion.players.remove(&frame.actor);
                     motion.air.remove(&frame.actor);
+                    motion.crossings.remove(&frame.actor);
                 }
             }
             let displacement = Vec3 {
                 x: moved[0],
                 y: moved[1],
-                z: 0.0,
+                z: crossing.map_or(0.0, |m| m[2]),
             };
             out.push(MotionOut {
                 actor: frame.actor,
                 state: write_state(&state, feet, &sim),
                 displacement,
                 facing: None,
+                pass_through: crossing.is_some(),
             });
         }
 

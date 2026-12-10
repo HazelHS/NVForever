@@ -527,6 +527,11 @@ impl Player {
         self.since_search = 0.0;
     }
 
+    /// Holds the playing clip `lock` seconds more from now, with no search.
+    pub fn hold(&mut self, lock: f32) {
+        self.locked = lock.max(0.0);
+    }
+
     /// Whether a clip played by [`Player::play`] still holds the body.
     pub fn is_locked(&self) -> bool {
         self.locked > 0.0

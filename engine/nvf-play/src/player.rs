@@ -1881,6 +1881,44 @@ fn step(
         player.feet = lerp3(p.prev_feet, feet, p.draw_alpha());
         return;
     }
+    // A code mod's pass-through (Code Mods 0.4 `motion-out.pass-through`, a vault or a
+    // climb whose way the mod checked): the capsule moves by the mod's displacement as
+    // given, height too, through what it meets, with no gravity, fall or jump; the game's
+    // movement takes over on the next frame without it.
+    if let (Some(d), true) = (root_motion.as_deref().and_then(|r| r.player_pass), phys.player.is_some()) {
+        lunge.knock = None;
+        intent.jump = false;
+        player.placed = None;
+        let p = &mut *phys;
+        let n = p.stepper.advance(&p.world.params, time.delta_secs());
+        let c = p.player.as_mut().expect("placed");
+        if let Some(f) = falls.as_deref_mut() {
+            f.forget(c.id);
+        }
+        // Spread over the frame's steps; a frame with none places it at once, so the
+        // mod's path is kept.
+        let steps = n.max(1);
+        let part = [d[0] / steps as f32, d[1] / steps as f32, d[2] / steps as f32];
+        for _ in 0..steps {
+            let _tick = info_span!("phys::tick").entered();
+            let began = meter.now();
+            p.prev_feet = c.feet;
+            let to = [c.feet[0] + part[0], c.feet[1] + part[1], c.feet[2] + part[2]];
+            p.world.place_character(c, to);
+            c.grounded = true;
+            c.ground_gap = Some(0.0);
+            if n > 0 {
+                let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+                p.world.step();
+                meter.tick(began, p.npcs.len(), listed);
+            }
+        }
+        p.player_lift.reset();
+        inertia.reset();
+        let feet = c.feet;
+        player.feet = if n > 0 { lerp3(p.prev_feet, feet, p.draw_alpha()) } else { feet };
+        return;
+    }
     // A frame with no player character or waiting for a cell is not a played frame for
     // `PhysLoad`: the meter is dropped without recording it.
     let Some(feet) = phys.player.as_ref().map(|c| c.feet) else {

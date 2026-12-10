@@ -129,6 +129,12 @@ interface motion-types {
         displacement: vec3,
         // Body yaw wanted at the end of this frame (radians, game heading).
         facing: option<f32>,
+        // This frame's displacement moves the capsule as given, height too,
+        // through whatever it meets and without gravity or a jump: a vault,
+        // a hurdle or a climb onto a ledge whose way the mod checked is clear
+        // (spatial-batch). The game's movement takes over again on the first
+        // frame without it. Only for the player, under mod-displacement.
+        pass-through: bool,
     }
 
     record actor-post {

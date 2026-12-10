@@ -161,6 +161,7 @@ impl CodeModV04 for M1Fixture {
                         z: v.z * dt,
                     },
                     facing: Some(f.intent.desired_facing),
+                    pass_through: false,
                 }
             })
             .collect();
@@ -174,6 +175,7 @@ impl CodeModV04 for M1Fixture {
                 z: 0.0,
             },
             facing: None,
+            pass_through: false,
         });
         out
     }

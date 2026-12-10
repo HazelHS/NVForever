@@ -154,6 +154,7 @@ impl CodeModV04 for MotionLean {
                     z: 0.0,
                 },
                 facing: None,
+                pass_through: false,
             });
         }
         out

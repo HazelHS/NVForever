@@ -456,6 +456,11 @@ pub struct RootMotionOverride {
     /// Horizontal velocity, game units per second, replacing the keys' speed
     /// on the ground.
     pub player: Option<[f32; 2]>,
+    /// This frame's displacement for the player when the mod asked for it to
+    /// pass through (`motion-out.pass-through`): the step moves the capsule by
+    /// it as given, height too, through what it meets, without gravity or a
+    /// jump (a vault or a climb).
+    pub player_pass: Option<[f32; 3]>,
     /// Walked actors' horizontal velocity by reference, replacing the one
     /// their walking system asked for (`NpcBody::velocity`).
     pub npcs: HashMap<u32, [f32; 2]>,
@@ -1146,9 +1151,9 @@ fn npc_frame(
 fn pick_root_motion(
     claims: &[PoseClaimInfo],
     movement: &[MovementClaimInfo],
-    outputs: &HashMap<(String, u32), [f32; 3]>,
+    outputs: &HashMap<(String, u32), ([f32; 3], bool)>,
     actor: u32,
-) -> Option<[f32; 3]> {
+) -> Option<([f32; 3], bool)> {
     pose_owners(claims, actor).into_iter().find_map(|owner| {
         let moves = movement.iter().any(|m| {
             m.owner.mod_id == owner.owner.mod_id
@@ -1197,6 +1202,7 @@ pub fn motion_prepare(
     ),
 ) {
     root.player = None;
+    root.player_pass = None;
     root.npcs.clear();
     let hits: Vec<_> = hits.read().copied().collect();
     let pushes: Vec<_> = pushes.read().copied().collect();
@@ -1336,7 +1342,7 @@ pub fn motion_prepare(
         return;
     }
     let dt = frame.dt;
-    let mut displacements: HashMap<(String, u32), [f32; 3]> = HashMap::new();
+    let mut displacements: HashMap<(String, u32), ([f32; 3], bool)> = HashMap::new();
     {
         let phys_cell = std::cell::RefCell::new(&mut *phys);
         let queries = crate::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
@@ -1413,7 +1419,10 @@ pub fn motion_prepare(
                                 });
                             }
                         }
-                        displacements.insert((mod_id.clone(), out.actor), out.displacement);
+                        displacements.insert(
+                            (mod_id.clone(), out.actor),
+                            (out.displacement, out.pass_through),
+                        );
                         frame.states.insert((mod_id.clone(), out.actor), out.state);
                     }
                     if !shared.is_empty() {
@@ -1451,7 +1460,7 @@ pub fn motion_prepare(
         let root_motion = (!frame.suspended.contains(&actor))
             .then(|| pick_root_motion(&claims, &movement, &displacements, actor))
             .flatten();
-        let Some(d) = root_motion else {
+        let Some((d, pass)) = root_motion else {
             frame.last_root.remove(&actor);
             continue;
         };
@@ -1459,6 +1468,7 @@ pub fn motion_prepare(
         frame.last_root.insert(actor, v);
         if actor == PLAYER {
             root.player = Some(v);
+            root.player_pass = pass.then_some(d);
         } else {
             root.npcs.insert(actor, v);
         }
@@ -1515,6 +1525,7 @@ fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
     for &actor in stunned {
         if actor == PLAYER {
             root.player = Some([0.0, 0.0]);
+            root.player_pass = None;
         } else {
             root.npcs.insert(actor, [0.0, 0.0]);
         }
@@ -1732,12 +1743,12 @@ mod tests {
         assert_eq!(by_mod["mod-b"], [NPC]);
         let movement = bridge.movement_claims();
         let mut outputs = HashMap::new();
-        outputs.insert(("mod-a".to_string(), NPC), [1.0, 2.0, 0.0]);
-        outputs.insert(("mod-b".to_string(), NPC), [9.0, 9.0, 0.0]);
+        outputs.insert(("mod-a".to_string(), NPC), ([1.0, 2.0, 0.0], false));
+        outputs.insert(("mod-b".to_string(), NPC), ([9.0, 9.0, 0.0], true));
         // mod-b poses the NPC first but holds no movement claim: mod-a moves it.
         assert_eq!(
             pick_root_motion(&claims, &movement, &outputs, NPC),
-            Some([1.0, 2.0, 0.0])
+            Some(([1.0, 2.0, 0.0], false))
         );
         assert_eq!(pick_root_motion(&claims, &movement, &outputs, PLAYER), None);
     }
@@ -2078,10 +2089,12 @@ mod tests {
     fn stunned_actors_are_held_still() {
         let mut root = RootMotionOverride {
             player: Some([50.0, 0.0]),
+            player_pass: Some([1.0, 0.0, 2.0]),
             npcs: HashMap::from([(7, [10.0, 0.0]), (8, [3.0, 3.0])]),
         };
         hold_still(&HashSet::from([PLAYER, 7]), &mut root);
         assert_eq!(root.player, Some([0.0, 0.0]));
+        assert_eq!(root.player_pass, None, "a stunned player passes through nothing");
         assert_eq!(root.npcs[&7], [0.0, 0.0]);
         assert_eq!(root.npcs[&8], [3.0, 3.0], "others walk on");
     }

@@ -458,6 +458,10 @@ pub struct MotionOut {
     pub state: Vec<u8>,
     pub displacement: [f32; 3],
     pub facing: Option<f32>,
+    /// The capsule moves by `displacement` as given, height too, through
+    /// what it meets and without falling (WIT `pass-through`).
+    #[serde(default)]
+    pub pass_through: bool,
 }
 
 /// One claimed actor's input to `on-pose-finalize`.

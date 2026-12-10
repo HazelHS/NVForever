@@ -931,3 +931,17 @@ what the game built. `read-game-clip`: §25. [design]
 - **Checked.** Unit tests `far_npcs_go_to_a_guest_less_often` and
   `a_guest_mirrors_the_host_s_physical_rigs`. Not run in a two-game session. [hypothesis:
   that four bodies hold the rest of the body close enough to the host's]
+
+## 27. Passing through: vaults and mantles (2026-12-10)
+
+- **`motion-out.pass-through`.** A mod whose `mod-displacement` claim moves the player
+  sets it for a frame to move the capsule by that frame's `displacement`, `z` included,
+  through whatever it meets, kept on the ground with no gravity and no jump (the jump
+  intent is dropped that frame). It is for a move the clip carries over or onto
+  something: a vault, a hurdle, a mantle; the mod casts its own rays (`spatial-batch`) to
+  know there is room where it ends. When the mod stops setting it, the capsule's usual
+  movement, gravity included, takes over from where it was left. Other actors and a
+  stunned player ignore it (`RootMotionOverride::player_pass`, `player::step`). [design]
+- **Checked.** Unit test `a_pass_through_lifts_the_player_as_given_and_holds_them_up`
+  (a 40-unit rise over 20 ticks, held up, then falls once it stops). The motion
+  overhaul's crossings use it (anim-overhaul-mod.md §8). [observed 2026-12-10: tests]

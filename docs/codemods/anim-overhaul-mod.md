@@ -427,6 +427,20 @@ the movement more natural without it [observed, 2026-12-10].
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
 steered at most 0.8 rad/s, until 170 units/s, 1.6 s, or standing up.
 
+**Traversal** (as built, 2026-12-10; core `traverse`). On a jump, or at a sprint, the mod
+casts rays ahead: four face rays (0.35 to 1.4 m) and one at 2 m that must not meet a wall
+just behind the face; down rays at the edge, 0.5 m and 0.9 m in, and where a hurdle comes
+down; then rays for room (over the top, standing room on it or at the landing). A thin
+obstacle with level ground beyond is a hurdle, a deeper top or a drop beyond a vault, a top
+that goes on 0.9 m a mantle (jumps only). GASP's 1 m clips are fitted: the run-up warped so
+the face comes where it is (a jump reaches 0.6 m past a clip's whole run-up; a sprint
+starts at the latest start, 0.15 s before the rise), the rise scaled to the top. The
+capsule passes through the obstacle while the clip crosses it (engine
+`motion-out.pass-through`, code-mods-0.4-animation.md §27), until the mantle stands 0.55 m
+in or the hurdle and vault are back down; the clip then holds a moment and matching takes
+over. Where each clip's face lies is read from its root path [observed: motion-bake report
+--frames, 2026-12-10]; that the hands meet the top in game is not checked yet.
+
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon
 right, but the owner found the spine too rigid in play [observed, 2026-12-10].
 

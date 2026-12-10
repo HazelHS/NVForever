@@ -110,7 +110,7 @@ fn npc_feet(app: &App) -> [f32; 3] {
 fn root_motion_moves_a_walked_actor() {
     let mut npcs = std::collections::HashMap::new();
     npcs.insert(NPC, [0.0, 120.0]);
-    let mut app = walk_scene_with(RootMotionOverride { player: None, npcs });
+    let mut app = walk_scene_with(RootMotionOverride { player: None, npcs, ..Default::default() });
     walk(&mut app, 5);
     let start = npc_feet(&app);
     let dt = app.world().resource::<PhysState>().world.params.dt;
@@ -121,4 +121,25 @@ fn root_motion_moves_a_walked_actor() {
         (moved - expected).abs() < expected * 0.1,
         "moved {moved}, expected about {expected}"
     );
+}
+
+#[test]
+fn a_pass_through_lifts_the_player_as_given_and_holds_them_up() {
+    // 2 units up and 1 ahead a tick: up a ledge.
+    let mut app = walk_scene_with(RootMotionOverride {
+        player_pass: Some([1.0, 0.0, 2.0]),
+        ..Default::default()
+    });
+    let start = walk(&mut app, 1);
+    let after = walk(&mut app, 20);
+    assert!((after[2] - start[2] - 40.0).abs() < 1.0, "rose {} of 40", after[2] - start[2]);
+    assert!((after[0] - start[0] - 20.0).abs() < 1.0, "went {} of 20", after[0] - start[0]);
+    // Left up there by the pass: the game's own movement takes over (and falls)
+    // only once the mod stops asking.
+    app.world_mut().resource_mut::<RootMotionOverride>().player_pass = Some([0.0; 3]);
+    let held = walk(&mut app, 10);
+    assert!((held[2] - after[2]).abs() < 0.5, "held at {} from {}", held[2], after[2]);
+    app.world_mut().resource_mut::<RootMotionOverride>().player_pass = None;
+    let fell = walk(&mut app, 60);
+    assert!(fell[2] < after[2] - 20.0, "back to the game: falls from {} to {}", after[2], fell[2]);
 }
