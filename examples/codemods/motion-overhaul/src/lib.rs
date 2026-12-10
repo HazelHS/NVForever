@@ -173,6 +173,11 @@ struct Air {
     since_jump: f32,
     /// Seconds in the air.
     time: f32,
+    /// The ground speed carried through the air (units/s): the landing's pace.
+    /// The capsule's on the frame it touches down is not (the game stops or
+    /// jolts it there) [observed: 0 to 499 units/s at touchdown for the same
+    /// sprint jump, play log of 2026-12-10].
+    carried: f32,
 }
 
 /// What a frame decided for the pose step.
@@ -609,6 +614,7 @@ fn air_step(
         (AirPhase::Ground, true) => {
             air.time = 0.0;
             air.fall_speed = (-rise).max(0.0);
+            air.carried = ground_speed;
             let gait = air_gait(ground_speed);
             let start = AirClips::pick(&clips.start, gait);
             let jump = rise > JUMP_RISE || air.since_jump < JUMP_RECENT;
@@ -626,6 +632,7 @@ fn air_step(
         (AirPhase::Leaving, true) => {
             air.time += dt;
             air.fall_speed = air.fall_speed.max(-rise);
+            air.carried = ground_speed;
             if air.time >= AIR_GRACE || rise < -FALL_FROM {
                 if let Some((c, from)) = clips.fall {
                     player.play(bank, c, from, f32::MAX);
@@ -641,6 +648,7 @@ fn air_step(
         (AirPhase::Rising, true) => {
             air.time += dt;
             air.fall_speed = air.fall_speed.max(-rise);
+            air.carried = ground_speed;
             if player.at_end(bank) || air.time >= RISE_HOLD || rise < -FALL_FROM {
                 if let Some((c, from)) = clips.fall {
                     player.play(bank, c, from, f32::MAX);
@@ -651,27 +659,20 @@ fn air_step(
         (AirPhase::Falling, true) => {
             air.time += dt;
             air.fall_speed = air.fall_speed.max(-rise);
+            air.carried = ground_speed;
         }
         (AirPhase::Rising | AirPhase::Falling, false) => {
             let heavy = usize::from(air.fall_speed > HEAVY_LANDING);
-            let gait = air_gait(
-                ground_speed.max(
-                    frame
-                        .intent
-                        .desired_velocity
-                        .x
-                        .hypot(frame.intent.desired_velocity.y)
-                        * 0.5,
-                ),
-            );
+            let gait = air_gait(air.carried);
             if let Some((c, from)) = AirClips::pick(&clips.land[heavy], gait) {
                 let left = bank.clips[c as usize].length() - from;
                 let hold = (LAND_HOLD[usize::from(gait > 0)] + TOUCHDOWN_LEAD).min(left);
                 player.play(bank, c, from, hold);
                 lines.push(format!(
-                    "landed after {:.2} s falling at {:.0} units/s: {}",
+                    "landed after {:.2} s falling at {:.0} units/s, carried at {:.0}: {}",
                     air.time,
                     air.fall_speed,
+                    air.carried,
                     name(c)
                 ));
             } else {

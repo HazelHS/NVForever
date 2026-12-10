@@ -408,7 +408,7 @@ run_seconds = 20
 expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: jumps: a fall loop and (\d+) take-off and landing clips', range = [4, 12], label = "the bank's jump clips are found" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: jump at (\d+) units/s: M_Neutral_Jump_F_Start_Stand', range = [0, 59], label = "a standing jump plays the standing take-off" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed after \d+\.\d\d s falling at \d+ units/s: M_Neutral_Jump_F_Land_', min = 2, label = "each jump ends in a landing clip" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed after \d+\.\d\d s falling at \d+ units/s, carried at \d+: M_Neutral_Jump_F_Land_', min = 2, label = "each jump ends in a landing clip" },
   { text = "motion-overhaul: stick: a full walk at 0.45 of a push, a run from 0.95, the least pace 0.35 of the walk's", label = "the mod reads its stick settings (config.toml defaults)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed \d+ to (\d+) units/s over', range = [170, 260], label = "the stick pushed 0.7: the mod's curve asks for a pace between the walk's and the run's" },
   { text = "controls: Sprint bound to G (was None)", label = "the run binds Sprint on the Controls tab" },
@@ -416,6 +416,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: sprint clips from M_Neutral_Sprint_', label = "the mod plays the sprint clips while sprinting" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed \d+ to (\d+) units/s over', range = [440, 560], label = "the sprint's speed reaches the mod (1.45 x the run)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: jump at (\d+) units/s: M_Neutral_Jump_F_Start_Sprint', range = [400, 600], label = "a jump while sprinting plays the sprint's take-off" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed after \d+\.\d\d s falling at \d+ units/s, carried at (\d+): M_Neutral_Jump_F_Land_Sprint_', range = [400, 600], label = "the sprint jump lands with the sprint's landing, by the speed carried through the air" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
