@@ -1,0 +1,842 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Motion matching (overhaul doc §7.1-7.4): every frame of the bank's clips that
+//! carry root motion is a database entry described by a feature vector (where
+//! the feet are and how they move, how the hips move, where the root goes in
+//! the next second and which way it will face, and the stance). The player's
+//! wish, run forward through the character simulation, gives the query's
+//! trajectory; the pose half of the query is the frame now playing. The best
+//! entry is searched for on a timer and when a clip ends, and a switch is
+//! smoothed by inertialization: the old pose's difference from the new decays
+//! away.
+//!
+//! All features are in source metres and in the canonical frame of the root
+//! at that frame (+X right, +Y forward, +Z up), so the database does not depend
+//! on the target skeleton.
+
+use crate::bank::{Bank, Clip, Gait, Stance};
+use crate::graph::{sample_into, Blend};
+use crate::math::{v3, QAccum, Q, V3};
+use crate::sim::wrap;
+
+/// Feature layout: ankles' places (6), ankles' velocities (6), hip velocity
+/// (3), trajectory places at three times ahead (6), trajectory facings (6),
+/// stance (1).
+pub const FEATURES: usize = 28;
+/// The trajectory's times ahead, in frames of the bank's rate (30 a second).
+pub const AHEAD: [usize; 3] = [10, 20, 30];
+/// The same in seconds, for the query.
+pub const AHEAD_SECONDS: [f32; 3] = [1.0 / 3.0, 2.0 / 3.0, 1.0];
+/// Feature groups: first, end, weight.
+const GROUPS: [(usize, usize, f32); 6] = [
+    (0, 6, 0.75),
+    (6, 12, 1.0),
+    (12, 15, 1.0),
+    (15, 21, 1.0),
+    (21, 27, 1.5),
+    (27, 28, 4.0),
+];
+const DB_MAGIC: &[u8; 4] = b"MMDB";
+/// Seconds between searches while a clip plays on.
+pub const SEARCH_EVERY: f32 = 0.1;
+/// Seconds for a switch's pose difference to halve.
+pub const INERT_HALFLIFE: f32 = 0.1;
+/// Seconds for the body yaw to halve its gap to the simulation's.
+pub const ADJUST_HALFLIFE: f32 = 0.35;
+/// The body yaw is kept within this of the simulation's (radians).
+pub const MAX_YAW_GAP: f32 = 1.0;
+/// A clip "ends moving" when its root goes faster than this over its last
+/// frames (metres a second); its last second cannot be searched.
+const MOVING_END: f32 = 0.3;
+/// The best entry must be cheaper than this share of the current one to switch.
+const SWITCH_SHARE: f32 = 0.95;
+/// Frames either side of the playing frame that count as the same place.
+const SAME_PLACE: i64 = 6;
+
+/// A root place: x right, y forward (metres), yaw counter-clockwise (radians).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub yaw: f32,
+}
+
+impl Place {
+    fn from(a: [f32; 3]) -> Place {
+        Place {
+            x: a[0],
+            y: a[1],
+            yaw: a[2],
+        }
+    }
+    /// `b`, given in this place's frame, in the outer frame.
+    pub fn then(self, b: Place) -> Place {
+        let (s, c) = self.yaw.sin_cos();
+        Place {
+            x: self.x + c * b.x - s * b.y,
+            y: self.y + s * b.x + c * b.y,
+            yaw: self.yaw + b.yaw,
+        }
+    }
+    /// `b` in this place's frame.
+    pub fn to_local(self, b: Place) -> Place {
+        let (dx, dy) = (b.x - self.x, b.y - self.y);
+        let (s, c) = self.yaw.sin_cos();
+        Place {
+            x: c * dx + s * dy,
+            y: -s * dx + c * dy,
+            yaw: b.yaw - self.yaw,
+        }
+    }
+    /// A point given in this place's frame, in the outer frame.
+    fn point(self, p: V3) -> V3 {
+        let (s, c) = self.yaw.sin_cos();
+        v3(self.x + c * p.x - s * p.y, self.y + s * p.x + c * p.y, p.z)
+    }
+    /// A point of the outer frame in this place's frame.
+    fn local_point(self, p: V3) -> V3 {
+        let (dx, dy) = (p.x - self.x, p.y - self.y);
+        let (s, c) = self.yaw.sin_cos();
+        v3(c * dx + s * dy, -s * dx + c * dy, p.z)
+    }
+    fn inverse(self) -> Place {
+        self.to_local(Place::default())
+    }
+}
+
+/// The root's place at frame `i` of `clip`: a loop goes on round (its last
+/// frame is its first again), any other clip holds its ends.
+pub fn place_at(clip: &Clip, i: i64) -> Place {
+    let n = clip.root.len();
+    if n == 0 {
+        return Place::default();
+    }
+    let last = (n - 1) as i64;
+    if !clip.looping || last == 0 {
+        return Place::from(clip.root[i.clamp(0, last) as usize]);
+    }
+    let (laps, j) = (i.div_euclid(last), i.rem_euclid(last));
+    let lap = Place::from(clip.root[last as usize]);
+    let step = if laps >= 0 { lap } else { lap.inverse() };
+    let mut p = Place::default();
+    for _ in 0..laps.unsigned_abs() {
+        p = p.then(step);
+    }
+    p.then(Place::from(clip.root[j as usize]))
+}
+
+/// The root's place at `t` seconds, between frames.
+pub fn place_at_time(clip: &Clip, t: f32) -> Place {
+    let f = t * clip.rate;
+    let i = f.floor();
+    let (a, b) = (place_at(clip, i as i64), place_at(clip, i as i64 + 1));
+    let u = f - i;
+    Place {
+        x: a.x + (b.x - a.x) * u,
+        y: a.y + (b.y - a.y) * u,
+        yaw: a.yaw + wrap(b.yaw - a.yaw) * u,
+    }
+}
+
+fn frame_of(clip: &Clip, i: i64) -> usize {
+    let last = clip.frames.saturating_sub(1) as i64;
+    if clip.looping && last > 0 {
+        i.rem_euclid(last) as usize
+    } else {
+        i.clamp(0, last) as usize
+    }
+}
+
+/// One frame's raw features.
+fn features(clip: &Clip, f: usize) -> [f32; FEATURES] {
+    let mut out = [0.0; FEATURES];
+    let here = place_at(clip, f as i64);
+    let (f0, f1) = if f + 1 < clip.frames as usize || clip.looping {
+        (f as i64, f as i64 + 1)
+    } else {
+        (f as i64 - 1, f as i64)
+    };
+    let (p0, p1) = (place_at(clip, f0), place_at(clip, f1));
+    let (i0, i1) = (frame_of(clip, f0), frame_of(clip, f1));
+    let vel = |a: V3, b: V3| {
+        let w = p1.point(b) - p0.point(a);
+        let local = here.local_point(here.point(V3::ZERO) + w);
+        local * clip.rate
+    };
+    if let (Some(fa), Some(fb), Some(fh)) = (clip.feet.get(i0), clip.feet.get(i1), clip.feet.get(f))
+    {
+        for side in 0..2 {
+            out[side * 3..side * 3 + 3].copy_from_slice(&fh[side].to_array());
+            out[6 + side * 3..9 + side * 3].copy_from_slice(&vel(fa[side], fb[side]).to_array());
+        }
+    }
+    if let (Some(&ha), Some(&hb)) = (clip.pelvis.get(i0), clip.pelvis.get(i1)) {
+        out[12..15].copy_from_slice(&vel(ha, hb).to_array());
+    }
+    for (k, ahead) in AHEAD.iter().enumerate() {
+        let p = here.to_local(place_at(clip, f as i64 + *ahead as i64));
+        out[15 + k * 2] = p.x;
+        out[16 + k * 2] = p.y;
+        out[21 + k * 2] = -p.yaw.sin();
+        out[22 + k * 2] = p.yaw.cos();
+    }
+    out[27] = if clip.stance == Stance::Crouch {
+        1.0
+    } else {
+        0.0
+    };
+    out
+}
+
+/// The searchable frames of a clip: none without root motion (an idle needs
+/// none), and no frame of a clip that ends moving whose second ahead runs off
+/// its end.
+fn searchable(clip: &Clip) -> usize {
+    let frames = clip.frames as usize;
+    if clip.root.is_empty() && clip.gait != Gait::Idle {
+        return 0;
+    }
+    if clip.looping {
+        return frames.saturating_sub(1).max(1);
+    }
+    let n = clip.root.len();
+    let ends_moving = n > 6 && {
+        let (a, b) = (Place::from(clip.root[n - 6]), Place::from(clip.root[n - 1]));
+        ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt() * clip.rate / 5.0 > MOVING_END
+    };
+    if ends_moving {
+        frames.saturating_sub(AHEAD[2])
+    } else {
+        frames
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Database {
+    /// (clip, frame) per entry.
+    pub entries: Vec<(u32, u32)>,
+    /// Normalised features, entry-major.
+    data: Vec<f32>,
+    mean: [f32; FEATURES],
+    scale: [f32; FEATURES],
+    /// Per clip: its first entry and how many it has.
+    clip_entries: Vec<(usize, usize)>,
+}
+
+/// What the player state reports about a frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Switch {
+    pub from: Option<u32>,
+    pub to: u32,
+    pub frame: u32,
+    pub cost: f32,
+}
+
+impl Database {
+    /// Builds the database from every clip with root motion (and the idles).
+    pub fn new(bank: &Bank) -> Database {
+        let mut db = Database {
+            clip_entries: vec![(0, 0); bank.clips.len()],
+            ..Default::default()
+        };
+        let mut raw = Vec::new();
+        for (c, clip) in bank.clips.iter().enumerate() {
+            let n = searchable(clip);
+            db.clip_entries[c] = (db.entries.len(), n);
+            for f in 0..n {
+                db.entries.push((c as u32, f as u32));
+                raw.extend_from_slice(&features(clip, f));
+            }
+        }
+        let n = db.entries.len().max(1) as f32;
+        for d in 0..FEATURES {
+            db.mean[d] = (0..db.entries.len())
+                .map(|e| raw[e * FEATURES + d])
+                .sum::<f32>()
+                / n;
+        }
+        for &(first, end, weight) in &GROUPS {
+            // One spread for a group, so its parts keep their proportions.
+            let var: f32 = (first..end)
+                .map(|d| {
+                    (0..db.entries.len())
+                        .map(|e| (raw[e * FEATURES + d] - db.mean[d]).powi(2))
+                        .sum::<f32>()
+                        / n
+                })
+                .sum::<f32>()
+                / (end - first) as f32;
+            let spread = var.sqrt().max(1e-3);
+            db.scale[first..end].fill(weight / spread);
+        }
+        db.data = raw
+            .chunks(FEATURES)
+            .flat_map(|e| (0..FEATURES).map(move |d| (e[d] - db.mean[d]) * db.scale[d]))
+            .collect();
+        db
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The database as the bank stores it (baked by motion-bake: building it
+    /// costs more than a mod's start-up allows).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16 + self.data.len() * 4 + self.entries.len() * 8);
+        out.extend_from_slice(DB_MAGIC);
+        let u32s = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
+        u32s(&mut out, FEATURES as u32);
+        u32s(&mut out, self.clip_entries.len() as u32);
+        for &(first, n) in &self.clip_entries {
+            u32s(&mut out, first as u32);
+            u32s(&mut out, n as u32);
+        }
+        for v in self.mean.iter().chain(&self.scale).chain(&self.data) {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    /// Reads a baked database for `bank`, checking it fits the bank's clips.
+    pub fn from_bytes(bytes: &[u8], bank: &Bank) -> Result<Database, String> {
+        let mut at = 0usize;
+        let mut take = |n: usize| -> Result<&[u8], String> {
+            let end = at.checked_add(n).filter(|&e| e <= bytes.len());
+            let end = end.ok_or("the matching database ends early")?;
+            let out = &bytes[at..end];
+            at = end;
+            Ok(out)
+        };
+        if take(4)? != DB_MAGIC {
+            return Err("not a matching database".into());
+        }
+        let u32_of = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
+        if u32_of(take(4)?) != FEATURES {
+            return Err("the matching database has other features; bake the bank again".into());
+        }
+        let clips = u32_of(take(4)?);
+        if clips != bank.clips.len() {
+            return Err(format!(
+                "the matching database is for {clips} clips, the bank has {}",
+                bank.clips.len()
+            ));
+        }
+        let mut db = Database {
+            clip_entries: Vec::with_capacity(clips),
+            ..Default::default()
+        };
+        let mut total = 0usize;
+        for (c, clip) in bank.clips.iter().enumerate() {
+            let pair = take(8)?;
+            let (first, n) = (u32_of(&pair[..4]), u32_of(&pair[4..]));
+            if first != total || n > clip.frames as usize {
+                return Err(format!("the matching database's clip {c} does not fit"));
+            }
+            db.clip_entries.push((first, n));
+            db.entries.extend((0..n).map(|f| (c as u32, f as u32)));
+            total += n;
+        }
+        let floats: Vec<f32> = take((2 * FEATURES + total * FEATURES) * 4)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        db.mean.copy_from_slice(&floats[..FEATURES]);
+        db.scale.copy_from_slice(&floats[FEATURES..2 * FEATURES]);
+        db.data = floats[2 * FEATURES..].to_vec();
+        if at != bytes.len() {
+            return Err("bytes after the matching database".into());
+        }
+        Ok(db)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The clips that have entries.
+    pub fn clips(&self) -> usize {
+        self.clip_entries.iter().filter(|c| c.1 > 0).count()
+    }
+
+    fn entry_of(&self, clip: u32, frame: usize) -> Option<usize> {
+        let &(first, n) = self.clip_entries.get(clip as usize)?;
+        (n > 0).then(|| first + frame.min(n - 1))
+    }
+
+    fn row(&self, e: usize) -> &[f32] {
+        &self.data[e * FEATURES..(e + 1) * FEATURES]
+    }
+
+    /// The cheapest entry for a normalised query, and its cost, comparing the
+    /// features from `first` on (15: the trajectory and stance alone).
+    fn search(&self, query: &[f32; FEATURES], first: usize) -> Option<(usize, f32)> {
+        let mut best: Option<(usize, f32)> = None;
+        for e in 0..self.entries.len() {
+            let row = self.row(e);
+            let mut cost = 0.0;
+            for d in first..FEATURES {
+                let x = row[d] - query[d];
+                cost += x * x;
+                if best.is_some_and(|b| cost >= b.1) {
+                    break;
+                }
+            }
+            if best.is_none_or(|b| cost < b.1) {
+                best = Some((e, cost));
+            }
+        }
+        best
+    }
+
+    fn cost(&self, e: usize, query: &[f32; FEATURES]) -> f32 {
+        self.row(e)
+            .iter()
+            .zip(query)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum()
+    }
+}
+
+/// The wish, as the simulation sees it ahead: for each of `AHEAD_SECONDS`, the
+/// capsule's displacement from now (world x, y, game units) and its yaw (game
+/// heading, radians, clockwise).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ahead {
+    pub moved: [[f32; 2]; 3],
+    pub yaw: [f32; 3],
+    pub crouch: bool,
+}
+
+/// One actor's motion-matching playback (kept in the mod's memory).
+#[derive(Clone, Debug, Default)]
+pub struct Player {
+    pub clip: u32,
+    pub time: f32,
+    since_search: f32,
+    /// The visible body's yaw (game heading, radians, clockwise).
+    pub body_yaw: f32,
+    started: bool,
+    /// The switch's pose difference and its age.
+    offset: Vec<Q>,
+    offset_pelvis: V3,
+    offset_age: f32,
+    last: Option<(Vec<Q>, V3)>,
+}
+
+fn decay(age: f32, halflife: f32) -> f32 {
+    (-age * std::f32::consts::LN_2 / halflife.max(1e-4)).exp()
+}
+
+fn pose_at(bank: &Bank, clip: u32, time: f32) -> (Vec<Q>, V3) {
+    let tracks = bank.tracks.len();
+    let mut rot = vec![QAccum::default(); tracks];
+    let mut pelvis = V3::ZERO;
+    let c = &bank.clips[clip as usize];
+    let t = if c.looping {
+        time.rem_euclid(c.length().max(1e-3))
+    } else {
+        time.clamp(0.0, c.length())
+    };
+    sample_into(c, tracks, t, 1.0, &mut rot, &mut pelvis);
+    (rot.iter().map(QAccum::get).collect(), pelvis)
+}
+
+impl Player {
+    /// The normalised query: the playing frame's pose half and the wish's
+    /// trajectory in the body's frame (`scale`: game units a source metre).
+    fn query(
+        &self,
+        db: &Database,
+        ahead: &Ahead,
+        scale: f32,
+        playing: Option<usize>,
+    ) -> [f32; FEATURES] {
+        // The pose half straight from the playing entry (already normalised);
+        // before anything plays, the mean pose (0 once normalised).
+        let mut q = [0.0; FEATURES];
+        if let Some(e) = playing {
+            q[..15].copy_from_slice(&db.row(e)[..15]);
+        }
+        let (s, c) = self.body_yaw.sin_cos();
+        for k in 0..3 {
+            let [wx, wy] = ahead.moved[k];
+            // World to the body's frame (right, forward), then to source metres.
+            let right = (wx * c - wy * s) / scale.max(1e-3);
+            let forward = (wx * s + wy * c) / scale.max(1e-3);
+            let turn = wrap(ahead.yaw[k] - self.body_yaw);
+            let feats = [
+                (15 + k * 2, right),
+                (16 + k * 2, forward),
+                (21 + k * 2, turn.sin()),
+                (22 + k * 2, turn.cos()),
+            ];
+            for (d, v) in feats {
+                q[d] = (v - db.mean[d]) * db.scale[d];
+            }
+        }
+        let crouch = if ahead.crouch { 1.0 } else { 0.0 };
+        q[27] = (crouch - db.mean[27]) * db.scale[27];
+        q
+    }
+
+    /// Advances by `dt`, searching when due, and returns the pose and any switch.
+    /// `sim_yaw` is the simulation's yaw the body is held near.
+    pub fn update(
+        &mut self,
+        bank: &Bank,
+        db: &Database,
+        dt: f32,
+        ahead: &Ahead,
+        sim_yaw: f32,
+        scale: f32,
+    ) -> (Blend, Option<Switch>) {
+        let dt = dt.clamp(0.0, 0.25);
+        let mut switch = None;
+        // A switch's difference shows whole on its own frame, then decays.
+        self.offset_age += dt;
+        let mut force = !self.started;
+        if !self.started {
+            self.body_yaw = sim_yaw;
+        }
+        if self.started {
+            // Play on; the body turns as the clip's root turns.
+            let clip = &bank.clips[self.clip as usize];
+            let before = place_at_time(clip, self.time);
+            self.time += dt;
+            if !clip.looping && self.time >= clip.length() {
+                self.time = clip.length();
+                force = true;
+            }
+            let after = place_at_time(clip, self.time);
+            self.body_yaw = wrap(self.body_yaw - wrap(after.yaw - before.yaw));
+        }
+        // Held near the simulation's yaw.
+        let gap = wrap(sim_yaw - self.body_yaw);
+        let pull = 1.0 - decay(dt, ADJUST_HALFLIFE);
+        let mut yaw = self.body_yaw + gap * pull;
+        let gap = wrap(sim_yaw - yaw);
+        if gap.abs() > MAX_YAW_GAP {
+            yaw = sim_yaw - MAX_YAW_GAP * gap.signum();
+        }
+        self.body_yaw = wrap(yaw);
+
+        self.since_search += dt;
+        let frame = (self.time * bank.clips[self.clip as usize].rate).round() as usize;
+        let playing = if self.started {
+            db.entry_of(self.clip, frame)
+        } else {
+            None
+        };
+        let crouch_now = bank.clips[self.clip as usize].stance == Stance::Crouch;
+        if self.since_search >= SEARCH_EVERY
+            || force
+            || (self.started && crouch_now != ahead.crouch)
+        {
+            self.since_search = 0.0;
+            let q = self.query(db, ahead, scale, playing);
+            // With nothing playing there is no pose to match: the trajectory alone.
+            let first = if playing.is_some() { 0 } else { 15 };
+            if let Some((best, cost)) = db.search(&q, first) {
+                let (clip, f) = db.entries[best];
+                let current = playing.map(|e| db.cost(e, &q));
+                let same_place = self.started
+                    && clip == self.clip
+                    && (f as i64 - frame as i64).abs() <= SAME_PLACE;
+                let better = current.is_none_or(|c| cost < c * SWITCH_SHARE) || force;
+                if !same_place && better {
+                    let new_time = f as f32 / bank.clips[clip as usize].rate;
+                    if let Some((last_rot, last_pelvis)) = &self.last {
+                        // Inertialization: the old pose's difference decays.
+                        let (rot, pelvis) = pose_at(bank, clip, new_time);
+                        self.offset = last_rot
+                            .iter()
+                            .zip(&rot)
+                            .map(|(a, b)| (*a * b.conj()).normalized())
+                            .collect();
+                        self.offset_pelvis = *last_pelvis - pelvis;
+                        self.offset_age = 0.0;
+                    }
+                    switch = Some(Switch {
+                        from: self.started.then_some(self.clip),
+                        to: clip,
+                        frame: f,
+                        cost,
+                    });
+                    self.clip = clip;
+                    self.time = new_time;
+                    self.started = true;
+                }
+            }
+        }
+
+        let (mut rot, mut pelvis) = pose_at(bank, self.clip, self.time);
+        if !self.offset.is_empty() {
+            let w = decay(self.offset_age, INERT_HALFLIFE);
+            if w < 1e-3 {
+                self.offset.clear();
+            } else {
+                for (r, o) in rot.iter_mut().zip(&self.offset) {
+                    *r = (Q::IDENTITY.nlerp(*o, w) * *r).normalized();
+                }
+                pelvis = pelvis + self.offset_pelvis * w;
+            }
+        }
+        self.last = Some((rot.clone(), pelvis));
+        (
+            Blend {
+                rot,
+                pelvis,
+                used: vec![(self.clip as usize, 1.0)],
+            },
+            switch,
+        )
+    }
+}
+
+/// Whether a bank can be motion matched: most of its moving clips carry root motion.
+pub fn usable(bank: &Bank) -> bool {
+    let moving: Vec<&Clip> = bank.clips.iter().filter(|c| c.gait != Gait::Idle).collect();
+    !moving.is_empty() && moving.iter().filter(|c| !c.root.is_empty()).count() * 2 > moving.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bank::{Region, Track};
+
+    /// One track turning about Z; the root walks forward `speed` m/s and turns
+    /// `turn` rad/s.
+    fn clip(
+        name: &str,
+        gait: Gait,
+        stance: Stance,
+        speed: f32,
+        turn: f32,
+        looping: bool,
+        frames: u32,
+    ) -> Clip {
+        let rate = 30.0;
+        let mut root = Vec::new();
+        let mut p = Place::default();
+        for _ in 0..frames {
+            root.push([p.x, p.y, p.yaw]);
+            p = p.then(Place {
+                x: 0.0,
+                y: speed / rate,
+                yaw: turn / rate,
+            });
+        }
+        Clip {
+            name: name.into(),
+            stance,
+            gait,
+            angle: 0.0,
+            looping,
+            rate,
+            frames,
+            velocity: v3(0.0, speed, 0.0),
+            cycles: vec![0.0],
+            rot: (0..frames)
+                .map(|f| Q::from_axis_angle(v3(0.0, 0.0, 1.0), 0.01 * f as f32 + speed))
+                .collect(),
+            pelvis: vec![V3::ZERO; frames as usize],
+            root: if speed == 0.0 && turn == 0.0 {
+                Vec::new()
+            } else {
+                root
+            },
+            feet: vec![[v3(-0.1, 0.0, 0.1), v3(0.1, 0.0, 0.1)]; frames as usize],
+        }
+    }
+
+    fn bank() -> Bank {
+        Bank {
+            tracks: vec![Track {
+                target: "Pelvis".into(),
+                source: "pelvis".into(),
+                target_aim: String::new(),
+                source_dir: None,
+                region: Region::Body,
+            }],
+            pelvis_track: 0,
+            source_leg: 1.0,
+            target_legs: Default::default(),
+            matching: Vec::new(),
+            clips: vec![
+                clip("idle", Gait::Idle, Stance::Stand, 0.0, 0.0, true, 61),
+                clip("walk", Gait::Walk, Stance::Stand, 1.5, 0.0, true, 31),
+                clip("run", Gait::Run, Stance::Stand, 4.0, 0.0, true, 25),
+                clip("turn_l", Gait::Other, Stance::Stand, 0.0, 1.6, false, 31),
+                clip(
+                    "crouch_walk",
+                    Gait::Walk,
+                    Stance::Crouch,
+                    1.0,
+                    0.0,
+                    true,
+                    31,
+                ),
+            ],
+        }
+    }
+
+    fn ahead_of(speed: f32, turn: f32, crouch: bool) -> Ahead {
+        // Heading 0 (north, +Y); `turn` radians clockwise by the end.
+        let mut a = Ahead {
+            crouch,
+            ..Default::default()
+        };
+        for k in 0..3 {
+            a.moved[k] = [0.0, speed * AHEAD_SECONDS[k]];
+            a.yaw[k] = turn * AHEAD_SECONDS[k];
+        }
+        a
+    }
+
+    fn settle(ahead: Ahead) -> (Player, u32) {
+        let bank = bank();
+        let db = Database::new(&bank);
+        let mut p = Player::default();
+        for _ in 0..30 {
+            p.update(&bank, &db, 1.0 / 30.0, &ahead, 0.0, 1.0);
+        }
+        (p.clone(), p.clip)
+    }
+
+    #[test]
+    fn places_compose_and_loops_go_on_round() {
+        let a = Place {
+            x: 1.0,
+            y: 2.0,
+            yaw: 0.5,
+        };
+        let b = Place {
+            x: -0.3,
+            y: 0.7,
+            yaw: -0.2,
+        };
+        let c = a.then(b);
+        let back = a.to_local(c);
+        assert!(
+            (back.x - b.x).abs() < 1e-5
+                && (back.y - b.y).abs() < 1e-5
+                && (back.yaw - b.yaw).abs() < 1e-5
+        );
+        let inv = a.inverse();
+        let id = a.then(inv);
+        assert!(id.x.abs() < 1e-5 && id.y.abs() < 1e-5 && id.yaw.abs() < 1e-5);
+        let walk = clip("walk", Gait::Walk, Stance::Stand, 1.5, 0.0, true, 31);
+        // One lap is 30 frames (one second): 60 frames ahead is 3 m on.
+        assert!((place_at(&walk, 90).y - 4.5).abs() < 1e-3);
+        assert!((place_at(&walk, -30).y + 1.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn features_see_the_trajectory_and_the_feet_move_backwards_under_a_walk() {
+        let walk = clip("walk", Gait::Walk, Stance::Stand, 1.5, 0.0, true, 31);
+        let f = features(&walk, 3);
+        assert!(
+            (f[16] - 0.5).abs() < 1e-3 && (f[20] - 1.5).abs() < 1e-3,
+            "{f:?}"
+        );
+        // Fixed under the root, the feet travel with it: forward at 1.5 m/s.
+        assert!((f[7] - 1.5).abs() < 1e-2, "{f:?}");
+        assert!((f[22] - 1.0).abs() < 1e-5 && f[27] == 0.0);
+    }
+
+    #[test]
+    fn a_clip_that_ends_moving_keeps_its_last_second_out() {
+        let start = clip("start", Gait::Other, Stance::Stand, 2.0, 0.0, false, 45);
+        assert_eq!(searchable(&start), 15);
+        let stop = clip("turn", Gait::Other, Stance::Stand, 0.0, 1.0, false, 45);
+        assert_eq!(searchable(&stop), 45);
+        let inplace = clip("inplace", Gait::Walk, Stance::Stand, 0.0, 0.0, true, 31);
+        assert_eq!(searchable(&inplace), 0);
+    }
+
+    #[test]
+    fn the_search_follows_the_wish() {
+        assert_eq!(settle(ahead_of(0.0, 0.0, false)).1, 0, "standing: the idle");
+        assert_eq!(settle(ahead_of(1.5, 0.0, false)).1, 1, "1.5 m/s: the walk");
+        assert_eq!(settle(ahead_of(4.0, 0.0, false)).1, 2, "4 m/s: the run");
+        assert_eq!(
+            settle(ahead_of(1.0, 0.0, true)).1,
+            4,
+            "crouched: the crouched walk"
+        );
+    }
+
+    #[test]
+    fn turning_on_the_spot_picks_the_turn_and_the_body_turns_with_its_root() {
+        let bank = bank();
+        let db = Database::new(&bank);
+        let mut p = Player::default();
+        // Facing turns 1.6 rad anti-clockwise over the second: heading −1.6.
+        let a = ahead_of(0.0, -1.6, false);
+        let (_, s) = p.update(&bank, &db, 1.0 / 30.0, &a, 0.0, 1.0);
+        assert_eq!(s.map(|s| s.to), Some(3));
+        let before = p.body_yaw;
+        for _ in 0..5 {
+            // The simulation's yaw stays put: only the clip turns the body.
+            p.update(&bank, &db, 1.0 / 30.0, &a, before, 1.0);
+        }
+        assert_eq!(p.clip, 3);
+        assert!(p.body_yaw < before - 0.05, "{} {}", p.body_yaw, before);
+    }
+
+    #[test]
+    fn a_switch_is_smoothed_and_the_difference_dies_away() {
+        let bank = bank();
+        let db = Database::new(&bank);
+        let mut p = Player::default();
+        let idle = ahead_of(0.0, 0.0, false);
+        let mut last = Blend::default();
+        for _ in 0..10 {
+            last = p.update(&bank, &db, 1.0 / 30.0, &idle, 0.0, 1.0).0;
+        }
+        let run = ahead_of(4.0, 0.0, false);
+        let mut switched = false;
+        let mut first = None;
+        for _ in 0..6 {
+            let (b, s) = p.update(&bank, &db, 1.0 / 30.0, &run, 0.0, 1.0);
+            if s.is_some() && first.is_none() {
+                switched = true;
+                first = Some(b.rot[0]);
+            }
+        }
+        assert!(switched);
+        // Right after the switch the pose is still near the idle's.
+        let jump = (last.rot[0].conj() * first.unwrap()).angle();
+        assert!(jump < 0.2, "{jump}");
+        for _ in 0..60 {
+            p.update(&bank, &db, 1.0 / 30.0, &run, 0.0, 1.0);
+        }
+        assert!(p.offset.is_empty());
+    }
+
+    #[test]
+    fn a_baked_database_reads_back_and_refuses_another_bank() {
+        let bank = bank();
+        let db = Database::new(&bank);
+        let back = Database::from_bytes(&db.to_bytes(), &bank).unwrap();
+        assert_eq!(back.entries, db.entries);
+        assert_eq!(back.data, db.data);
+        assert_eq!(back.clip_entries, db.clip_entries);
+        let mut other = bank.clone();
+        other.clips.pop();
+        assert!(Database::from_bytes(&db.to_bytes(), &other).is_err());
+        assert!(Database::from_bytes(&db.to_bytes()[..20], &bank).is_err());
+    }
+
+    #[test]
+    fn a_bank_without_root_motion_is_not_matched() {
+        let mut b = bank();
+        assert!(usable(&b));
+        for c in &mut b.clips {
+            c.root.clear();
+        }
+        assert!(!usable(&b));
+    }
+}

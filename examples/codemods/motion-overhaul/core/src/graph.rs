@@ -378,6 +378,8 @@ mod tests {
                 .map(|f| Q::from_axis_angle(v3(0.0, 0.0, 1.0), turn * f as f32 / 30.0))
                 .collect(),
             pelvis: vec![V3::ZERO; frames as usize],
+            root: Vec::new(),
+            feet: Vec::new(),
         }
     }
 
@@ -393,6 +395,7 @@ mod tests {
             pelvis_track: 0,
             source_leg: 1.0,
             target_legs: Default::default(),
+            matching: Vec::new(),
             clips: vec![
                 clip("idle", Gait::Idle, 0.0, 0.0, 0.0),
                 clip("walk_f", Gait::Walk, 0.0, 1.5, 0.1),

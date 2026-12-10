@@ -50,7 +50,23 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
     - `R_rest` is the bone's own rest rotation.
   - The pose is written only to the mapped bones and the bones above them,
     never to the skeleton's root, which the engine places in the world.
-- **Blend.** One shared step phase keeps all loops in step. The loops in use are:
+- **Motion matching (`core/src/mm.rs`), when the clips carry root motion.**
+  Every frame of the bank's clips is a database entry, described by where the
+  feet are and how they move, how the hips move, where the root goes in the next
+  second and which way it will face, and the stance. `motion-bake` builds the
+  database into the bank.
+  - Every 0.1 s, at a clip's end and when the stance changes, the mod searches
+    the database. The query's trajectory is the character simulation run ahead
+    (where the capsule will be and which way it will face in 1/3, 2/3 and 1 s),
+    and its pose half is the frame now playing.
+  - A better match starts playing from that frame. The difference from the old
+    pose decays away (inertialization), so a switch does not pop.
+  - So starts, stops, pivots, turns while moving and turns on the spot play
+    when the wish calls for them, standing and crouched.
+  - The body turns as the playing clip's root turns, held near the simulation's
+    yaw. The capsule follows the simulation.
+- **Blend (the fallback, for clips without root motion).** One shared step phase
+  keeps all loops in step. The loops in use are:
   - the idle;
   - walk, run and sprint loops in up to 8 directions, or the crouched set while
     sneaking.
@@ -107,18 +123,32 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 cd examples/codemods/motion-overhaul
 cargo build --release -p motion-bake
 ./target/release/motion-bake import --profile profiles/ue5-mannequin.toml \
-    --clips clips-locomotion.toml --source <folder of clips> \
+    --clips clips-matching.toml --source <folder of clips> \
     --out package/clips/locomotion.nvmb
 ```
 
+- **Which list.** `clips-matching.toml` (288 clips: idles, loops, starts,
+  stops, pivots, turns while moving and on the spot, standing and crouched) makes
+  a motion-matching bank; it needs clips that keep their root motion.
+  `clips-locomotion.toml` (29 loops) feeds only the blend graph and works with
+  in-place clips.
+- **Root motion.** The bank keeps each clip's root path (travel and turn) when
+  the source's root moves. Unreal's glTF exporter drops it (the root's keys come
+  out as identity); export FBX from Unreal instead and convert with Blender:
+
+  ```
+  blender -b --factory-startup -P tools/fbx2gltf.py -- <fbx folder> <gltf folder> [name filter] [--skip-existing]
+  ```
+
+  `motion-bake report` prints each clip's root travel and turn, or "no root
+  motion".
 - **Where the tool looks for a clip.** For each `file` it tries, in order:
   `<source>/<file>/<file>.gltf`, `<source>/<file>/<file>.glb`,
   `<source>/<file>.gltf` and `<source>/<file>.glb`.
 - **What it prints.** One line per clip: the measured speed, the direction of
   travel, the step cycles and the planted frames. It warns when a clip travels
   more than 30° away from the angle the list gives it.
-- **FBX clips.** Convert them to glTF first, for example with Blender's
-  exporter, and include the armature.
+- **FBX clips.** Convert them to glTF first (`tools/fbx2gltf.py` above).
 - **Other skeletons.** A skeleton other than the UE5 mannequin needs its own
   profile; copy `ue5-mannequin.toml` and change the bone names.
 
@@ -154,8 +184,12 @@ log lines check how long each change took.
 ## Limits (milestone A)
 
 - **Player only.** NPCs are milestone D.
-- **No motion matching yet.** The body's weight comes from the simulation and a
-  blend graph (overhaul doc §7.5), not from searching a clip database (§7.1-7.4).
+- **Motion matching is brute force.** Each search compares every frame of the
+  database (28,169 with the full list). It fits the frame budget, but a bigger
+  database will need a faster search.
+- **First frame.** Once in a while the first motion frame after loading runs
+  over the time budget, and the engine restarts the mod's motion half.
+  Play goes on normally after that.
 - **No starts, stops, turns in place or pivots.** The loops blend in and out.
   Those clips need root motion in the bake. The glTF exports used so far lost it:
   their root is still in both position and yaw. A turn clip's planted foot never

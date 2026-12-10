@@ -5,5 +5,6 @@
 pub mod bank;
 pub mod graph;
 pub mod math;
+pub mod mm;
 pub mod retarget;
 pub mod sim;

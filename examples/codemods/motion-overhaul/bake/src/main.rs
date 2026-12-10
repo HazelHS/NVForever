@@ -293,9 +293,23 @@ fn bake_clip(
     let mut pelvis_off = Vec::with_capacity(frames as usize);
     let mut foot_pos: [Vec<V3>; 2] = [Vec::new(), Vec::new()];
     let mut ankles: [Vec<V3>; 2] = [Vec::new(), Vec::new()];
+    let mut root_places: Vec<[f32; 3]> = Vec::with_capacity(frames as usize);
+    let mut first_root: Option<(Q, V3)> = None;
     for f in 0..frames {
         let t = (f as f32 / RATE).min(source.length);
-        let pose = frame.relative(&source.world(Some(t)));
+        let world = source.world(Some(t));
+        let pose = frame.relative(&world);
+        // The root's place against its first place, in the first place's
+        // canonical frame: x right, y forward, and the yaw (counter-clockwise).
+        if let Some(r) = frame.root {
+            let (rr, rp) = world[r];
+            let (r0, p0) = *first_root.get_or_insert((rr, rp));
+            let c = frame.to_canonical;
+            let d = c.rotate(r0.conj().rotate(rp - p0));
+            let turn = c * (r0.conj() * rr) * c.conj();
+            let fwd = turn.rotate(v3(0.0, 1.0, 0.0));
+            root_places.push([d.x, d.y, (-fwd.x).atan2(fwd.y)]);
+        }
         for &src in bones {
             rot.push((pose[src].0 * rest[src].0.conj()).normalized());
         }
@@ -332,6 +346,18 @@ fn bake_clip(
         V3::ZERO
     };
     let cycles = step_cycles(&ankles[0], velocity, entry.looping);
+    // A root that never moves is no root motion (in-place exports).
+    let moves = root_places
+        .iter()
+        .any(|r| r[0].abs() > 1e-3 || r[1].abs() > 1e-3 || r[2].abs() > 1e-3);
+    if !moves {
+        root_places.clear();
+    }
+    let feet_out: Vec<[V3; 2]> = ankles[0]
+        .iter()
+        .zip(&ankles[1])
+        .map(|(l, r)| [*l, *r])
+        .collect();
     Ok(Baked {
         clip: Clip {
             name: entry.name.clone().unwrap_or_else(|| entry.file.clone()),
@@ -345,6 +371,8 @@ fn bake_clip(
             cycles,
             rot,
             pelvis: pelvis_off,
+            root: root_places,
+            feet: feet_out,
         },
         planted: [
             contact[0].iter().filter(|c| **c).count(),
@@ -488,7 +516,7 @@ fn import(args: &Args) -> Result<(), String> {
             baked.planted[0],
             baked.planted[1]
         );
-        if gait != Gait::Idle && c.speed() > 0.2 {
+        if !matches!(gait, Gait::Idle | Gait::Other) && c.speed() > 0.2 {
             let off = (travel - entry.angle + 540.0).rem_euclid(360.0) - 180.0;
             if off.abs() > 30.0 {
                 println!(
@@ -505,7 +533,20 @@ fn import(args: &Args) -> Result<(), String> {
         source_leg,
         target_legs: [profile.target_leg_l.clone(), profile.target_leg_r.clone()],
         clips,
+        matching: Vec::new(),
     };
+    let mut bank = bank;
+    if motion_core::mm::usable(&bank) {
+        let db = motion_core::mm::Database::new(&bank);
+        println!(
+            "motion matching: {} frames from {} clips",
+            db.len(),
+            db.clips()
+        );
+        bank.matching = db.to_bytes();
+    } else {
+        println!("motion matching: none (the clips have no root motion)");
+    }
     let bytes = bank.to_bytes();
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -544,8 +585,17 @@ fn report(args: &Args) -> Result<(), String> {
         );
     }
     for c in &bank.clips {
+        let root = match (c.root.first(), c.root.last()) {
+            (Some(a), Some(b)) => format!(
+                "root {:+.2},{:+.2} m, turns {:+.0}°",
+                b[0] - a[0],
+                b[1] - a[1],
+                (b[2] - a[2]).to_degrees()
+            ),
+            _ => "no root motion".into(),
+        };
         println!(
-            "{:<34} {:?} {:?} {:>5.0}° {:.2} s {:.2} m/s cycles {:?}",
+            "{:<34} {:?} {:?} {:>5.0}° {:.2} s {:.2} m/s cycles {:?} {root}",
             c.name,
             c.stance,
             c.gait,

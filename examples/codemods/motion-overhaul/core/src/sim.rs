@@ -195,6 +195,20 @@ impl Sim {
         moved
     }
 
+    /// Where the simulation will be `t` seconds on if the wish stays as it is:
+    /// the capsule's displacement (world, game units) and the yaw (radians).
+    pub fn predict(&self, wanted: [f32; 2], heading: f32, t: f32) -> ([f32; 2], f32) {
+        let mut moved = [0.0; 2];
+        for (i, m) in moved.iter_mut().enumerate() {
+            let (mut v, mut a) = (self.vel[i], self.acc[i]);
+            *m = velocity_spring(&mut v, &mut a, wanted[i], MOVE_HALFLIFE, t);
+        }
+        let (mut yaw, mut rate) = (self.yaw, self.yaw_rate);
+        let goal = yaw + wrap(heading - yaw);
+        spring(&mut yaw, &mut rate, goal, YAW_HALFLIFE, t);
+        (moved, wrap(yaw))
+    }
+
     /// A world ground vector in the visible body's frame: (right, forward).
     pub fn to_body(&self, w: [f32; 2]) -> [f32; 2] {
         let (s, c) = self.yaw.sin_cos();
@@ -309,6 +323,25 @@ mod tests {
             sim.step(1.0 / 60.0, [400.0, 0.0], east, false, 70.0);
         }
         assert!((sim.yaw - east).abs() < 1e-2);
+    }
+
+    #[test]
+    fn a_prediction_is_where_the_steps_get_to() {
+        let mut sim = Sim::default();
+        sim.step(1.0 / 60.0, [0.0, 0.0], 0.0, false, 70.0);
+        sim.step(1.0 / 60.0, [0.0, 300.0], 1.0, false, 70.0);
+        let (ahead, yaw) = sim.predict([0.0, 300.0], 1.0, 0.5);
+        let mut walked = sim;
+        let mut sum = [0.0f32; 2];
+        for _ in 0..30 {
+            let m = walked.step(1.0 / 60.0, [0.0, 300.0], 1.0, false, 70.0);
+            sum = [sum[0] + m[0], sum[1] + m[1]];
+        }
+        assert!(
+            (sum[1] - ahead[1]).abs() < 0.5 && sum[0].abs() < 1e-3,
+            "{sum:?} {ahead:?}"
+        );
+        assert!((walked.yaw - yaw).abs() < 1e-3);
     }
 
     #[test]

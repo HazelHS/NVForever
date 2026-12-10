@@ -297,6 +297,24 @@ section of "Code vs Data Driven Displacement"]. One clip sampled per actor inste
 queue of fading clips: cheaper and sharper than the Godot reference's crossfade queue.
 [design]
 
+**As built [design, observed in game 2026-12-10]** (`examples/codemods/motion-overhaul/core/src/mm.rs`):
+- the database is every frame of the bank's clips with root motion (and the idles), 28 features
+  in source metres in the root's frame: ankle places and velocities, hip velocity, the root's
+  place and facing 1/3, 2/3 and 1 s ahead, and the stance; each group normalised by its spread
+  and weighted (feet 0.75, velocities 1, trajectory places 1, facings 1.5, stance 4);
+- motion-bake builds it and stores it in the bank (building it at start-up overruns the mod's
+  start-up fuel); the GASP-style set of 288 clips gives 28,169 frames;
+- the query's trajectory is the character simulation run ahead in closed form; its pose half is
+  the playing frame (the trajectory alone before anything plays);
+- brute-force search every 0.1 s, at a clip's end and on a stance change; a switch must beat the
+  playing frame's cost by 5 % and land more than 6 frames away; inertialization decays the old
+  pose's difference with a 0.1 s half-life;
+- the visible body yaw follows the playing clip's root turn, pulled towards the simulation's yaw
+  (half-life 0.35 s, at most 1 rad apart); the capsule stays on the simulation.
+
+Unreal's glTF exporter drops the root's motion; FBX exports converted with Blender keep it
+(`tools/fbx2gltf.py`) [observed, 2026-12-10].
+
 ### 7.5 Fallback without motion matching
 
 A small blend-space graph (idle, walk/run in 8 directions, starts/stops) driven by the

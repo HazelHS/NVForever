@@ -14,7 +14,7 @@
 use crate::math::{Q, V3};
 
 pub const MAGIC: &[u8; 4] = b"NVMB";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// What a clip is for in the locomotion graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,11 +130,25 @@ pub struct Clip {
     pub rot: Vec<Q>,
     /// Per frame: the pelvis' offset from its rest place, canonical, metres.
     pub pelvis: Vec<V3>,
+    /// Per frame: the root's place against its place at the first frame, in that
+    /// first frame's canonical frame: x right, y forward (metres), and the yaw
+    /// (radians, counter-clockwise seen from above). Empty: the clip has no root
+    /// motion (the source's root stood still).
+    pub root: Vec<[f32; 3]>,
+    /// Per frame: the ankles (left, right) against the root, canonical, metres.
+    pub feet: Vec<[V3; 2]>,
 }
 
 impl Clip {
     pub fn length(&self) -> f32 {
         (self.frames.saturating_sub(1)) as f32 / self.rate
+    }
+    /// The root's place at `frame` (clamped), or none without root motion.
+    pub fn root_at(&self, frame: usize) -> [f32; 3] {
+        match self.root.len() {
+            0 => [0.0; 3],
+            n => self.root[frame.min(n - 1)],
+        }
     }
     pub fn speed(&self) -> f32 {
         V3 {
@@ -156,6 +170,9 @@ pub struct Bank {
     /// foot and toe, left then right.
     pub target_legs: [[String; 4]; 2],
     pub clips: Vec<Clip>,
+    /// The motion-matching database, baked (`crate::mm::Database::to_bytes`);
+    /// empty when the bank has none.
+    pub matching: Vec<u8>,
 }
 
 struct Writer(Vec<u8>);
@@ -182,9 +199,13 @@ impl Writer {
         self.f32(v.y);
         self.f32(v.z);
     }
-    fn q(&mut self, q: Q) {
+    /// A unit quaternion in 16-bit fixed point (about 3e-5 a component).
+    fn q16(&mut self, q: Q) {
+        let q = q.normalized();
+        let q = if q.w < 0.0 { -q } else { q };
         for c in q.to_array() {
-            self.f32(c);
+            let v = (c.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            self.0.extend_from_slice(&v.to_le_bytes());
         }
     }
 }
@@ -272,12 +293,25 @@ impl Bank {
                 w.f32(t);
             }
             for &q in &c.rot {
-                w.q(q);
+                w.q16(q);
             }
             for &p in &c.pelvis {
                 w.v3(p);
             }
+            w.u32(c.root.len() as u32);
+            for r in &c.root {
+                for &v in r {
+                    w.f32(v);
+                }
+            }
+            w.u32(c.feet.len() as u32);
+            for f in &c.feet {
+                w.v3(f[0]);
+                w.v3(f[1]);
+            }
         }
+        w.u32(self.matching.len() as u32);
+        w.0.extend_from_slice(&self.matching);
         w.0
     }
 
@@ -335,18 +369,20 @@ impl Bank {
             let rots = (frames as usize)
                 .checked_mul(tracks.len())
                 .ok_or("clip too large")?;
-            if rots.saturating_mul(16) > bytes.len() - r.at || frames == 0 || rate <= 0.0 {
+            if rots.saturating_mul(8) > bytes.len() - r.at || frames == 0 || rate <= 0.0 {
                 return Err(format!("clip {name}: bad frame count or rate"));
             }
             // Bulk reads: a bank is megabytes, read inside a time budget.
             let rot = r
-                .take(rots * 16)?
-                .as_chunks::<16>()
+                .take(rots * 8)?
+                .as_chunks::<8>()
                 .0
                 .iter()
                 .map(|c| {
-                    let f = |i: usize| f32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
-                    Q::new(f(0), f(1), f(2), f(3))
+                    let f = |i: usize| {
+                        i16::from_le_bytes(c[i * 2..i * 2 + 2].try_into().unwrap()) as f32 / 32767.0
+                    };
+                    Q::new(f(0), f(1), f(2), f(3)).normalized()
                 })
                 .collect();
             let pelvis = r
@@ -363,6 +399,20 @@ impl Bank {
                     }
                 })
                 .collect();
+            let k = r.count(12)?;
+            if k != 0 && k != frames as usize {
+                return Err(format!("clip {name}: {k} root places for {frames} frames"));
+            }
+            let root = (0..k)
+                .map(|_| Ok([r.f32()?, r.f32()?, r.f32()?]))
+                .collect::<Result<Vec<_>, String>>()?;
+            let k = r.count(24)?;
+            if k != 0 && k != frames as usize {
+                return Err(format!("clip {name}: {k} feet for {frames} frames"));
+            }
+            let feet = (0..k)
+                .map(|_| Ok([r.v3()?, r.v3()?]))
+                .collect::<Result<Vec<_>, String>>()?;
             clips.push(Clip {
                 name,
                 stance,
@@ -375,8 +425,12 @@ impl Bank {
                 cycles,
                 rot,
                 pelvis,
+                root,
+                feet,
             });
         }
+        let k = r.count(1)?;
+        let matching = r.take(k)?.to_vec();
         if r.at != bytes.len() {
             return Err(format!("{} bytes after the last clip", bytes.len() - r.at));
         }
@@ -386,6 +440,7 @@ impl Bank {
             source_leg,
             target_legs,
             clips,
+            matching,
         })
     }
 }
@@ -426,16 +481,31 @@ mod tests {
                 frames: 2,
                 velocity: v3(0.0, 1.4, 0.0),
                 cycles: vec![0.0],
-                rot: vec![Q::IDENTITY; 4],
+                rot: vec![
+                    Q::IDENTITY,
+                    Q::from_axis_angle(v3(0.0, 0.0, 1.0), 0.5),
+                    Q::from_axis_angle(v3(1.0, 0.0, 0.0), -0.25),
+                    Q::IDENTITY,
+                ],
                 pelvis: vec![V3::ZERO; 2],
+                root: vec![[0.0, 0.0, 0.0], [0.0, 0.05, 0.1]],
+                feet: vec![[v3(-0.1, 0.0, 0.1), v3(0.1, 0.0, 0.1)]; 2],
             }],
+            matching: vec![1, 2, 3],
         }
     }
 
     #[test]
     fn a_bank_reads_back_what_was_written() {
         let bank = sample();
-        assert_eq!(Bank::from_bytes(&bank.to_bytes()).unwrap(), bank);
+        let back = Bank::from_bytes(&bank.to_bytes()).unwrap();
+        // Rotations come back to within the 16-bit step.
+        for (a, b) in back.clips[0].rot.iter().zip(&bank.clips[0].rot) {
+            assert!(a.dot(*b).abs() > 1.0 - 1e-6, "{a:?} {b:?}");
+        }
+        let mut same = back.clone();
+        same.clips[0].rot = bank.clips[0].rot.clone();
+        assert_eq!(same, bank);
     }
 
     #[test]

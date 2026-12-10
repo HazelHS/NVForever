@@ -489,6 +489,7 @@ mod tests {
                 ["", "", "", ""].map(String::from),
             ],
             clips: Vec::new(),
+            matching: Vec::new(),
         }
     }
 

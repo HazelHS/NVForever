@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use motion_core::bank::{Bank, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::math::{Q, V3};
+use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
 use motion_core::retarget::{Adjust, Rig, Skeleton};
 use motion_core::sim::{self, Sim};
 use nvforever_codemod::export_codemod_v04;
@@ -40,6 +41,9 @@ const FOOT_FOLLOW: f32 = 12.0;
 /// Ground rays start this far above the body's feet and end this far below.
 const RAY_ABOVE: f32 = 40.0;
 const RAY_BELOW: f32 = 60.0;
+/// With motion matching the clips carry their own leaning: the simulation's lean
+/// is scaled down by this.
+const MM_LEAN: f32 = 0.5;
 /// Game units a metre before a skeleton is known (the male skeleton's, about).
 const DEFAULT_SCALE: f32 = 75.0;
 /// A turn is watched from this many degrees of body lag until under the last.
@@ -130,12 +134,20 @@ struct Watch {
 
 impl Watch {
     /// Feeds one frame; returns the lines to log.
-    fn feed(&mut self, dt: f32, sim: &Sim, heading: f32, wanted_speed: f32) -> Vec<String> {
+    /// `body_yaw` is the visible body's yaw.
+    fn feed(
+        &mut self,
+        dt: f32,
+        sim: &Sim,
+        body_yaw: f32,
+        heading: f32,
+        wanted_speed: f32,
+    ) -> Vec<String> {
         let mut lines = Vec::new();
-        let lag = sim::wrap(heading - sim.yaw).to_degrees();
+        let lag = sim::wrap(heading - body_yaw).to_degrees();
         match &mut self.turn {
             None if lag.abs() > TURN_FROM => {
-                self.turn = Some((lag.abs(), dt, sim.lean[1].abs(), sim.yaw));
+                self.turn = Some((lag.abs(), dt, sim.lean[1].abs(), body_yaw));
             }
             Some((most, secs, lean, from)) => {
                 *most = most.max(lag.abs());
@@ -144,7 +156,7 @@ impl Watch {
                 if lag.abs() < TURN_UNTIL {
                     lines.push(format!(
                         "turn of {:.0} degrees: the body trailed the heading by up to {:.0} degrees and caught up in {:.2} s, leaning up to {:.1} degrees to the side",
-                        sim::wrap(sim.yaw - *from).to_degrees().abs(),
+                        sim::wrap(body_yaw - *from).to_degrees().abs(),
                         most,
                         secs,
                         lean
@@ -229,6 +241,9 @@ struct Motion {
     watches: HashMap<u32, Watch>,
     /// The last posed frame's capsule moves, per actor (from the pose step).
     moved: HashMap<u32, Moved>,
+    /// Motion matching, when the bank's clips carry root motion.
+    db: Option<Database>,
+    players: HashMap<u32, Player>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -292,6 +307,27 @@ impl Motion {
                     ready(&self.graphs[0]),
                     ready(&self.graphs[1]),
                 ));
+                if bank.matching.is_empty() {
+                    info(if mm::usable(&bank) {
+                        "motion-overhaul: the bank has no matching database (bake it again with motion-bake): the locomotion graph poses the body"
+                    } else {
+                        "motion-overhaul: the clips have no root motion: the locomotion graph poses the body"
+                    });
+                } else {
+                    match Database::from_bytes(&bank.matching, &bank) {
+                        Ok(db) => {
+                            info(&format!(
+                                "motion-overhaul: motion matching: {} frames from {} clips",
+                                db.len(),
+                                db.clips()
+                            ));
+                            self.db = Some(db);
+                        }
+                        Err(e) => warn(&format!(
+                            "motion-overhaul: the matching database cannot be read ({e}): the locomotion graph poses the body"
+                        )),
+                    }
+                }
                 self.bank = Some(bank);
             }
             Err(e) => {
@@ -492,7 +528,25 @@ impl CodeModV04 for MotionOverhaul {
                     let [right, forward] = sim.to_body(sim.vel);
                     let crouch = sim.crouch_weight();
                     let scale = target.rig.scale;
-                    let blend = if crouch <= 0.0 {
+                    let mut body_yaw = sim.yaw;
+                    let mut lean_share = 1.0;
+                    let blend = if let Some(db) = &motion.db {
+                        // Motion matching: the wish ahead, from the simulation.
+                        let mut ahead = Ahead {
+                            crouch: sneaking,
+                            ..Ahead::default()
+                        };
+                        for (k, t) in AHEAD_SECONDS.iter().enumerate() {
+                            let (moved_ahead, yaw) = sim.predict(wanted, heading, *t);
+                            ahead.moved[k] = moved_ahead;
+                            ahead.yaw[k] = yaw;
+                        }
+                        let player = motion.players.entry(frame.actor).or_default();
+                        let (blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
+                        body_yaw = player.body_yaw;
+                        lean_share = MM_LEAN;
+                        blend
+                    } else if crouch <= 0.0 {
                         motion.graphs[0].update(bank, &mut state, dt, right, forward, scale)
                     } else if crouch >= 1.0 {
                         motion.graphs[1].update(bank, &mut state, dt, right, forward, scale)
@@ -519,8 +573,8 @@ impl CodeModV04 for MotionOverhaul {
                     };
                     let adjust = Adjust {
                         // The body's yaw against the capsule's, counter-clockwise.
-                        yaw: -sim::wrap(sim.yaw - frame.root.yaw),
-                        lean: sim.lean_q(),
+                        yaw: -sim::wrap(body_yaw - frame.root.yaw),
+                        lean: Q::IDENTITY.nlerp(sim.lean_q(), lean_share),
                     };
                     // Where the clip puts the ankles in the world: the model's +X
                     // is the actor's right, +Y its heading (clockwise from north).
@@ -567,7 +621,13 @@ impl CodeModV04 for MotionOverhaul {
                             planned: moved,
                         },
                     );
-                    let crouch_note = if crouch > 0.0 && crouch < 1.0 {
+                    let crouch_note = if motion.db.is_some() {
+                        if sneaking {
+                            " (crouched)".to_string()
+                        } else {
+                            String::new()
+                        }
+                    } else if crouch > 0.0 && crouch < 1.0 {
                         format!(" (crouching {crouch:.2})")
                     } else if crouch >= 1.0 {
                         " (crouched)".to_string()
@@ -582,11 +642,12 @@ impl CodeModV04 for MotionOverhaul {
                             ""
                         }
                     );
-                    motion.report(frame.actor, dt, state.speed, &used, &notes);
+                    motion.report(frame.actor, dt, sim.speed(), &used, &notes);
                     let wanted_speed = (wanted[0] * wanted[0] + wanted[1] * wanted[1]).sqrt();
                     let lines = motion.watches.entry(frame.actor).or_default().feed(
                         dt,
                         &sim,
+                        body_yaw,
                         heading,
                         wanted_speed,
                     );
@@ -597,6 +658,7 @@ impl CodeModV04 for MotionOverhaul {
                 _ => {
                     motion.pending.remove(&frame.actor);
                     motion.watches.remove(&frame.actor);
+                    motion.players.remove(&frame.actor);
                 }
             }
             out.push(MotionOut {
