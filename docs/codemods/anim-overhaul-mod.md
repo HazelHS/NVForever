@@ -1,12 +1,14 @@
 # Motion overhaul mod (design, working title)
 
-Status: **milestone A built** (2026-12-10, branch `feat/anim-overhaul-design`):
+Status: **milestones A and B built** (2026-12-10, branch `feat/anim-overhaul-design`):
 [examples/codemods/motion-overhaul](../../examples/codemods/motion-overhaul/README.md)
 holds the `motion-bake` tool, the shared `motion-core` crate and the mod. The
-player stands, walks, runs, sprints and sneaks through the fallback graph (§7.5),
-retargeted at run time (§4.2). This was seen in game on the owner's install with a
-locally baked bank: smoke `codemod-motion-overhaul` and its screenshots. Milestones
-B to F and the rest of this document are still design.
+player stands, walks, runs, sprints, sneaks and jumps by motion matching (§7.4) over
+root-motion clips, behind a character simulation, retargeted at run time (§4.2); the
+fallback graph (§7.5) poses a bank without root motion. This was seen and played in game
+on the owner's install with a locally baked bank: smoke `codemod-motion-overhaul`,
+`-inertia`, `-wall` and `-air` and their screenshots. Milestones C to F and the rest of
+this document are still design.
 It needs the proposed Code Mods 0.4 motion tier:
 [docs/design/code-mods-0.4-animation.md](../design/code-mods-0.4-animation.md) (called
 "the tier doc" below; its section numbers are written T§n).
@@ -491,8 +493,8 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 
 | Mod milestone | Needs tier phase | Result |
 |---|---|---|
-| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. The source exports lost the root's position and yaw, so their start, stop and turn clips need a re-export that keeps the root track [observed, 2026-12-10] |
-| B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization |
+| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
+| B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched |
 | D. NPCs | M3 | NPCs within budget with LOD |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
