@@ -802,6 +802,45 @@ pub struct SprintByMod {
     pub latched: bool,
 }
 
+/// A code mod's say over the third-person camera (`movement-control.set-camera`, published
+/// by `crate::codemod_p4a`) [design: owner 2026-12-10, the motion overhaul's camera]:
+/// - `shoulder_switch`: the Camera Left Shoulder and Camera Right Shoulder controls put the
+///   camera behind that shoulder (`left`), its spots mirrored ([`shoulder_side`]);
+/// - `follow_lag`, `turn_lag`: a spring arm's lag, seconds the camera takes to follow most
+///   of the player's moves and the view's turns ([`lag_share`]); the turn's lag stands
+///   aside while a gun is aimed, so the crosshair stays where the shots go.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct CameraByMod {
+    pub shoulder_switch: bool,
+    pub follow_lag: f32,
+    pub turn_lag: f32,
+    /// The camera is behind the left shoulder.
+    pub left: bool,
+}
+
+/// The camera's spot (right, up, behind) behind the shoulder the switch picked: the left
+/// mirrors its right.
+pub fn shoulder_side(spot: [f32; 3], by_mod: Option<&CameraByMod>) -> [f32; 3] {
+    match by_mod {
+        Some(m) if m.shoulder_switch && m.left => [-spot[0], spot[1], spot[2]],
+        _ => spot,
+    }
+}
+
+/// The share of the way a lag of `lag` seconds goes in `dt`: 95 % of it in `lag` (none:
+/// all of it at once).
+pub fn lag_share(lag: f32, dt: f32) -> f32 {
+    if lag <= 1e-4 {
+        1.0
+    } else {
+        1.0 - (-3.0 * dt / lag).exp()
+    }
+}
+
+/// A lagged camera's pivot this far (game units) from the real one is put back on it (a
+/// teleport, a load) [design].
+pub const LAG_SNAP: f32 = 300.0;
+
 /// The stick ahead at least this far (a run's push, not a walk's) keeps a toggled sprint
 /// going [design].
 pub const SPRINT_TOGGLE_KEEP: f32 = crate::pad::STICK_WALK_BELOW;
@@ -843,7 +882,7 @@ pub fn read_controls(
     (mut control, mut held_sneak, touch_switch, controller_options, controller_gestures, mut native_sneak_hold): ControlContext<'_, '_>,
     hud: Option<ResMut<HudMessage>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
-    (stance, mut sprint_by_mod): (Option<Res<crate::inertia::MovementInertia>>, Option<ResMut<SprintByMod>>),
+    (stance, mut sprint_by_mod, camera_by_mod): ByMods<'_>,
     campfire: Option<Res<crate::campfire::SecondAction>>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (phase3f, phase3g): (
@@ -878,6 +917,20 @@ pub fn read_controls(
         return;
     }
     read_stance(&input, stance.as_deref(), sprint_by_mod.as_deref_mut(), &mut control);
+    // The camera's shoulder, under a mod's switch ([`CameraByMod`]).
+    if let Some(mut m) = camera_by_mod.filter(|m| m.shoulder_switch) {
+        let left = if input.just_pressed(Control::CameraLeftShoulder) {
+            Some(true)
+        } else if input.just_pressed(Control::CameraRightShoulder) {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(left) = left.filter(|l| *l != m.left) {
+            m.left = left;
+            info!("camera: behind the {} shoulder", if left { "left" } else { "right" });
+        }
+    }
     let mut message: Option<String> = None;
     let c = &mut *control;
     let was_out = c.weapon_out;
@@ -1609,19 +1662,27 @@ pub(crate) fn add_detached_camera(app: &mut App) {
 /// that spot. The shoulder and the distance are the aiming spot's with a gun aimed, the
 /// holstered spot's with the weapon away, each while it is on ([`wanted_spot`]), eased
 /// between them ([`ease_spot`]).
+/// What asks the third-person camera to move: holstered, aiming, a code mod.
+type CameraAsks<'w> = (Option<Res<'w, HolsteredCamera>>, Option<Res<'w, AimCamera>>, Option<Res<'w, CameraByMod>>);
+/// The spring arm's lagged pivot and (heading, pitch).
+type Lagged = (Option<[f32; 3]>, Option<(f32, f32)>);
+/// The movement settings and what code mods ask of the sprint and the camera.
+type ByMods<'w> = (Option<Res<'w, crate::inertia::MovementInertia>>, Option<ResMut<'w, SprintByMod>>, Option<ResMut<'w, CameraByMod>>);
+
 #[allow(clippy::too_many_arguments)]
 pub fn place_camera(
     time: Res<Time>,
     player: Option<Res<Player>>,
     mut control: ResMut<PlayerControl>,
     settings: Option<Res<ControlSettings>>,
-    (holstered, aiming): (Option<Res<HolsteredCamera>>, Option<Res<AimCamera>>),
+    (holstered, aiming, by_mod): CameraAsks<'_>,
     combat: Option<Res<crate::combat::Combat>>,
     body: Res<BodyView>,
     mut phys: ResMut<PhysState>,
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
     mut told: Local<Option<bool>>,
     mut eased: Local<(Option<[f32; 3]>, Option<CameraSpot>)>,
+    mut lagged: Local<Lagged>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     cam_layers: Option<Res<crate::codemod_p2b::CameraLayerState>>,
     vanity: Option<Res<crate::vanity::Vanity>>,
@@ -1651,6 +1712,7 @@ pub fn place_camera(
     let zoom = crate::vanity::camera_distance(control.distance, vanity.as_deref());
     let gun_aimed = control.aiming && control.weapon_out && !combat.as_deref().is_some_and(crate::combat::Combat::player_weapon_blocks);
     let (spot, wanted) = wanted_spot(drawn, zoom, holstered.as_deref(), aiming.as_deref(), control.weapon_out, gun_aimed);
+    let wanted = shoulder_side(wanted, by_mod.as_deref());
     let (at, arrived) = &mut *eased;
     let now = ease_spot(at.unwrap_or(wanted), wanted, time.delta_secs());
     if now == wanted && *arrived != Some(spot) {
@@ -1694,6 +1756,10 @@ pub fn place_camera(
         return;
     }
     let third_view = control.third_person_view();
+    if !third_view {
+        // Back in third person the lag starts afresh.
+        *lagged = (None, None);
+    }
     // On its way to or from a conversation's close-up the camera is between the two places.
     let close = control.talk_camera;
     if !third_view && (close <= 0.0 || close >= 1.0) {
@@ -1757,10 +1823,32 @@ pub fn place_camera(
         None => (-crate::player::MAX_PITCH, crate::player::MAX_PITCH),
     };
     let pitch = (p.pitch + o.pitch).clamp(pitch_lo, pitch_hi);
+    let pivot = body.pivot.unwrap_or(eye);
+    // A mod's spring arm ([`CameraByMod`]): the camera follows the pivot and the view's turn
+    // a little late; the turn at once while a gun is aimed.
+    let dt = time.delta_secs();
+    let (lag_pivot, lag_view) = &mut *lagged;
+    let (follow, turn) = by_mod.as_deref().map_or((0.0, 0.0), |m| (m.follow_lag, if gun_aimed { 0.0 } else { m.turn_lag }));
+    let arm_pivot = match *lag_pivot {
+        Some(l) if follow > 0.0 && (0..3).map(|i| (pivot[i] - l[i]).powi(2)).sum::<f32>() < LAG_SNAP * LAG_SNAP => {
+            let k = lag_share(follow, dt);
+            std::array::from_fn(|i| l[i] + (pivot[i] - l[i]) * k)
+        }
+        _ => pivot,
+    };
+    *lag_pivot = Some(arm_pivot);
+    let (heading, pitch) = match *lag_view {
+        Some((h, pt)) if turn > 0.0 => {
+            let k = lag_share(turn, dt);
+            let gap = (heading - h + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            (h + gap * k, pt + (pitch - pt) * k)
+        }
+        _ => (heading, pitch),
+    };
+    *lag_view = Some((heading, pitch));
     t.rotation = space::look_rotation(heading, pitch);
     // Detached, the camera keeps its shoulder wherever it looks.
     let shoulder = if o.free { shoulder } else { orbit_shoulder(shoulder, o.yaw) };
-    let pivot = body.pivot.unwrap_or(eye);
     let eff_distance = match pose_mod {
         Some(pm) => {
             let mut d = pm.orbit_distance.unwrap_or(distance);
@@ -1778,7 +1866,7 @@ pub fn place_camera(
         Some(pm) => [shoulder[0] + pm.local_offset[0], shoulder[1] + pm.local_offset[2]],
         None => shoulder,
     };
-    let (base, mut want) = third_person_spot(pivot, heading, pitch, shoulder, eff_distance);
+    let (base, mut want) = third_person_spot(arm_pivot, heading, pitch, shoulder, eff_distance);
     if let Some(pm) = pose_mod {
         if pm.local_offset[1].abs() > 1e-4 {
             let d = space::look_dir(heading, pitch);
@@ -2392,6 +2480,24 @@ mod tests {
     /// A mod's controller toggle (`movement-control.set-sprint`): a press starts it, the
     /// stick ahead keeps it, a second press, the stick let go or pulled back, aiming or
     /// crouching ends it.
+    /// A mod's camera (`movement-control.set-camera`): the left shoulder mirrors the spot
+    /// only under its switch; the lag goes 95 % of the way in its time, none at once.
+    #[test]
+    fn the_camera_mirrors_its_shoulder_and_lags_as_a_mod_asks() {
+        let spot = [40.0, -10.0, 170.0];
+        let mut m = CameraByMod { shoulder_switch: true, left: true, ..default() };
+        assert_eq!(shoulder_side(spot, Some(&m)), [-40.0, -10.0, 170.0]);
+        assert_eq!(shoulder_side(spot, None), spot);
+        m.shoulder_switch = false;
+        assert_eq!(shoulder_side(spot, Some(&m)), spot, "no switch: the right shoulder");
+        assert_eq!(lag_share(0.0, 1.0 / 60.0), 1.0);
+        let mut left = 1.0;
+        for _ in 0..6 {
+            left *= 1.0 - lag_share(0.1, 1.0 / 60.0);
+        }
+        assert!((left - 0.05).abs() < 0.005, "{left}");
+    }
+
     #[test]
     fn a_toggled_sprint_lasts_until_the_stick_or_a_press_ends_it() {
         let ahead = Some(Vec2::new(0.1, 0.9));

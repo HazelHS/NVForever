@@ -51,3 +51,69 @@ description = "With a weapon drawn: how much further (game units) the hands are 
 type = "bool"
 default = true
 description = "Controller: a press of the Sprint button starts a sprint that lasts until you press it again or anything interrupts it (an action, aiming, crouching, no AP, a jump or fall, walking); then press it again to sprint (off: hold it)."
+
+[camera_shoulder_switch]
+type = "bool"
+default = true
+description = "Third person: the Camera Left Shoulder and Camera Right Shoulder controls (a tap of D-pad left or right on the controller; Hotkey 4 and Ammo Swap move to a hold) put the camera behind that shoulder."
+
+[camera_follow_lag]
+type = "float"
+default = 0.12
+min = 0.0
+max = 1.0
+description = "Third person: seconds the camera takes to catch up with your moves, as a spring arm lags (0 for none)."
+
+[camera_turn_lag]
+type = "float"
+default = 0.06
+min = 0.0
+max = 1.0
+description = "Third person: seconds the camera takes to catch up with the view's turns (0 for none; none while aiming)."
+
+[holster_hip_sling]
+type = "bool"
+default = true
+description = "Third person: a weapon carried on the back hangs at the left hip instead, angled down and back, and swings a little as you move."
+
+[holster_sway]
+type = "float"
+default = 0.5
+min = 0.0
+max = 1.0
+description = "How much the weapon at the hip swings with your moves (0 none, 1 the most)."
+
+[holster_angle]
+type = "float"
+default = 50.0
+min = 0.0
+max = 85.0
+description = "Degrees the barrel of the weapon at the hip points down from level (it points back)."
+
+[holster_flare]
+type = "float"
+default = 12.0
+min = 0.0
+max = 45.0
+description = "Degrees the barrel of the weapon at the hip is turned out from the leg."
+
+[holster_out]
+type = "float"
+default = 14.0
+min = 0.0
+max = 40.0
+description = "How far left of the hips the weapon's grip hangs (units)."
+
+[holster_back]
+type = "float"
+default = 3.0
+min = -20.0
+max = 20.0
+description = "How far behind the hips the weapon's grip hangs (units; below 0 in front)."
+
+[holster_down]
+type = "float"
+default = 6.0
+min = -20.0
+max = 30.0
+description = "How far below the hips the weapon's grip hangs (units; below 0 above)."

@@ -182,7 +182,7 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **Vaults, hurdles and mantles.** Jumping at an obstacle crosses it when
   rays find room: a thin one with level ground beyond is hurdled, a deeper
   one (a table) or one with a drop behind is vaulted, hands on top, and a
-  ledge (0.9 m deep or more, up to 2.1 m high, room to stand on it) is
+  ledge (0.9 m deep or more, up to 1.8 m high, room to stand on it) is
   mantled. Hurdles and vaults go up to 1.5 m; a sprint
   (430 units/s and up) takes them with no jump. The clips are made for a
   1 m obstacle: the run-up is warped so the face comes where it is, the
@@ -199,6 +199,23 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   running out of AP, a jump or a fall, walking, the stick let go); then a
   new press is needed. Keys still hold it. Sprint has no controller button
   by default: bind one on the Controls tab.
+- **The camera** (`movement-control.set-camera`). A tap of D-pad left or
+  right puts the third-person camera behind that shoulder (Controls ›
+  Actions › Camera Left Shoulder and Camera Right Shoulder; Hotkey 4 and
+  Ammo Swap then act on a hold of those buttons), and the camera follows a
+  little late, as a spring arm lags: `camera_follow_lag` (0.12 s) behind
+  your moves, `camera_turn_lag` (0.06 s, none while aiming) behind the
+  view's turns. `camera_shoulder_switch` turns the switch off. The aiming
+  camera's zoom is the engine's own: Gameplay › Camera › Closer camera
+  while aiming, and its Aiming camera distance.
+- **The holster** (`movement-control.set-holster`). In third person a
+  weapon the game carries on the back hangs at the left hip instead,
+  angled down and back as in Metal Gear Solid V, and swings a little as
+  you move. `holster_hip_sling` turns it off (Settings › Code Mods);
+  `holster_sway` (0.5) sets the swing, `holster_angle` (50°) and
+  `holster_flare` (12°) the barrel's angle down and out, and
+  `holster_out`, `holster_back` and `holster_down` the grip's place from
+  the hips (units). Pistols stay on the right hip.
 
 ## Bake a bank
 

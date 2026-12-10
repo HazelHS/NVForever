@@ -26,7 +26,7 @@ use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
     GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit,
     RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
-    SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
+    CameraSpec, HolsterSpec, SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::phase4a::{
     GameClip, GameClipTrack, GAME_CLIP_RATE, MAX_GAME_CLIP_SECONDS, MAX_GAME_CLIP_TRACKS,
@@ -73,6 +73,10 @@ struct Inner {
     turn: BTreeMap<(OwnerScope, HandleToken), TurnMode>,
     /// `movement-control.set-sprint`, by movement claim.
     sprint: BTreeMap<(OwnerScope, HandleToken), SprintMode>,
+    /// `movement-control.set-camera`, by movement claim.
+    camera: BTreeMap<(OwnerScope, HandleToken), CameraSpec>,
+    /// `movement-control.set-holster`, by movement claim.
+    holster: BTreeMap<(OwnerScope, HandleToken), HolsterSpec>,
     finished: Vec<(OwnerScope, HandleToken)>,
     /// `[CodeMods] MotionBudgetMs`; `None`: [`MOTION_BUDGET`].
     budget: Option<Duration>,
@@ -273,6 +277,28 @@ impl Phase4aBridge {
             .unwrap_or_default()
     }
 
+    /// The camera a mod holding the player's movement asked for (as
+    /// [`Phase4aBridge::player_turn`]); none: the engine's own.
+    pub fn player_camera(&self) -> Option<CameraSpec> {
+        let inner = self.lock();
+        inner
+            .movement
+            .iter()
+            .filter(|(_, (actor, _))| *actor == PLAYER)
+            .find_map(|(key, _)| inner.camera.get(key).copied())
+    }
+
+    /// Where a mod holding the player's movement hangs the put-away weapon
+    /// (as [`Phase4aBridge::player_turn`]); none: the game's own places.
+    pub fn player_holster(&self) -> Option<HolsterSpec> {
+        let inner = self.lock();
+        inner
+            .movement
+            .iter()
+            .filter(|(_, (actor, _))| *actor == PLAYER)
+            .find_map(|(key, _)| inner.holster.get(key).copied())
+    }
+
     pub fn has_claims(&self) -> bool {
         let inner = self.lock();
         !inner.pose.is_empty() || !inner.movement.is_empty()
@@ -286,6 +312,8 @@ impl Phase4aBridge {
         inner.movement.remove(&(owner.clone(), token));
         inner.turn.remove(&(owner.clone(), token));
         inner.sprint.remove(&(owner.clone(), token));
+        inner.camera.remove(&(owner.clone(), token));
+        inner.holster.remove(&(owner.clone(), token));
         inner.finished.push((owner, token));
     }
 }
@@ -313,6 +341,8 @@ impl Phase4aHost for Phase4aBridge {
                         inner.movement.remove(&(owner.clone(), *token));
                         inner.turn.remove(&(owner.clone(), *token));
                         inner.sprint.remove(&(owner.clone(), *token));
+                        inner.camera.remove(&(owner.clone(), *token));
+                        inner.holster.remove(&(owner.clone(), *token));
                     }
                     Phase4aCommand::SetTurn { token, mode } => {
                         let key = (owner.clone(), *token);
@@ -324,6 +354,18 @@ impl Phase4aHost for Phase4aBridge {
                         let key = (owner.clone(), *token);
                         if inner.movement.contains_key(&key) {
                             inner.sprint.insert(key, *mode);
+                        }
+                    }
+                    Phase4aCommand::SetCamera { token, spec } => {
+                        let key = (owner.clone(), *token);
+                        if inner.movement.contains_key(&key) {
+                            inner.camera.insert(key, spec.clamped());
+                        }
+                    }
+                    Phase4aCommand::SetHolster { token, spec } => {
+                        let key = (owner.clone(), *token);
+                        if inner.movement.contains_key(&key) {
+                            inner.holster.insert(key, spec.clamped());
                         }
                     }
                     Phase4aCommand::CreateRig { token, actor } => {
@@ -344,6 +386,8 @@ impl Phase4aHost for Phase4aBridge {
                                     inner.movement.remove(&(owner.clone(), *token));
                                     inner.turn.remove(&(owner.clone(), *token));
                                     inner.sprint.remove(&(owner.clone(), *token));
+                                    inner.camera.remove(&(owner.clone(), *token));
+                                    inner.holster.remove(&(owner.clone(), *token));
                                 }
                                 HandleKind::PhysicalRig => {
                                     inner.rigs.remove(&(owner.clone(), *token));
@@ -357,6 +401,8 @@ impl Phase4aHost for Phase4aBridge {
                         inner.movement.retain(|(o, _), _| o != owner);
                         inner.turn.retain(|(o, _), _| o != owner);
                         inner.sprint.retain(|(o, _), _| o != owner);
+                        inner.camera.retain(|(o, _), _| o != owner);
+                        inner.holster.retain(|(o, _), _| o != owner);
                         inner.rigs.retain(|(o, _), _| o != owner);
                     }
                     ScopeEvent::LayersCleared { .. } => {}
@@ -1573,6 +1619,60 @@ fn publish_sprint(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<crate::
     }
 }
 
+/// Gives the third-person camera and the shoulder controls the camera a mod holding the
+/// player's movement asked for (`movement-control.set-camera`); the shoulder picked stays.
+fn publish_camera(
+    bridge: Option<Res<Phase4aBridge>>,
+    mut by_mod: ResMut<crate::control::CameraByMod>,
+    bindings: Option<ResMut<crate::bindings::Bindings>>,
+) {
+    let spec = bridge.and_then(|b| b.player_camera()).unwrap_or_default();
+    let now = crate::control::CameraByMod {
+        shoulder_switch: spec.shoulder_switch,
+        follow_lag: spec.follow_lag,
+        turn_lag: spec.turn_lag,
+        left: by_mod.left && spec.shoulder_switch,
+    };
+    if *by_mod != now {
+        if (by_mod.shoulder_switch, by_mod.follow_lag, by_mod.turn_lag) != (now.shoulder_switch, now.follow_lag, now.turn_lag) {
+            info!(
+                "code mods: the third-person camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s",
+                if now.shoulder_switch { "on" } else { "off" },
+                now.follow_lag,
+                now.turn_lag
+            );
+        }
+        *by_mod = now;
+    }
+    if let Some(mut b) = bindings {
+        if b.shoulder_by_mod != now.shoulder_switch {
+            b.shoulder_by_mod = now.shoulder_switch;
+        }
+    }
+}
+
+/// Where the player's put-away weapon hangs, as a mod holding the player's movement
+/// asked (`movement-control.set-holster`): `Some` while it slings back-carried weapons
+/// from the hip. The player's body reads it (`nvforever::player_body`).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct HolsterByMod(pub Option<HolsterSpec>);
+
+/// Publishes the holster a mod asked for ([`HolsterByMod`]).
+fn publish_holster(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<HolsterByMod>) {
+    let now = HolsterByMod(bridge.and_then(|b| b.player_holster()).filter(|h| h.hip_sling));
+    if *by_mod != now {
+        match now.0 {
+            Some(h) => info!(
+                "code mods: back-carried weapons hang from the hip: grip at ({:.0}, {:.0}, {:.0}) from the pelvis, barrel ({:.2}, {:.2}, {:.2}), sway {:.2}",
+                h.place[0], h.place[1], h.place[2], h.barrel[0], h.barrel[1], h.barrel[2], h.sway
+            ),
+            None if by_mod.0.is_some() => info!("code mods: back-carried weapons hang where the game puts them again"),
+            None => {}
+        }
+        *by_mod = now;
+    }
+}
+
 /// Tells the detached camera whether a mod holding the player's movement
 /// took its turn over (`movement-control.set-turn`).
 fn publish_turn(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<crate::control::TurnByMod>) {
@@ -1604,7 +1704,9 @@ pub fn install(app: &mut App) {
     .init_resource::<RootMotionOverride>()
     .init_resource::<crate::control::TurnByMod>()
     .init_resource::<crate::control::SprintByMod>()
-    .add_systems(Update, (publish_turn, publish_sprint).before(crate::PlaySet::Input))
+    .init_resource::<crate::control::CameraByMod>()
+    .init_resource::<HolsterByMod>()
+    .add_systems(Update, (publish_turn, publish_sprint, publish_camera, publish_holster).before(crate::PlaySet::Input))
     .add_systems(
         Update,
         (motion_prepare, hold_stunned)
@@ -1699,6 +1801,44 @@ mod tests {
         assert_eq!(bridge.player_sprint(), SprintMode::PadToggle);
         bridge.apply_actions(&[cmd(Phase4aCommand::ReleaseMovement { token: tok(1) })]);
         assert_eq!(bridge.player_sprint(), SprintMode::Settings, "released");
+    }
+
+    #[test]
+    fn a_camera_spec_holds_only_on_a_held_player_movement_claim_and_is_clamped() {
+        let bridge = Phase4aBridge::new();
+        let a = owner("mod-a");
+        let tok = |t| HandleToken::new(t).unwrap();
+        let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
+        let spec = CameraSpec { shoulder_switch: true, follow_lag: 0.1, turn_lag: 9.0 };
+        let set = |t| Phase4aCommand::SetCamera { token: tok(t), spec };
+        bridge.apply_actions(&[cmd(set(1))]);
+        assert_eq!(bridge.player_camera(), None, "no claim yet");
+        bridge.apply_actions(&[
+            cmd(Phase4aCommand::ClaimMovement { token: tok(1), actor: PLAYER, mode: RootMotionMode::ModDisplacement }),
+            cmd(set(1)),
+        ]);
+        assert_eq!(bridge.player_camera(), Some(CameraSpec { turn_lag: 1.0, ..spec }), "the lag kept within a second");
+        bridge.apply_actions(&[cmd(Phase4aCommand::ReleaseMovement { token: tok(1) })]);
+        assert_eq!(bridge.player_camera(), None, "released");
+    }
+
+    #[test]
+    fn a_holster_spec_holds_only_on_a_held_player_movement_claim() {
+        let bridge = Phase4aBridge::new();
+        let a = owner("mod-a");
+        let tok = |t| HandleToken::new(t).unwrap();
+        let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
+        let spec = HolsterSpec { hip_sling: true, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 3.0 };
+        let set = |t| Phase4aCommand::SetHolster { token: tok(t), spec };
+        bridge.apply_actions(&[cmd(set(1))]);
+        assert_eq!(bridge.player_holster(), None, "no claim yet");
+        bridge.apply_actions(&[
+            cmd(Phase4aCommand::ClaimMovement { token: tok(1), actor: PLAYER, mode: RootMotionMode::ModDisplacement }),
+            cmd(set(1)),
+        ]);
+        assert_eq!(bridge.player_holster().map(|h| h.sway), Some(1.0), "the sway kept within 1");
+        bridge.apply_actions(&[cmd(Phase4aCommand::ReleaseMovement { token: tok(1) })]);
+        assert_eq!(bridge.player_holster(), None, "released");
     }
 
     #[test]

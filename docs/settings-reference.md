@@ -1492,7 +1492,12 @@ below cover them all.
   Vanity camera on a key is off. Its key is Grab's, Z, until it is bound elsewhere: binding
   Grab elsewhere takes it along, the two never swap with each other, and binding Vanity Camera
   away from Grab's key leaves the control that had the new key with none (`vanity-camera-key`
-  above; #6536).
+  above; #6536). Camera Left Shoulder and Camera Right Shoulder (NVForever's own, under
+  Actions after Vanity Camera) move the third-person camera behind that shoulder; they are
+  greyed unless a code mod turns the shoulder switch on (`movement-control.set-camera`, the
+  motion overhaul) and have no key until the player binds one. On the controller, while a
+  mod has the switch on, a tap of D-pad left or right works them and Hotkey 4 and Ammo Swap
+  act on a hold of those buttons; bound elsewhere, the D-pad keeps its presses.
 
 ### A control (controller)
 

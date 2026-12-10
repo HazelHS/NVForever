@@ -433,9 +433,9 @@ side so a picket fence's gaps do not hide it, and one at 2.4 m that must not mee
 just behind the face; down rays at the edge (3, 8 and 15 cm past the face, the highest
 taken: a fence's top is only centimetres deep), 0.5 m and 0.9 m in, and where a hurdle comes
 down; then rays for room (over the top, standing room on it or at the landing). Hurdles and
-vaults go up to 1.5 m and mantles to 2.1 m, raised from 1.35 m and 1.8 m after garden fences
-were not crossed every time [observed: owner, 2026-12-10]. A jump that crosses nothing logs
-why. A thin
+vaults go up to 1.5 m, raised from 1.35 m after garden fences were not crossed every time;
+mantles to 1.8 m (2.1 m was tried and was too high) [observed: owner, 2026-12-10]. A jump
+that crosses nothing logs why. A thin
 obstacle with level ground beyond is a hurdle, a deeper top or a drop beyond a vault, a top
 that goes on 0.9 m a mantle (jumps only). GASP's 1 m clips are fitted: the run-up warped so
 the face comes where it is (a jump reaches 0.6 m past a clip's whole run-up; a sprint
@@ -450,6 +450,20 @@ over. Where each clip's face lies is read from its root path [observed: motion-b
 default). The mod asks for it through `movement-control.set-sprint` (code-mods-0.4-animation.md
 §28): a press of the controller's Sprint button sprints until a second press or anything
 that interrupts the sprint, then needs a new press [design: owner 2026-12-10].
+
+**Camera** (as built, 2026-12-10; config `camera_*`). Through `movement-control.set-camera`
+(code-mods-0.4-animation.md §29): a tap of D-pad left or right puts the third-person camera
+behind that shoulder, as in the Red Dead games, Hotkey 4 and Ammo Swap moving to a hold of
+those buttons; and a spring arm's lag, 0.12 s behind the player's moves and 0.06 s behind
+the view's turns (none while aiming) [design: owner 2026-12-10, "similar to that of the
+spring arm found in UE5"].
+
+**Holster** (as built, 2026-12-10; config `holster_*`, on by default). Through
+`movement-control.set-holster` (code-mods-0.4-animation.md §30): a weapon the game carries
+on the back hangs at the left hip instead, as Metal Gear Solid V carries a rifle, the
+barrel 50° down and back and 12° out from the leg, and swings a little with the body's
+moves (`holster_sway` 0.5) [design: owner 2026-12-10, from a reference picture]. The place
+and the angles are first guesses, to be checked in play.
 
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon
 right, but the owner found the spine too rigid in play [observed, 2026-12-10].

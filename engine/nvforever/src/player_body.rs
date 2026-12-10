@@ -1028,6 +1028,8 @@ struct Rig {
     /// The furniture clip [`pose_furniture`] last logged the weapon's place for.
     furniture_logged: Option<u32>,
     attached: Option<usize>,
+    /// A code mod's hip sling for a back-carried weapon (`movement-control.set-holster`).
+    sling: Sling,
     weapon_model: Option<Entity>,
     /// The weapon model's particle systems, when it has any: the holder carrying their
     /// clip-driven emitter ([`crate::particles::ModelEmitter::held`]) and the systems'
@@ -1107,6 +1109,161 @@ struct Rig {
     /// body's axes, unscaled), while one whose root travels plays: the player is carried
     /// that far (`nvf_play::player::Lunge`, docs/spec-notes/actors.md §8.13).
     carry: Option<Vec2>,
+}
+
+/// A code mod's hip sling (`movement-control.set-holster`, design §30): a weapon the game
+/// carries on the back hangs from `Bip01 Pelvis` instead, and swings a little with the
+/// body's moves.
+#[derive(Default)]
+struct Sling {
+    /// The weapon hangs from the hip this frame.
+    on: bool,
+    /// The weapon it was last said to hang from the hip for (the log line).
+    told: Option<String>,
+    /// The grip's place in the world last frame and its smoothed velocity.
+    last: Option<(Vec3, Vec3)>,
+    /// The swing about the actor's right axis (x: the barrel's tip fore and aft) and its
+    /// forward axis (y: out from the leg and in), radians, and their rates.
+    angle: Vec2,
+    rate: Vec2,
+}
+
+/// The sling's swing: a damped pendulum about the grip that the grip's acceleration
+/// pushes [design: a rough stand-in for a strap's physics; the owner asked it "giggle
+/// partially with the characters movement", 2026-12-10]. Its own swing is about 1.4 per
+/// second, a fifth of critical damping.
+const SLING_SPRING: f32 = 80.0;
+const SLING_DAMP: f32 = 4.0;
+/// Radians per second squared of swing for each unit per second squared of the grip's
+/// acceleration, at a sway of 1.
+const SLING_PUSH: f32 = 0.07;
+/// The swing's bounds: fore and aft, and out from the leg (in toward it a little only,
+/// where the leg is).
+const SLING_FORE_AFT: f32 = 0.45;
+const SLING_OUT: f32 = 0.4;
+const SLING_IN: f32 = 0.12;
+
+type HolsterSpec = nvf_play::codemod_p4a::fnv_codemod::phase4a::HolsterSpec;
+
+/// Node `i`'s place relative to the actor's root in the skeleton's bind pose.
+fn bind_model(locals: &[Transform], parents: &[Option<usize>], i: usize) -> Affine3A {
+    let mut m = Affine3A::IDENTITY;
+    let mut cur = Some(i);
+    let mut depth = 0;
+    while let Some(n) = cur.filter(|&n| n > 0) {
+        m = affine(locals[n]) * m;
+        cur = parents[n];
+        depth += 1;
+        if depth > 256 {
+            break;
+        }
+    }
+    m
+}
+
+/// The `Weapon` node's place under the pelvis for a hip sling: its grip at `place` from the
+/// pelvis, its barrel (the node's +X, the axis shots leave along) and its top (+Z
+/// [hypothesis]) along the spec's, in the actor's frame of the bind pose, turned by
+/// `swing` about the grip.
+fn sling_local(spec: &HolsterSpec, pelvis_bind: Affine3A, swing: Quat, scale: Vec3) -> Transform {
+    let x = Vec3::from(spec.barrel);
+    let z = Vec3::from(spec.top);
+    let y = z.cross(x);
+    let turn = (swing * Quat::from_mat3(&Mat3::from_cols(x, y, z))).normalize();
+    let (ps, pr, _) = pelvis_bind.to_scale_rotation_translation();
+    let inv = pr.inverse();
+    Transform { translation: (inv * Vec3::from(spec.place)) / ps.max(Vec3::splat(1e-4)), rotation: (inv * turn).normalize(), scale }
+}
+
+/// Steps the sling's swing by `dt` with the grip at `grip` in the world and the actor
+/// turned by `body`; gives the swing's turn in the actor's frame.
+fn swing_sling(s: &mut Sling, grip: Vec3, body: Quat, dt: f32, sway: f32) -> Quat {
+    let turn = |a: Vec2| Quat::from_rotation_x(a.x) * Quat::from_rotation_y(a.y);
+    if dt <= 0.0 {
+        return turn(s.angle);
+    }
+    let Some((last, velocity)) = s.last.filter(|(at, _)| at.distance(grip) < 60.0) else {
+        // The first frame, or a jump (a load, a door): it hangs still.
+        (s.last, s.angle, s.rate) = (Some((grip, Vec3::ZERO)), Vec2::ZERO, Vec2::ZERO);
+        return Quat::IDENTITY;
+    };
+    let seen = (grip - last) / dt;
+    let smoothed = velocity + (seen - velocity) * (1.0 - (-dt / 0.04).exp());
+    let accel = (body.inverse() * ((smoothed - velocity) / dt)).clamp_length_max(4000.0);
+    s.last = Some((grip, smoothed));
+    // The tip lags the grip: back when it speeds forward, out when it moves to the right;
+    // a bounce up swings the tilted barrel's tip forward toward hanging straight.
+    let push = Vec2::new(-accel.y + 0.5 * accel.z, accel.x) * SLING_PUSH * sway;
+    let steps = (dt * 120.0).ceil().clamp(1.0, 8.0);
+    let h = dt / steps;
+    for _ in 0..steps as u32 {
+        s.rate += (push - s.angle * SLING_SPRING - s.rate * SLING_DAMP) * h;
+        s.angle += s.rate * h;
+        let held = Vec2::new(s.angle.x.clamp(-SLING_FORE_AFT, SLING_FORE_AFT), s.angle.y.clamp(-SLING_IN, SLING_OUT));
+        if held.x != s.angle.x {
+            s.rate.x = 0.0;
+        }
+        if held.y != s.angle.y {
+            s.rate.y = 0.0;
+        }
+        s.angle = held;
+    }
+    turn(s.angle)
+}
+
+#[cfg(test)]
+mod sling_tests {
+    use super::*;
+
+    fn spec() -> HolsterSpec {
+        HolsterSpec { hip_sling: true, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 1.0 }
+    }
+
+    #[test]
+    fn the_slung_weapon_hangs_at_its_place_with_its_barrel_along_the_spec() {
+        // A pelvis turned and moved in the bind pose: the place and the barrel stay in
+        // the actor's frame.
+        let pelvis = Affine3A::from_rotation_translation(Quat::from_rotation_z(1.2) * Quat::from_rotation_x(0.4), Vec3::new(1.0, 2.0, 66.0));
+        let local = sling_local(&spec(), pelvis, Quat::IDENTITY, Vec3::ONE);
+        let model = pelvis * affine(local);
+        assert!(model.translation.distance(Vec3A::new(-13.0, -1.0, 60.0)) < 1e-3, "{:?}", model.translation);
+        let barrel = model.transform_vector3(Vec3::X);
+        assert!(barrel.distance(Vec3::new(0.0, -0.6, -0.8)) < 1e-3, "{barrel:?}");
+        let top = model.transform_vector3(Vec3::Z);
+        assert!(top.distance(Vec3::new(0.0, -0.8, 0.6)) < 1e-3, "{top:?}");
+    }
+
+    #[test]
+    fn the_sling_swings_back_as_the_body_speeds_forward_and_settles() {
+        let mut s = Sling::default();
+        let dt = 1.0 / 60.0;
+        let mut at = Vec3::ZERO;
+        swing_sling(&mut s, at, Quat::IDENTITY, dt, 1.0);
+        // Speeding up forward (+y) for a quarter second.
+        let mut speed = 0.0;
+        let mut most: f32 = 0.0;
+        for _ in 0..15 {
+            speed += 1200.0 * dt;
+            at.y += speed * dt;
+            swing_sling(&mut s, at, Quat::IDENTITY, dt, 1.0);
+            most = most.min(s.angle.x);
+        }
+        assert!(most < -0.05, "the tip swings back: {most}");
+        assert!(s.angle.x >= -SLING_FORE_AFT && s.angle.y.abs() < 1e-4);
+        // On at that pace for three seconds: it settles.
+        for _ in 0..180 {
+            at.y += speed * dt;
+            swing_sling(&mut s, at, Quat::IDENTITY, dt, 1.0);
+        }
+        assert!(s.angle.length() < 0.01, "settled: {:?}", s.angle);
+        // No sway: no swing; a jump: it hangs still.
+        let mut still = Sling::default();
+        for i in 0..30 {
+            swing_sling(&mut still, Vec3::new(0.0, (i * i) as f32, 0.0), Quat::IDENTITY, dt, 0.0);
+        }
+        assert_eq!(still.angle, Vec2::ZERO);
+        assert_eq!(swing_sling(&mut s, at + Vec3::splat(500.0), Quat::IDENTITY, dt, 1.0), Quat::IDENTITY);
+    }
 }
 
 /// The node of a weapon model that shots are drawn from, by either of its names
@@ -2155,7 +2312,7 @@ impl PlayerBody {
                 animator: Animator::new(actor.skel, actor.nodes, None),
                 clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
                 eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None, script_used: None, translate: None,
-                weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+                weapon_node: None, weapon_parent: None, holstered_weapon: None, sling: Sling::default(), furniture_logged: None, attached: None,
                 weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(),
                 idle_logged: false, sights_turned: None, muzzle: None, muzzle_entity: None,
                 casing: None, casing_entity: None, sighting: None, sighting_entity: None, scope_eye: None, sight_relief: None, sights_line: SightsLine::default(),
@@ -3601,7 +3758,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         translate,
         weapon_node,
         weapon_parent,
-        holstered_weapon: None,
+        holstered_weapon: None, sling: Sling::default(),
         furniture_logged: None,
         attached: weapon_parent,
         weapon_model: None,
@@ -3682,6 +3839,8 @@ struct Frame {
     /// may play the clips of the way to the right mirrored ([`ClipKey::MoveMirrored`]: with no
     /// weapon drawn, where the set's own left clip is no mirror image of its right one).
     mirror_left: bool,
+    /// A code mod's hip sling for back-carried weapons (`movement-control.set-holster`).
+    sling: Option<HolsterSpec>,
     fast: bool,
     female: bool,
     /// A leg is crippled and the weapon not drawn: standing, the body limps
@@ -3936,15 +4095,41 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     if f.hands.in_hand {
         rig.weapon_parent = draw.as_ref().and_then(|c| c.keys.prn.as_ref()).and_then(|(_, b)| bone(b)).or_else(|| bone("Bip01 R Hand"));
         rig.holstered_weapon = None;
+        rig.sling.on = false;
     } else {
         // The holster clip's `prn:` names the holster bone [observed: `Bip01 Pelvis` for
         // pistols, `Bip01 Spine2` for rifles, `Bip01 Translate` in first person]; the
         // unequip clip's says the same.
         let from_keys = holster.as_ref().and_then(|c| c.keys.prn.as_ref()).or_else(|| put_away.as_ref().and_then(|c| c.keys.prn.as_ref()));
-        if let Some(b) = from_keys.and_then(|(_, b)| bone(b)) {
-            rig.weapon_parent = Some(b);
+        // A code mod's hip sling (`movement-control.set-holster`): a weapon the game
+        // carries on the back (its holster bone a spine bone) hangs from the pelvis.
+        let sling = f
+            .sling
+            .filter(|_| rig.view == View::Third && from_keys.is_some_and(|(_, b)| b.starts_with("Bip01 Spine")))
+            .and_then(|spec| Some((spec, bone("Bip01 Pelvis")?, rig.weapon_node?)));
+        if let Some((spec, pelvis, n)) = sling {
+            rig.weapon_parent = Some(pelvis);
+            let pelvis_bind = bind_model(&skel.locals, &skel.parents, pelvis);
+            rig.holstered_weapon = Some(sling_local(&spec, pelvis_bind, Quat::IDENTITY, skel.locals[n].scale));
+            rig.sling.on = true;
+            let weapon = f.drawn.unwrap_or(f.prefix).to_string();
+            if rig.sling.told.as_deref() != Some(weapon.as_str()) {
+                info!("player body: the put-away weapon ({weapon}) hangs from the hip (a code mod's sling, sway {:.2})", spec.sway);
+                rig.sling.told = Some(weapon);
+            }
+        } else {
+            if let Some(b) = from_keys.and_then(|(_, b)| bone(b)) {
+                rig.weapon_parent = Some(b);
+            }
+            rig.holstered_weapon = rig.weapon_node.and_then(|n| holster.as_ref()?.weapon_end(skel.locals[n]));
+            rig.sling.on = false;
         }
-        rig.holstered_weapon = rig.weapon_node.and_then(|n| holster.as_ref()?.weapon_end(skel.locals[n]));
+    }
+    if !rig.sling.on {
+        rig.sling.last = None;
+        if f.hands.in_hand {
+            rig.sling.told = None;
+        }
     }
 
     // The frame's clips.
@@ -4449,6 +4634,19 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         }
     }
     a.pose();
+    // A code mod's hip sling: the weapon hangs at its place from the pelvis, swinging.
+    if rig.sling.on && !f.hands.in_hand {
+        if let (Some(w), Some(p), Some(spec)) = (rig.weapon_node, rig.weapon_parent, f.sling) {
+            let a = &rig.animator;
+            let pelvis_bind = bind_model(&a.skel.locals, &a.skel.parents, p);
+            let scale = a.locals[w].scale;
+            let still = sling_local(&spec, pelvis_bind, Quat::IDENTITY, scale);
+            let grip = (affine(root) * a.model_space(p)).transform_point3(still.translation);
+            let swing = swing_sling(&mut rig.sling, grip, root.rotation, f.dt, spec.sway);
+            rig.animator.locals[w] = sling_local(&spec, pelvis_bind, swing, scale);
+        }
+    }
+    let a = &mut rig.animator;
     // A Land Mine weapon sits turned in the first-person hand: the clips leave the frag
     // mine on its edge, underside to the view, where the game shows its top tilted back
     // with the handle in the hand [observed: the game's first-person frames (owner
@@ -5418,7 +5616,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, turn_by_mod): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, Option<Res<nvf_play::control::TurnByMod>>),
+    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (turn_by_mod, holster_by_mod)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::control::TurnByMod>>, Option<Res<nvf_play::codemod_p4a::HolsterByMod>>)),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -5843,6 +6041,7 @@ fn drive_body(
         stance,
         dirs: direction_weights(forward, right),
         mirror_left: motion_on && advanced && third_view,
+        sling: holster_by_mod.as_deref().and_then(|h| h.0),
         fast,
         female: body.female,
         // No limp with the weapon drawn: its own walk plays (`locomotion::Locomotion::
@@ -7068,7 +7267,7 @@ mod tests {
             animator: Animator::new(skel, vec![third_root, bone], None),
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
-            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, sling: Sling::default(), furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
@@ -7083,7 +7282,7 @@ mod tests {
             clip_info_by_path: HashMap::new(),
             variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
-            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, sling: Sling::default(), furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),
@@ -7154,7 +7353,7 @@ mod tests {
             animator: Animator::new(skel.clone(), vec![root], None),
             clips: HashMap::new(), clip_info_by_path: HashMap::new(), variants: HashMap::new(), overrides: Arc::default(), active_clip: None, head: None,
             eye_local: Vec3::ZERO, looking: None, camera: None, script_turn: None, posed_root: None,
-            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, furniture_logged: None, attached: None,
+            script_used: None, translate: None, weapon_node: None, weapon_parent: None, holstered_weapon: None, sling: Sling::default(), furniture_logged: None, attached: None,
             weapon_model: None, weapon_emitter: None, weapon_materials: None, weapon_parts: Vec::new(), idle_logged: false,
             sights_turned: None, muzzle: None, muzzle_entity: None, casing: None, casing_entity: None,
             sighting: None, sighting_entity: None, scope_eye: None, use_lens: false, sight_relief: None, sights_line: SightsLine::default(), drawn: Vec::new(),

@@ -43,10 +43,10 @@ impl Kind {
 pub const TOP_LEAST: f32 = 0.45;
 /// The highest top hurdled or vaulted (chest high), and mantled (within reach
 /// of a jump's hands) [design].
-/// Raised from 1.35 and 1.8: garden fences were not hurdled every time
-/// [observed: owner, 2026-12-10].
+/// Hurdles raised from 1.35: garden fences were not hurdled every time; mantles
+/// tried at 2.1, back to 1.8 as too high [observed: owner, 2026-12-10].
 pub const OVER_MOST: f32 = 1.5;
-pub const MANTLE_MOST: f32 = 2.1;
+pub const MANTLE_MOST: f32 = 1.8;
 /// The heights the face rays run at, and the one over a head that must not meet
 /// a wall just behind the face (above the highest mantle).
 pub const FACE_AT: [f32; 6] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
@@ -413,8 +413,8 @@ mod tests {
         let ledge = b(1.5, [Some(1.5), Some(1.45)], Some(1.5));
         assert_eq!(shape(&ledge, true), Some((Kind::Mantle, 1.5)));
         assert_eq!(shape(&ledge, false), None);
-        assert_eq!(shape(&b(2.0, [Some(2.0), Some(2.0)], None), true), Some((Kind::Mantle, 2.0)));
-        assert_eq!(shape(&b(2.3, [Some(2.3), Some(2.3)], None), true), None);
+        assert_eq!(shape(&b(1.75, [Some(1.75), Some(1.75)], None), true), Some((Kind::Mantle, 1.75)));
+        assert_eq!(shape(&b(2.0, [Some(2.0), Some(2.0)], None), true), None);
         assert_eq!(shape(&b(0.3, [Some(0.0), Some(0.0)], Some(0.0)), true), None);
         // Chest high is the most to go over; higher ground beyond, neither.
         assert_eq!(shape(&b(1.45, [Some(0.0), Some(0.0)], Some(0.0)), true), Some((Kind::Hurdle, 1.45)));

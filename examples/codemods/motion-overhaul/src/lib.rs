@@ -33,7 +33,7 @@ use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
     anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActionFlags,
     ActorFrameIn, ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
-    PoseOut, QueryMask, Ray, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
+    HolsterSpec, MovementClaim, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
     TurnMode,
 };
 
@@ -811,6 +811,76 @@ struct Motion {
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
 
+/// The player's movement claim, held by the instance that took it (`init`): the camera,
+/// the sprint and the holster are sent again on it when their settings change.
+static MOVEMENT: Mutex<Option<MovementClaim>> = Mutex::new(None);
+
+/// Sends the camera (config `camera_*`), the controller's sprint (`pad_sprint_toggle`)
+/// and the holster (`holster_*`) on the player's movement claim.
+fn send_movement_settings(movement: MovementClaim) {
+    // The third-person camera: the shoulder switch (a tap of the D-pad's sides) and a
+    // spring arm's lag.
+    let lag = |key: &str, default: f32| {
+        config::get_float(key).map_or(default, |v| v as f32).clamp(0.0, 1.0)
+    };
+    let camera = CameraSpec {
+        shoulder_switch: config::get_bool("camera_shoulder_switch").unwrap_or(true),
+        follow_lag: lag("camera_follow_lag", 0.12),
+        turn_lag: lag("camera_turn_lag", 0.06),
+    };
+    match movement_control::set_camera(movement, camera) {
+        Ok(()) => info(&format!(
+            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s",
+            if camera.shoulder_switch { "on" } else { "off" },
+            camera.follow_lag,
+            camera.turn_lag
+        )),
+        Err(e) => warn(&format!("motion-overhaul: the camera stays the engine's: {}", e.message)),
+    }
+    // The controller's Sprint button toggles.
+    let toggle = config::get_bool("pad_sprint_toggle").unwrap_or(true);
+    let mode = if toggle { SprintMode::PadToggle } else { SprintMode::Settings };
+    match movement_control::set_sprint(movement, mode) {
+        Ok(()) if toggle => info("motion-overhaul: the controller's Sprint button toggles a sprint"),
+        Ok(()) => info("motion-overhaul: the controller's Sprint button is held to sprint"),
+        Err(e) => warn(&format!("motion-overhaul: the controller's Sprint button stays held: {}", e.message)),
+    }
+    let holster = holster_spec();
+    match movement_control::set_holster(movement, holster) {
+        Ok(()) if holster.hip_sling => info(&format!(
+            "motion-overhaul: weapons carried on the back hang from the left hip, sway {:.2}",
+            holster.sway
+        )),
+        Ok(()) => info("motion-overhaul: weapons carried on the back stay on the back"),
+        Err(e) => warn(&format!("motion-overhaul: the holster stays the game's: {}", e.message)),
+    }
+}
+
+/// The hip sling (config `holster_*`), as Metal Gear Solid V carries a rifle [design: the
+/// owner's reference picture, 2026-12-10]: the grip at the left hip, the barrel down and
+/// back past the thigh, turned a little out from the leg.
+fn holster_spec() -> HolsterSpec {
+    let get = |key: &str, default: f32, least: f32, most: f32| {
+        config::get_float(key).map_or(default, |v| v as f32).clamp(least, most)
+    };
+    let down = get("holster_angle", 50.0, 0.0, 85.0).to_radians();
+    let out = get("holster_flare", 12.0, 0.0, 45.0).to_radians();
+    let level = down.cos();
+    HolsterSpec {
+        hip_sling: config::get_bool("holster_hip_sling").unwrap_or(true),
+        // x right, y forward, z up, units from the pelvis: the left side.
+        place: Vec3 {
+            x: -get("holster_out", 14.0, 0.0, 40.0),
+            y: -get("holster_back", 3.0, -20.0, 20.0),
+            z: -get("holster_down", 6.0, -20.0, 30.0),
+        },
+        barrel: Vec3 { x: -level * out.sin(), y: -level * out.cos(), z: -down.sin() },
+        // The top as near up as the barrel lets it (the engine squares it).
+        top: Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+        sway: get("holster_sway", 0.5, 0.0, 1.0),
+    }
+}
+
 fn info(message: &str) {
     log::write(Level::Info, message);
 }
@@ -1218,14 +1288,18 @@ impl CodeModV04 for MotionOverhaul {
             Ok(()) => info("motion-overhaul: the camera is free of the body's turn; aiming faces it"),
             Err(e) => warn(&format!("motion-overhaul: the camera's turn stays the settings': {}", e.message)),
         }
-        // The controller's Sprint button toggles (config `pad_sprint_toggle`).
-        if config::get_bool("pad_sprint_toggle").unwrap_or(true) {
-            match movement_control::set_sprint(movement, SprintMode::PadToggle) {
-                Ok(()) => info("motion-overhaul: the controller's Sprint button toggles a sprint"),
-                Err(e) => warn(&format!("motion-overhaul: the controller's Sprint button stays held: {}", e.message)),
-            }
-        }
+        // The camera, the controller's sprint and the holster, sent again when their
+        // settings change in the menu (`on_config_changed`).
+        send_movement_settings(movement);
+        *MOVEMENT.lock().unwrap() = Some(movement);
         Ok(())
+    }
+
+    fn on_config_changed(key: &str) {
+        let settings = key.starts_with("camera_") || key.starts_with("holster_") || key == "pad_sprint_toggle";
+        if let Some(movement) = MOVEMENT.lock().unwrap().filter(|_| settings) {
+            send_movement_settings(movement);
+        }
     }
 
     fn on_motion_prepare(dt: f32, frames: Vec<ActorFrameIn>) -> Vec<MotionOut> {

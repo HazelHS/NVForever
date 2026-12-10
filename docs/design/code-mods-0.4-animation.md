@@ -961,3 +961,45 @@ what the game built. `read-game-clip`: §25. [design]
   `a_toggled_sprint_lasts_until_the_stick_or_a_press_ends_it`; the motion overhaul asks for
   it (config `pad_sprint_toggle`). Not yet played with a controller.
 
+## 29. The third-person camera: shoulder and lag (2026-12-10)
+
+- **`movement-control.set-camera`.** A mod holding the player's movement claim gives a
+  `camera-spec`: `shoulder-switch` puts the camera behind the left or the right shoulder on
+  the Camera Left Shoulder and Camera Right Shoulder controls (Controls › Actions, greyed
+  without it; no key by default). On the controller, unless the player binds them elsewhere,
+  a tap of D-pad left or right works them, and a control pressed on the same button (Hotkey 4,
+  Ammo Swap) acts on a hold of it instead, through the controller's own hold kind
+  (`bindings::SHOULDER_TAPS`, `Bindings::pad_binding`). The camera's spots, drawn, holstered
+  and aiming, are mirrored behind the left shoulder and eased there as any change of spot.
+  `follow-lag` and `turn-lag` (seconds, 0 to 1) are a spring arm's lags: the camera's pivot
+  and its turn reach 95 % of the player's in that time; the turn's lag stands aside while a
+  gun is aimed, and a jump of 300 units or more (a teleport) is not lagged
+  (`control::CameraByMod`, `place_camera`). [design: owner 2026-12-10]
+- **Checked.** Unit tests `a_camera_spec_holds_only_on_a_held_player_movement_claim_and_is_clamped`,
+  `the_shoulder_switch_taps_the_dpad_and_holds_the_old_controls` and
+  `the_camera_mirrors_its_shoulder_and_lags_as_a_mod_asks`. Not yet played.
+
+## 30. The holster: a hip sling (2026-12-10)
+
+- **`movement-control.set-holster`.** A mod holding the player's movement claim gives a
+  `holster-spec`. With `hip-sling` on, a weapon the game carries on the back in third person
+  (its holster clip's `prn:` names a `Bip01 Spine` bone [observed: `Bip01 Spine2` for rifles,
+  `player_body.rs`]) hangs from `Bip01 Pelvis` instead; weapons the game carries elsewhere
+  (pistols on the hip) stay. `place` is the grip's place from the pelvis and `barrel` and
+  `top` the weapon's axes, all in the actor's frame of the bind pose (x right, y forward, z
+  up), so the weapon rides the pelvis's moves; the `Weapon` node's +X is the barrel (the axis
+  shots leave along) and its +Z is taken for the top [hypothesis]. The host keeps the place
+  within 60 units and makes the axes unit and square (`HolsterSpec::clamped`).
+- **The swing.** `sway` (0 to 1) scales a damped pendulum about the grip, pushed by the
+  grip's acceleration in the actor's frame: the barrel's tip lags back as the body speeds
+  forward, out as it moves sideways, and toward hanging straight on a bounce up; bounded
+  (fore and aft 0.45 rad, out 0.4, in toward the leg 0.12), stepped at 120 Hz, and still
+  again after a jump of 60 units in a frame (`player_body::swing_sling`) [design: a rough
+  stand-in for a strap's physics; owner 2026-12-10: "giggle partially with the characters
+  movement"]. The draw and the put-away clips still reach over the shoulder; the weapon
+  moves between the hand and the hip at their keys.
+- **Checked.** Unit tests `a_holster_spec_is_kept_within_bounds_and_its_axes_made_square`,
+  `a_holster_spec_holds_only_on_a_held_player_movement_claim`,
+  `the_slung_weapon_hangs_at_its_place_with_its_barrel_along_the_spec` and
+  `the_sling_swings_back_as_the_body_speeds_forward_and_settles`. Not yet played.
+

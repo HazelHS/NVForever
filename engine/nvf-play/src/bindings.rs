@@ -124,6 +124,11 @@ pub enum Control {
     /// Start or end the vanity camera on a double tap of its key (NVForever's own; acts only
     /// with Gameplay › Camera › Vanity camera on a key on, `crate::vanity`; [`KeyTaps`]).
     VanityCamera,
+    /// Move the third-person camera behind the left or the right shoulder (NVForever's own;
+    /// acts only while a code mod turns the shoulder switch on, `movement-control.set-camera`,
+    /// [`SHOULDER_TAPS`]).
+    CameraLeftShoulder,
+    CameraRightShoulder,
     // The Tweaks tab's keys (`crate::tweaks`, docs/design/tweaks.md): none bound unless
     // the player binds them.
     /// Holster the weapon at once (Stewie's Tweaks iHolsterWeaponKey).
@@ -221,7 +226,7 @@ pub enum Control {
 /// until the player binds it under Controls, Actions (the pause menu's Photo Mode entry
 /// opens it meanwhile) [design, #3634: the maintainer's decision]; Vanity Camera on Z, Grab's
 /// key, with no controller button (module notes) [design, #6536: the owner's choice of key].
-pub const GAME_CONTROLS: [(Control, &str, u32); 72] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 74] = [
 
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
@@ -260,6 +265,9 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 72] = [
     (Control::GlancePageNext, "Glance Next Page", 0x0012FFFF),
     // Z, Grab's, read only as a double tap (module notes).
     (Control::VanityCamera, "Vanity Camera", 0x002CFFFF),
+    // No key; a tap of the D-pad's sides while a mod turns the switch on ([`SHOULDER_TAPS`]).
+    (Control::CameraLeftShoulder, "Camera Left Shoulder", 0xFFFFFFFF),
+    (Control::CameraRightShoulder, "Camera Right Shoulder", 0xFFFFFFFF),
     (Control::HolsterWeapon, "Holster Weapon", 0xFFFFFFFF),
     (Control::ToggleLight, "Toggle Light", 0xFFFFFFFF),
     (Control::ToggleCrosshair, "Toggle Crosshair", 0xFFFFFFFF),
@@ -372,7 +380,7 @@ pub const SCREEN_CONTROLS: [Control; 17] = [
 /// Where the Tweaks tab's keys start in [`GAME_CONTROLS`]: none is bound unless the
 /// player binds it (`crate::tweaks`), but the console's and the screenshot's at the end
 /// ([`BOUND_EXTRA_CONTROLS`]), bound by default.
-pub const TWEAK_CONTROLS: usize = 35;
+pub const TWEAK_CONTROLS: usize = 37;
 
 /// The controls after the Tweaks tab's that are bound by default: the console and the
 /// screenshot ([`Control::Console`], [`Control::Screenshot`]).
@@ -642,7 +650,20 @@ pub struct Bindings {
     /// a scope, as a multiple of the unzoomed look's; 1 leaves the look as it is unzoomed
     /// (`crate::player::aim_scale`) [design: owner 2026-11-15].
     pub aim: [f32; 2],
+    /// A code mod turned the camera's shoulder switch on (`crate::codemod_p4a`, not saved):
+    /// the shoulder controls get their D-pad taps ([`SHOULDER_TAPS`]).
+    pub shoulder_by_mod: bool,
 }
+
+/// The shoulder controls' controller binding while a code mod turns the switch on and the
+/// player bound them nowhere else: a tap of the D-pad's side. A control pressed on the same
+/// button then acts on a hold of it (Hotkey 4, Ammo Swap) [design: owner 2026-12-10, "tap
+/// left to switch the camera to the other shoulder then tap right to switch it back"; a
+/// tap swaps, a hold keeps the old control].
+pub const SHOULDER_TAPS: [(Control, GamepadButton); 2] = [
+    (Control::CameraLeftShoulder, GamepadButton::DPadLeft),
+    (Control::CameraRightShoulder, GamepadButton::DPadRight),
+];
 
 /// The place of `device` in [`Bindings::vertical`] and [`Bindings::aim`].
 pub fn device_slot(device: InputDevice) -> usize {
@@ -701,6 +722,7 @@ impl Bindings {
             allow_duplicates: false,
             vertical: [look_sens, look_sens],
             aim: [1.0, 1.0],
+            shoulder_by_mod: false,
         }
     }
 
@@ -714,8 +736,28 @@ impl Bindings {
         }
     }
 
-    /// The control's controller binding (docs/design/controller.md §2a).
+    /// The control's controller binding (docs/design/controller.md §2a); while a code mod
+    /// turns the shoulder switch on, as [`SHOULDER_TAPS`] makes it.
     pub fn pad_binding(&self, c: Control) -> Option<PadBinding> {
+        let own = self.own_pad_binding(c);
+        if !self.shoulder_by_mod {
+            return own;
+        }
+        if let Some(&(_, b)) = SHOULDER_TAPS.iter().find(|(k, _)| *k == c) {
+            return own.or(Some(PadBinding::Press(PadInput::Button(b))));
+        }
+        // A press on a shoulder tap's button moves to a hold of it.
+        if let Some(PadBinding::Press(PadInput::Button(b))) = own {
+            let tapped = SHOULDER_TAPS.iter().any(|&(k, d)| self.own_pad_binding(k).unwrap_or(PadBinding::Press(PadInput::Button(d))) == PadBinding::Press(PadInput::Button(b)));
+            if tapped {
+                return Some(PadBinding::Hold(b));
+            }
+        }
+        own
+    }
+
+    /// The control's controller binding as the player set it.
+    fn own_pad_binding(&self, c: Control) -> Option<PadBinding> {
         self.pad.iter().find(|(k, _)| *k == c).and_then(|(_, p)| *p)
     }
 
@@ -963,6 +1005,8 @@ pub fn label(c: Control) -> &'static str {
         GlancePagePrev => "Glance: Previous Page",
         GlancePageNext => "Glance: Next Page",
         VanityCamera => "Vanity Camera",
+        CameraLeftShoulder => "Camera: Left Shoulder",
+        CameraRightShoulder => "Camera: Right Shoulder",
         HolsterWeapon => "Holster Weapon",
         ToggleLight => "Pip-Boy Light",
         ToggleCrosshair => "Show/Hide Crosshair",
@@ -2824,7 +2868,7 @@ mod tests {
         // the console and the screenshot at the end on their old keys.
         // (NVForever's own newer controls have none until the player binds them; Sprint:
         // #3000, Photo Mode: #3634.)
-        let unbound = [Control::PipBoyGlance, Control::Sprint, Control::PhotoMode];
+        let unbound = [Control::PipBoyGlance, Control::Sprint, Control::PhotoMode, Control::CameraLeftShoulder, Control::CameraRightShoulder];
         for (c, _, _) in GAME_CONTROLS[..TWEAK_CONTROLS].iter().filter(|(c, _, _)| !unbound.contains(c)) {
             let x = b.get(*c);
             assert!(x.key.is_some() || x.mouse.is_some(), "{c:?}");
@@ -2835,6 +2879,27 @@ mod tests {
         }
         assert_eq!(b.get(Control::Console), Binding { key: Some(KeyCode::Backquote), mouse: None });
         assert_eq!(b.get(Control::Screenshot), Binding { key: Some(KeyCode::F12), mouse: None });
+    }
+
+    /// The shoulder switch (`movement-control.set-camera`): no binding of its own; under a
+    /// mod's switch a tap of the D-pad's sides, Hotkey 4 and Ammo Swap moved to their holds,
+    /// and a binding the player gives either shoulder control kept.
+    #[test]
+    fn the_shoulder_switch_taps_the_dpad_and_holds_the_old_controls() {
+        let mut b = Bindings::game_defaults();
+        let press = |x| Some(PadBinding::Press(PadInput::Button(x)));
+        assert_eq!(b.pad_binding(Control::CameraLeftShoulder), None);
+        assert_eq!(b.pad_binding(Control::Hotkey4), press(GamepadButton::DPadLeft));
+        b.shoulder_by_mod = true;
+        assert_eq!(b.pad_binding(Control::CameraLeftShoulder), press(GamepadButton::DPadLeft));
+        assert_eq!(b.pad_binding(Control::CameraRightShoulder), press(GamepadButton::DPadRight));
+        assert_eq!(b.pad_binding(Control::Hotkey4), Some(PadBinding::Hold(GamepadButton::DPadLeft)));
+        assert_eq!(b.pad_binding(Control::AmmoSwap), Some(PadBinding::Hold(GamepadButton::DPadRight)));
+        assert_eq!(b.pad_binding(Control::Hotkey1), press(GamepadButton::DPadUp), "the other sides keep their presses");
+        // Bound elsewhere, the D-pad's left stays Hotkey 4's press.
+        b.pad.iter_mut().find(|(k, _)| *k == Control::CameraLeftShoulder).unwrap().1 = Some(PadBinding::Double(GamepadButton::DPadLeft));
+        assert_eq!(b.pad_binding(Control::Hotkey4), press(GamepadButton::DPadLeft));
+        assert_eq!(b.pad_binding(Control::CameraLeftShoulder), Some(PadBinding::Double(GamepadButton::DPadLeft)));
     }
 
     /// Photo Mode's one binding, its opener (#3634, the maintainer's decision): no key and no

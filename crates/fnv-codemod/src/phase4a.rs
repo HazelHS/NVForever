@@ -619,6 +619,87 @@ pub enum Phase4aCommand {
         token: HandleToken,
         mode: SprintMode,
     },
+    /// The third-person camera for the actor of a movement claim (WIT
+    /// `movement-control.set-camera`).
+    SetCamera {
+        token: HandleToken,
+        spec: CameraSpec,
+    },
+    /// Where the put-away weapon hangs for the actor of a movement claim (WIT
+    /// `movement-control.set-holster`).
+    SetHolster {
+        token: HandleToken,
+        spec: HolsterSpec,
+    },
+}
+
+/// WIT `camera-spec`: the shoulder switch and the spring arm's lags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CameraSpec {
+    pub shoulder_switch: bool,
+    /// Seconds, 0 to [`MAX_CAMERA_LAG`].
+    pub follow_lag: f32,
+    pub turn_lag: f32,
+}
+
+/// The longest camera lag a mod may ask for, seconds.
+pub const MAX_CAMERA_LAG: f32 = 1.0;
+
+impl CameraSpec {
+    /// The spec with its lags made finite and kept within 0 to [`MAX_CAMERA_LAG`].
+    pub fn clamped(self) -> CameraSpec {
+        let lag = |v: f32| if v.is_finite() { v.clamp(0.0, MAX_CAMERA_LAG) } else { 0.0 };
+        CameraSpec { follow_lag: lag(self.follow_lag), turn_lag: lag(self.turn_lag), ..self }
+    }
+}
+
+/// WIT `holster-spec`: a back-carried weapon slung from the hip instead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HolsterSpec {
+    pub hip_sling: bool,
+    /// The grip's place from the pelvis in the actor's frame (x right, y
+    /// forward, z up), units, each within [`MAX_HOLSTER_REACH`].
+    pub place: [f32; 3],
+    /// The barrel's way and the weapon's top, unit and square to each other.
+    pub barrel: [f32; 3],
+    pub top: [f32; 3],
+    /// 0 to 1.
+    pub sway: f32,
+}
+
+/// How far from the pelvis a mod may hang the weapon, units.
+pub const MAX_HOLSTER_REACH: f32 = 60.0;
+
+impl HolsterSpec {
+    /// The spec made finite and within its bounds: the place within
+    /// [`MAX_HOLSTER_REACH`], the sway 0 to 1, the barrel and the top unit
+    /// and square (Gram-Schmidt; a barrel of no length points back and down,
+    /// a top along it faces up or forward).
+    pub fn clamped(self) -> HolsterSpec {
+        let fin = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let place = self.place.map(|v| fin(v).clamp(-MAX_HOLSTER_REACH, MAX_HOLSTER_REACH));
+        let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let unit = |v: [f32; 3], or: [f32; 3]| {
+            let v = v.map(fin);
+            let l = len(v);
+            if l > 1e-4 { v.map(|c| c / l) } else { or }
+        };
+        let barrel = unit(self.barrel, [0.0, -0.6, -0.8]);
+        let square = |t: [f32; 3]| {
+            let t = t.map(fin);
+            let d = t[0] * barrel[0] + t[1] * barrel[1] + t[2] * barrel[2];
+            [t[0] - d * barrel[0], t[1] - d * barrel[1], t[2] - d * barrel[2]]
+        };
+        let mut top = square(self.top);
+        if len(top) <= 1e-4 {
+            top = square([0.0, 0.0, 1.0]);
+        }
+        if len(top) <= 1e-4 {
+            top = square([0.0, 1.0, 0.0]);
+        }
+        let top = unit(top, [0.0, 0.0, 1.0]);
+        HolsterSpec { hip_sling: self.hip_sling, place, barrel, top, sway: fin(self.sway).clamp(0.0, 1.0) }
+    }
 }
 
 /// WIT `sprint-mode`: how the controller's Sprint button works for the
@@ -1182,5 +1263,27 @@ mod tests {
             errors,
             [OutputError::Duplicate(1), OutputError::UnknownActor(3)]
         );
+    }
+
+    #[test]
+    fn a_holster_spec_is_kept_within_bounds_and_its_axes_made_square() {
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let spec = HolsterSpec {
+            hip_sling: true,
+            place: [-200.0, f32::NAN, 5.0],
+            barrel: [0.0, -3.0, -4.0],
+            top: [0.0, 0.0, 2.0],
+            sway: 7.0,
+        }
+        .clamped();
+        assert_eq!(spec.place, [-MAX_HOLSTER_REACH, 0.0, 5.0]);
+        assert_eq!(spec.sway, 1.0);
+        assert!((dot(spec.barrel, spec.barrel) - 1.0).abs() < 1e-5, "unit barrel");
+        assert!((dot(spec.top, spec.top) - 1.0).abs() < 1e-5, "unit top");
+        assert!(dot(spec.barrel, spec.top).abs() < 1e-5, "square");
+        assert!(spec.top[2] > 0.5, "the top still faces up: {:?}", spec.top);
+        // A top along the barrel and a barrel of no length still give square axes.
+        let odd = HolsterSpec { barrel: [0.0; 3], top: [0.0, -0.6, -0.8], ..spec }.clamped();
+        assert!(dot(odd.barrel, odd.top).abs() < 1e-5 && (dot(odd.top, odd.top) - 1.0).abs() < 1e-5, "{odd:?}");
     }
 }

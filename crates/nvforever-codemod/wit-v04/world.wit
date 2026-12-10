@@ -188,7 +188,7 @@ interface pose-control {
 
 // Gated by `anim.movement` (api = "0.4"). Gameplay tier.
 interface movement-control {
-    use nvforever:api/types@0.1.0.{error};
+    use nvforever:api/types@0.1.0.{error, vec3};
 
     enum root-motion-mode {
         // The capsule tries to move by motion-out.displacement.
@@ -231,6 +231,45 @@ interface movement-control {
     }
 
     set-sprint: func(claim: movement-claim, mode: sprint-mode) -> result<_, error>;
+
+    // The third-person camera for the player while the claim is held. Only
+    // the player's claim does anything.
+    record camera-spec {
+        // The Camera Left Shoulder and Camera Right Shoulder controls move the
+        // camera behind that shoulder (on the controller a tap of D-pad left
+        // or right unless the player binds them elsewhere; the controls on
+        // those buttons' presses then act on a hold of them).
+        shoulder-switch: bool,
+        // Seconds the camera takes to follow the player's moves and the
+        // view's turns (most of the way: a spring arm's lag); 0 for none, at
+        // most 1. The turn's lag stands aside while aiming.
+        follow-lag: f32,
+        turn-lag: f32,
+    }
+
+    set-camera: func(claim: movement-claim, spec: camera-spec) -> result<_, error>;
+
+    // Where the player's put-away weapon hangs while the claim is held, in
+    // third person. Only the player's claim does anything.
+    record holster-spec {
+        // A weapon the game carries on the back (its holster clip hangs it
+        // from a spine bone) hangs from the hip instead (`Bip01 Pelvis`);
+        // off: the game's own places. Weapons the game carries elsewhere
+        // (pistols on the hip) stay where they are.
+        hip-sling: bool,
+        // Where the weapon's grip hangs, from the pelvis, in the actor's
+        // frame (units: x right, y forward, z up); each within 60 units.
+        place: vec3,
+        // The way the barrel points and the weapon's top faces, in the
+        // actor's frame (made unit and square to each other).
+        barrel: vec3,
+        top: vec3,
+        // How much the slung weapon swings with the body's moves: 0 none,
+        // 1 the most.
+        sway: f32,
+    }
+
+    set-holster: func(claim: movement-claim, spec: holster-spec) -> result<_, error>;
 }
 
 // Gated by `game.read` (api = "0.4"). Gameplay and motion tiers.

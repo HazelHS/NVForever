@@ -61,6 +61,11 @@ pub fn binding_greyed(world: &World, c: Control) -> Option<&'static str> {
     if c == Control::VanityCamera {
         return crate::vanity::key_greyed(world);
     }
+    // The camera's shoulder controls, with no code mod's switch on (`crate::control::CameraByMod`).
+    if matches!(c, Control::CameraLeftShoulder | Control::CameraRightShoulder) {
+        let on = world.get_resource::<crate::control::CameraByMod>().is_some_and(|m| m.shoulder_switch);
+        return (!on).then_some(SHOULDER_OFF);
+    }
     let m = world.get_resource::<MovementInertia>()?;
     let (own, why) = match c {
         Control::Sprint => (m.sprint, SPRINT_OFF),
@@ -74,6 +79,9 @@ pub fn binding_greyed(world: &World, c: Control) -> Option<&'static str> {
         None
     }
 }
+
+/// What a greyed shoulder control's note says ([`binding_greyed`]).
+pub const SHOULDER_OFF: &str = "Needs a code mod that moves the camera's shoulder (the motion overhaul).";
 
 /// What a greyed Sprint binding's note says ([`binding_greyed`]).
 pub const SPRINT_OFF: &str = "Turn on Sprint in NVF Features > Advanced Movement first.";

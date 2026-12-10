@@ -294,6 +294,9 @@ pub const SECTIONS: &[Section] = &[
             "controls:padbind:Orbit Camera",
             // NVForever's own, greyed while its Gameplay › Camera switch is off (#6536).
             "controls:bind:Vanity Camera",
+            // NVForever's own, greyed unless a code mod turns the shoulder switch on.
+            "controls:bind:Camera Left Shoulder",
+            "controls:bind:Camera Right Shoulder",
             "controls:bind:QuickSave",
             "controls:bind:QuickLoad",
             "controls:bind:Photo Mode",

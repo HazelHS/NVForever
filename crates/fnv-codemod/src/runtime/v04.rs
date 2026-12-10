@@ -12,7 +12,7 @@ use crate::owned_handles::{HandleError, HandleKind, HandleToken, OwnedResource};
 use crate::phase4a::{
     self, ActionFlags, ActorFrameIn, ActorPost, BonePose, CapsuleSweep, ClaimBones, ClaimSpec,
     FrameFlags, GroundSample, Intent, MotionOut, Phase4aCommand, QueryMask, Ray, RootMotionMode,
-    RootTransform, SkeletonInfo, SpeedClass, SprintMode, Stance, TurnMode,
+    RootTransform, SkeletonInfo, SpeedClass, SprintMode, Stance, TurnMode, CameraSpec, HolsterSpec,
 };
 
 mod wit_v04 {
@@ -381,6 +381,72 @@ impl movement_control::Host for Data {
             movement_control::SprintMode::PadToggle => SprintMode::PadToggle,
         };
         state.record_phase4a_command(&owner, Phase4aCommand::SetSprint { token, mode });
+        Ok(())
+    }
+
+    fn set_camera(
+        &mut self,
+        claim: movement_control::MovementClaim,
+        spec: movement_control::CameraSpec,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("movement-control", "anim.movement")?;
+        let token = HandleToken::new(claim.token)
+            .ok_or_else(|| invalid_arg("claim token cannot be 0"))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        if !state
+            .handles()
+            .owner_kind_backends(&owner, HandleKind::MovementClaim)
+            .iter()
+            .any(|&(held, _)| held == token)
+        {
+            return Err(failed(format!(
+                "this mod holds no movement claim {:#x}",
+                claim.token
+            )));
+        }
+        let spec = CameraSpec {
+            shoulder_switch: spec.shoulder_switch,
+            follow_lag: spec.follow_lag,
+            turn_lag: spec.turn_lag,
+        }
+        .clamped();
+        state.record_phase4a_command(&owner, Phase4aCommand::SetCamera { token, spec });
+        Ok(())
+    }
+
+    fn set_holster(
+        &mut self,
+        claim: movement_control::MovementClaim,
+        spec: movement_control::HolsterSpec,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("movement-control", "anim.movement")?;
+        let token = HandleToken::new(claim.token)
+            .ok_or_else(|| invalid_arg("claim token cannot be 0"))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        if !state
+            .handles()
+            .owner_kind_backends(&owner, HandleKind::MovementClaim)
+            .iter()
+            .any(|&(held, _)| held == token)
+        {
+            return Err(failed(format!(
+                "this mod holds no movement claim {:#x}",
+                claim.token
+            )));
+        }
+        let spec = HolsterSpec {
+            hip_sling: spec.hip_sling,
+            place: from_vec3(spec.place),
+            barrel: from_vec3(spec.barrel),
+            top: from_vec3(spec.top),
+            sway: spec.sway,
+        }
+        .clamped();
+        state.record_phase4a_command(&owner, Phase4aCommand::SetHolster { token, spec });
         Ok(())
     }
 
