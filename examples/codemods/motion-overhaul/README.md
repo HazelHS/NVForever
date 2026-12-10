@@ -76,6 +76,10 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
     grows up the spine: a quarter at the pelvis and all of it at the chest.
   - Standing and crouching blend over 0.35 s. Both stances' loops are sampled at
     the same step phase and mixed.
+  - When something stops the capsule (a wall, a rock), the pose step reports how
+    far it really moved. The next frame's velocity drops to that, so the body
+    stops or slides along the wall with the capsule instead of running in place
+    (smoke `codemod-motion-overhaul-wall`).
   - In first person, in the air and in water the simulation holds the game's
     own movement, so nothing lags there.
   - The log sums up each speed change, turn and stance change, for example
@@ -152,9 +156,6 @@ log lines check how long each change took.
 - **Player only.** NPCs are milestone D.
 - **No motion matching yet.** The body's weight comes from the simulation and a
   blend graph (overhaul doc §7.5), not from searching a clip database (§7.1-7.4).
-- **The body can run into walls.** The simulation does not yet learn from the
-  capsule's real movement, so a body stopped by a wall keeps its running pose
-  until the player lets go.
 - **No starts, stops, turns in place or pivots.** The loops blend in and out.
   Those clips need root motion in the bake. The glTF exports used so far lost it:
   their root is still in both position and yaw. A turn clip's planted foot never

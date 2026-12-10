@@ -49,6 +49,12 @@ const TURN_UNTIL: f32 = 3.0;
 /// under the second.
 const SPEED_FROM: f32 = 40.0;
 const SPEED_UNTIL: f32 = 6.0;
+/// The capsule counts as stopped (a wall, a rock) when it covered less than this
+/// share of a move of at least `BLOCKED_FROM` units.
+const BLOCKED_SHARE: f32 = 0.7;
+const BLOCKED_FROM: f32 = 0.5;
+/// Frames longer than this (a hitch) are not judged.
+const BLOCKED_DT: f32 = 0.1;
 
 /// What a frame decided for the pose step.
 struct Pending {
@@ -60,6 +66,19 @@ struct Pending {
     ground: [f32; 2],
     /// The simulation's yaw lag and lean.
     adjust: Adjust,
+    /// The capsule move asked for this frame (world x, y).
+    planned: [f32; 2],
+}
+
+/// A frame's asked and real capsule moves (world x, y) and its seconds.
+struct Moved {
+    planned: [f32; 2],
+    actual: [f32; 2],
+    dt: f32,
+}
+
+fn length(v: [f32; 2]) -> f32 {
+    (v[0] * v[0] + v[1] * v[1]).sqrt()
 }
 
 /// The actor's state blob: the locomotion state, the two foot offsets, then
@@ -105,6 +124,8 @@ struct Watch {
     speed: Option<(f32, f32, f32)>,
     /// Stance change: (seconds, frames, towards crouched).
     stance: Option<(f32, u32, bool)>,
+    /// The capsule is being stopped by something (said once until it moves freely).
+    blocked: bool,
 }
 
 impl Watch {
@@ -206,6 +227,8 @@ struct Motion {
     said_feet: bool,
     /// Turns, speed and stance changes being summed up, per actor.
     watches: HashMap<u32, Watch>,
+    /// The last posed frame's capsule moves, per actor (from the pose step).
+    moved: HashMap<u32, Moved>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -430,7 +453,27 @@ impl CodeModV04 for MotionOverhaul {
             };
             // The capsule moves as the simulation says while the mod poses the
             // body, else as the player asks (the game's own movement).
+            let last_move = motion.moved.remove(&frame.actor);
             let moved = if posing {
+                // Something stopped the capsule last frame: the body slows with
+                // it (and slides along a wall as the capsule did).
+                if let Some(m) = last_move.filter(|m| m.dt > 0.0 && m.dt <= BLOCKED_DT) {
+                    let (asked, got) = (length(m.planned), length(m.actual));
+                    let watch = motion.watches.entry(frame.actor).or_default();
+                    if asked > BLOCKED_FROM && got < asked * BLOCKED_SHARE {
+                        sim.vel = [m.actual[0] / m.dt, m.actual[1] / m.dt];
+                        sim.acc = [0.0, 0.0];
+                        if !watch.blocked {
+                            watch.blocked = true;
+                            info(&format!(
+                                "motion-overhaul: {:08X}: the capsule was held back (moved {got:.1} of {asked:.1} units); the body slows with it",
+                                frame.actor
+                            ));
+                        }
+                    } else if asked > BLOCKED_FROM {
+                        watch.blocked = false;
+                    }
+                }
                 let scale = target.map_or(DEFAULT_SCALE, |t| t.rig.scale);
                 sim.step(dt, wanted, heading, sneaking, scale)
             } else {
@@ -521,6 +564,7 @@ impl CodeModV04 for MotionOverhaul {
                             arms_to_game,
                             ground: feet,
                             adjust,
+                            planned: moved,
                         },
                     );
                     let crouch_note = if crouch > 0.0 && crouch < 1.0 {
@@ -601,7 +645,7 @@ impl CodeModV04 for MotionOverhaul {
         out
     }
 
-    fn on_pose_finalize(_dt: f32, posts: Vec<ActorPost>) -> Vec<PoseOut> {
+    fn on_pose_finalize(dt: f32, posts: Vec<ActorPost>) -> Vec<PoseOut> {
         let mut guard = MOTION.lock().unwrap();
         let Some(motion) = guard.as_mut() else {
             return Vec::new();
@@ -611,6 +655,14 @@ impl CodeModV04 for MotionOverhaul {
             let Some(pending) = motion.pending.remove(&post.actor) else {
                 continue;
             };
+            motion.moved.insert(
+                post.actor,
+                Moved {
+                    planned: pending.planned,
+                    actual: [post.actual_displacement.x, post.actual_displacement.y],
+                    dt,
+                },
+            );
             let Some(Some(target)) = motion.targets.get(&post.skeleton_id) else {
                 continue;
             };

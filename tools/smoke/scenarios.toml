@@ -395,6 +395,22 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-wall"
+source = "[design] Motion overhaul character simulation (examples/codemods/motion-overhaul/src/lib.rs, Moved): the pose step's real capsule move (actual-displacement) is fed back, so when a wall stops the capsule the simulated velocity drops to what the capsule really did and the body stops running in place"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. In Goodsprings, facing south, a brick wall stands a few steps in front of the player [observed in this scenario's earlier spot, 2026-12-10]; the player runs into it from 5 s to 9 s. motion-wall.png at 8 s shows the body against the wall, standing or shuffling rather than in a full run"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body"]
+paths = ["examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "3:view,3.5:zoom=300,6.5:orbit=60:5", NVF_PLAY_TEST_MOVE = "5:1:0,9:0:0", NVF_PLAY_TEST_SHOTS = "8:{repo}/target/smoke/motion-wall.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 11
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: the capsule was held back \(moved \d+\.\d of \d+\.\d units\); the body slows with it', label = "the wall's stop reaches the simulation" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at ([0-9]|[1-9]\d) units/s: ', label = "against the wall the body slows to a stand or a shuffle (under 100 units/s)" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+
+[[scenario]]
 name = "codemod-cape"
 source = "[design] Code-mod visual tier and the authored SDK cape (docs/design/code-mods.md §8.11, §9.1, §14–16)."
 note = "Build examples/codemods/cape in place, then stage a new home with python examples/codemods/cape/make_fixture.py --stage-home DIR. Set NVF_SMOKE_CODEMOD_CAPE_HOME to that absolute path. Use a quick build with dev-aids. The probe samples the actual Bevy bone transforms after the visual tick."
