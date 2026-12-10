@@ -41,6 +41,8 @@ pub struct Rig {
     /// Per track: the rest-shape correction.
     shape: Vec<Q>,
     pelvis_bone: Option<usize>,
+    /// Thigh, calf and foot of each leg (left, right).
+    legs: [Option<[usize; 3]>; 2],
     /// Canonical frame to model frame.
     pub frame: Q,
     /// Target units per source metre.
@@ -156,7 +158,12 @@ impl Rig {
             shape[k] = s;
             shape_of_bone[b] = Some(s);
         }
+        let legs = bank
+            .target_legs
+            .clone()
+            .map(|chain| Some([find(&chain[0])?, find(&chain[1])?, find(&chain[2])?]));
         Ok(Rig {
+            legs,
             order,
             parents: skeleton.parents.clone(),
             rest: skeleton.rest.clone(),
@@ -232,10 +239,99 @@ impl Rig {
         (local, out)
     }
 
+    /// The ankles' places in a world pose (left, right).
+    pub fn ankles(&self, world: &[Pose]) -> [Option<V3>; 2] {
+        self.legs
+            .map(|leg| leg.and_then(|[_, _, foot]| world.get(foot).map(|p| p.1)))
+    }
+
+    /// Like [`Rig::pose`], with each ankle moved up or down by `ground` (model
+    /// units: the ground under that foot against the ground under the body). The
+    /// pelvis comes down by the lower one when it is below zero, so the leg can
+    /// reach; each leg then bends to put its ankle there (two-bone IK), the foot
+    /// keeping its turn in the world.
+    pub fn pose_grounded(
+        &self,
+        deltas: &[Q],
+        pelvis: V3,
+        ground: [f32; 2],
+    ) -> (Vec<Pose>, Vec<Pose>) {
+        let drop = ground[0].min(ground[1]).min(0.0);
+        let pelvis = pelvis + v3(0.0, 0.0, drop / self.scale.max(1e-6));
+        let (mut local, world_pose) = self.pose(deltas, pelvis);
+        let n = self.rest.len();
+        let right = self.frame.rotate(v3(1.0, 0.0, 0.0));
+        let mut changed = false;
+        for (leg, lift) in self.legs.iter().zip(ground) {
+            let Some([a, b, c]) = *leg else { continue };
+            let lift = lift - drop;
+            if lift.abs() < 0.01 {
+                continue;
+            }
+            let target = world_pose[c].1 + v3(0.0, 0.0, lift);
+            let (ga, gb) = two_bone(
+                [world_pose[a].1, world_pose[b].1, world_pose[c].1],
+                target,
+                (world_pose[a].0, world_pose[b].0),
+                right,
+            );
+            let parent = usize::try_from(self.parents[a]).ok().filter(|&p| p < n);
+            let pr = parent.map_or(Q::IDENTITY, |p| world_pose[p].0);
+            local[a].0 = (pr.conj() * ga).normalized();
+            local[b].0 = (ga.conj() * gb).normalized();
+            local[c].0 = (gb.conj() * world_pose[c].0).normalized();
+            changed = true;
+        }
+        if !changed {
+            return (local, world_pose);
+        }
+        let world_pose = world(&self.parents, &self.order, &local);
+        (local, world_pose)
+    }
+
     /// Rest world poses (for reports and tests).
     pub fn rest_world(&self) -> &[(Q, V3)] {
         &self.rest_world
     }
+}
+
+/// Two-bone IK: new world rotations for the upper and lower bone of a chain
+/// `[root, joint, end]` so that the end reaches `target` (clamped to the chain's
+/// reach). `bend` is the axis to bend about when the chain is straight.
+pub fn two_bone(chain: [V3; 3], target: V3, rots: (Q, Q), bend: V3) -> (Q, Q) {
+    let [a, b, c] = chain;
+    let (ga, gb) = rots;
+    let acos = |x: f32| x.clamp(-1.0, 1.0).acos();
+    let lab = (b - a).length();
+    let lcb = (b - c).length();
+    if lab < 1e-4 || lcb < 1e-4 {
+        return rots;
+    }
+    let eps = 0.01;
+    let lat = (target - a).length().clamp(eps, lab + lcb - eps);
+    let (Some(ac), Some(ab), Some(ba), Some(bc)) = (
+        (c - a).normalized(),
+        (b - a).normalized(),
+        (a - b).normalized(),
+        (c - b).normalized(),
+    ) else {
+        return rots;
+    };
+    let ac_ab_0 = acos(ac.dot(ab));
+    let ba_bc_0 = acos(ba.dot(bc));
+    let ac_ab_1 = acos((lcb * lcb - lab * lab - lat * lat) / (-2.0 * lab * lat));
+    let ba_bc_1 = acos((lat * lat - lab * lab - lcb * lcb) / (-2.0 * lab * lcb));
+    let axis0 = ac.cross(ab).normalized().unwrap_or(bend);
+    let r0 = Q::from_axis_angle(axis0, ac_ab_1 - ac_ab_0);
+    let r1 = Q::from_axis_angle(axis0, ba_bc_1 - ba_bc_0);
+    let r2 = match ((target - a).normalized(), ac.cross(target - a).normalized()) {
+        (Some(at), Some(axis1)) => Q::from_axis_angle(axis1, acos(ac.dot(at))),
+        _ => Q::IDENTITY,
+    };
+    (
+        (r2 * r0 * ga).normalized(),
+        (r2 * r0 * r1 * gb).normalized(),
+    )
 }
 
 #[cfg(test)]
@@ -302,6 +398,55 @@ mod tests {
             assert!(close(*p, leg_skeleton().rest[b].1));
         }
         assert!(close(world[3].1, v3(0.0, 0.0, 10.0)));
+    }
+
+    /// Where the chain's end lands after `two_bone` (bones as `[a, b, c]` points).
+    fn solved_end(chain: [V3; 3], target: V3, bend: V3) -> V3 {
+        let [a, b, c] = chain;
+        let (ga, gb) = two_bone(chain, target, (Q::IDENTITY, Q::IDENTITY), bend);
+        let knee = a + ga.rotate(b - a);
+        knee + gb.rotate(c - b)
+    }
+
+    #[test]
+    fn two_bone_ik_reaches_a_target_within_reach() {
+        let chain = [v3(0.0, 0.0, 80.0), v3(0.0, 2.0, 40.0), v3(0.0, 0.0, 0.0)];
+        for target in [v3(0.0, 0.0, 10.0), v3(5.0, 10.0, 5.0), v3(0.0, -8.0, 5.0)] {
+            let end = solved_end(chain, target, v3(1.0, 0.0, 0.0));
+            assert!(close(end, target), "{end:?} vs {target:?}");
+        }
+    }
+
+    #[test]
+    fn two_bone_ik_bends_a_straight_leg_about_the_hint() {
+        let chain = [v3(0.0, 0.0, 80.0), v3(0.0, 0.0, 40.0), v3(0.0, 0.0, 0.0)];
+        let target = v3(0.0, 0.0, 20.0);
+        let (ga, _) = two_bone(chain, target, (Q::IDENTITY, Q::IDENTITY), v3(1.0, 0.0, 0.0));
+        let knee = chain[0] + ga.rotate(chain[1] - chain[0]);
+        assert!(knee.x.abs() < 1e-3 && knee.y.abs() > 1.0, "{knee:?}");
+        assert!(close(solved_end(chain, target, v3(1.0, 0.0, 0.0)), target));
+    }
+
+    #[test]
+    fn grounded_feet_follow_the_ground_and_the_pelvis_drops_for_a_low_one() {
+        let mut skeleton = leg_skeleton();
+        skeleton.rest[2].1 = v3(0.0, 1.0, -40.0); // a slightly bent knee
+        let mut bank = leg_bank(v3(0.0, 0.0, -1.0));
+        bank.tracks[0].target = "Root".into();
+        bank.target_legs[1] = bank.target_legs[0].clone();
+        let rig = Rig::new(&skeleton, &bank).unwrap();
+        let (_, flat) = rig.pose(&[Q::IDENTITY; 2], V3::ZERO);
+        let (_, up) = rig.pose_grounded(&[Q::IDENTITY; 2], V3::ZERO, [6.0, 6.0]);
+        assert!((up[3].1.z - flat[3].1.z - 6.0).abs() < 0.01);
+        let (_, down) = rig.pose_grounded(&[Q::IDENTITY; 2], V3::ZERO, [-5.0, -5.0]);
+        assert!(
+            (down[0].1.z - flat[0].1.z + 5.0).abs() < 0.01,
+            "pelvis drops"
+        );
+        assert!(
+            (down[3].1.z - flat[3].1.z + 5.0).abs() < 0.01,
+            "ankle follows"
+        );
     }
 
     #[test]

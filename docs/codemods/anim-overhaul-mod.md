@@ -161,8 +161,14 @@ bank serves every skeleton a profile names.
   - Planted feet slide back at the clip's own speed to within about 10 %, so with
     the playback rate matched to the movement speed they stay put.
 
-The steps below are the full plan. Steps 1 to 5 are done as above; the IK
-post-pass (6) and the validation thresholds (7) are not built yet.
+The steps below are the full plan. Steps 1 to 5 are done as above. The IK post-pass
+(6) is not built in the bake. Instead, the mod keeps the feet on the ground at run
+time:
+- one ray under each ankle;
+- the pelvis lowered when a foot must reach lower;
+- two-bone IK on each leg.
+
+That is §8 step 5, heights only. The validation thresholds (7) are not built.
 
 1. **Rest-pose alignment**: put source and target in the same reference pose (T or A),
    then express every source rotation as a change from its rest pose.
@@ -408,7 +414,7 @@ the current body positions (T§6.5).
 
 | Mod milestone | Needs tier phase | Result |
 |---|---|---|
-| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips and foot IK: standing and crouched loops in 8 directions, idle to sprint, arms left to the game with a weapon drawn |
+| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched |
 | D. NPCs | M3 | NPCs within budget with LOD |

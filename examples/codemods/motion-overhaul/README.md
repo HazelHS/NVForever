@@ -60,6 +60,14 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **Movement.** The mod holds the player's movement and moves the capsule at
   the speed the player asks for. The loops' playback rate follows that speed,
   so the feet keep up with the ground.
+- **Foot IK.** Each frame, one ray goes down under each ankle from where the
+  clip puts it, and finds the ground there.
+  - Each ankle is moved by the height of that ground against the ground under
+    the body, up to 24 units either way. The offset is smoothed over time and
+    kept in the actor's state.
+  - When a foot must reach lower, the pelvis comes down by that much first.
+  - Each leg then bends to reach its ankle's target: a two-bone IK on the
+    thigh, calf and foot. The foot keeps its own turn.
 - **What stays the game's.** The game keeps its own pose:
   - in first person;
   - in the air and in water;
@@ -120,8 +128,8 @@ and `NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1`, and it saves screenshots to
 - **Player only.** NPCs are milestone D.
 - **No starts, stops, turns in place or pivots.** The loops blend in and out.
   Those clips need root motion in the bake, which is the next step.
-- **No foot IK yet.** On slopes and stairs the feet follow the clip, not the
-  ground.
+- **Foot IK is height only.** The feet do not turn to match a slope's angle.
+  It has only been seen on flat ground so far.
 - **Weapon handling is the game's.** The arms are the game's while a weapon is
   drawn. The mod's own weapon overlay and aim offset are milestone C.
 - **Small bank.** The bank is read once, when the motion instance starts. A

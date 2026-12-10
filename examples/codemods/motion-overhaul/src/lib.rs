@@ -18,9 +18,9 @@ use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
-    anim_assets, motion_types, movement_control, pose_control, ActorFrameIn, ActorPost, BonePose,
-    ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut, PoseOut, RootMotionMode,
-    SkeletonInfo, Stance as GameStance,
+    anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActorFrameIn,
+    ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut, PoseOut,
+    QueryMask, Ray, RootMotionMode, SkeletonInfo, Stance as GameStance,
 };
 
 /// The player's reference.
@@ -29,6 +29,13 @@ const PLAYER: u32 = 0x14;
 const BANK: &str = "package/clips/locomotion.nvmb";
 /// Seconds a report must stand before the log says the next one.
 const REPORT_EVERY: f32 = 2.0;
+/// Foot IK: how far a foot may be moved to meet the ground, game units, and
+/// how fast its offset follows the ground found under it, per second.
+const MAX_FOOT_LIFT: f32 = 24.0;
+const FOOT_FOLLOW: f32 = 12.0;
+/// Ground rays start this far above the body's feet and end this far below.
+const RAY_ABOVE: f32 = 40.0;
+const RAY_BELOW: f32 = 60.0;
 
 /// What a frame decided for the pose step.
 struct Pending {
@@ -36,6 +43,33 @@ struct Pending {
     pelvis: V3,
     /// Leave the arms to the game (a weapon is drawn).
     arms_to_game: bool,
+    /// Foot IK: the ground under each foot against the body's (left, right).
+    ground: [f32; 2],
+}
+
+/// The actor's state blob: the locomotion state, then the two foot offsets.
+fn read_feet(state: &[u8]) -> [f32; 2] {
+    let f = |i: usize| {
+        state
+            .get(LocoState::BYTES + i * 4..LocoState::BYTES + i * 4 + 4)
+            .map_or(0.0, |b| f32::from_le_bytes(b.try_into().unwrap()))
+    };
+    [f(0), f(1)].map(|v| {
+        if v.is_finite() {
+            v.clamp(-MAX_FOOT_LIFT, MAX_FOOT_LIFT)
+        } else {
+            0.0
+        }
+    })
+}
+
+/// The actor's state blob from its parts.
+fn write_state(state: &LocoState, feet: [f32; 2]) -> Vec<u8> {
+    let mut blob = state.to_bytes();
+    for v in feet {
+        blob.extend_from_slice(&v.to_le_bytes());
+    }
+    blob
 }
 
 /// A skeleton the bank retargets onto, and the bones each mask writes.
@@ -57,6 +91,8 @@ struct Motion {
     pending: HashMap<u32, Pending>,
     /// What the last report said, per actor, and how long it has stood.
     last_report: HashMap<u32, (String, f32)>,
+    /// The foot IK's first rays have been reported.
+    said_feet: bool,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -254,7 +290,13 @@ impl CodeModV04 for MotionOverhaul {
         let motion = guard.get_or_insert_with(Motion::default);
         motion.load_bank();
         let mut out = Vec::with_capacity(frames.len());
+        // Foot IK rays: (out index, foot, ray), and each posed frame's feet height.
+        let mut rays: Vec<(usize, usize, Ray)> = Vec::new();
+        let mut feet_z: HashMap<usize, f32> = HashMap::new();
         for frame in frames {
+            // A new skeleton is the frame's whole work (the budget is per
+            // frame); posing starts with the next one.
+            let learned = frame.skeleton.is_some();
             if let Some(skeleton) = &frame.skeleton {
                 motion.learn_skeleton(frame.actor, skeleton);
             }
@@ -266,19 +308,50 @@ impl CodeModV04 for MotionOverhaul {
                 z: 0.0,
             };
             let mut state = LocoState::from_bytes(&frame.state);
+            let feet = read_feet(&frame.state);
             let crouched = frame.intent.stance == GameStance::Sneak && motion.graphs[1].ready();
             let graph = &motion.graphs[usize::from(crouched)];
-            let scale = motion
+            let target = motion
                 .targets
                 .get(&frame.skeleton_id)
-                .and_then(Option::as_ref)
-                .map(|t| t.rig.scale);
-            match (&motion.bank, scale) {
-                (Some(bank), Some(scale)) if graph.ready() && !game_pose(&frame) => {
+                .and_then(Option::as_ref);
+            match (&motion.bank, target) {
+                (Some(bank), Some(target)) if graph.ready() && !learned && !game_pose(&frame) => {
                     let (s, c) = frame.root.yaw.sin_cos();
                     let right = wanted.x * c - wanted.y * s;
                     let forward = wanted.x * s + wanted.y * c;
-                    let blend = graph.update(bank, &mut state, dt, right, forward, scale);
+                    let blend =
+                        graph.update(bank, &mut state, dt, right, forward, target.rig.scale);
+                    // Where the clip puts the ankles in the world: the model's +X
+                    // is the actor's right, +Y its heading (clockwise from north).
+                    if frame.ground.grounded {
+                        let (_, world) = target.rig.pose(&blend.rot, blend.pelvis);
+                        let z = frame.root.pos.z;
+                        for (side, ankle) in target.rig.ankles(&world).into_iter().enumerate() {
+                            let Some(p) = ankle else { continue };
+                            let x = frame.root.pos.x + p.x * c + p.y * s;
+                            let y = frame.root.pos.y - p.x * s + p.y * c;
+                            rays.push((
+                                out.len(),
+                                side,
+                                Ray {
+                                    from: Vec3 {
+                                        x,
+                                        y,
+                                        z: z + RAY_ABOVE,
+                                    },
+                                    to: Vec3 {
+                                        x,
+                                        y,
+                                        z: z - RAY_BELOW,
+                                    },
+                                    mask: QueryMask::STATICS | QueryMask::TERRAIN,
+                                    ignore_actor: frame.actor,
+                                },
+                            ));
+                        }
+                        feet_z.insert(out.len(), z);
+                    }
                     let arms_to_game = frame.intent.weapon_drawn;
                     let used = blend.used.clone();
                     motion.pending.insert(
@@ -287,6 +360,7 @@ impl CodeModV04 for MotionOverhaul {
                             rot: blend.rot,
                             pelvis: blend.pelvis,
                             arms_to_game,
+                            ground: feet,
                         },
                     );
                     let notes = match (crouched, arms_to_game) {
@@ -303,10 +377,45 @@ impl CodeModV04 for MotionOverhaul {
             }
             out.push(MotionOut {
                 actor: frame.actor,
-                state: state.to_bytes(),
+                state: write_state(&state, feet),
                 displacement,
                 facing: None,
             });
+        }
+
+        // Foot IK: each foot's offset follows the ground found under it.
+        if !rays.is_empty() {
+            let list: Vec<Ray> = rays.iter().map(|r| r.2).collect();
+            let hits = spatial_batch::raycast_batch(&list);
+            if !motion.said_feet {
+                motion.said_feet = true;
+                info(&format!(
+                    "motion-overhaul: foot IK: ground under {} of {} feet",
+                    hits.iter().flatten().count(),
+                    hits.len()
+                ));
+            }
+            let mut found: HashMap<usize, [f32; 2]> = HashMap::new();
+            for ((index, side, _), hit) in rays.iter().zip(hits) {
+                let base = feet_z.get(index).copied().unwrap_or(0.0);
+                let lift = hit.map_or(0.0, |h| {
+                    (h.point.z - base).clamp(-MAX_FOOT_LIFT, MAX_FOOT_LIFT)
+                });
+                found.entry(*index).or_insert([0.0; 2])[*side] = lift;
+            }
+            let follow = (FOOT_FOLLOW * dt).min(1.0);
+            for (index, wanted) in found {
+                let item = &mut out[index];
+                let mut feet = read_feet(&item.state);
+                for (f, w) in feet.iter_mut().zip(wanted) {
+                    *f += (w - *f) * follow;
+                }
+                let state = LocoState::from_bytes(&item.state);
+                item.state = write_state(&state, feet);
+                if let Some(p) = motion.pending.get_mut(&item.actor) {
+                    p.ground = feet;
+                }
+            }
         }
         out
     }
@@ -324,7 +433,9 @@ impl CodeModV04 for MotionOverhaul {
             let Some(Some(target)) = motion.targets.get(&post.skeleton_id) else {
                 continue;
             };
-            let (local, _) = target.rig.pose(&pending.rot, pending.pelvis);
+            let (local, _) = target
+                .rig
+                .pose_grounded(&pending.rot, pending.pelvis, pending.ground);
             let pose = local
                 .into_iter()
                 .map(|(r, p)| BonePose {
