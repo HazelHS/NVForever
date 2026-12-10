@@ -149,12 +149,16 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   - in dialogue and scripted scenes;
   - on death and ragdoll.
   
-  With a weapon drawn, the game's upper body (from `Bip01 Spine1` up: spine,
-  head, arms and weapon, holding and aiming as the game's clips have them) is
-  grafted onto the matched legs. The split bone is turned so the upper body sits
-  in the model where the game has it, whatever the hips do. `weapon_sway` in
-  `config.toml` keeps a share of the gait's spine sway (default 0.15). The graft
-  eases in and out over a quarter second.
+  With a weapon drawn, the body, spine and shoulders stay the matched clips'.
+  The hands go where the game's weapon clips hold them, turned the way the game
+  aims, and carried along with the chest. The upper arms and forearms reach
+  them by two-bone IK from the shoulders, so the elbows bend or straighten, and
+  each elbow bends toward the side the game's elbow is on. The fingers' grip
+  and the weapon are the game's.
+  
+  The spine bends `aim_spine` of the way into the game's aim (`config.toml`,
+  default 0.5; 0 keeps the walk's spine), spread over `Bip01 Spine`, `Spine1`
+  and `Spine2`. The aim eases in and out over a quarter second.
 
 ## Bake a bank
 
@@ -240,8 +244,8 @@ log lines check how long each change took.
   database leaves the air to the game's pose.
 - **Foot IK is height only.** The feet do not turn to match a slope's angle.
   It has only been seen on flat ground so far.
-- **Weapon handling is the game's.** With a weapon drawn, the upper body is the
-  game's own weapon clips, grafted on. The mod has no weapon clips, aim offset
-  or hand IK of its own yet (the rest of milestone C).
+- **Weapon handling is the game's.** With a weapon drawn, the hands follow the
+  game's own weapon clips. The mod has no weapon clips or aim poses of its own
+  yet (the rest of milestone C), and the head does not turn to the aim.
 - **Small bank.** The bank is read once, when the motion instance starts. A
   bank of 30 clips is about 2.7 MB.

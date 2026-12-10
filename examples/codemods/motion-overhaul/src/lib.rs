@@ -10,8 +10,9 @@
 //! fitted to the pace and the drop, each blended in from the pose shown. In
 //! water, in first person and while the engine holds the pose (dialogue, death,
 //! ragdoll), and in the air without the jump clips, the game's own pose and
-//! movement show; with a weapon drawn the game's upper body (its weapon clips and
-//! aim) is grafted onto the matched legs at the spine.
+//! movement show; with a weapon drawn the hands go where the game's weapon clips
+//! hold them, the arms reaching by IK from the matched shoulders and the spine
+//! bending part way into the aim.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -21,7 +22,7 @@ use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::math::{Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
-use motion_core::retarget::{Adjust, Rig, Skeleton};
+use motion_core::retarget::{Adjust, AimSet, Rig, Skeleton};
 use motion_core::sim::{self, Sim};
 use motion_core::stick::Curve;
 use nvforever_codemod::config;
@@ -74,17 +75,20 @@ const ROOT_UNTIL: f32 = 220.0;
 
 /// Seconds between reads of the mod's settings (config.toml).
 const SETTINGS_EVERY: f32 = 1.0;
-/// The bone where, with a weapon drawn, the game's upper body is grafted onto
-/// the matched legs (its spine, arms and head aim as the game's weapon clips
-/// have them), and the bones tried in its place when a skeleton lacks it.
-/// [design: the lowest spine bone above the pelvis keeps the hips and the
-/// lumbar twist of the gait our own; docs/codemods/anim-overhaul-mod.md §8]
-const GRAFT_AT: [&str; 3] = ["Bip01 Spine1", "Bip01 Spine", "Bip01 Spine2"];
-/// Seconds to ease the graft in on a draw and out on a holster.
-const GRAFT_EASE: f32 = 0.25;
-/// The default share of the gait's own spine sway kept at the graft (config
-/// `weapon_sway`): 0 holds the game's aim stock still, 1 is the gait's spine.
-const WEAPON_SWAY: f32 = 0.15;
+/// With a weapon drawn, the spine bones that bend a share of the way into the
+/// game's aim (lowest first; the last found is the chest the hands hang from),
+/// and each arm's upper arm, forearm and hand, reaching by IK for where the
+/// game's weapon clips hold the hands [design: docs/codemods/anim-overhaul-mod.md §8].
+const AIM_SPINE_BONES: [&str; 3] = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"];
+const AIM_ARMS: [[&str; 3]; 2] = [
+    ["Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand"],
+    ["Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand"],
+];
+/// Seconds to ease the aim in on a draw and out on a holster.
+const AIM_EASE: f32 = 0.25;
+/// The default share of the game's aim bend the spine takes (config
+/// `aim_spine`): 0 keeps the gait's spine, 1 is the game's chest.
+const AIM_SPINE: f32 = 0.5;
 
 /// Airborne: a rise faster than this (units/s) is a jump, not a step off a ledge.
 const JUMP_RISE: f32 = 60.0;
@@ -361,15 +365,10 @@ struct Target {
     rig: Rig,
     all: Vec<u32>,
     body: Vec<u32>,
-    /// The graft bone, its subtree's bones (by bone, true above it) and the
-    /// bones written while the graft is full: the body below it, and itself.
-    graft: Option<Graft>,
-}
-
-struct Graft {
-    split: usize,
-    above: Vec<bool>,
-    lower: Vec<u32>,
+    /// The weapon aim's bones, and the bones written with a weapon drawn:
+    /// all but those under the hands (the fingers' grip and the weapon stay
+    /// the game's).
+    aim: Option<(AimSet, Vec<u32>)>,
 }
 
 /// Motion-instance memory.
@@ -398,12 +397,12 @@ struct Motion {
     /// The stick's pace curve (config.toml), and the seconds since it was read.
     curve: Curve,
     curve_age: Option<f32>,
-    /// The share of the gait's spine kept at the weapon graft (config).
-    sway: f32,
-    /// How far the weapon graft has eased in, per actor (0 to 1).
-    graft: HashMap<u32, f32>,
-    /// The graft has been reported: skeletons, and the first grafted frame.
-    said_graft: bool,
+    /// The share of the game's aim bend the spine takes (config).
+    aim_spine: f32,
+    /// How far the weapon aim has eased in, per actor (0 to 1).
+    aim: HashMap<u32, f32>,
+    /// Seconds since the aim's reach was reported, per actor.
+    aim_said: HashMap<u32, f32>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -468,13 +467,13 @@ impl Motion {
                 curve.walk_at, curve.run_at, curve.least
             ));
         }
-        let sway = get("weapon_sway", WEAPON_SWAY).clamp(0.0, 1.0);
-        if self.curve_age.is_none() || sway != self.sway {
+        let aim_spine = get("aim_spine", AIM_SPINE).clamp(0.0, 1.0);
+        if self.curve_age.is_none() || aim_spine != self.aim_spine {
             info(&format!(
-                "motion-overhaul: with a weapon drawn the game's upper body is grafted on, {sway:.2} of the gait's spine sway kept"
+                "motion-overhaul: with a weapon drawn the hands reach for the game's grip, the spine taking {aim_spine:.2} of the aim's bend"
             ));
         }
-        self.sway = sway;
+        self.aim_spine = aim_spine;
         self.curve = curve;
         self.curve_age = Some(0.0);
     }
@@ -581,36 +580,41 @@ impl Motion {
                 ));
                 let all = rig.written(|_| true);
                 let body = rig.written(|k| !bank.tracks[k].region.is_arm());
-                let graft = GRAFT_AT
+                let find = |name: &str| skeleton.names.iter().position(|n| n == name);
+                let spine: Vec<usize> = AIM_SPINE_BONES.iter().filter_map(|n| find(n)).collect();
+                let arms: Vec<[usize; 3]> = AIM_ARMS
                     .iter()
-                    .find_map(|name| skeleton.names.iter().position(|n| n == name))
-                    .map(|split| {
-                        let mut above = vec![false; skeleton.names.len()];
-                        for b in rig.subtree(split) {
-                            above[b] = b != split;
+                    .filter_map(|[u, f, h]| Some([find(u)?, find(f)?, find(h)?]))
+                    .collect();
+                let aim = match (spine.last(), arms.is_empty()) {
+                    (Some(&chest), false) => {
+                        let mut under = vec![false; skeleton.names.len()];
+                        for &[_, _, hand] in &arms {
+                            for b in rig.subtree(hand) {
+                                under[b] = b != hand;
+                            }
                         }
-                        let lower = body
-                            .iter()
-                            .copied()
-                            .filter(|&b| !above[b as usize])
-                            .collect();
-                        Graft { split, above, lower }
-                    });
-                match &graft {
-                    Some(g) => info(&format!(
-                        "motion-overhaul: {actor:08X}: with a weapon drawn the game's upper body grafts on at {:?} ({} bones above it)",
-                        skeleton.names[g.split],
-                        g.above.iter().filter(|&&a| a).count()
-                    )),
-                    None => warn(&format!(
-                        "motion-overhaul: {actor:08X}: no spine bone to graft the game's weapon pose at; the arms alone are left to it"
-                    )),
-                }
+                        let drawn: Vec<u32> = all.iter().copied().filter(|&b| !under[b as usize]).collect();
+                        info(&format!(
+                            "motion-overhaul: {actor:08X}: with a weapon drawn {} arms reach for the game's grip, {} spine bones share the aim, chest {:?}",
+                            arms.len(),
+                            spine.len(),
+                            skeleton.names[chest]
+                        ));
+                        Some((AimSet { spine, chest, arms }, drawn))
+                    }
+                    _ => {
+                        warn(&format!(
+                            "motion-overhaul: {actor:08X}: no spine and arm bones for the weapon aim; the arms alone are left to the game"
+                        ));
+                        None
+                    }
+                };
                 Some(Target {
                     rig,
                     all,
                     body,
-                    graft,
+                    aim,
                 })
             }
             Err(e) => {
@@ -775,7 +779,7 @@ impl CodeModV04 for MotionOverhaul {
                 bones: ClaimBones::All,
                 extra: Vec::new(),
                 priority: 60,
-                // The game's own pose comes along for the weapon graft.
+                // The game's own pose comes along for the weapon aim.
                 vanilla_as_input: true,
             },
         )
@@ -1143,9 +1147,9 @@ impl CodeModV04 for MotionOverhaul {
                 pending.ground,
                 &pending.adjust,
             );
-            // The weapon graft eases in on a draw and out on a holster.
-            let share = motion.graft.entry(post.actor).or_insert(0.0);
-            let step = dt / GRAFT_EASE;
+            // The weapon aim eases in on a draw and out on a holster.
+            let share = motion.aim.entry(post.actor).or_insert(0.0);
+            let step = dt / AIM_EASE;
             *share = if pending.arms_to_game {
                 (*share + step).min(1.0)
             } else {
@@ -1162,26 +1166,29 @@ impl CodeModV04 for MotionOverhaul {
             } else {
                 &target.all
             };
-            if let (Some(graft), Some(game), true) = (&target.graft, &game, share > 0.0) {
-                // Above the split, the game's locals (eased from ours); at
-                // the split, the rotation that puts the game's upper body in
-                // the model as the game has it, over our hips.
-                let keep = 1.0 - share * (1.0 - motion.sway);
-                if let Some(split) = target.rig.graft(&local, game, graft.split, keep) {
-                    for (b, above) in graft.above.iter().enumerate() {
-                        if *above {
-                            local[b].0 = local[b].0.nlerp(game[b].0, share);
+            if let (Some((set, drawn)), Some(game), true) = (&target.aim, &game, share > 0.0) {
+                // The spine bends part way into the game's aim; the hands go
+                // where the game's weapon clips hold them, the arms reaching
+                // by IK from our shoulders.
+                let mut aimed = local.clone();
+                if let Some(reach) = target.rig.aim(&mut aimed, game, set, motion.aim_spine) {
+                    for (mine, theirs) in local.iter_mut().zip(&aimed) {
+                        if mine.0 != theirs.0 {
+                            mine.0 = mine.0.nlerp(theirs.0, share);
                         }
                     }
-                    local[graft.split].0 = split;
-                    // Full: the game's own bones above; easing: every bone,
-                    // the arms blended with the spine.
-                    bones = if share >= 1.0 { &graft.lower } else { &target.all };
-                    if !motion.said_graft && share >= 1.0 {
-                        motion.said_graft = true;
+                    bones = drawn;
+                    let far = reach.iter().copied().fold(0.0, f32::max);
+                    let said = motion.aim_said.entry(post.actor).or_insert(f32::MAX);
+                    *said += dt;
+                    if share >= 1.0 && *said >= REPORT_EVERY {
+                        *said = 0.0;
+                        let reach: Vec<String> = reach.iter().map(|r| format!("{r:.2}")).collect();
                         info(&format!(
-                            "motion-overhaul: {:08X}: weapon drawn: the game's upper body grafted on",
-                            post.actor
+                            "motion-overhaul: {:08X}: weapon drawn: the hands reach for the game's grip, reach {} of the arms{}",
+                            post.actor,
+                            reach.join(", "),
+                            if far > 1.0 { " (short of it)" } else { "" }
                         ));
                     }
                 }
