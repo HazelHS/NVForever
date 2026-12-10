@@ -16,7 +16,7 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 
 | Folder | What |
 |---|---|
-| `core/` | `motion-core`: the math, the clip-bank format, the run-time retarget and the locomotion blend. It has no dependencies, and both the mod and the bake tool use it. |
+| `core/` | `motion-core`: the math, the clip-bank format, the run-time retarget, the locomotion blend and the character simulation. It has no dependencies, and both the mod and the bake tool use it. |
 | `bake/` | `motion-bake`: reads glTF 2.0 clips through a profile and writes the bank. It also reports on a bank and previews it on a skeleton. |
 | `src/` | The mod itself. |
 | `profiles/` | Retarget profiles. `ue5-mannequin.toml` maps the Unreal Engine 5 mannequin skeleton onto the New Vegas human skeleton. |
@@ -57,9 +57,29 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   - The direction picks the two nearest loops, and the speed blends between
     gaits. A slow walk plays the walk loop slower rather than mixing in the
     idle.
-- **Movement.** The mod holds the player's movement and moves the capsule at
-  the speed the player asks for. The loops' playback rate follows that speed,
-  so the feet keep up with the ground.
+- **Movement and weight (`core/src/sim.rs`).** The mod holds the player's
+  movement. A character simulation stands between the player's wish and the
+  body, so the body has weight:
+  - The capsule's ground velocity follows the wanted velocity through a
+    critically damped spring (half-life 0.17 s). Starting to run takes about
+    0.7 s, and so do slowing to a walk and stopping. The capsule moves by what
+    the spring covers, so the feet and the ground agree.
+  - The locomotion blend reads that velocity, so gait and direction changes
+    blend over the same time. The loops' playback rate follows it.
+  - The visible body's yaw trails the heading through a spring (half-life
+    0.09 s). After a sharp turn of the view, the body catches up in about a
+    third of a second. The engine does not apply a mod's `facing`, so the body is
+    turned in the pose, at the bone every mapped bone hangs from.
+  - The body leans with the simulated acceleration: forward into a start,
+    back when braking, and into the inside of a turn. The lean is a share of the
+    balancing angle, up to 11 degrees forward or back and 13 to the side. It
+    grows up the spine: a quarter at the pelvis and all of it at the chest.
+  - Standing and crouching blend over 0.35 s. Both stances' loops are sampled at
+    the same step phase and mixed.
+  - In first person, in the air and in water the simulation holds the game's
+    own movement, so nothing lags there.
+  - The log sums up each speed change, turn and stance change, for example
+    `speed 1 to 338 units/s over 0.74 s, leaning up to 10.3 degrees forward`.
 - **Foot IK.** Each frame, one ray goes down under each ankle from where the
   clip puts it, and finds the ground there.
   - Each ankle is moved by the height of that ground against the ground under
@@ -119,13 +139,22 @@ fnvtool codemod build examples/codemods/motion-overhaul
 nvforever --play --codemod examples/codemods/motion-overhaul
 ```
 
-The smoke scenario `codemod-motion-overhaul` covers it. It needs a baked bank
-and `NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1`, and it saves screenshots to
-`target/smoke/motion-overhaul-*.png`.
+The smoke scenarios `codemod-motion-overhaul` and `codemod-motion-overhaul-inertia`
+cover it. They need a baked bank and `NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1`. The
+first saves screenshots of each gait, direction and stance to
+`target/smoke/motion-overhaul-*.png`. The second saves screenshots taken during
+the changes to `target/smoke/motion-inertia-*.png`: a crouch half way, a start, a
+run slowing to a walk, braking, and 0.1, 0.3 and 0.8 s after a sharp turn. Its
+log lines check how long each change took.
 
 ## Limits (milestone A)
 
 - **Player only.** NPCs are milestone D.
+- **No motion matching yet.** The body's weight comes from the simulation and a
+  blend graph (overhaul doc §7.5), not from searching a clip database (§7.1-7.4).
+- **The body can run into walls.** The simulation does not yet learn from the
+  capsule's real movement, so a body stopped by a wall keeps its running pose
+  until the player lets go.
 - **No starts, stops, turns in place or pivots.** The loops blend in and out.
   Those clips need root motion in the bake. The glTF exports used so far lost it:
   their root is still in both position and yaw. A turn clip's planted foot never

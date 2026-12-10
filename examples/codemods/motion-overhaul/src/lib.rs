@@ -3,17 +3,21 @@
 //! player's body is posed from the baked clip bank through the fallback
 //! locomotion graph (standing and crouched), retargeted at run time onto
 //! whatever skeleton the engine reports, and the player's movement is driven by
-//! the mod. In the air, in water, in first person and while the engine holds the
-//! pose (dialogue, death, ragdoll) the game's own pose shows; with a weapon
-//! drawn the arms are left to the game's weapon clips.
+//! the mod through a character simulation (`motion_core::sim`): the capsule
+//! speeds up, slows down and turns with inertia, the visible body trails the
+//! heading and leans with the acceleration, and standing and crouching blend.
+//! In the air, in water, in first person and while the engine holds the pose
+//! (dialogue, death, ragdoll) the game's own pose and movement show; with a
+//! weapon drawn the arms are left to the game's weapon clips.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use motion_core::bank::{Bank, Stance};
-use motion_core::graph::{LocoState, Locomotion};
+use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::math::{Q, V3};
-use motion_core::retarget::{Rig, Skeleton};
+use motion_core::retarget::{Adjust, Rig, Skeleton};
+use motion_core::sim::{self, Sim};
 use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
@@ -36,6 +40,15 @@ const FOOT_FOLLOW: f32 = 12.0;
 /// Ground rays start this far above the body's feet and end this far below.
 const RAY_ABOVE: f32 = 40.0;
 const RAY_BELOW: f32 = 60.0;
+/// Game units a metre before a skeleton is known (the male skeleton's, about).
+const DEFAULT_SCALE: f32 = 75.0;
+/// A turn is watched from this many degrees of body lag until under the last.
+const TURN_FROM: f32 = 15.0;
+const TURN_UNTIL: f32 = 3.0;
+/// A speed change is watched from this gap to the wanted speed (units/s) until
+/// under the second.
+const SPEED_FROM: f32 = 40.0;
+const SPEED_UNTIL: f32 = 6.0;
 
 /// What a frame decided for the pose step.
 struct Pending {
@@ -45,9 +58,18 @@ struct Pending {
     arms_to_game: bool,
     /// Foot IK: the ground under each foot against the body's (left, right).
     ground: [f32; 2],
+    /// The simulation's yaw lag and lean.
+    adjust: Adjust,
 }
 
-/// The actor's state blob: the locomotion state, then the two foot offsets.
+/// The actor's state blob: the locomotion state, the two foot offsets, then
+/// the character simulation.
+const SIM_AT: usize = LocoState::BYTES + 8;
+
+fn read_sim(state: &[u8]) -> Sim {
+    Sim::from_bytes(state.get(SIM_AT..).unwrap_or(&[]))
+}
+
 fn read_feet(state: &[u8]) -> [f32; 2] {
     let f = |i: usize| {
         state
@@ -64,12 +86,101 @@ fn read_feet(state: &[u8]) -> [f32; 2] {
 }
 
 /// The actor's state blob from its parts.
-fn write_state(state: &LocoState, feet: [f32; 2]) -> Vec<u8> {
+fn write_state(state: &LocoState, feet: [f32; 2], sim: &Sim) -> Vec<u8> {
     let mut blob = state.to_bytes();
     for v in feet {
         blob.extend_from_slice(&v.to_le_bytes());
     }
+    blob.extend_from_slice(&sim.to_bytes());
     blob
+}
+
+/// What the log sums up once it ends: a turn, a speed change, a stance change.
+#[derive(Default)]
+struct Watch {
+    /// Turn: heading change so far is not known; (largest lag deg, seconds,
+    /// largest side lean deg, heading at the start).
+    turn: Option<(f32, f32, f32, f32)>,
+    /// Speed change: (speed at the start, seconds, largest lean forward or back).
+    speed: Option<(f32, f32, f32)>,
+    /// Stance change: (seconds, frames, towards crouched).
+    stance: Option<(f32, u32, bool)>,
+}
+
+impl Watch {
+    /// Feeds one frame; returns the lines to log.
+    fn feed(&mut self, dt: f32, sim: &Sim, heading: f32, wanted_speed: f32) -> Vec<String> {
+        let mut lines = Vec::new();
+        let lag = sim::wrap(heading - sim.yaw).to_degrees();
+        match &mut self.turn {
+            None if lag.abs() > TURN_FROM => {
+                self.turn = Some((lag.abs(), dt, sim.lean[1].abs(), sim.yaw));
+            }
+            Some((most, secs, lean, from)) => {
+                *most = most.max(lag.abs());
+                *secs += dt;
+                *lean = lean.max(sim.lean[1].abs());
+                if lag.abs() < TURN_UNTIL {
+                    lines.push(format!(
+                        "turn of {:.0} degrees: the body trailed the heading by up to {:.0} degrees and caught up in {:.2} s, leaning up to {:.1} degrees to the side",
+                        sim::wrap(sim.yaw - *from).to_degrees().abs(),
+                        most,
+                        secs,
+                        lean
+                    ));
+                    self.turn = None;
+                }
+            }
+            None => {}
+        }
+        let speed = sim.speed();
+        match &mut self.speed {
+            None if (wanted_speed - speed).abs() > SPEED_FROM => {
+                self.speed = Some((speed, dt, sim.lean[0]));
+            }
+            Some((from, secs, lean)) => {
+                *secs += dt;
+                if sim.lean[0].abs() > lean.abs() {
+                    *lean = sim.lean[0];
+                }
+                if (wanted_speed - speed).abs() < SPEED_UNTIL {
+                    lines.push(format!(
+                        "speed {:.0} to {:.0} units/s over {:.2} s, leaning up to {:.1} degrees {}",
+                        from,
+                        speed,
+                        secs,
+                        lean.abs(),
+                        if *lean >= 0.0 { "forward" } else { "back" }
+                    ));
+                    self.speed = None;
+                }
+            }
+            None => {}
+        }
+        let mid = sim.crouch > 0.0 && sim.crouch < 1.0;
+        match &mut self.stance {
+            None if mid => self.stance = Some((dt, 1, false)),
+            Some((secs, frames, _)) if mid => {
+                *secs += dt;
+                *frames += 1;
+            }
+            Some((secs, frames, _)) => {
+                lines.push(format!(
+                    "stance blended to {} over {} frames ({:.2} s)",
+                    if sim.crouch >= 1.0 {
+                        "crouched"
+                    } else {
+                        "standing"
+                    },
+                    frames,
+                    secs
+                ));
+                self.stance = None;
+            }
+            None => {}
+        }
+        lines
+    }
 }
 
 /// A skeleton the bank retargets onto, and the bones each mask writes.
@@ -93,6 +204,8 @@ struct Motion {
     last_report: HashMap<u32, (String, f32)>,
     /// The foot IK's first rays have been reported.
     said_feet: bool,
+    /// Turns, speed and stance changes being summed up, per actor.
+    watches: HashMap<u32, Watch>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -301,31 +414,77 @@ impl CodeModV04 for MotionOverhaul {
                 motion.learn_skeleton(frame.actor, skeleton);
             }
             let wanted = frame.intent.desired_velocity;
-            // The capsule always moves as the player asks; the clips follow.
-            let displacement = Vec3 {
-                x: wanted.x * dt,
-                y: wanted.y * dt,
-                z: 0.0,
-            };
+            let wanted = [wanted.x, wanted.y];
+            let heading = frame.intent.desired_facing;
             let mut state = LocoState::from_bytes(&frame.state);
             let feet = read_feet(&frame.state);
-            let crouched = frame.intent.stance == GameStance::Sneak && motion.graphs[1].ready();
-            let graph = &motion.graphs[usize::from(crouched)];
+            let mut sim = read_sim(&frame.state);
+            let sneaking = frame.intent.stance == GameStance::Sneak && motion.graphs[1].ready();
             let target = motion
                 .targets
                 .get(&frame.skeleton_id)
                 .and_then(Option::as_ref);
+            let posing = match (&motion.bank, target) {
+                (Some(_), Some(_)) => motion.graphs[0].ready() && !learned && !game_pose(&frame),
+                _ => false,
+            };
+            // The capsule moves as the simulation says while the mod poses the
+            // body, else as the player asks (the game's own movement).
+            let moved = if posing {
+                let scale = target.map_or(DEFAULT_SCALE, |t| t.rig.scale);
+                sim.step(dt, wanted, heading, sneaking, scale)
+            } else {
+                sim.hold(wanted, heading, sneaking);
+                [wanted[0] * dt, wanted[1] * dt]
+            };
+            let displacement = Vec3 {
+                x: moved[0],
+                y: moved[1],
+                z: 0.0,
+            };
             match (&motion.bank, target) {
-                (Some(bank), Some(target)) if graph.ready() && !learned && !game_pose(&frame) => {
-                    let (s, c) = frame.root.yaw.sin_cos();
-                    let right = wanted.x * c - wanted.y * s;
-                    let forward = wanted.x * s + wanted.y * c;
-                    let blend =
-                        graph.update(bank, &mut state, dt, right, forward, target.rig.scale);
+                (Some(bank), Some(target)) if posing => {
+                    // The locomotion reads the simulated velocity in the
+                    // visible body's frame.
+                    let [right, forward] = sim.to_body(sim.vel);
+                    let crouch = sim.crouch_weight();
+                    let scale = target.rig.scale;
+                    let blend = if crouch <= 0.0 {
+                        motion.graphs[0].update(bank, &mut state, dt, right, forward, scale)
+                    } else if crouch >= 1.0 {
+                        motion.graphs[1].update(bank, &mut state, dt, right, forward, scale)
+                    } else {
+                        // Both stances sampled at the same step phase, mixed.
+                        let lead = usize::from(crouch >= 0.5);
+                        let mut other_state = state;
+                        let led =
+                            motion.graphs[lead].update(bank, &mut state, dt, right, forward, scale);
+                        let other = motion.graphs[1 - lead].update(
+                            bank,
+                            &mut other_state,
+                            dt,
+                            right,
+                            forward,
+                            scale,
+                        );
+                        let (stand, crouched): (&Blend, &Blend) = if lead == 0 {
+                            (&led, &other)
+                        } else {
+                            (&other, &led)
+                        };
+                        stand.mix(crouched, crouch)
+                    };
+                    let adjust = Adjust {
+                        // The body's yaw against the capsule's, counter-clockwise.
+                        yaw: -sim::wrap(sim.yaw - frame.root.yaw),
+                        lean: sim.lean_q(),
+                    };
                     // Where the clip puts the ankles in the world: the model's +X
                     // is the actor's right, +Y its heading (clockwise from north).
+                    let (s, c) = frame.root.yaw.sin_cos();
                     if frame.ground.grounded {
-                        let (_, world) = target.rig.pose(&blend.rot, blend.pelvis);
+                        let (_, world) =
+                            target.rig.pose_adjusted(&blend.rot, blend.pelvis, &adjust);
                         let z = frame.root.pos.z;
                         for (side, ankle) in target.rig.ankles(&world).into_iter().enumerate() {
                             let Some(p) = ankle else { continue };
@@ -361,23 +520,44 @@ impl CodeModV04 for MotionOverhaul {
                             pelvis: blend.pelvis,
                             arms_to_game,
                             ground: feet,
+                            adjust,
                         },
                     );
-                    let notes = match (crouched, arms_to_game) {
-                        (false, false) => "",
-                        (true, false) => " (crouched)",
-                        (false, true) => " (arms to the game)",
-                        (true, true) => " (crouched, arms to the game)",
+                    let crouch_note = if crouch > 0.0 && crouch < 1.0 {
+                        format!(" (crouching {crouch:.2})")
+                    } else if crouch >= 1.0 {
+                        " (crouched)".to_string()
+                    } else {
+                        String::new()
                     };
-                    motion.report(frame.actor, dt, state.speed, &used, notes);
+                    let notes = format!(
+                        "{crouch_note}{}",
+                        if arms_to_game {
+                            " (arms to the game)"
+                        } else {
+                            ""
+                        }
+                    );
+                    motion.report(frame.actor, dt, state.speed, &used, &notes);
+                    let wanted_speed = (wanted[0] * wanted[0] + wanted[1] * wanted[1]).sqrt();
+                    let lines = motion.watches.entry(frame.actor).or_default().feed(
+                        dt,
+                        &sim,
+                        heading,
+                        wanted_speed,
+                    );
+                    for line in lines {
+                        info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
+                    }
                 }
                 _ => {
                     motion.pending.remove(&frame.actor);
+                    motion.watches.remove(&frame.actor);
                 }
             }
             out.push(MotionOut {
                 actor: frame.actor,
-                state: write_state(&state, feet),
+                state: write_state(&state, feet, &sim),
                 displacement,
                 facing: None,
             });
@@ -411,7 +591,8 @@ impl CodeModV04 for MotionOverhaul {
                     *f += (w - *f) * follow;
                 }
                 let state = LocoState::from_bytes(&item.state);
-                item.state = write_state(&state, feet);
+                let sim = read_sim(&item.state);
+                item.state = write_state(&state, feet, &sim);
                 if let Some(p) = motion.pending.get_mut(&item.actor) {
                     p.ground = feet;
                 }
@@ -433,9 +614,12 @@ impl CodeModV04 for MotionOverhaul {
             let Some(Some(target)) = motion.targets.get(&post.skeleton_id) else {
                 continue;
             };
-            let (local, _) = target
-                .rig
-                .pose_grounded(&pending.rot, pending.pelvis, pending.ground);
+            let (local, _) = target.rig.pose_grounded(
+                &pending.rot,
+                pending.pelvis,
+                pending.ground,
+                &pending.adjust,
+            );
             let pose = local
                 .into_iter()
                 .map(|(r, p)| BonePose {

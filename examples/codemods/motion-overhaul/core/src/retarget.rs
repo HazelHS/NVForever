@@ -24,6 +24,31 @@ use crate::math::{v3, Q, V3};
 /// A bone's rotation and position.
 pub type Pose = (Q, V3);
 
+/// What the character simulation adds to a clip pose (`crate::sim`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Adjust {
+    /// Turn of the whole body about the vertical through the hips carrier,
+    /// radians, counter-clockwise seen from above (the visible yaw's lag).
+    pub yaw: f32,
+    /// Lean, a turn in the canonical frame, spread up the spine: the pelvis
+    /// takes a quarter of it, the bones above more, the chest and all above it
+    /// the whole; the legs none.
+    pub lean: Q,
+}
+
+impl Default for Adjust {
+    fn default() -> Self {
+        Adjust {
+            yaw: 0.0,
+            lean: Q::IDENTITY,
+        }
+    }
+}
+
+/// The lean's share by mapped spine bones below (0, 1, 2 or more), and the pelvis's.
+const LEAN_UP_THE_SPINE: [f32; 3] = [0.45, 0.75, 1.0];
+const LEAN_PELVIS: f32 = 0.25;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skeleton {
     pub names: Vec<String>,
@@ -43,6 +68,8 @@ pub struct Rig {
     mapped: Vec<Option<usize>>,
     /// Per track: the rest-shape correction.
     shape: Vec<Q>,
+    /// Per track: the share of the lean it takes.
+    lean_share: Vec<f32>,
     /// The bone that carries the pelvis offset (see the module notes).
     hips: Option<usize>,
     /// Thigh, calf and foot of each leg (left, right).
@@ -193,6 +220,30 @@ impl Rig {
             .target_legs
             .clone()
             .map(|chain| Some([find(&chain[0])?, find(&chain[1])?, find(&chain[2])?]));
+        let pelvis_bone = track_bones
+            .get(bank.pelvis_track as usize)
+            .copied()
+            .flatten();
+        // The lean: none in the legs, a quarter in the pelvis, more up the spine.
+        let mut in_leg = vec![false; n];
+        let mut spine_below = vec![0usize; n];
+        for &b in &order {
+            let parent = usize::try_from(skeleton.parents[b]).ok().filter(|&p| p < n);
+            let thigh = legs.iter().flatten().any(|chain| chain[0] == b);
+            in_leg[b] = thigh || parent.is_some_and(|p| in_leg[p]);
+            spine_below[b] = parent.map_or(0, |p| {
+                spine_below[p] + usize::from(mapped[p].is_some() && Some(p) != pelvis_bone)
+            });
+        }
+        let lean_share = track_bones
+            .iter()
+            .map(|b| match *b {
+                None => 0.0,
+                Some(b) if in_leg[b] => 0.0,
+                Some(b) if Some(b) == pelvis_bone => LEAN_PELVIS,
+                Some(b) => LEAN_UP_THE_SPINE[spine_below[b].min(2)],
+            })
+            .collect();
         Ok(Rig {
             legs,
             order,
@@ -201,10 +252,8 @@ impl Rig {
             rest_world,
             hips: common_ancestor(&skeleton.parents, track_bones.iter().flatten().copied())
                 .filter(|&b| skeleton.parents[b] >= 0)
-                .or(track_bones
-                    .get(bank.pelvis_track as usize)
-                    .copied()
-                    .flatten()),
+                .or(pelvis_bone),
+            lean_share,
             tracks_found: track_bones.iter().flatten().count(),
             mapped,
             shape,
@@ -243,7 +292,19 @@ impl Rig {
     /// Local poses for every bone, from per-track canonical deltas and the
     /// pelvis offset (source metres). Also returns the world poses.
     pub fn pose(&self, deltas: &[Q], pelvis: V3) -> (Vec<Pose>, Vec<Pose>) {
+        self.pose_adjusted(deltas, pelvis, &Adjust::default())
+    }
+
+    /// [`Rig::pose`] with the simulation's yaw and lean.
+    pub fn pose_adjusted(
+        &self,
+        deltas: &[Q],
+        pelvis: V3,
+        adjust: &Adjust,
+    ) -> (Vec<Pose>, Vec<Pose>) {
         let n = self.rest.len();
+        let turn = Q::from_axis_angle(v3(0.0, 0.0, 1.0), adjust.yaw);
+        let lean_on = adjust.lean.angle() > 1e-5;
         let mut local = self.rest.clone();
         let mut out = vec![(Q::IDENTITY, V3::ZERO); n];
         let to_model = self.frame;
@@ -254,14 +315,26 @@ impl Rig {
             let (lr, lp) = self.rest[b];
             let rot = match self.mapped[b].and_then(|k| deltas.get(k).map(|d| (k, *d))) {
                 Some((k, d)) => {
-                    let g = (to_model * d * from_model) * self.shape[k] * self.rest_world[b].0;
+                    let share = self.lean_share.get(k).copied().unwrap_or(0.0);
+                    let d = if lean_on && share > 0.0 {
+                        Q::IDENTITY.nlerp(adjust.lean, share) * d
+                    } else {
+                        d
+                    };
+                    let g =
+                        turn * (to_model * d * from_model) * self.shape[k] * self.rest_world[b].0;
+                    local[b].0 = (pr.conj() * g).normalized();
+                    g
+                }
+                None if Some(b) == self.hips => {
+                    let g = turn * pr * lr;
                     local[b].0 = (pr.conj() * g).normalized();
                     g
                 }
                 None => pr * lr,
             };
             let pos = if Some(b) == self.hips {
-                let p = self.rest_world[b].1 + to_model.rotate(pelvis * self.scale);
+                let p = self.rest_world[b].1 + turn.rotate(to_model.rotate(pelvis * self.scale));
                 local[b].1 = pr.conj().rotate(p - pp);
                 p
             } else {
@@ -288,12 +361,14 @@ impl Rig {
         deltas: &[Q],
         pelvis: V3,
         ground: [f32; 2],
+        adjust: &Adjust,
     ) -> (Vec<Pose>, Vec<Pose>) {
         let drop = ground[0].min(ground[1]).min(0.0);
         let pelvis = pelvis + v3(0.0, 0.0, drop / self.scale.max(1e-6));
-        let (mut local, world_pose) = self.pose(deltas, pelvis);
+        let (mut local, world_pose) = self.pose_adjusted(deltas, pelvis, adjust);
         let n = self.rest.len();
-        let right = self.frame.rotate(v3(1.0, 0.0, 0.0));
+        let right = Q::from_axis_angle(v3(0.0, 0.0, 1.0), adjust.yaw)
+            .rotate(self.frame.rotate(v3(1.0, 0.0, 0.0)));
         let mut changed = false;
         for (leg, lift) in self.legs.iter().zip(ground) {
             let Some([a, b, c]) = *leg else { continue };
@@ -469,9 +544,15 @@ mod tests {
         bank.target_legs[1] = bank.target_legs[0].clone();
         let rig = Rig::new(&skeleton, &bank).unwrap();
         let (_, flat) = rig.pose(&[Q::IDENTITY; 2], V3::ZERO);
-        let (_, up) = rig.pose_grounded(&[Q::IDENTITY; 2], V3::ZERO, [6.0, 6.0]);
+        let (_, up) =
+            rig.pose_grounded(&[Q::IDENTITY; 2], V3::ZERO, [6.0, 6.0], &Adjust::default());
         assert!((up[3].1.z - flat[3].1.z - 6.0).abs() < 0.01);
-        let (_, down) = rig.pose_grounded(&[Q::IDENTITY; 2], V3::ZERO, [-5.0, -5.0]);
+        let (_, down) = rig.pose_grounded(
+            &[Q::IDENTITY; 2],
+            V3::ZERO,
+            [-5.0, -5.0],
+            &Adjust::default(),
+        );
         assert!(
             (down[0].1.z - flat[0].1.z + 5.0).abs() < 0.01,
             "pelvis drops"
@@ -557,6 +638,85 @@ mod tests {
         assert!(close(world[7].1, v3(0.0, 0.0, 90.0)));
         assert!(close(local[2].1, V3::ZERO));
         assert_eq!(rig.written(|_| true), vec![1, 2, 3, 7]);
+    }
+
+    /// Root > Hub > (Pelvis > Thigh > Calf > Foot > Toe, Spine > Chest > Neck).
+    fn biped() -> (Skeleton, Bank) {
+        let skeleton = Skeleton {
+            names: [
+                "Root", "Hub", "Pelvis", "Thigh", "Calf", "Foot", "Toe", "Spine", "Chest", "Neck",
+            ]
+            .map(String::from)
+            .to_vec(),
+            parents: vec![-1, 0, 1, 2, 3, 4, 5, 1, 7, 8],
+            rest: vec![
+                (Q::IDENTITY, V3::ZERO),
+                (Q::IDENTITY, v3(0.0, 0.0, 90.0)),
+                (Q::IDENTITY, V3::ZERO),
+                (Q::IDENTITY, v3(10.0, 0.0, 0.0)),
+                (Q::IDENTITY, v3(0.0, 0.0, -40.0)),
+                (Q::IDENTITY, v3(0.0, 0.0, -40.0)),
+                (Q::IDENTITY, v3(0.0, 10.0, -10.0)),
+                (Q::IDENTITY, v3(0.0, 0.0, 10.0)),
+                (Q::IDENTITY, v3(0.0, 0.0, 15.0)),
+                (Q::IDENTITY, v3(0.0, 0.0, 20.0)),
+            ],
+        };
+        let mut bank = leg_bank(v3(0.0, 0.0, -1.0));
+        bank.tracks[0].target = "Pelvis".into();
+        for name in ["Spine", "Chest", "Neck"] {
+            bank.tracks.push(Track {
+                target: name.into(),
+                source: name.to_lowercase(),
+                target_aim: String::new(),
+                source_dir: None,
+                region: Region::Body,
+            });
+        }
+        (skeleton, bank)
+    }
+
+    #[test]
+    fn the_lean_bends_the_spine_more_going_up_and_leaves_the_legs() {
+        let (skeleton, bank) = biped();
+        let rig = Rig::new(&skeleton, &bank).unwrap();
+        assert_eq!(rig.lean_share, vec![LEAN_PELVIS, 0.0, 0.45, 0.75, 1.0]);
+        let forward = Q::from_axis_angle(v3(1.0, 0.0, 0.0), -0.3);
+        let adjust = Adjust {
+            yaw: 0.0,
+            lean: forward,
+        };
+        let (_, flat) = rig.pose(&[Q::IDENTITY; 5], V3::ZERO);
+        let (_, leant) = rig.pose_adjusted(&[Q::IDENTITY; 5], V3::ZERO, &adjust);
+        // The neck goes forward (+Y) and the feet stay.
+        assert!(leant[9].1.y > flat[9].1.y + 5.0, "{:?}", leant[9].1);
+        assert!(close(leant[5].1, flat[5].1));
+        // The chest bone turned by the whole lean, the spine by less.
+        let turned = |b: usize| (flat[b].0.conj() * leant[b].0).angle();
+        assert!((turned(8) - 0.3 * 0.75).abs() < 0.02, "{}", turned(8));
+        assert!((turned(9) - 0.3).abs() < 0.02, "{}", turned(9));
+    }
+
+    #[test]
+    fn the_yaw_turns_the_whole_body_about_the_hips_and_not_the_root() {
+        let (skeleton, bank) = biped();
+        let rig = Rig::new(&skeleton, &bank).unwrap();
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let adjust = Adjust {
+            yaw: quarter,
+            lean: Q::IDENTITY,
+        };
+        let (local, world) = rig.pose_adjusted(&[Q::IDENTITY; 5], V3::ZERO, &adjust);
+        // The toe pointed +Y (forward); turned a quarter counter-clockwise: -X.
+        let toe = world[6].1 - world[5].1;
+        assert!(close(toe, v3(-10.0, 0.0, -10.0)), "{toe:?}");
+        // The thigh sat at +X of the hub, now at +Y; the hub stays put.
+        assert!(close(world[3].1, v3(0.0, 10.0, 90.0)), "{:?}", world[3].1);
+        assert!(close(world[1].1, v3(0.0, 0.0, 90.0)));
+        assert_eq!(local[0], skeleton.rest[0]);
+        // Grounded feet with the turn still reach the ground offsets.
+        let (_, up) = rig.pose_grounded(&[Q::IDENTITY; 5], V3::ZERO, [6.0, 6.0], &adjust);
+        assert!((up[5].1.z - world[5].1.z - 6.0).abs() < 0.05);
     }
 
     #[test]

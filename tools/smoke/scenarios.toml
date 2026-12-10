@@ -374,6 +374,27 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-inertia"
+source = "[design] Motion overhaul character simulation (examples/codemods/motion-overhaul/core/src/sim.rs, docs/codemods/anim-overhaul-mod.md §7): the capsule's ground velocity follows the player's wish through a critically damped spring, the visible body yaw trails the heading, the body leans with the simulated acceleration, and standing and crouching blend over 0.35 s; the mod sums up each speed change, turn and stance change in the log"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The view faces south at 2 s, third person at 3 s, the camera circled to the player's side from 4 s on. At the open spot the player sneaks at 5 s and stands at 7 s, then runs south along the road from 8.5 s, walks from 10.5 s, stops at 12 s, runs from 13 s, the heading snaps 90 degrees left (to east) at 14.5 s, and stops at 16 s. The pictures inside each change (motion-inertia-*.png) are checked by hand: the lean into the start and back when braking, the body trailing a turn, a crouch half way"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body"]
+paths = ["engine/nvf-play/src/codemod_p4a.rs", "engine/nvforever/src/codemod_motion.rs", "crates/fnv-codemod/src/runtime/v04.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_LOOK = "2:180:0,14.5:90:0", NVF_PLAY_TEST_CONTROL = "3:view,3.5:zoom=300,4:orbit=90:5,5:sneak,7:sneak", NVF_PLAY_TEST_MOVE = "8.5:1:0,10.5:1:0:walk,12:0:0,13:1:0,16:0:0", NVF_PLAY_TEST_SHOTS = "5.12:{repo}/target/smoke/motion-inertia-crouching.png,5.25:{repo}/target/smoke/motion-inertia-crouching-late.png,6.3:{repo}/target/smoke/motion-inertia-crouched.png,7.15:{repo}/target/smoke/motion-inertia-standing-up.png,8.8:{repo}/target/smoke/motion-inertia-start.png,10.3:{repo}/target/smoke/motion-inertia-run.png,10.75:{repo}/target/smoke/motion-inertia-run-to-walk.png,12.2:{repo}/target/smoke/motion-inertia-braking.png,14.6:{repo}/target/smoke/motion-inertia-turn-0.1.png,14.8:{repo}/target/smoke/motion-inertia-turn-0.3.png,15.3:{repo}/target/smoke/motion-inertia-turn-0.8.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 18
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: bank of [1-9]\d* clips, [1-9]\d* tracks, locomotion graph ready, crouched ready', label = "the clip bank is read" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed [0-5] to [1-9]\d\d+ units/s over (\d+\.\d\d) s, leaning up to \d+\.\d degrees forward', range = [0.3, 2.0], label = "starting to run takes time and leans forward" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed [1-9]\d\d+ to [1-9]\d* units/s over (\d+\.\d\d) s, leaning up to \d+\.\d degrees back', range = [0.3, 2.0], label = "slowing down takes time and leans back" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: turn of (\d+) degrees: the body trailed', range = [60, 120], label = "the heading's 90-degree snap is followed by the body over time" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: turn of \d+ degrees: .* caught up in (\d+\.\d\d) s', range = [0.1, 1.5], label = "the body catches up with the heading within moments" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: stance blended to crouched over (\d+) frames', range = [4, 400], label = "crouching blends over several frames" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: stance blended to standing over (\d+) frames', range = [4, 400], label = "standing up blends over several frames" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+
+[[scenario]]
 name = "codemod-cape"
 source = "[design] Code-mod visual tier and the authored SDK cape (docs/design/code-mods.md §8.11, §9.1, §14–16)."
 note = "Build examples/codemods/cape in place, then stage a new home with python examples/codemods/cape/make_fixture.py --stage-home DIR. Set NVF_SMOKE_CODEMOD_CAPE_HOME to that absolute path. Use a quick build with dev-aids. The probe samples the actual Bevy bone transforms after the visual tick."

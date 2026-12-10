@@ -303,6 +303,21 @@ A small blend-space graph (idle, walk/run in 8 directions, starts/stops) driven 
 same trajectory. Used for actors at LOD 1–2 (T§5.3), when a database is missing, and as
 the first milestone before the databases exist. [design]
 
+**As built (milestone A) [design, observed in game 2026-12-10].** The graph runs behind a
+character simulation (`examples/codemods/motion-overhaul/core/src/sim.rs`):
+- the capsule's ground velocity follows the player's wish through a critically damped
+  spring (half-life 0.17 s; 0 to a run in about 0.7 s), and the graph reads that velocity;
+- the visible body yaw trails the heading through a spring (half-life 0.09 s). The engine
+  does not apply the `facing` output of the motion tier, so the turn is posed at the hips
+  carrier;
+- the body leans with the simulated acceleration (a share of atan(a/g), at most 11 degrees
+  forward or back and 13 to the side), spread up the spine;
+- standing and crouching blend over 0.35 s, both stances sampled at the shared phase.
+
+Smoke `codemod-motion-overhaul-inertia` measures each change. Run start: 0.74 s, leaning
+10 degrees forward. Run to walk: 0.70 s, leaning 10 degrees back. A 90-degree heading snap
+is caught up in 0.34 s, leaning 12 degrees to the side. Crouching takes 0.34 s.
+
 ## 8. Layers on top of locomotion
 
 Evaluated in this order every frame:

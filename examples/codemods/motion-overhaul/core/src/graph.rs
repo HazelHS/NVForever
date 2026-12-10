@@ -97,6 +97,32 @@ pub struct Blend {
     pub used: Vec<(usize, f32)>,
 }
 
+impl Blend {
+    /// This blend with `other` mixed in by `t` (0: this alone, 1: `other`).
+    pub fn mix(&self, other: &Blend, t: f32) -> Blend {
+        let t = t.clamp(0.0, 1.0);
+        if t <= 0.0 || other.rot.len() != self.rot.len() {
+            return self.clone();
+        }
+        if t >= 1.0 {
+            return other.clone();
+        }
+        let mut used: Vec<(usize, f32)> =
+            self.used.iter().map(|&(c, w)| (c, w * (1.0 - t))).collect();
+        used.extend(other.used.iter().map(|&(c, w)| (c, w * t)));
+        Blend {
+            rot: self
+                .rot
+                .iter()
+                .zip(&other.rot)
+                .map(|(a, b)| a.nlerp(*b, t))
+                .collect(),
+            pelvis: self.pelvis.lerp(other.pelvis, t),
+            used,
+        }
+    }
+}
+
 fn wrap_degrees(a: f32) -> f32 {
     let a = (a + 180.0).rem_euclid(360.0) - 180.0;
     if a <= -180.0 {
@@ -490,6 +516,26 @@ mod tests {
         assert_eq!(LocoState::from_bytes(&s.to_bytes()), s);
         assert_eq!(LocoState::from_bytes(&[0xff; 20]), LocoState::default());
         assert_eq!(LocoState::from_bytes(&[]), LocoState::default());
+    }
+
+    #[test]
+    fn mixing_two_blends_goes_between_them() {
+        let a = Blend {
+            rot: vec![Q::IDENTITY],
+            pelvis: v3(0.0, 0.0, 0.0),
+            used: vec![(0, 1.0)],
+        };
+        let b = Blend {
+            rot: vec![Q::from_axis_angle(v3(0.0, 0.0, 1.0), 1.0)],
+            pelvis: v3(0.0, 0.0, -0.4),
+            used: vec![(3, 1.0)],
+        };
+        let half = a.mix(&b, 0.5);
+        assert!((half.rot[0].angle() - 0.5).abs() < 0.02);
+        assert!((half.pelvis.z + 0.2).abs() < 1e-5);
+        assert_eq!(half.used, vec![(0, 0.5), (3, 0.5)]);
+        assert_eq!(a.mix(&b, 0.0).used, a.used);
+        assert_eq!(a.mix(&b, 1.0).used, b.used);
     }
 
     #[test]
