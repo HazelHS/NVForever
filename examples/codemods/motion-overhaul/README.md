@@ -149,8 +149,12 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   - in dialogue and scripted scenes;
   - on death and ragdoll.
   
-  With a weapon drawn, the arms are left to the game's weapon clips while the
-  mod poses the legs and spine.
+  With a weapon drawn, the game's upper body (from `Bip01 Spine1` up: spine,
+  head, arms and weapon, holding and aiming as the game's clips have them) is
+  grafted onto the matched legs. The split bone is turned so the upper body sits
+  in the model where the game has it, whatever the hips do. `weapon_sway` in
+  `config.toml` keeps a share of the gait's spine sway (default 0.15). The graft
+  eases in and out over a quarter second.
 
 ## Bake a bank
 
@@ -236,7 +240,8 @@ log lines check how long each change took.
   database leaves the air to the game's pose.
 - **Foot IK is height only.** The feet do not turn to match a slope's angle.
   It has only been seen on flat ground so far.
-- **Weapon handling is the game's.** The arms are the game's while a weapon is
-  drawn. The mod's own weapon overlay and aim offset are milestone C.
+- **Weapon handling is the game's.** With a weapon drawn, the upper body is the
+  game's own weapon clips, grafted on. The mod has no weapon clips, aim offset
+  or hand IK of its own yet (the rest of milestone C).
 - **Small bank.** The bank is read once, when the motion instance starts. A
   bank of 30 clips is about 2.7 MB.

@@ -18,3 +18,10 @@ default = 0.35
 min = 0.0
 max = 1.0
 description = "Controller: the slowest pace a small push asks for, as a share of the walk's."
+
+[weapon_sway]
+type = "float"
+default = 0.15
+min = 0.0
+max = 1.0
+description = "With a weapon drawn: the share of the walk's own spine sway kept under the game's aim (0 holds the aim still, 1 follows the gait)."

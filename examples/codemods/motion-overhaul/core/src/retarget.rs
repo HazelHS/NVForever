@@ -401,6 +401,48 @@ impl Rig {
     pub fn rest_world(&self) -> &[(Q, V3)] {
         &self.rest_world
     }
+
+    /// `b` and every bone under it.
+    pub fn subtree(&self, b: usize) -> Vec<usize> {
+        let n = self.parents.len();
+        let mut inside = vec![false; n];
+        let mut out = Vec::new();
+        // Parents come before children in `order`.
+        for &i in &self.order {
+            let parent = usize::try_from(self.parents[i]).ok().filter(|&p| p < n);
+            if i == b || parent.is_some_and(|p| inside[p]) {
+                inside[i] = true;
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// The local rotation for `split` that grafts another pose's body from
+    /// `split` up onto this one (`local`: this pose; `other`: the engine's, both
+    /// local to their parents, by bone). The bones above `split` keep the other
+    /// pose's locals, so in the model they sit as the other pose has them; `split`
+    /// itself takes the other pose's model rotation, `keep` of the way towards
+    /// this pose's own (some of this pose's sway). The roots are taken from this
+    /// pose in both, so the engine's root motion does not turn the graft.
+    /// `None` when the poses do not fit the skeleton.
+    pub fn graft(&self, local: &[Pose], other: &[Pose], split: usize, keep: f32) -> Option<Q> {
+        let n = self.parents.len();
+        if local.len() != n || other.len() != n || split >= n {
+            return None;
+        }
+        let parent = usize::try_from(self.parents[split]).ok().filter(|&p| p < n)?;
+        let mut theirs = other.to_vec();
+        for b in 0..n {
+            if self.parents[b] < 0 {
+                theirs[b] = local[b];
+            }
+        }
+        let ours = world(&self.parents, &self.order, local);
+        let theirs = world(&self.parents, &self.order, &theirs);
+        let target = theirs[split].0.nlerp(ours[split].0, keep.clamp(0.0, 1.0));
+        Some((ours[parent].0.conj() * target).normalized())
+    }
 }
 
 /// Two-bone IK: new world rotations for the upper and lower bone of a chain
@@ -675,6 +717,44 @@ mod tests {
             });
         }
         (skeleton, bank)
+    }
+
+    #[test]
+    fn a_graft_keeps_the_engines_upper_body_in_the_model_over_our_hips() {
+        let (skeleton, bank) = biped();
+        let rig = Rig::new(&skeleton, &bank).unwrap();
+        assert_eq!(rig.subtree(7), vec![7, 8, 9]);
+        // Ours: the body turned a quarter (the yaw lag) and leant forward.
+        let adjust = Adjust {
+            yaw: 0.6,
+            lean: Q::from_axis_angle(v3(1.0, 0.0, 0.0), -0.3),
+        };
+        let (mut local, _) = rig.pose_adjusted(&[Q::IDENTITY; 5], V3::ZERO, &adjust);
+        // The engine's: the chest bent back and the root turned (its own
+        // movement), which the graft leaves out.
+        let mut other = skeleton.rest.clone();
+        other[0].0 = Q::from_axis_angle(v3(0.0, 0.0, 1.0), 1.0);
+        other[8].0 = Q::from_axis_angle(v3(1.0, 0.0, 0.0), 0.4);
+        let mut engine = other.clone();
+        engine[0] = local[0];
+        let engine_world = world(&skeleton.parents, &rig.order, &engine);
+        local[7].0 = rig.graft(&local, &other, 7, 0.0).unwrap();
+        // Above the split, the engine's locals.
+        local[8] = other[8];
+        local[9] = other[9];
+        let grafted = world(&skeleton.parents, &rig.order, &local);
+        for b in [7, 8, 9] {
+            let turn = (grafted[b].0.conj() * engine_world[b].0).angle();
+            assert!(turn < 1e-3, "bone {b} turned {turn} from the engine's");
+        }
+        // Half kept: half way between the two at the split.
+        let (ours, _) = rig.pose_adjusted(&[Q::IDENTITY; 5], V3::ZERO, &adjust);
+        let half = rig.graft(&ours, &other, 7, 0.5).unwrap();
+        let full = rig.graft(&ours, &other, 7, 0.0).unwrap();
+        let mine = ours[7].0;
+        let (a, b) = ((full.conj() * half).angle(), (half.conj() * mine).angle());
+        assert!((a - b).abs() < 0.02, "{a} {b}");
+        assert!(rig.graft(&ours, &other[..3], 7, 0.0).is_none());
     }
 
     #[test]

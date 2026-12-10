@@ -10,8 +10,8 @@
 //! fitted to the pace and the drop, each blended in from the pose shown. In
 //! water, in first person and while the engine holds the pose (dialogue, death,
 //! ragdoll), and in the air without the jump clips, the game's own pose and
-//! movement show; with a weapon drawn the arms are left to the game's weapon
-//! clips.
+//! movement show; with a weapon drawn the game's upper body (its weapon clips and
+//! aim) is grafted onto the matched legs at the spine.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -74,6 +74,17 @@ const ROOT_UNTIL: f32 = 220.0;
 
 /// Seconds between reads of the mod's settings (config.toml).
 const SETTINGS_EVERY: f32 = 1.0;
+/// The bone where, with a weapon drawn, the game's upper body is grafted onto
+/// the matched legs (its spine, arms and head aim as the game's weapon clips
+/// have them), and the bones tried in its place when a skeleton lacks it.
+/// [design: the lowest spine bone above the pelvis keeps the hips and the
+/// lumbar twist of the gait our own; docs/codemods/anim-overhaul-mod.md §8]
+const GRAFT_AT: [&str; 3] = ["Bip01 Spine1", "Bip01 Spine", "Bip01 Spine2"];
+/// Seconds to ease the graft in on a draw and out on a holster.
+const GRAFT_EASE: f32 = 0.25;
+/// The default share of the gait's own spine sway kept at the graft (config
+/// `weapon_sway`): 0 holds the game's aim stock still, 1 is the gait's spine.
+const WEAPON_SWAY: f32 = 0.15;
 
 /// Airborne: a rise faster than this (units/s) is a jump, not a step off a ledge.
 const JUMP_RISE: f32 = 60.0;
@@ -350,6 +361,15 @@ struct Target {
     rig: Rig,
     all: Vec<u32>,
     body: Vec<u32>,
+    /// The graft bone, its subtree's bones (by bone, true above it) and the
+    /// bones written while the graft is full: the body below it, and itself.
+    graft: Option<Graft>,
+}
+
+struct Graft {
+    split: usize,
+    above: Vec<bool>,
+    lower: Vec<u32>,
 }
 
 /// Motion-instance memory.
@@ -378,6 +398,12 @@ struct Motion {
     /// The stick's pace curve (config.toml), and the seconds since it was read.
     curve: Curve,
     curve_age: Option<f32>,
+    /// The share of the gait's spine kept at the weapon graft (config).
+    sway: f32,
+    /// How far the weapon graft has eased in, per actor (0 to 1).
+    graft: HashMap<u32, f32>,
+    /// The graft has been reported: skeletons, and the first grafted frame.
+    said_graft: bool,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -442,6 +468,13 @@ impl Motion {
                 curve.walk_at, curve.run_at, curve.least
             ));
         }
+        let sway = get("weapon_sway", WEAPON_SWAY).clamp(0.0, 1.0);
+        if self.curve_age.is_none() || sway != self.sway {
+            info(&format!(
+                "motion-overhaul: with a weapon drawn the game's upper body is grafted on, {sway:.2} of the gait's spine sway kept"
+            ));
+        }
+        self.sway = sway;
         self.curve = curve;
         self.curve_age = Some(0.0);
     }
@@ -548,7 +581,37 @@ impl Motion {
                 ));
                 let all = rig.written(|_| true);
                 let body = rig.written(|k| !bank.tracks[k].region.is_arm());
-                Some(Target { rig, all, body })
+                let graft = GRAFT_AT
+                    .iter()
+                    .find_map(|name| skeleton.names.iter().position(|n| n == name))
+                    .map(|split| {
+                        let mut above = vec![false; skeleton.names.len()];
+                        for b in rig.subtree(split) {
+                            above[b] = b != split;
+                        }
+                        let lower = body
+                            .iter()
+                            .copied()
+                            .filter(|&b| !above[b as usize])
+                            .collect();
+                        Graft { split, above, lower }
+                    });
+                match &graft {
+                    Some(g) => info(&format!(
+                        "motion-overhaul: {actor:08X}: with a weapon drawn the game's upper body grafts on at {:?} ({} bones above it)",
+                        skeleton.names[g.split],
+                        g.above.iter().filter(|&&a| a).count()
+                    )),
+                    None => warn(&format!(
+                        "motion-overhaul: {actor:08X}: no spine bone to graft the game's weapon pose at; the arms alone are left to it"
+                    )),
+                }
+                Some(Target {
+                    rig,
+                    all,
+                    body,
+                    graft,
+                })
             }
             Err(e) => {
                 warn(&format!(
@@ -712,7 +775,8 @@ impl CodeModV04 for MotionOverhaul {
                 bones: ClaimBones::All,
                 extra: Vec::new(),
                 priority: 60,
-                vanilla_as_input: false,
+                // The game's own pose comes along for the weapon graft.
+                vanilla_as_input: true,
             },
         )
         .map_err(|e| e.message)?;
@@ -1073,12 +1137,55 @@ impl CodeModV04 for MotionOverhaul {
             let Some(Some(target)) = motion.targets.get(&post.skeleton_id) else {
                 continue;
             };
-            let (local, _) = target.rig.pose_grounded(
+            let (mut local, _) = target.rig.pose_grounded(
                 &pending.rot,
                 pending.pelvis,
                 pending.ground,
                 &pending.adjust,
             );
+            // The weapon graft eases in on a draw and out on a holster.
+            let share = motion.graft.entry(post.actor).or_insert(0.0);
+            let step = dt / GRAFT_EASE;
+            *share = if pending.arms_to_game {
+                (*share + step).min(1.0)
+            } else {
+                (*share - step).max(0.0)
+            };
+            let share = *share;
+            let game = post
+                .vanilla_pose
+                .as_ref()
+                .filter(|p| p.len() == local.len())
+                .map(|p| p.iter().map(|b| (q(b.rot).normalized(), v3(b.pos))).collect::<Vec<_>>());
+            let mut bones = if pending.arms_to_game {
+                &target.body
+            } else {
+                &target.all
+            };
+            if let (Some(graft), Some(game), true) = (&target.graft, &game, share > 0.0) {
+                // Above the split, the game's locals (eased from ours); at
+                // the split, the rotation that puts the game's upper body in
+                // the model as the game has it, over our hips.
+                let keep = 1.0 - share * (1.0 - motion.sway);
+                if let Some(split) = target.rig.graft(&local, game, graft.split, keep) {
+                    for (b, above) in graft.above.iter().enumerate() {
+                        if *above {
+                            local[b].0 = local[b].0.nlerp(game[b].0, share);
+                        }
+                    }
+                    local[graft.split].0 = split;
+                    // Full: the game's own bones above; easing: every bone,
+                    // the arms blended with the spine.
+                    bones = if share >= 1.0 { &graft.lower } else { &target.all };
+                    if !motion.said_graft && share >= 1.0 {
+                        motion.said_graft = true;
+                        info(&format!(
+                            "motion-overhaul: {:08X}: weapon drawn: the game's upper body grafted on",
+                            post.actor
+                        ));
+                    }
+                }
+            }
             let pose = local
                 .into_iter()
                 .map(|(r, p)| BonePose {
@@ -1086,11 +1193,6 @@ impl CodeModV04 for MotionOverhaul {
                     pos: vec3(p),
                 })
                 .collect();
-            let bones = if pending.arms_to_game {
-                &target.body
-            } else {
-                &target.all
-            };
             out.push(PoseOut::masked(post.actor, pose, bones.iter().copied()));
         }
         out

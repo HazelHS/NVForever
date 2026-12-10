@@ -392,6 +392,27 @@ Evaluated in this order every frame:
 Reload, equip and attack clips are **time-stretched to the engine's own timings** from
 the `reload-start` and similar events (T§6.7 timing rule). [design]
 
+**As built, first step of milestone C (2026-12-10): the game's own weapon clips,
+grafted.** Layers 2 and 3 come from the game's pose as they are: the mod claims with
+`vanilla-as-input` and, with a weapon drawn, takes the engine's pose from
+`actor-post.vanilla-pose` [design]. The engine's upper body is grafted onto the
+matched legs at `Bip01 Spine1` (`Bip01 Spine`, then `Spine2`, when a skeleton lacks
+it):
+
+- every bone above the split keeps the engine's local pose (the mod leaves them
+  unwritten), so the spine, head, arms, hands and weapon hold, aim and fire as the
+  game's clips have them, both hands staying on the weapon;
+- the split bone gets the rotation that puts it in the model where the game has it,
+  over the mod's hips, yaw lag and lean (`Rig::graft`). Both model spaces take the
+  mod's root, so the engine's root motion does not turn it;
+- the config key `weapon_sway` (default 0.15) keeps that share of the gait's own
+  spine rotation at the split, so the aim moves a little with the steps;
+- the graft eases in over 0.25 s on a draw and out on a holster, with every bone
+  written and blended while it eases.
+
+The mod's own weapon overlay, aim offset clips, hand IK and timed clips are still to
+come, as is an additive recoil on the game's pose.
+
 ## 9. Physical reactions
 
 ### 9.1 States
@@ -495,7 +516,7 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 |---|---|---|
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
-| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched |
+| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the game's own weapon clips and aim grafted onto the matched legs above `Bip01 Spine1` (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
