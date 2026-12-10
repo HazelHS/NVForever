@@ -788,10 +788,48 @@ type ControlContext<'w, 's> = (
 /// The real clock for input holds and the tweaks (`crate::tweaks`).
 type HoldClock<'w> = (Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::tweaks::TweakSettings>>);
 
+/// A code mod's say over the controller's Sprint button (`movement-control.set-sprint`,
+/// published by `crate::codemod_p4a`): with `pad_toggle`, a press on the controller starts a
+/// sprint that lasts, the button let go, until the button is pressed again or anything
+/// interrupts it (the stick eased to a walk, let go or pulled back, aiming or crouching
+/// here; whatever stops a sprint, leaving the ground or walking in `crate::sprint`), and a
+/// new press is needed to sprint again; keys still hold it [design: owner 2026-12-10, the
+/// motion overhaul's controller sprint].
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SprintByMod {
+    pub pad_toggle: bool,
+    /// The press's sprint is on.
+    pub latched: bool,
+}
+
+/// The stick ahead at least this far (a run's push, not a walk's) keeps a toggled sprint
+/// going [design].
+pub const SPRINT_TOGGLE_KEEP: f32 = crate::pad::STICK_WALK_BELOW;
+
+/// Whether a toggled sprint goes on: `pressed` the Sprint button's press on the
+/// controller this frame, `stick` the left stick (x right, y ahead), `stop` aiming or
+/// crouching.
+pub fn sprint_toggle(latched: bool, pressed: bool, stick: Option<Vec2>, stop: bool) -> bool {
+    let ahead = stick.is_some_and(|s| s.y >= SPRINT_TOGGLE_KEEP);
+    if stop || !ahead {
+        return false;
+    }
+    latched != pressed
+}
+
 /// Sprint's input (`crate::stance`, the contract): [`PlayerControl::sprint_held`] while the
-/// Sprint control is held with Sprint on (on the key the player bound it to: none by default).
-fn read_stance(input: &ControlInput, stance: Option<&crate::inertia::MovementInertia>, c: &mut PlayerControl) {
-    c.sprint_held = stance.is_some_and(crate::inertia::MovementInertia::sprint_on) && input.pressed(Control::Sprint);
+/// Sprint control is held with Sprint on (on the key the player bound it to: none by default),
+/// or while a controller press toggled it on under a mod's say ([`SprintByMod`]).
+fn read_stance(input: &ControlInput, stance: Option<&crate::inertia::MovementInertia>, by_mod: Option<&mut SprintByMod>, c: &mut PlayerControl) {
+    let on = stance.is_some_and(crate::inertia::MovementInertia::sprint_on);
+    let mut latched = false;
+    if let Some(m) = by_mod {
+        m.latched = on
+            && m.pad_toggle
+            && sprint_toggle(m.latched, input.pad_just_pressed(Control::Sprint), input.move_stick(), c.aiming || c.sneak);
+        latched = m.latched;
+    }
+    c.sprint_held = on && (input.pressed(Control::Sprint) || latched);
 }
 
 /// Toggles, holds, the third-person zoom; see the module notes.
@@ -805,7 +843,7 @@ pub fn read_controls(
     (mut control, mut held_sneak, touch_switch, controller_options, controller_gestures, mut native_sneak_hold): ControlContext<'_, '_>,
     hud: Option<ResMut<HudMessage>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
-    stance: Option<Res<crate::inertia::MovementInertia>>,
+    (stance, mut sprint_by_mod): (Option<Res<crate::inertia::MovementInertia>>, Option<ResMut<SprintByMod>>),
     campfire: Option<Res<crate::campfire::SecondAction>>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (phase3f, phase3g): (
@@ -834,9 +872,12 @@ pub fn read_controls(
         control.reload_wait = None;
         control.orbit = control.orbit.released();
         control.sprint_held = false;
+        if let Some(m) = sprint_by_mod.as_deref_mut() {
+            m.latched = false;
+        }
         return;
     }
-    read_stance(&input, stance.as_deref(), &mut control);
+    read_stance(&input, stance.as_deref(), sprint_by_mod.as_deref_mut(), &mut control);
     let mut message: Option<String> = None;
     let c = &mut *control;
     let was_out = c.weapon_out;
@@ -2346,6 +2387,23 @@ mod tests {
         assert!(c.sprint_held);
         ControlLocks { movement: true, ..Default::default() }.apply(&mut i, &mut c);
         assert!(!c.sprint_held);
+    }
+
+    /// A mod's controller toggle (`movement-control.set-sprint`): a press starts it, the
+    /// stick ahead keeps it, a second press, the stick let go or pulled back, aiming or
+    /// crouching ends it.
+    #[test]
+    fn a_toggled_sprint_lasts_until_the_stick_or_a_press_ends_it() {
+        let ahead = Some(Vec2::new(0.1, 0.9));
+        assert!(sprint_toggle(false, true, ahead, false), "a press starts it");
+        assert!(sprint_toggle(true, false, ahead, false), "the button let go, it goes on");
+        assert!(!sprint_toggle(true, true, ahead, false), "a second press ends it");
+        assert!(!sprint_toggle(true, false, Some(Vec2::new(0.0, 0.1)), false), "the stick let go");
+        assert!(!sprint_toggle(true, false, Some(Vec2::new(0.0, 0.45)), false), "eased to a walk");
+        assert!(!sprint_toggle(true, false, Some(Vec2::new(0.0, -0.8)), false), "pulled back");
+        assert!(!sprint_toggle(true, false, None, false), "the keys, not the stick");
+        assert!(!sprint_toggle(true, false, ahead, true), "aiming or crouching");
+        assert!(!sprint_toggle(false, true, Some(Vec2::ZERO), false), "a press standing still starts none");
     }
 
     #[test]

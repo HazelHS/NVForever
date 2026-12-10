@@ -33,7 +33,7 @@ use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
     anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActionFlags,
     ActorFrameIn, ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
-    PoseOut, QueryMask, Ray, RootMotionMode, SkeletonInfo, SpeedClass, Stance as GameStance,
+    PoseOut, QueryMask, Ray, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
     TurnMode,
 };
 
@@ -372,7 +372,8 @@ struct Found {
 }
 
 /// Casts the rays ahead of `frame`'s feet along `dir` (`reach` source metres)
-/// and sorts what they find (`mantles`: a ledge is climbed).
+/// and sorts what they find (`mantles`: a ledge is climbed), or says why
+/// nothing is crossed (none: no face ahead at all).
 fn probe(
     frame: &ActorFrameIn,
     dir: [f32; 2],
@@ -381,11 +382,12 @@ fn probe(
     clips: &CrossClips,
     gait: usize,
     mantles: bool,
-) -> Option<Found> {
+) -> Result<Found, Option<String>> {
     let o = frame.root.pos;
-    let at = |ahead: f32, up: f32| Vec3 {
-        x: o.x + dir[0] * ahead * scale,
-        y: o.y + dir[1] * ahead * scale,
+    // Ahead, to the right (clockwise of ahead), up.
+    let at = |ahead: f32, side: f32, up: f32| Vec3 {
+        x: o.x + (dir[0] * ahead + dir[1] * side) * scale,
+        y: o.y + (dir[1] * ahead - dir[0] * side) * scale,
         z: o.z + up * scale,
     };
     let ray = |from: Vec3, to: Vec3| Ray {
@@ -396,16 +398,19 @@ fn probe(
     };
     let ahead_of = |p: Vec3| ((p.x - o.x) * dir[0] + (p.y - o.y) * dir[1]) / scale;
     let height_of = |p: Vec3| (p.z - o.z) / scale;
-    // The face, and a wall over a head.
-    let mut rays: Vec<Ray> = traverse::FACE_AT
-        .iter()
-        .map(|&h| ray(at(0.0, h), at(reach, h)))
-        .collect();
-    let tall_to = reach + 1.0;
-    rays.push(ray(at(0.0, traverse::TALL_AT), at(tall_to, traverse::TALL_AT)));
+    // The face, across a body's width, and a wall over a head.
+    let mut rays: Vec<Ray> = Vec::new();
+    for &side in &traverse::SIDE_AT {
+        for &h in &traverse::FACE_AT {
+            rays.push(ray(at(0.0, side, h), at(reach, side, h)));
+        }
+    }
+    let faces = rays.len();
+    let tall = traverse::TALL_AT;
+    rays.push(ray(at(0.0, 0.0, tall), at(reach + 1.0, 0.0, tall)));
     let hits = spatial_batch::raycast_batch(&rays);
     let mut sight = Sight::default();
-    for hit in hits.iter().take(traverse::FACE_AT.len()).flatten() {
+    for hit in hits.iter().take(faces).flatten() {
         let d = ahead_of(hit.point);
         if sight.face.is_none_or(|f| d < f) {
             let n = length([hit.normal.x, hit.normal.y]).max(1e-4);
@@ -413,30 +418,50 @@ fn probe(
             sight.square = -(hit.normal.x * dir[0] + hit.normal.y * dir[1]) / n;
         }
     }
-    sight.tall = hits.last().copied().flatten().map(|h| ahead_of(h.point));
-    let d = sight.face()?;
-    // The top, how deep it goes, and the ground where a hurdle comes down.
+    sight.tall = hits.get(faces).copied().flatten().map(|h| ahead_of(h.point));
+    let Some(face) = sight.face else {
+        return Err(None);
+    };
+    let d = sight.face().ok_or_else(|| {
+        Some(format!(
+            "a face {face:.2} m ahead met at {:.0} degrees, or a wall over it",
+            sight.square.clamp(-1.0, 1.0).acos().to_degrees()
+        ))
+    })?;
+    // The top (the highest found at the edge, across the body's width), how
+    // deep it goes, and the ground where a hurdle comes down.
     let land_at = clips.get(Kind::Hurdle, gait).map_or(1.2, |(_, t)| t.beyond());
-    let downs = [
-        traverse::TOP_AT,
-        traverse::DEEP_AT[0],
-        traverse::DEEP_AT[1],
-        land_at,
-    ];
+    let mut downs: Vec<(usize, f32, f32)> = Vec::new();
+    for &side in &traverse::SIDE_AT {
+        for &a in &traverse::TOP_AT {
+            downs.push((0, a, side));
+        }
+        downs.push((1, traverse::DEEP_AT[0], side));
+        downs.push((2, traverse::DEEP_AT[1], side));
+    }
+    downs.push((3, land_at, 0.0));
     let rays: Vec<Ray> = downs
         .iter()
-        .map(|&a| ray(at(d + a, traverse::DOWN_FROM), at(d + a, -traverse::DOWN_TO)))
+        .map(|&(_, a, side)| ray(at(d + a, side, traverse::DOWN_FROM), at(d + a, side, -traverse::DOWN_TO)))
         .collect();
-    let found: Vec<Option<f32>> = spatial_batch::raycast_batch(&rays)
-        .into_iter()
-        .map(|h| h.map(|h| height_of(h.point)))
-        .collect();
+    let mut found: [Option<f32>; 4] = [None; 4];
+    for (&(group, _, _), hit) in downs.iter().zip(spatial_batch::raycast_batch(&rays)) {
+        if let Some(h) = hit.map(|h| height_of(h.point)) {
+            let f = &mut found[group];
+            *f = Some(f.map_or(h, |g| g.max(h)));
+        }
+    }
     let beyond = Beyond {
         top: found[0],
         deep: [found[1], found[2]],
         land: found[3],
     };
-    let (kind, top) = traverse::shape(&beyond, mantles)?;
+    let (kind, top) = traverse::shape(&beyond, mantles).map_err(|why| {
+        Some(format!(
+            "{why}: the top {} m, {d:.2} m ahead",
+            beyond.top.map_or("-".into(), |t| format!("{t:.2}"))
+        ))
+    })?;
     // Room: to stand on top, or to go over and land (a hurdle on the ground
     // it found, a vault at the start's height, to fall on from there).
     let land = match kind {
@@ -447,23 +472,33 @@ fn probe(
         Kind::Mantle => {
             let on = d + traverse::DEEP_AT[0];
             vec![
-                ray(at(on, top + 0.05), at(on, top + traverse::STAND_ROOM)),
-                ray(at(0.0, top + 0.9), at(on, top + 0.9)),
+                ray(at(on, 0.0, top + 0.05), at(on, 0.0, top + traverse::STAND_ROOM)),
+                ray(at(0.0, 0.0, top + 0.9), at(on, 0.0, top + 0.9)),
             ]
         }
         Kind::Hurdle | Kind::Vault => {
             let past = d + clips.get(kind, gait).map_or(land_at, |(_, t)| t.beyond());
             let over = top + traverse::OVER_ROOM;
             vec![
-                ray(at(0.0, over), at(past, over)),
-                ray(at(past, land + 0.05), at(past, land + traverse::STAND_ROOM)),
+                ray(at(0.0, 0.0, over), at(past, 0.0, over)),
+                ray(at(past, 0.0, land + 0.05), at(past, 0.0, land + traverse::STAND_ROOM)),
             ]
         }
     };
-    if spatial_batch::raycast_batch(&rays).iter().any(Option::is_some) {
-        return None;
+    let room = spatial_batch::raycast_batch(&rays);
+    if let Some(i) = room.iter().position(Option::is_some) {
+        return Err(Some(format!(
+            "a {} over {top:.2} m, {d:.2} m ahead, has no room {}",
+            kind.name(),
+            match (kind, i) {
+                (Kind::Mantle, 0) => "to stand on top",
+                (Kind::Mantle, _) => "to climb in",
+                (_, 0) => "over the top",
+                _ => "to land",
+            }
+        )));
     }
-    Some(Found {
+    Ok(Found {
         kind,
         top,
         face: d,
@@ -1183,6 +1218,13 @@ impl CodeModV04 for MotionOverhaul {
             Ok(()) => info("motion-overhaul: the camera is free of the body's turn; aiming faces it"),
             Err(e) => warn(&format!("motion-overhaul: the camera's turn stays the settings': {}", e.message)),
         }
+        // The controller's Sprint button toggles (config `pad_sprint_toggle`).
+        if config::get_bool("pad_sprint_toggle").unwrap_or(true) {
+            match movement_control::set_sprint(movement, SprintMode::PadToggle) {
+                Ok(()) => info("motion-overhaul: the controller's Sprint button toggles a sprint"),
+                Err(e) => warn(&format!("motion-overhaul: the controller's Sprint button stays held: {}", e.message)),
+            }
+        }
         Ok(())
     }
 
@@ -1305,7 +1347,15 @@ impl CodeModV04 for MotionOverhaul {
                         })
                         .fold(0.0, f32::max);
                     let found = probe(&frame, dir, scale, reach, &motion.cross_clips, gait, jumped);
-                    if let Some(f) = found {
+                    // A jump that crosses nothing says why (a sprint passes
+                    // too many faces to say).
+                    if let (Err(Some(why)), true) = (&found, jumped) {
+                        info(&format!(
+                            "motion-overhaul: {:08X}: a jump crosses nothing: {why}",
+                            frame.actor
+                        ));
+                    }
+                    if let Ok(f) = found {
                         if let Some((c, timing)) = motion.cross_clips.get(f.kind, gait) {
                             let clip = &bank.clips[c as usize];
                             let (from, warp) = timing.start(clip, f.face);
@@ -1315,6 +1365,14 @@ impl CodeModV04 for MotionOverhaul {
                             } else {
                                 warp <= 1.0 + 1e-3
                             };
+                            if !fits && jumped {
+                                info(&format!(
+                                    "motion-overhaul: {:08X}: a jump crosses nothing: a {} {:.2} m ahead is farther than its run-up",
+                                    frame.actor,
+                                    f.kind.name(),
+                                    f.face
+                                ));
+                            }
                             if fits {
                                 let player = motion.players.entry(frame.actor).or_default();
                                 player.play(bank, c, from, f32::MAX);

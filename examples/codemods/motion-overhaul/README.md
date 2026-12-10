@@ -182,15 +182,23 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **Vaults, hurdles and mantles.** Jumping at an obstacle crosses it when
   rays find room: a thin one with level ground beyond is hurdled, a deeper
   one (a table) or one with a drop behind is vaulted, hands on top, and a
-  ledge (0.9 m deep or more, up to 1.8 m high, room to stand on it) is
-  mantled. Hurdles and vaults go up to chest height (1.35 m); a sprint
+  ledge (0.9 m deep or more, up to 2.1 m high, room to stand on it) is
+  mantled. Hurdles and vaults go up to 1.5 m; a sprint
   (430 units/s and up) takes them with no jump. The clips are made for a
   1 m obstacle: the run-up is warped so the face comes where it is, the
   rise scaled to the top, and the capsule passes through the obstacle while
   the clip crosses it (`motion-out.pass-through`), the game's jump and
   gravity held off, then lands where the rays found room. The clips (GASP's
   `Traversal_Hurdle`, `Vault` and `Mantle`, standing, walking and running)
-  are in `clips-matching.toml` with gait "air".
+  are in `clips-matching.toml` with gait "air". A jump that crosses
+  nothing logs why (`a jump crosses nothing: ...`).
+- **Controller sprint toggle** (`pad_sprint_toggle`, on by default). The
+  mod makes the controller's Sprint button a toggle
+  (`movement-control.set-sprint`): a press sprints until it is pressed
+  again or anything interrupts the sprint (an action, aiming, crouching,
+  running out of AP, a jump or a fall, walking, the stick let go); then a
+  new press is needed. Keys still hold it. Sprint has no controller button
+  by default: bind one on the Controls tab.
 
 ## Bake a bank
 

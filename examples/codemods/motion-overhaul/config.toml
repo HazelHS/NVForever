@@ -46,3 +46,8 @@ default = 6.0
 min = 0.0
 max = 30.0
 description = "With a weapon drawn: how much further (game units) the hands are moved out ahead while turning, all of it in a sharp turn, so the weapon stays in front of the shoulder."
+
+[pad_sprint_toggle]
+type = "bool"
+default = true
+description = "Controller: a press of the Sprint button starts a sprint that lasts until you press it again or anything interrupts it (an action, aiming, crouching, no AP, a jump or fall, walking); then press it again to sprint (off: hold it)."

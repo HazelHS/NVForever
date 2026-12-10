@@ -945,3 +945,19 @@ what the game built. `read-game-clip`: §25. [design]
 - **Checked.** Unit test `a_pass_through_lifts_the_player_as_given_and_holds_them_up`
   (a 40-unit rise over 20 ticks, held up, then falls once it stops). The motion
   overhaul's crossings use it (anim-overhaul-mod.md §8). [observed 2026-12-10: tests]
+
+## 28. A controller sprint toggle (2026-12-10)
+
+- **`movement-control.set-sprint`.** A mod holding the player's movement claim sets
+  `sprint-mode` `pad-toggle`: a press of the controller's Sprint button (once Sprint is
+  bound to one and the Sprint switch is on) starts a sprint that lasts, the button let go,
+  until it is pressed again or anything interrupts it: whatever stops a sprint
+  (`nvf-play::sprint::Blocked`: an action, aiming, crouching, a reload, no AP, water), leaving
+  the ground, walking (the walk key, or the stick pushed less than a run), the stick let go
+  or pulled back. Then a new press is needed. Keys still hold it. `settings` (and the claim's
+  release) gives back the held button (`control::SprintByMod`, `sprint::update`). [design:
+  owner 2026-12-10]
+- **Checked.** Unit tests `a_sprint_mode_holds_only_on_a_held_player_movement_claim` and
+  `a_toggled_sprint_lasts_until_the_stick_or_a_press_ends_it`; the motion overhaul asks for
+  it (config `pad_sprint_toggle`). Not yet played with a controller.
+

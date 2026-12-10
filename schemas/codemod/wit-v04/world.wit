@@ -216,6 +216,21 @@ interface movement-control {
     }
 
     set-turn: func(claim: movement-claim, mode: turn-mode) -> result<_, error>;
+
+    // How the controller's Sprint button works for the player while the claim
+    // is held. Only the player's claim does anything; keys always hold.
+    enum sprint-mode {
+        // The player's settings (held).
+        settings,
+        // A press on the controller starts a sprint that lasts, the button let
+        // go, until the button is pressed again or anything interrupts it
+        // (whatever stops a sprint: an action, aiming, crouching, no AP; or
+        // leaving the ground, walking, the stick let go); then a new press
+        // sprints again.
+        pad-toggle,
+    }
+
+    set-sprint: func(claim: movement-claim, mode: sprint-mode) -> result<_, error>;
 }
 
 // Gated by `game.read` (api = "0.4"). Gameplay and motion tiers.

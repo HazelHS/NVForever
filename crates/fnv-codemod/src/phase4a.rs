@@ -613,6 +613,24 @@ pub enum Phase4aCommand {
         token: HandleToken,
         mode: TurnMode,
     },
+    /// How the controller's Sprint button works for the actor of a movement
+    /// claim (WIT `movement-control.set-sprint`).
+    SetSprint {
+        token: HandleToken,
+        mode: SprintMode,
+    },
+}
+
+/// WIT `sprint-mode`: how the controller's Sprint button works for the
+/// player.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SprintMode {
+    /// The player's settings (held).
+    #[default]
+    Settings,
+    /// A press starts a sprint that lasts until the button is pressed again
+    /// or anything interrupts it; then a new press sprints again.
+    PadToggle,
 }
 
 /// WIT `turn-mode`: who decides how the player's body turns under the

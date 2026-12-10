@@ -497,6 +497,13 @@ fn spend_ap(script: Option<&mut crate::script::ScriptState>, sim: Option<&mut cr
     });
 }
 
+/// The game's AP (the script runtime's, or the simulation's) and a mod's controller toggle.
+type SprintBooks<'w> = (
+    Option<ResMut<'w, crate::script::ScriptState>>,
+    Option<ResMut<'w, crate::sim::SimState>>,
+    Option<ResMut<'w, crate::control::SprintByMod>>,
+);
+
 /// The frame's sprint (after the keys and the walk rules, before the physics steps):
 /// [`StanceMotion::sprinting`], [`StanceMotion::sprint_share`] and
 /// [`StanceMotion::winded`], and the AP spent.
@@ -510,8 +517,7 @@ pub fn update(
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     toddler: Option<Res<crate::player::PlayerToddler>>,
     (mut sprint, mut stance, tuning): (ResMut<Sprint>, ResMut<StanceMotion>, Res<SprintTuning>),
-    mut script: Option<ResMut<crate::script::ScriptState>>,
-    mut sim: Option<ResMut<crate::sim::SimState>>,
+    (mut script, mut sim, mut toggle): SprintBooks,
 ) {
     let on = inertia.as_deref().is_some_and(MovementInertia::sprint_on);
     // At rest with the switch off and nothing left to ease out: nothing to read.
@@ -560,6 +566,25 @@ pub fn update(
     stance.sprinting = sprint.sprinting;
     stance.sprint_share = sprint.share();
     stance.winded = sprint.winded();
+    // A controller press's sprint under a mod's toggle (`crate::control::SprintByMod`) ends
+    // with whatever stops it, and leaving the ground or walking: a new press sprints again
+    // [design: owner 2026-12-10, "the player will need to hit the sprint button again"].
+    if let Some(m) = toggle.as_deref_mut().filter(|m| m.latched) {
+        let airborne = phys.as_deref().and_then(|p| p.player.as_ref()).is_some_and(|c| !c.grounded);
+        let why = if !sprint.sprinting {
+            Some(step.ended.map_or("it could not start", Blocked::text))
+        } else if airborne {
+            Some("off the ground")
+        } else if intent.walk {
+            Some("walking")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            m.latched = false;
+            info!("sprint: the toggled sprint ends ({why}); press Sprint to sprint again");
+        }
+    }
 }
 
 /// The sprint and its values, between the frame's walk rules and the physics steps.

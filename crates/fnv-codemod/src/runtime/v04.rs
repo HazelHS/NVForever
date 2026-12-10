@@ -12,7 +12,7 @@ use crate::owned_handles::{HandleError, HandleKind, HandleToken, OwnedResource};
 use crate::phase4a::{
     self, ActionFlags, ActorFrameIn, ActorPost, BonePose, CapsuleSweep, ClaimBones, ClaimSpec,
     FrameFlags, GroundSample, Intent, MotionOut, Phase4aCommand, QueryMask, Ray, RootMotionMode,
-    RootTransform, SkeletonInfo, SpeedClass, Stance, TurnMode,
+    RootTransform, SkeletonInfo, SpeedClass, SprintMode, Stance, TurnMode,
 };
 
 mod wit_v04 {
@@ -351,6 +351,36 @@ impl movement_control::Host for Data {
             movement_control::TurnMode::FreeAim => TurnMode::FreeAim,
         };
         state.record_phase4a_command(&owner, Phase4aCommand::SetTurn { token, mode });
+        Ok(())
+    }
+
+    fn set_sprint(
+        &mut self,
+        claim: movement_control::MovementClaim,
+        mode: movement_control::SprintMode,
+    ) -> Result<(), types::Error> {
+        self.v04_claim_stage("movement-control", "anim.movement")?;
+        let token = HandleToken::new(claim.token)
+            .ok_or_else(|| invalid_arg("claim token cannot be 0"))?;
+        let owner = self.scope.owner.clone();
+        let mut state = self.scope.state();
+        state.drain_finished_phase2a_handles();
+        if !state
+            .handles()
+            .owner_kind_backends(&owner, HandleKind::MovementClaim)
+            .iter()
+            .any(|&(held, _)| held == token)
+        {
+            return Err(failed(format!(
+                "this mod holds no movement claim {:#x}",
+                claim.token
+            )));
+        }
+        let mode = match mode {
+            movement_control::SprintMode::Settings => SprintMode::Settings,
+            movement_control::SprintMode::PadToggle => SprintMode::PadToggle,
+        };
+        state.record_phase4a_command(&owner, Phase4aCommand::SetSprint { token, mode });
         Ok(())
     }
 

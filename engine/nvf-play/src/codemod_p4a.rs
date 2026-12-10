@@ -26,7 +26,7 @@ use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
     GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit,
     RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
-    Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
+    SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::phase4a::{
     GameClip, GameClipTrack, GAME_CLIP_RATE, MAX_GAME_CLIP_SECONDS, MAX_GAME_CLIP_TRACKS,
@@ -71,6 +71,8 @@ struct Inner {
     movement: BTreeMap<(OwnerScope, HandleToken), (u32, RootMotionMode)>,
     /// `movement-control.set-turn`, by movement claim.
     turn: BTreeMap<(OwnerScope, HandleToken), TurnMode>,
+    /// `movement-control.set-sprint`, by movement claim.
+    sprint: BTreeMap<(OwnerScope, HandleToken), SprintMode>,
     finished: Vec<(OwnerScope, HandleToken)>,
     /// `[CodeMods] MotionBudgetMs`; `None`: [`MOTION_BUDGET`].
     budget: Option<Duration>,
@@ -259,6 +261,18 @@ impl Phase4aBridge {
             .unwrap_or_default()
     }
 
+    /// The sprint mode a mod holding the player's movement asked for (as
+    /// [`Phase4aBridge::player_turn`]).
+    pub fn player_sprint(&self) -> SprintMode {
+        let inner = self.lock();
+        inner
+            .movement
+            .iter()
+            .filter(|(_, (actor, _))| *actor == PLAYER)
+            .find_map(|(key, _)| inner.sprint.get(key).copied().filter(|m| *m != SprintMode::Settings))
+            .unwrap_or_default()
+    }
+
     pub fn has_claims(&self) -> bool {
         let inner = self.lock();
         !inner.pose.is_empty() || !inner.movement.is_empty()
@@ -271,6 +285,7 @@ impl Phase4aBridge {
         inner.pose.remove(&(owner.clone(), token));
         inner.movement.remove(&(owner.clone(), token));
         inner.turn.remove(&(owner.clone(), token));
+        inner.sprint.remove(&(owner.clone(), token));
         inner.finished.push((owner, token));
     }
 }
@@ -297,11 +312,18 @@ impl Phase4aHost for Phase4aBridge {
                     Phase4aCommand::ReleaseMovement { token } => {
                         inner.movement.remove(&(owner.clone(), *token));
                         inner.turn.remove(&(owner.clone(), *token));
+                        inner.sprint.remove(&(owner.clone(), *token));
                     }
                     Phase4aCommand::SetTurn { token, mode } => {
                         let key = (owner.clone(), *token);
                         if inner.movement.contains_key(&key) {
                             inner.turn.insert(key, *mode);
+                        }
+                    }
+                    Phase4aCommand::SetSprint { token, mode } => {
+                        let key = (owner.clone(), *token);
+                        if inner.movement.contains_key(&key) {
+                            inner.sprint.insert(key, *mode);
                         }
                     }
                     Phase4aCommand::CreateRig { token, actor } => {
@@ -321,6 +343,7 @@ impl Phase4aHost for Phase4aBridge {
                                 HandleKind::MovementClaim => {
                                     inner.movement.remove(&(owner.clone(), *token));
                                     inner.turn.remove(&(owner.clone(), *token));
+                                    inner.sprint.remove(&(owner.clone(), *token));
                                 }
                                 HandleKind::PhysicalRig => {
                                     inner.rigs.remove(&(owner.clone(), *token));
@@ -333,6 +356,7 @@ impl Phase4aHost for Phase4aBridge {
                         inner.pose.retain(|(o, _), _| o != owner);
                         inner.movement.retain(|(o, _), _| o != owner);
                         inner.turn.retain(|(o, _), _| o != owner);
+                        inner.sprint.retain(|(o, _), _| o != owner);
                         inner.rigs.retain(|(o, _), _| o != owner);
                     }
                     ScopeEvent::LayersCleared { .. } => {}
@@ -1532,6 +1556,23 @@ fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
     }
 }
 
+/// Tells the sprint input whether a mod holding the player's movement made
+/// the controller's Sprint button a toggle (`movement-control.set-sprint`).
+fn publish_sprint(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<crate::control::SprintByMod>) {
+    let toggle = bridge.is_some_and(|b| b.player_sprint() == SprintMode::PadToggle);
+    if by_mod.pad_toggle != toggle {
+        info!(
+            "code mods: {}",
+            if toggle {
+                "a mod holding the player's movement makes the controller's Sprint button a toggle"
+            } else {
+                "the controller's Sprint button is held again"
+            }
+        );
+        *by_mod = crate::control::SprintByMod { pad_toggle: toggle, latched: false };
+    }
+}
+
 /// Tells the detached camera whether a mod holding the player's movement
 /// took its turn over (`movement-control.set-turn`).
 fn publish_turn(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<crate::control::TurnByMod>) {
@@ -1562,7 +1603,8 @@ pub fn install(app: &mut App) {
     })
     .init_resource::<RootMotionOverride>()
     .init_resource::<crate::control::TurnByMod>()
-    .add_systems(Update, publish_turn.before(crate::PlaySet::Input))
+    .init_resource::<crate::control::SprintByMod>()
+    .add_systems(Update, (publish_turn, publish_sprint).before(crate::PlaySet::Input))
     .add_systems(
         Update,
         (motion_prepare, hold_stunned)
@@ -1634,6 +1676,29 @@ mod tests {
             released: Vec::new(),
         })]);
         assert_eq!(bridge.player_turn(), TurnMode::Settings);
+    }
+
+    #[test]
+    fn a_sprint_mode_holds_only_on_a_held_player_movement_claim() {
+        let bridge = Phase4aBridge::new();
+        let a = owner("mod-a");
+        let tok = |t| HandleToken::new(t).unwrap();
+        let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
+        let set = |t| Phase4aCommand::SetSprint { token: tok(t), mode: SprintMode::PadToggle };
+        bridge.apply_actions(&[cmd(set(1))]);
+        assert_eq!(bridge.player_sprint(), SprintMode::Settings, "no claim yet");
+        bridge.apply_actions(&[
+            cmd(Phase4aCommand::ClaimMovement { token: tok(2), actor: 0x1234, mode: RootMotionMode::ModDisplacement }),
+            cmd(set(2)),
+        ]);
+        assert_eq!(bridge.player_sprint(), SprintMode::Settings, "an NPC's claim");
+        bridge.apply_actions(&[
+            cmd(Phase4aCommand::ClaimMovement { token: tok(1), actor: PLAYER, mode: RootMotionMode::ModDisplacement }),
+            cmd(set(1)),
+        ]);
+        assert_eq!(bridge.player_sprint(), SprintMode::PadToggle);
+        bridge.apply_actions(&[cmd(Phase4aCommand::ReleaseMovement { token: tok(1) })]);
+        assert_eq!(bridge.player_sprint(), SprintMode::Settings, "released");
     }
 
     #[test]

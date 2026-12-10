@@ -43,16 +43,21 @@ impl Kind {
 pub const TOP_LEAST: f32 = 0.45;
 /// The highest top hurdled or vaulted (chest high), and mantled (within reach
 /// of a jump's hands) [design].
-pub const OVER_MOST: f32 = 1.35;
-pub const MANTLE_MOST: f32 = 1.8;
+/// Raised from 1.35 and 1.8: garden fences were not hurdled every time
+/// [observed: owner, 2026-12-10].
+pub const OVER_MOST: f32 = 1.5;
+pub const MANTLE_MOST: f32 = 2.1;
 /// The heights the face rays run at, and the one over a head that must not meet
-/// a wall just behind the face.
-pub const FACE_AT: [f32; 4] = [0.35, 0.7, 1.05, 1.4];
-pub const TALL_AT: f32 = 2.0;
-/// Down rays start this high, past the face by these: the top at the edge, then
-/// how far it goes on.
-pub const DOWN_FROM: f32 = 2.2;
-pub const TOP_AT: f32 = 0.12;
+/// a wall just behind the face (above the highest mantle).
+pub const FACE_AT: [f32; 6] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5];
+pub const TALL_AT: f32 = 2.4;
+/// Face and top rays run this far either side of the middle too (a body's
+/// width), so a picket fence's gaps do not hide it.
+pub const SIDE_AT: [f32; 3] = [0.0, -0.2, 0.2];
+/// Down rays start this high, past the face by these: the top at the edge (a
+/// thin fence's top is only a few centimetres deep), then how far it goes on.
+pub const DOWN_FROM: f32 = 2.6;
+pub const TOP_AT: [f32; 3] = [0.03, 0.08, 0.15];
 pub const DEEP_AT: [f32; 2] = [0.5, 0.9];
 /// Down rays reach this far below the feet (no ground within: a drop).
 pub const DOWN_TO: f32 = 3.0;
@@ -66,8 +71,8 @@ const TALL_WITHIN: f32 = 0.4;
 pub const STAND_ROOM: f32 = 1.85;
 /// The ray over the top runs this high above it.
 pub const OVER_ROOM: f32 = 0.45;
-/// How square on the face must be met: the cosine of the most angle.
-const SQUARE: f32 = 0.7;
+/// How square on the face must be met: the cosine of the most angle (60°).
+const SQUARE: f32 = 0.5;
 
 /// What the face rays found: the nearest face and how square it is met, and
 /// the head-high ray's hit (distances ahead, metres).
@@ -99,27 +104,31 @@ pub struct Beyond {
     pub land: Option<f32>,
 }
 
-/// The crossing an obstacle calls for and its top's height, or none.
-pub fn shape(b: &Beyond, mantles: bool) -> Option<(Kind, f32)> {
-    let top = b.top?;
+/// The crossing an obstacle calls for and its top's height, or why none.
+pub fn shape(b: &Beyond, mantles: bool) -> Result<(Kind, f32), &'static str> {
+    let top = b.top.ok_or("no top found past the face")?;
     if top < TOP_LEAST {
-        return None;
+        return Err("too low (a step)");
     }
     let same = |h: Option<f32>| h.is_some_and(|h| (h - top).abs() <= SAME_TOP);
     if same(b.deep[0]) && same(b.deep[1]) {
         // It goes on: a ledge.
-        return (mantles && top <= MANTLE_MOST).then_some((Kind::Mantle, top));
+        return match (mantles, top <= MANTLE_MOST) {
+            (true, true) => Ok((Kind::Mantle, top)),
+            (false, _) => Err("a ledge (mantled on a jump only)"),
+            (true, false) => Err("a ledge too high to mantle"),
+        };
     }
     if top > OVER_MOST {
-        return None;
+        return Err("too high to go over");
     }
     match b.land {
         // Level ground beyond a thin obstacle: over it.
-        Some(h) if h.abs() <= LEVEL && !same(b.deep[0]) => Some((Kind::Hurdle, top)),
+        Some(h) if h.abs() <= LEVEL && !same(b.deep[0]) => Ok((Kind::Hurdle, top)),
         // Higher ground beyond: neither.
-        Some(h) if h > LEVEL => None,
+        Some(h) if h > LEVEL => Err("higher ground beyond"),
         // A deeper top, or a drop past it: hands on top.
-        _ => Some((Kind::Vault, top)),
+        _ => Ok((Kind::Vault, top)),
     }
 }
 
@@ -394,6 +403,7 @@ mod tests {
     fn shapes_sort_by_depth_and_what_lies_beyond() {
         let b = |top, deep: [Option<f32>; 2], land| Beyond { top: Some(top), deep, land };
         // A thin fence, level ground beyond.
+        let shape = |b: &Beyond, m| super::shape(b, m).ok();
         assert_eq!(shape(&b(1.0, [Some(0.0), Some(0.0)], Some(0.05)), true), Some((Kind::Hurdle, 1.0)));
         // A table: hands on it.
         assert_eq!(shape(&b(0.9, [Some(0.9), Some(0.0)], Some(0.0)), true), Some((Kind::Vault, 0.9)));
@@ -403,10 +413,13 @@ mod tests {
         let ledge = b(1.5, [Some(1.5), Some(1.45)], Some(1.5));
         assert_eq!(shape(&ledge, true), Some((Kind::Mantle, 1.5)));
         assert_eq!(shape(&ledge, false), None);
-        assert_eq!(shape(&b(2.0, [Some(2.0), Some(2.0)], None), true), None);
+        assert_eq!(shape(&b(2.0, [Some(2.0), Some(2.0)], None), true), Some((Kind::Mantle, 2.0)));
+        assert_eq!(shape(&b(2.3, [Some(2.3), Some(2.3)], None), true), None);
         assert_eq!(shape(&b(0.3, [Some(0.0), Some(0.0)], Some(0.0)), true), None);
         // Chest high is the most to go over; higher ground beyond, neither.
-        assert_eq!(shape(&b(1.5, [Some(0.0), Some(0.0)], Some(0.0)), true), None);
+        assert_eq!(shape(&b(1.45, [Some(0.0), Some(0.0)], Some(0.0)), true), Some((Kind::Hurdle, 1.45)));
+        assert_eq!(shape(&b(1.6, [Some(0.0), Some(0.0)], Some(0.0)), true), None);
+        assert_eq!(super::shape(&b(1.6, [Some(0.0), Some(0.0)], Some(0.0)), true), Err("too high to go over"));
         assert_eq!(shape(&b(1.0, [Some(0.0), Some(0.0)], Some(0.6)), true), None);
     }
 
@@ -416,6 +429,7 @@ mod tests {
         assert_eq!(s.face(), Some(1.0));
         assert_eq!(Sight { tall: Some(1.2), ..s }.face(), None);
         assert_eq!(Sight { tall: Some(2.0), ..s }.face(), Some(1.0));
-        assert_eq!(Sight { square: 0.5, ..s }.face(), None);
+        assert_eq!(Sight { square: 0.6, ..s }.face(), Some(1.0));
+        assert_eq!(Sight { square: 0.4, ..s }.face(), None);
     }
 }

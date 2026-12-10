@@ -456,6 +456,8 @@ args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice
 run_seconds = 14
 expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: traversal: (\d+) hurdle, vault and mantle clips', range = [3, 9], label = "the bank's traversal clips are found" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: the controller's Sprint button toggles a sprint", label = "the mod asks for the controller sprint toggle (movement-control.set-sprint)" },
+  { text = "code mods: a mod holding the player's movement makes the controller's Sprint button a toggle", label = "the engine takes the mod's sprint toggle" },
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over \d\.\d\d m, \d\.\d\d m ahead \(at a sprint\): M_Neutral_Traversal_', label = "a sprint at a fence crosses it with no jump" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over after \d\.\d\d s', label = "the crossing ends and matching takes over" },
