@@ -294,6 +294,7 @@ fn bake_clip(
     let mut foot_pos: [Vec<V3>; 2] = [Vec::new(), Vec::new()];
     let mut ankles: [Vec<V3>; 2] = [Vec::new(), Vec::new()];
     let mut root_places: Vec<[f32; 3]> = Vec::with_capacity(frames as usize);
+    let mut rise: Vec<f32> = Vec::with_capacity(frames as usize);
     let mut first_root: Option<(Q, V3)> = None;
     for f in 0..frames {
         let t = (f as f32 / RATE).min(source.length);
@@ -309,6 +310,7 @@ fn bake_clip(
             let turn = c * (r0.conj() * rr) * c.conj();
             let fwd = turn.rotate(v3(0.0, 1.0, 0.0));
             root_places.push([d.x, d.y, (-fwd.x).atan2(fwd.y)]);
+            rise.push(d.z);
         }
         for &src in bones {
             rot.push((pose[src].0 * rest[src].0.conj()).normalized());
@@ -372,6 +374,12 @@ fn bake_clip(
             rot,
             pelvis: pelvis_off,
             root: root_places,
+            // Kept only where the root climbs or drops (a centimetre or more).
+            rise: if rise.iter().any(|z| z.abs() >= 0.01) {
+                rise
+            } else {
+                Vec::new()
+            },
             feet: feet_out,
         },
         planted: [
@@ -604,6 +612,36 @@ fn report(args: &Args) -> Result<(), String> {
             c.speed(),
             c.cycles
         );
+    }
+    // `--frames <part of a name>`: those clips frame by frame, every tenth of a
+    // second: the hips' offset, the ankles' height and the root's place.
+    if let Some(part) = args.get("--frames") {
+        for c in bank.clips.iter().filter(|c| c.name.contains(part)) {
+            println!("{}: {} frames at {} Hz", c.name, c.frames, c.rate);
+            let every = ((c.rate * 0.1).round() as usize).max(1);
+            for f in (0..c.frames as usize).step_by(every) {
+                let p = c.pelvis[f];
+                let feet = c.feet.get(f).map_or(String::new(), |[l, r]| {
+                    format!(" ankles z {:+.2} {:+.2}", l.z, r.z)
+                });
+                let root = c.root.get(f).map_or(String::new(), |r| {
+                    format!(
+                        " root {:+.2},{:+.2},{:+.2} {:+.0}°",
+                        r[0],
+                        r[1],
+                        c.rise_at(f),
+                        r[2].to_degrees()
+                    )
+                });
+                println!(
+                    "  {:5.2} s hips {:+.2},{:+.2},{:+.2}{feet}{root}",
+                    f as f32 / c.rate,
+                    p.x,
+                    p.y,
+                    p.z
+                );
+            }
+        }
     }
     Ok(())
 }

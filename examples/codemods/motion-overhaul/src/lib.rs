@@ -98,6 +98,12 @@ const AIM_SPINE_AIMING: f32 = 0.85;
 /// weapon [design: owner 2026-12-10, a handgun looked behind the chest at a
 /// sprint].
 const AIM_AHEAD: f32 = 8.0;
+/// More out ahead in a turn (config `aim_turn_ahead`, units), by how far the
+/// body trails or leads the capsule's heading, all of it from [`TURN_FULL`]
+/// radians [design: owner 2026-12-10, the gun hand went behind the shoulder
+/// turning right at a run].
+const AIM_TURN_AHEAD: f32 = 6.0;
+const TURN_FULL: f32 = 0.5;
 const AHEAD_FROM: f32 = 150.0;
 const AHEAD_FULL: f32 = 550.0;
 
@@ -128,6 +134,165 @@ const TOUCHDOWN_LEAD: f32 = 0.03;
 
 /// A jump clip and the second it starts from.
 type AirClip = Option<(u32, f32)>;
+
+/// Slides: crouching while moving at a sprint's pace slides on, the speed
+/// carried and worn down by friction, steered a little by the stick, then gets
+/// up into a crouch or a stand, still or moving [design: owner 2026-12-10, a
+/// slide to dash into cover].
+/// The least speed that slides (units/s; a run is under it) [design].
+const SLIDE_FROM: f32 = 400.0;
+/// Friction, units/s², and the speed at which the slide ends (units/s).
+const SLIDE_FRICTION: f32 = 260.0;
+const SLIDE_UNTIL: f32 = 170.0;
+/// The longest a slide lasts, seconds.
+const SLIDE_MOST: f32 = 1.6;
+/// How fast the stick turns a slide, radians a second.
+const SLIDE_STEER: f32 = 0.8;
+/// Where the way in starts (seconds: its running steps cut, the drop kept) and
+/// how long it plays before the loop [observed: the clip's hips drop from
+/// 0.7 s to 1.0 s, motion-bake report --frames, 2026-12-10].
+const SLIDE_INTO_FROM: f32 = 0.65;
+const SLIDE_INTO_FOR: f32 = 0.4;
+/// How long each way out holds before matching takes over: to a crouch still,
+/// to a crouch moving, to a stand still, to a run (the hips are up by then)
+/// [observed: as above].
+const SLIDE_OUT_HOLD: [f32; 4] = [0.6, 0.45, 1.0, 0.65];
+/// A push below this (units/s) gets up still.
+const SLIDE_OUT_MOVING: f32 = 40.0;
+
+#[derive(Default)]
+struct SlideClips {
+    into: Option<u32>,
+    looped: Option<u32>,
+    /// To a crouch still, to a crouch moving, to a stand still, to a run.
+    out: [Option<u32>; 4],
+}
+
+impl SlideClips {
+    fn new(bank: &Bank) -> SlideClips {
+        let find = |part: &str| {
+            bank.clips
+                .iter()
+                .position(|c| c.gait == Gait::Air && c.name.contains(part))
+                .map(|i| i as u32)
+        };
+        SlideClips {
+            into: find("Slide_KneesOut_Into_Lfoot"),
+            looped: find("Slide_KneesOut_Loop"),
+            out: [
+                "Slide_KneesOut_Out_Idle_Crouch",
+                "Slide_KneesOut_Out_Moving_Crouch",
+                "Slide_KneesOut_Out_Idle_Stand",
+                "Slide_KneesOut_Out_Moving_Run",
+            ]
+            .map(find),
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.into.is_some() && self.looped.is_some() && self.out.iter().all(Option::is_some)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SlidePhase {
+    #[default]
+    None,
+    Into,
+    Loop,
+}
+
+#[derive(Default)]
+struct Slide {
+    phase: SlidePhase,
+    time: f32,
+    /// Units/s, and the world direction (x, y) it goes.
+    speed: f32,
+    dir: [f32; 2],
+    /// Crouched last frame (a slide starts on the crouch).
+    was_sneak: bool,
+}
+
+/// A frame of the slide (`sneaking` the game's crouch, `vel` the body's
+/// velocity, `wanted` the push): the velocity the capsule slides at while it
+/// slides, and the lines to log. Each part is a clip `player` holds.
+#[allow(clippy::too_many_arguments)]
+fn slide_step(
+    slide: &mut Slide,
+    player: &mut Player,
+    bank: &Bank,
+    clips: &SlideClips,
+    sneaking: bool,
+    vel: [f32; 2],
+    wanted: [f32; 2],
+    grounded: bool,
+    dt: f32,
+) -> (Option<[f32; 2]>, Option<String>) {
+    let crouched = sneaking && !slide.was_sneak;
+    slide.was_sneak = sneaking;
+    let name = |c: u32| bank.clips[c as usize].name.clone();
+    match slide.phase {
+        SlidePhase::None => {
+            let speed = length(vel);
+            let (Some(into), true) = (clips.into, clips.ready()) else {
+                return (None, None);
+            };
+            if !(crouched && grounded && speed >= SLIDE_FROM) {
+                return (None, None);
+            }
+            *slide = Slide {
+                phase: SlidePhase::Into,
+                time: 0.0,
+                speed,
+                dir: [vel[0] / speed, vel[1] / speed],
+                was_sneak: true,
+            };
+            player.play(bank, into, SLIDE_INTO_FROM, f32::MAX);
+            let line = format!("slide at {speed:.0} units/s: {}", name(into));
+            (Some(vel), Some(line))
+        }
+        SlidePhase::Into | SlidePhase::Loop => {
+            slide.time += dt;
+            if !grounded {
+                // Off an edge: the air takes it from here.
+                slide.phase = SlidePhase::None;
+                return (None, Some("slide: off the ground".into()));
+            }
+            slide.speed = (slide.speed - SLIDE_FRICTION * dt).max(0.0);
+            // The stick turns it a little.
+            let push = length(wanted);
+            if push > 1.0 {
+                let (from, to) = (slide.dir[1].atan2(slide.dir[0]), wanted[1].atan2(wanted[0]));
+                let most = SLIDE_STEER * dt;
+                let turn = sim::wrap(to - from).clamp(-most, most);
+                let a = from + turn;
+                slide.dir = [a.cos(), a.sin()];
+            }
+            if slide.phase == SlidePhase::Into && slide.time >= SLIDE_INTO_FOR {
+                if let Some(l) = clips.looped {
+                    player.play(bank, l, 0.0, f32::MAX);
+                }
+                slide.phase = SlidePhase::Loop;
+            }
+            let stood = !sneaking;
+            if slide.speed <= SLIDE_UNTIL || slide.time >= SLIDE_MOST || stood {
+                let way = usize::from(push > SLIDE_OUT_MOVING) + 2 * usize::from(stood);
+                slide.phase = SlidePhase::None;
+                let line = clips.out[way].map(|c| {
+                    player.play(bank, c, 0.0, SLIDE_OUT_HOLD[way]);
+                    format!(
+                        "slide over after {:.2} s at {:.0} units/s: {}",
+                        slide.time,
+                        slide.speed,
+                        name(c)
+                    )
+                });
+                return (None, line);
+            }
+            (Some([slide.dir[0] * slide.speed, slide.dir[1] * slide.speed]), None)
+        }
+    }
+}
 
 /// The jump clips the bank has, found by name (README.md, "Jumps").
 #[derive(Default)]
@@ -409,6 +574,8 @@ struct Motion {
     players: HashMap<u32, Player>,
     air_clips: AirClips,
     air: HashMap<u32, Air>,
+    slide_clips: SlideClips,
+    slides: HashMap<u32, Slide>,
     /// The stick's pace curve (config.toml), and the seconds since it was read.
     curve: Curve,
     curve_age: Option<f32>,
@@ -416,8 +583,10 @@ struct Motion {
     /// weapon out, and aiming.
     aim_spine: f32,
     aim_spine_aiming: f32,
-    /// The hands' reach out ahead at a sprint (config, units).
+    /// The hands' reach out ahead at a sprint, and more in a turn (config,
+    /// units).
     aim_ahead: f32,
+    aim_turn_ahead: f32,
     /// How far the weapon aim has eased in, per actor (0 to 1).
     aim: HashMap<u32, f32>,
     /// Seconds since the aim's reach was reported, per actor.
@@ -489,14 +658,16 @@ impl Motion {
         let aim_spine = get("aim_spine", AIM_SPINE).clamp(0.0, 1.0);
         let aim_spine_aiming = get("aim_spine_aiming", AIM_SPINE_AIMING).clamp(0.0, 1.0);
         let aim_ahead = get("aim_ahead", AIM_AHEAD).clamp(0.0, 30.0);
+        let aim_turn_ahead = get("aim_turn_ahead", AIM_TURN_AHEAD).clamp(0.0, 30.0);
         if self.curve_age.is_none()
-            || (aim_spine, aim_spine_aiming, aim_ahead)
-                != (self.aim_spine, self.aim_spine_aiming, self.aim_ahead)
+            || (aim_spine, aim_spine_aiming, aim_ahead, aim_turn_ahead)
+                != (self.aim_spine, self.aim_spine_aiming, self.aim_ahead, self.aim_turn_ahead)
         {
             info(&format!(
-                "motion-overhaul: with a weapon drawn the hands reach for the game's grip, the spine taking {aim_spine:.2} of the aim's bend ({aim_spine_aiming:.2} aiming), the hands {aim_ahead:.1} units out at a sprint"
+                "motion-overhaul: with a weapon drawn the hands reach for the game's grip, the spine taking {aim_spine:.2} of the aim's bend ({aim_spine_aiming:.2} aiming), the hands {aim_ahead:.1} units out at a sprint and {aim_turn_ahead:.1} more in a turn"
             ));
         }
+        self.aim_turn_ahead = aim_turn_ahead;
         self.aim_spine = aim_spine;
         self.aim_spine_aiming = aim_spine_aiming;
         self.aim_ahead = aim_ahead;
@@ -541,6 +712,10 @@ impl Motion {
                             ));
                             self.db = Some(db);
                             self.air_clips = AirClips::new(&bank);
+                            self.slide_clips = SlideClips::new(&bank);
+                            if self.slide_clips.ready() {
+                                info("motion-overhaul: slides: a way in, a loop and 4 ways out");
+                            }
                             if self.air_clips.ready() {
                                 let n = self.air_clips.start.iter().flatten().count()
                                     + self.air_clips.land.iter().flatten().flatten().count();
@@ -868,6 +1043,27 @@ impl CodeModV04 for MotionOverhaul {
             };
             let airborne = frame.intent.stance == GameStance::Airborne;
             let mut feet = feet;
+            // A slide carries the capsule at its own speed.
+            let mut sliding = None;
+            if let (true, Some(bank), Some(_)) = (posing, &motion.bank, &motion.db) {
+                let player = motion.players.entry(frame.actor).or_default();
+                let slide = motion.slides.entry(frame.actor).or_default();
+                let (v, line) = slide_step(
+                    slide,
+                    player,
+                    bank,
+                    &motion.slide_clips,
+                    sneaking,
+                    sim.vel,
+                    wanted,
+                    !airborne,
+                    dt,
+                );
+                if let Some(line) = line {
+                    info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
+                }
+                sliding = v;
+            }
             // The capsule moves as the simulation says while the mod poses the
             // body, else as the player asks (the game's own movement).
             let last_move = motion.moved.remove(&frame.actor);
@@ -902,6 +1098,12 @@ impl CodeModV04 for MotionOverhaul {
                     let fade = (FOOT_FOLLOW * dt).min(1.0);
                     feet = feet.map(|f| f * (1.0 - fade));
                     [flying[0] * dt, flying[1] * dt]
+                } else if let Some(v) = sliding {
+                    // The body faces the way it slides.
+                    sim.step(dt, v, v[0].atan2(v[1]), true, scale);
+                    sim.vel = v;
+                    sim.acc = [0.0, 0.0];
+                    [v[0] * dt, v[1] * dt]
                 } else {
                     sim.step(dt, wanted, heading, sneaking, scale)
                 }
@@ -943,7 +1145,7 @@ impl CodeModV04 for MotionOverhaul {
                         let body_before = player.body_yaw;
                         player.pace = (!airborne).then(|| sim.speed() / scale.max(1e-3));
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
-                        if !airborne {
+                        if !airborne && sliding.is_none() {
                             // Slow, the clip's own root carries part of the
                             // capsule: a start's first moments, a slow walk, a
                             // tight turn, so the capsule does not move ahead of
@@ -1214,10 +1416,21 @@ impl CodeModV04 for MotionOverhaul {
                 // Out ahead with the pace, along the body's heading.
                 let pace = ((pending.speed - AHEAD_FROM) / (AHEAD_FULL - AHEAD_FROM)).clamp(0.0, 1.0);
                 let pace = pace * pace * (3.0 - 2.0 * pace);
-                let ahead = Q::from_axis_angle(V3 { x: 0.0, y: 0.0, z: 1.0 }, pending.adjust.yaw)
+                let up = V3 { x: 0.0, y: 0.0, z: 1.0 };
+                let yaw = pending.adjust.yaw;
+                let turning = (yaw.abs() / TURN_FULL).min(1.0);
+                let ahead = Q::from_axis_angle(up, yaw)
                     .rotate(target.rig.frame.rotate(V3 { x: 0.0, y: 1.0, z: 0.0 }))
-                    * (motion.aim_ahead * pace);
-                if let Some(reach) = target.rig.aim(&mut aimed, game, set, spine, ahead) {
+                    * (motion.aim_ahead * pace + motion.aim_turn_ahead * turning);
+                // The hands turn with the body where it trails or leads the
+                // game's facing (what the spine does not take of it); aiming,
+                // they hold the game's aim.
+                let follow = if pending.aiming {
+                    Q::IDENTITY
+                } else {
+                    Q::from_axis_angle(up, yaw * (1.0 - spine))
+                };
+                if let Some(reach) = target.rig.aim(&mut aimed, game, set, spine, ahead, follow) {
                     for (mine, theirs) in local.iter_mut().zip(&aimed) {
                         if mine.0 != theirs.0 {
                             mine.0 = mine.0.nlerp(theirs.0, share);

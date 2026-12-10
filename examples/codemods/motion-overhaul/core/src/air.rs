@@ -61,6 +61,7 @@ mod tests {
             rot: Vec::new(),
             pelvis: Vec::new(),
             root: Vec::new(),
+            rise: Vec::new(),
             feet: heights
                 .iter()
                 .map(|&(l, r)| [v3(0.0, 0.0, l), v3(0.0, 0.0, r)])

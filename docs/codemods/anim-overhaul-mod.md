@@ -415,7 +415,17 @@ heading, by `aim_ahead` (default 8 units) at a sprint, eased in from 150 units/s
 full at 550: a body leaning into a sprint took the handgun behind the chest
 [observed: owner, 2026-12-10]. The mod asks for `movement-control.set-turn`
 `free-aim`: the camera turns freely about the body, the weapon out too, and the body
-faces the camera's way only while aiming (§6.3 of the API design).
+faces the camera's way only while aiming (§6.3 of the API design). Not aiming, the
+hands also turn about the chest with the body's yaw lag (what the spine does not take
+of it), and move `aim_turn_ahead` (default 6 units) further out in a turn: turning
+right at a run took the gun hand behind the shoulder [observed: owner, 2026-12-10].
+The engine's lean into starts, stops and turns is off under `free-aim`; the owner found
+the movement more natural without it [observed, 2026-12-10].
+
+**Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
+`Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
+mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
+steered at most 0.8 rad/s, until 170 units/s, 1.6 s, or standing up.
 
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon
 right, but the owner found the spine too rigid in play [observed, 2026-12-10].

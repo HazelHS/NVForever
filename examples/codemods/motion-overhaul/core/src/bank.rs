@@ -14,7 +14,8 @@
 use crate::math::{Q, V3};
 
 pub const MAGIC: &[u8; 4] = b"NVMB";
-pub const VERSION: u32 = 3;
+/// 4: each clip's root height (`Clip::rise`).
+pub const VERSION: u32 = 4;
 
 /// What a clip is for in the locomotion graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +140,9 @@ pub struct Clip {
     /// (radians, counter-clockwise seen from above). Empty: the clip has no root
     /// motion (the source's root stood still).
     pub root: Vec<[f32; 3]>,
+    /// Per frame: the root's height over its first frame's (metres). Empty: the
+    /// root stays at its height (every clip but climbs, vaults and the like).
+    pub rise: Vec<f32>,
     /// Per frame: the ankles (left, right) against the root, canonical, metres.
     pub feet: Vec<[V3; 2]>,
 }
@@ -147,6 +151,14 @@ impl Clip {
     pub fn length(&self) -> f32 {
         (self.frames.saturating_sub(1)) as f32 / self.rate
     }
+    /// The root's height over the first frame's at `frame` (clamped), metres.
+    pub fn rise_at(&self, frame: usize) -> f32 {
+        match self.rise.len() {
+            0 => 0.0,
+            n => self.rise[frame.min(n - 1)],
+        }
+    }
+
     /// The root's place at `frame` (clamped), or none without root motion.
     pub fn root_at(&self, frame: usize) -> [f32; 3] {
         match self.root.len() {
@@ -312,6 +324,10 @@ impl Bank {
                     w.f32(v);
                 }
             }
+            w.u32(c.rise.len() as u32);
+            for &z in &c.rise {
+                w.f32(z);
+            }
             w.u32(c.feet.len() as u32);
             for f in &c.feet {
                 w.v3(f[0]);
@@ -426,6 +442,17 @@ impl Bank {
                 .iter()
                 .map(|c| [f32_at(c, 0), f32_at(c, 4), f32_at(c, 8)])
                 .collect();
+            let k = r.count(4)?;
+            if k != 0 && k != frames as usize {
+                return Err(format!("clip {name}: {k} root heights for {frames} frames"));
+            }
+            let rise = r
+                .take(k * 4)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32_at(c, 0))
+                .collect();
             let k = r.count(24)?;
             if k != 0 && k != frames as usize {
                 return Err(format!("clip {name}: {k} feet for {frames} frames"));
@@ -457,6 +484,7 @@ impl Bank {
                 rot,
                 pelvis,
                 root,
+                rise,
                 feet,
             });
         }
@@ -520,6 +548,7 @@ mod tests {
                 ],
                 pelvis: vec![V3::ZERO; 2],
                 root: vec![[0.0, 0.0, 0.0], [0.0, 0.05, 0.1]],
+                rise: vec![0.0, 0.25],
                 feet: vec![[v3(-0.1, 0.0, 0.1), v3(0.1, 0.0, 0.1)]; 2],
             }],
             matching: vec![1, 2, 3],

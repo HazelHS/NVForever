@@ -226,7 +226,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   at any pace (by your speed and how quickly you turn, at most 25 degrees: about 6 for an
   eighth of a turn at a run, 13 for a quarter turn, 24 for a half turn). Walking leans only
   into turns. It works with Third-person body motion off too. Not in the original. Greyed
-  while Detached third-person camera is off.
+  while Detached third-person camera is off. Off while a code mod turns and poses your body
+  itself (`movement-control.set-turn`): the row then shows "set by a code mod".
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `detached-camera-turn`: Turn speed while moving

@@ -39,3 +39,10 @@ default = 8.0
 min = 0.0
 max = 30.0
 description = "With a weapon drawn: how far (game units) the hands are moved out ahead of the body at a sprint, so a body leaning into the run does not swallow the weapon; less at slower paces, none at a walk."
+
+[aim_turn_ahead]
+type = "float"
+default = 6.0
+min = 0.0
+max = 30.0
+description = "With a weapon drawn: how much further (game units) the hands are moved out ahead while turning, all of it in a sharp turn, so the weapon stays in front of the shoulder."

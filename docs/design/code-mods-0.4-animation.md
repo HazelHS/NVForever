@@ -266,9 +266,10 @@ interface movement-control {
   anything). `free-aim` takes the detached camera's rows over while the claim is held:
   in third person the camera turns freely about the player, the weapon out too, the
   body turns to the way it is pushed, and it faces where the camera looks only while
-  aiming. Sprinting already stops while aiming. The settings page shows the three rows
-  it sets (Detached third-person camera, 360 with the weapon out, 360 while sneaking) as
-  set by a code mod; the turn speeds stay the player's. Releasing the claim, or
+  aiming. Sprinting already stops while aiming. The engine's lean into starts, stops and
+  turns stands aside, the mod posing the body. The settings page shows the four rows it
+  sets (Detached third-person camera, 360 with the weapon out, 360 while sneaking, Lean
+  into starts, stops and turns) as set by a code mod; the turn speeds stay the player's. Releasing the claim, or
   `settings`, gives the rows back. [design: owner 2026-12-10, for the motion overhaul]
 
 ### 6.4 `spatial-batch` (capability `game.read`)

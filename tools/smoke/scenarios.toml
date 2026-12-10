@@ -427,6 +427,24 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-slide"
+source = "[design] Motion overhaul slides (examples/codemods/motion-overhaul/src/lib.rs slide_step): crouching while moving at a sprint's pace plays the slide's way in and its loop while the capsule carries the speed, worn down by friction, then a way out to a crouch or a stand, still or moving [design: owner 2026-12-10, a slide to dash into cover]"
+note = "Needs the clip bank (clips-matching.toml with the slide clips, baked from exports that keep root motion) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Sprint is bound to G at 3 s. At the open spot facing south, the camera at the player's side: the player runs ahead from 6 s, G held from 6.3 s sprints, the crouch at 8.5 s slides; still crouched and pushing ahead, the slide gets up into a crouched walk; stop at 13 s. The pictures (motion-slide-*.png) are checked by hand: the drop, the slide, the way out"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body"]
+paths = ["examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "3:bind:Sprint=G", NVF_PLAY_TEST_CONTROL = "4.5:view,5:zoom=300,5.5:orbit=90:5,8.5:sneak", NVF_PLAY_TEST_MOVE = "6:1:0,13:0:0", NVF_PLAY_TEST_KEYS = "6.3:g:2.4", NVF_PLAY_TEST_SHOTS = "8.3:{repo}/target/smoke/motion-slide-sprint.png,8.7:{repo}/target/smoke/motion-slide-0.2.png,9.0:{repo}/target/smoke/motion-slide-0.5.png,9.5:{repo}/target/smoke/motion-slide-1.0.png,10.1:{repo}/target/smoke/motion-slide-1.6.png,10.8:{repo}/target/smoke/motion-slide-out.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--sprint", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 15
+expect = [
+  { text = "codemod[motion-overhaul]: motion-overhaul: slides: a way in, a loop and 4 ways out", label = "the bank's slide clips are found" },
+  { re = 'sprint: started', label = "G held sprints" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide at (\d+) units/s: M_Neutral_Slide_KneesOut_Into_Lfoot', range = [400, 600], label = "crouching at a sprint slides" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide over after (\d\.\d\d) s at \d+ units/s: M_Neutral_Slide_KneesOut_Out_Moving_Crouch', label = "still crouched and pushing, the slide gets up into a crouched walk" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-wall"
 source = "[design] Motion overhaul character simulation (examples/codemods/motion-overhaul/src/lib.rs, Moved): the pose step's real capsule move (actual-displacement) is fed back, so when a wall stops the capsule the simulated velocity drops to what the capsule really did and the body stops running in place"
 note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. In Goodsprings, facing south, a brick wall stands a few steps in front of the player [observed in this scenario's earlier spot, 2026-12-10]; the player runs into it from 5 s to 9 s. motion-wall.png at 8 s shows the body against the wall, standing or shuffling rather than in a full run"

@@ -1069,8 +1069,9 @@ pub struct DetachedCamera {
 /// A code mod's say over the detached camera (`movement-control.set-turn`,
 /// published by `crate::codemod_p4a`): with `free_aim`, the camera is
 /// detached and turns freely in third person, the weapon out too, and the body
-/// faces where it looks only while aiming, whatever the rows say; the page
-/// shows the rows it sets as set by a code mod [design: owner 2026-12-10, the
+/// faces where it looks only while aiming, whatever the rows say, and the
+/// body's lean into starts, stops and turns (nvforever's) stands aside; the
+/// page shows the rows it sets as set by a code mod [design: owner 2026-12-10, the
 /// motion overhaul's camera].
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TurnByMod {

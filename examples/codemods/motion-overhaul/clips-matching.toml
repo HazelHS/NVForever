@@ -2015,3 +2015,106 @@ file = "M_Neutral_Jump_F_Land_Sprint_Heavy_Lfoot"
 gait = "air"
 angle = 0
 loop = false
+
+# Slides (gait "air": held, never searched): crouching at a sprint plays the
+# way in, the loop while the slide slows, then a way out to a crouch or a
+# stand, still or moving.
+
+[[clip]]
+file = "M_Neutral_Slide_KneesOut_Into_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Slide_KneesOut_Into_Rfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Slide_KneesOut_Loop"
+gait = "air"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Slide_KneesOut_Out_Idle_Crouch"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Slide_KneesOut_Out_Moving_Crouch"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Slide_KneesOut_Out_Idle_Stand"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Slide_KneesOut_Out_Moving_Run"
+gait = "air"
+angle = 0
+loop = false
+
+# Traversal (gait "air": held, never searched): over an obstacle (vault: a
+# hand on it, hurdle: over it in stride) or up onto a ledge (mantle), each
+# authored for 1 m and fitted to the height found.
+
+[[clip]]
+file = "M_Neutral_Traversal_Vault_1_0_run_F_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Vault_1_0_walk_F_Rfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Vault_1_0_stand_F_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Hurdle_1_0_run_F_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Hurdle_1_0_walk_F_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Hurdle_1_0_stand_F_V2_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Mantle_1_0_run_F_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Mantle_1_0_walk_F_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Traversal_Mantle_1_0_stand_F_Lfoot"
+gait = "air"
+angle = 0
+loop = false

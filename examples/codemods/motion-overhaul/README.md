@@ -161,14 +161,24 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   and `Spine2`; while aiming, `aim_spine_aiming` of it (default 0.85). The
   hands are moved `aim_ahead` units out ahead of the body at a sprint
   (default 8; less at a run, none at a walk), so a body leaning into the run
-  does not swallow the weapon. The aim eases in and out over a quarter second.
+  does not swallow the weapon, and `aim_turn_ahead` more in a turn (default
+  6). Not aiming, the hands also turn with the body where it trails or leads
+  the game's facing, so the weapon stays in front of the shoulder. The aim eases in and out over a quarter second.
 
   The camera: the mod asks the engine for a free camera
   (`movement-control.set-turn`). In third person the camera turns freely
   about the player, the weapon drawn too, and the body turns to the way you
   push. Aiming turns the body to face where the camera looks, and the spine
   and arms aim there; sprinting stops while aiming. The settings page shows
-  the detached camera's rows as set by a code mod while the mod is on.
+  the detached camera's rows as set by a code mod while the mod is on, and
+  the engine's own lean into starts, stops and turns is off (the clips lean).
+- **Slides.** Crouching while moving at a sprint's pace (400 units/s and up)
+  slides. The way in drops into the slide and the loop holds it while the
+  capsule carries the speed, worn down by friction and steered a little by
+  the stick. When it has slowed (170 units/s), after 1.6 s, or on standing up,
+  a way out plays: to a crouch or a stand, still or moving by the push. The
+  slide clips are in `clips-matching.toml` (gait "air": held, never
+  searched).
 
 ## Bake a bank
 
@@ -196,6 +206,10 @@ cargo build --release -p motion-bake
 
   `motion-bake report` prints each clip's root travel and turn, or "no root
   motion".
+- **Bank version.** The bank is version 4 (each clip keeps its root's
+  height, for climbs and vaults); bake a bank from before again.
+  `motion-bake report --bank <bank> --frames <part of a clip name>` prints a
+  clip's hips, ankles and root every tenth of a second.
 - **Where the tool looks for a clip.** For each `file` it tries, in order:
   `<source>/<file>/<file>.gltf`, `<source>/<file>/<file>.glb`,
   `<source>/<file>.gltf` and `<source>/<file>.glb`.

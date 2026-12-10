@@ -203,8 +203,9 @@ interface movement-control {
         settings,
         // The camera turns freely about the player, the weapon out too: the
         // body turns to the way it is pushed, and to face where the camera
-        // looks only while aiming. The settings page shows the rows as set
-        // by a code mod.
+        // looks only while aiming. The engine's own lean into starts, stops
+        // and turns stands aside (the mod poses the body). The settings page
+        // shows those rows as set by a code mod.
         free-aim,
     }
 

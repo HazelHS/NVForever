@@ -379,6 +379,7 @@ mod tests {
                 .collect(),
             pelvis: vec![V3::ZERO; frames as usize],
             root: Vec::new(),
+            rise: Vec::new(),
             feet: Vec::new(),
         }
     }

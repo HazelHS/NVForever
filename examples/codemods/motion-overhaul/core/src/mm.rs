@@ -739,6 +739,7 @@ mod tests {
             } else {
                 root
             },
+            rise: Vec::new(),
             feet: vec![[v3(-0.1, 0.0, 0.1), v3(0.1, 0.0, 0.1)]; frames as usize],
         }
     }

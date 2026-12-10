@@ -557,6 +557,10 @@ fn register_third_motion(app: &mut App) {
             slider: None,
         },
     );
+    // A code mod that turns the body itself leans it too (`player_body::drive_body`).
+    nvf_play::settings::set_disabled_status(app, "detached-camera-lean", |w| {
+        w.get_resource::<nvf_play::control::TurnByMod>().is_some_and(|m| m.free_aim).then_some("Off (set by a code mod)")
+    });
 }
 
 /// The group the flashlight's rows register with (Tweaks › Quality of Life › Flashlight,

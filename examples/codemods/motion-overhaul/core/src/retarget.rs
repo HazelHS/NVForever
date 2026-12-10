@@ -427,8 +427,9 @@ impl Rig {
         set: &AimSet,
         spine: f32,
         ahead: V3,
+        follow: Q,
     ) -> Option<Vec<f32>> {
-        aim(&self.parents, &self.order, local, game, set, spine, ahead)
+        aim(&self.parents, &self.order, local, game, set, spine, ahead, follow)
     }
 
 }
@@ -448,7 +449,9 @@ pub struct AimSet {
 /// - `spine` of the turn between the two chests (in the model) is spread over
 ///   the spine bones, so the body bends a share of the way into the aim;
 /// - each hand is put where the game holds it, turned as the game turns it
-///   (the weapon's aim), carried along with this pose's chest and moved by
+///   (the weapon's aim), carried along with this pose's chest, turned about it
+///   by `follow` (model space: the body's own turn, so the weapon stays in
+///   front of a body that trails or leads the game's facing), and moved by
 ///   `ahead` (model space: out from a body leaning into a run);
 /// - each upper arm and forearm reach that hand by two-bone IK, the elbow
 ///   bent towards where the game has it.
@@ -457,6 +460,7 @@ pub struct AimSet {
 /// not turn the aim. Gives each hand's reach (the shoulder-to-target distance
 /// over the arm's length; above 1 the arm is straight and short of it), or
 /// `None` when the poses do not fit the bones.
+#[allow(clippy::too_many_arguments)]
 pub fn aim(
     parents: &[i32],
     order: &[usize],
@@ -465,6 +469,7 @@ pub fn aim(
     set: &AimSet,
     spine: f32,
     ahead: V3,
+    follow: Q,
 ) -> Option<Vec<f32>> {
     let n = parents.len();
     let fits = |b: usize| b < n;
@@ -496,13 +501,33 @@ pub fn aim(
         }
     }
     // The hands where the game holds them, moved with our chest.
-    let carry = ours[set.chest].1 - theirs[set.chest].1 + ahead;
+    // The game's hands about its chest, turned by `follow` and set about ours.
+    let (from, to) = (theirs[set.chest].1, ours[set.chest].1 + ahead);
+    let place = |p: V3| to + follow.rotate(p - from);
     let mut reach = Vec::with_capacity(set.arms.len());
     for &[upper, fore, hand] in &set.arms {
-        let target = theirs[hand].1 + carry;
-        let elbow = theirs[fore].1 + carry;
+        let target = place(theirs[hand].1);
+        let elbow = place(theirs[fore].1);
+        let length = |o: &[Pose]| (o[fore].1 - o[upper].1).length() + (o[hand].1 - o[fore].1).length();
+        let arm = length(&ours).max(1e-6);
+        reach.push((target - ours[upper].1).length() / arm);
+        // A hand near or past the arm's reach: the shoulder (the upper arm's
+        // parent, a clavicle) swings toward it, at most SHOULDER_MOST.
+        if let Some(shoulder) = parent(upper) {
+            let pivot = ours[shoulder].1;
+            let short = (target - ours[upper].1).length() - SHOULDER_FROM * arm;
+            let (from, to) = (ours[upper].1 - pivot, target - pivot);
+            if let (true, Some(f), Some(t)) = (short > 0.0, from.normalized(), to.normalized()) {
+                let full = Q::between(f, t);
+                let most = (short / from.length().max(1e-6)).min(SHOULDER_MOST);
+                let share = (most / full.angle().max(1e-6)).min(1.0);
+                let swing = Q::IDENTITY.nlerp(full, share);
+                let up = parent(shoulder).map_or(Q::IDENTITY, |p| ours[p].0);
+                local[shoulder].0 = (up.conj() * swing * ours[shoulder].0).normalized();
+                ours = world(parents, order, local);
+            }
+        }
         let (a, b, c) = (ours[upper].1, ours[fore].1, ours[hand].1);
-        reach.push((target - a).length() / ((b - a).length() + (c - b).length()).max(1e-6));
         let bend = (b - a).cross(c - b).normalized().unwrap_or(v3(0.0, 0.0, 1.0));
         let (mut gu, mut gf) = two_bone([a, b, c], target, (ours[upper].0, ours[fore].0), bend);
         // Swing the arm about the shoulder-to-hand line so the elbow points
@@ -520,7 +545,7 @@ pub fn aim(
                 gf = (swing * gf).normalized();
             }
         }
-        for (bone, rot) in [(upper, gu), (fore, gf), (hand, theirs[hand].0)] {
+        for (bone, rot) in [(upper, gu), (fore, gf), (hand, follow * theirs[hand].0)] {
             let up = parent(bone).map_or(Q::IDENTITY, |p| ours[p].0);
             local[bone].0 = (up.conj() * rot).normalized();
             ours = world(parents, order, local);
@@ -528,6 +553,12 @@ pub fn aim(
     }
     Some(reach)
 }
+
+/// A hand farther than this share of the arm's reach swings the shoulder
+/// toward it, by at most `SHOULDER_MOST` radians [design: owner 2026-12-10,
+/// the shoulders follow while the arms make up the rest].
+const SHOULDER_FROM: f32 = 0.92;
+const SHOULDER_MOST: f32 = 0.35;
 
 /// Two-bone IK: new world rotations for the upper and lower bone of a chain
 /// `[root, joint, end]` so that the end reaches `target` (clamped to the chain's
@@ -845,7 +876,7 @@ mod tests {
         engine[0] = ours[0];
         let theirs = world(&parents, &order, &engine);
         let mut posed = ours.clone();
-        assert!(aim(&parents, &order, &mut posed, &game, &set, 0.0, V3::ZERO).is_some());
+        assert!(aim(&parents, &order, &mut posed, &game, &set, 0.0, V3::ZERO, Q::IDENTITY).is_some());
         let w = world(&parents, &order, &posed);
         let before = world(&parents, &order, &ours);
         // No spine share: the spine and shoulder are ours.
@@ -869,19 +900,19 @@ mod tests {
 
         // A full spine share turns our chest onto the game's.
         let mut bent = ours.clone();
-        assert!(aim(&parents, &order, &mut bent, &game, &set, 1.0, V3::ZERO).is_some());
+        assert!(aim(&parents, &order, &mut bent, &game, &set, 1.0, V3::ZERO, Q::IDENTITY).is_some());
         let w = world(&parents, &order, &bent);
         assert!((w[2].0.conj() * theirs[2].0).angle() < 1e-3);
         // Half: about half way.
         let mut half = ours.clone();
-        assert!(aim(&parents, &order, &mut half, &game, &set, 0.5, V3::ZERO).is_some());
+        assert!(aim(&parents, &order, &mut half, &game, &set, 0.5, V3::ZERO, Q::IDENTITY).is_some());
         let h = world(&parents, &order, &half);
         let (to_game, to_ours) = (
             (h[2].0.conj() * theirs[2].0).angle(),
             (h[2].0.conj() * before[2].0).angle(),
         );
         assert!((to_game - to_ours).abs() < 0.02, "{to_game} {to_ours}");
-        assert!(aim(&parents, &order, &mut half, &game[..3], &set, 0.5, V3::ZERO).is_none());
+        assert!(aim(&parents, &order, &mut half, &game[..3], &set, 0.5, V3::ZERO, Q::IDENTITY).is_none());
     }
 
     #[test]
@@ -893,16 +924,29 @@ mod tests {
             chest: 2,
             arms: vec![[4, 5, 6]],
         };
-        // The game's hand 10 out along +x from the shoulder: beyond 6 of reach.
+        // The game's hand 10 out along +x from the shoulder, and up: beyond 6
+        // of reach.
         let mut game = rest.clone();
         game[6].1 = v3(7.0, 0.0, 0.0);
+        game[4].0 = Q::from_axis_angle(v3(0.0, 1.0, 0.0), -0.4);
         let mut posed = rest.clone();
         posed[4].0 = Q::from_axis_angle(v3(0.0, 1.0, 0.0), 1.0);
-        assert!(aim(&parents, &order, &mut posed, &game, &set, 0.0, V3::ZERO).is_some());
+        let before = world(&parents, &order, &posed);
+        assert!(aim(&parents, &order, &mut posed, &game, &set, 0.0, V3::ZERO, Q::IDENTITY).is_some());
         let w = world(&parents, &order, &posed);
         let reach = (w[6].1 - w[4].1).length();
         assert!(reach > 5.9 && reach <= 6.0 + 1e-3, "{reach}");
-        assert!((w[6].1 - w[4].1).normalized().unwrap().x > 0.999);
+        // The shoulder swung toward the hand, by at most its limit.
+        let swung = (w[3].0.conj() * before[3].0).angle();
+        assert!(swung > 0.05 && swung <= SHOULDER_MOST + 1e-3, "{swung}");
+        let target = world(&parents, &order, &{
+            let mut g = game.clone();
+            g[0] = rest[0];
+            g
+        })[6]
+            .1;
+        let (gap_before, gap) = ((target - before[4].1).length(), (target - w[4].1).length());
+        assert!(gap < gap_before, "{gap} {gap_before}");
     }
 
     #[test]
@@ -918,11 +962,35 @@ mod tests {
         game[5].0 = Q::from_axis_angle(v3(0.0, 0.0, 1.0), 1.5);
         game[6].0 = Q::from_axis_angle(v3(0.0, 1.0, 0.0), 0.4);
         let (mut still, mut pushed) = (rest.clone(), rest.clone());
-        aim(&parents, &order, &mut still, &game, &set, 0.0, V3::ZERO).unwrap();
-        aim(&parents, &order, &mut pushed, &game, &set, 0.0, v3(0.0, 1.0, 0.0)).unwrap();
+        aim(&parents, &order, &mut still, &game, &set, 0.0, V3::ZERO, Q::IDENTITY).unwrap();
+        aim(&parents, &order, &mut pushed, &game, &set, 0.0, v3(0.0, 1.0, 0.0), Q::IDENTITY).unwrap();
         let (a, b) = (world(&parents, &order, &still), world(&parents, &order, &pushed));
         assert!((b[6].1 - a[6].1 - v3(0.0, 1.0, 0.0)).length() < 1e-2);
         assert!((b[6].0.conj() * a[6].0).angle() < 1e-3);
+    }
+
+    #[test]
+    fn follow_turns_the_hands_about_the_chest_with_their_aim() {
+        let (parents, rest) = torso();
+        let order = topological(&parents);
+        let set = AimSet {
+            spine: vec![],
+            chest: 2,
+            arms: vec![[4, 5, 6]],
+        };
+        let mut game = rest.clone();
+        game[4].0 = Q::from_axis_angle(v3(0.0, 0.0, 1.0), 1.0);
+        // Well bent, so the turned hand stays within reach.
+        game[5].0 = Q::from_axis_angle(v3(0.0, 0.0, 1.0), 2.0);
+        let turn = Q::from_axis_angle(v3(0.0, 0.0, 1.0), 0.3);
+        let (mut still, mut turned) = (rest.clone(), rest.clone());
+        aim(&parents, &order, &mut still, &game, &set, 0.0, V3::ZERO, Q::IDENTITY).unwrap();
+        aim(&parents, &order, &mut turned, &game, &set, 0.0, V3::ZERO, turn).unwrap();
+        let (a, b) = (world(&parents, &order, &still), world(&parents, &order, &turned));
+        let chest = a[2].1;
+        let want = chest + turn.rotate(a[6].1 - chest);
+        assert!((b[6].1 - want).length() < 1e-2, "{:?} {:?}", b[6].1, want);
+        assert!(((turn * a[6].0).conj() * b[6].0).angle() < 1e-3);
     }
 
     #[test]
