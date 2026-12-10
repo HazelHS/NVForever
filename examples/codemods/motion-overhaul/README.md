@@ -65,6 +65,34 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
     when the wish calls for them, standing and crouched.
   - The body turns as the playing clip's root turns, held near the simulation's
     yaw. The capsule follows the simulation.
+  - Sprinting: the engine sends the sprint's velocity and speed class, so the
+    faster trajectory picks the sprint clips (loops, starts, stops, turns).
+- **Jumps (`air_step` in `src/lib.rs`, `core/src/air.rs`), with motion
+  matching.** In the air the mod keeps posing the body instead of handing it
+  to the game:
+  - leaving the ground with a jump (rising, or the Jump control just pressed)
+    plays a take-off clip picked by the pace (standing, walk, run, sprint); a
+    step off a ledge goes straight to the fall loop;
+  - the take-off shows for up to 0.45 s, or until the capsule falls, then the
+    fall loop plays;
+  - touching down plays a landing picked by the pace and by the drop (light,
+    or heavy from 650 units/s down), for 0.7 s standing or 0.3 s moving, then
+    matching takes over again;
+  - each change is blended in from the pose shown (inertialization).
+  - The source clips carry their run-up and their fall: the mod starts a
+    take-off where its clip leaves the ground and a landing where its clip
+    touches down, both read from the ankles' heights. The clips are never
+    searched (gait `air` in the clip list).
+  - The capsule flies by the game's rules; the body keeps the air momentum and
+    lands with it, and a clip's own rise of the hips is held down (the capsule
+    already rises).
+- **The stick's pace (`core/src/stick.rs`, `config.toml`).** With a controller
+  the engine itself walks under a set push and runs beyond. It sends the push
+  and the walk's and a full push's speeds, and the mod shapes the pace: the
+  walk grows with the push up to `stick_walk_at` (0.45), then eases on to the
+  run by `stick_run_at` (0.95). The slowest pace is `stick_least` (0.35) of the
+  walk's. The three are the mod's settings. A walk chosen with the Run key
+  stays a walk, and a sprint keeps its own speed.
 - **Blend (the fallback, for clips without root motion).** One shared step phase
   keeps all loops in step. The loops in use are:
   - the idle;
@@ -96,8 +124,8 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
     far it really moved. The next frame's velocity drops to that, so the body
     stops or slides along the wall with the capsule instead of running in place
     (smoke `codemod-motion-overhaul-wall`).
-  - In first person, in the air and in water the simulation holds the game's
-    own movement, so nothing lags there.
+  - In first person and in water the simulation holds the game's own
+    movement, so nothing lags there; in the air the game moves the capsule.
   - The log sums up each speed change, turn and stance change, for example
     `speed 1 to 338 units/s over 0.74 s, leaning up to 10.3 degrees forward`.
 - **Foot IK.** Each frame, one ray goes down under each ankle from where the
@@ -110,7 +138,8 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
     thigh, calf and foot. The foot keeps its own turn.
 - **What stays the game's.** The game keeps its own pose:
   - in first person;
-  - in the air and in water;
+  - in water, and in the air when the bank has no jump clips (or no
+    matching database);
   - in dialogue and scripted scenes;
   - on death and ragdoll.
   
@@ -127,9 +156,10 @@ cargo build --release -p motion-bake
     --out package/clips/locomotion.nvmb
 ```
 
-- **Which list.** `clips-matching.toml` (288 clips: idles, loops, starts,
-  stops, pivots, turns while moving and on the spot, standing and crouched) makes
-  a motion-matching bank; it needs clips that keep their root motion.
+- **Which list.** `clips-matching.toml` (326 clips: idles, loops, starts,
+  stops, pivots, turns while moving and on the spot, standing and crouched;
+  sprints; and the forward jumps, the fall loop and the landings) makes a
+  motion-matching bank; it needs clips that keep their root motion.
   `clips-locomotion.toml` (29 loops) feeds only the blend graph and works with
   in-place clips.
 - **Root motion.** The bank keeps each clip's root path (travel and turn) when
@@ -185,18 +215,19 @@ log lines check how long each change took.
 
 - **Player only.** NPCs are milestone D.
 - **Motion matching is brute force.** Each search compares every frame of the
-  database (28,169 with the full list). It fits the frame budget, but a bigger
+  database (30,236 with the full list). It fits the frame budget, but a bigger
   database will need a faster search.
 - **First frame.** Once in a while the first motion frame after loading runs
   over the time budget, and the engine restarts the mod's motion half.
   Play goes on normally after that.
-- **No starts, stops, turns in place or pivots.** The loops blend in and out.
-  Those clips need root motion in the bake. The glTF exports used so far lost it:
-  their root is still in both position and yaw. A turn clip's planted foot never
-  turns, and its pivot foot ends where it began [observed: `M_Neutral_Stand_Turn_090_L`,
-  2026-12-10]. Start and stop clips slide their feet in place, so their travel could
-  be rebuilt from the planted feet, but their heading change cannot. Exports that
-  keep the root's track are needed before these clips can be used.
+- **The blend graph has no starts, stops, turns in place or pivots.** Without
+  root motion (a bank of in-place loops) the loops blend in and out. Unreal's
+  glTF exports lose the root's track [observed: `M_Neutral_Stand_Turn_090_L`,
+  2026-12-10]; the FBX route above keeps it, and motion matching uses those clips.
+- **Jumps go forward.** Only the forward take-offs and landings are used, each
+  the left foot's; sideways and backward jumps, and a landing seen coming (the
+  ground ahead of the fall), are not done yet. A jump without the matching
+  database leaves the air to the game's pose.
 - **Foot IK is height only.** The feet do not turn to match a slope's angle.
   It has only been seen on flat ground so far.
 - **Weapon handling is the game's.** The arms are the game's while a weapon is

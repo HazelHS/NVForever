@@ -1786,3 +1786,232 @@ file = "M_Neutral_Walk_Turn_R_180_Rfoot"
 gait = "other"
 angle = 0
 loop = false
+
+# Sprints: loops (the forward ones also feed the graph's sprint), starts,
+# stops and turns while sprinting. Motion matching picks them by the faster
+# trajectory the engine sends while the player sprints.
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_F"
+gait = "sprint"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_FL"
+gait = "sprint"
+angle = -45
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_FR"
+gait = "sprint"
+angle = 45
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_F_L_20"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_F_R_20"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Sprint_Start_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Start_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Stop_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Stop_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Start_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Start_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Stop_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Stop_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Start_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Start_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Stop_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Stop_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_L_090_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_L_090_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_L_180_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_L_180_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_R_090_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_R_090_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_R_180_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Sprint_Turn_R_180_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+# Jumps (gait "air"): played by the airborne states, never searched: the
+# take-off by the pace, the fall loop, the landing by the pace and the drop.
+
+[[clip]]
+file = "M_Neutral_Jump_F_Start_Stand_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Start_Walk_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Start_Run_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Start_Sprint_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_Loop_Fall"
+gait = "air"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Stand_Light_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Stand_Heavy_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Walk_Light_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Walk_Heavy_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Run_Light_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Run_Heavy_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Sprint_Light_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Sprint_Heavy_Lfoot"
+gait = "air"
+angle = 0
+loop = false

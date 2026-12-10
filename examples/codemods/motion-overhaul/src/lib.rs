@@ -6,26 +6,32 @@
 //! the mod through a character simulation (`motion_core::sim`): the capsule
 //! speeds up, slows down and turns with inertia, the visible body trails the
 //! heading and leans with the acceleration, and standing and crouching blend.
-//! In the air, in water, in first person and while the engine holds the pose
-//! (dialogue, death, ragdoll) the game's own pose and movement show; with a
-//! weapon drawn the arms are left to the game's weapon clips.
+//! With motion matching, a jump plays its take-off, the fall loop and a landing
+//! fitted to the pace and the drop, each blended in from the pose shown. In
+//! water, in first person and while the engine holds the pose (dialogue, death,
+//! ragdoll), and in the air without the jump clips, the game's own pose and
+//! movement show; with a weapon drawn the arms are left to the game's weapon
+//! clips.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use motion_core::bank::{Bank, Stance};
+use motion_core::air;
+use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::math::{Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
 use motion_core::retarget::{Adjust, Rig, Skeleton};
 use motion_core::sim::{self, Sim};
+use motion_core::stick::Curve;
+use nvforever_codemod::config;
 use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
-    anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActorFrameIn,
-    ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut, PoseOut,
-    QueryMask, Ray, RootMotionMode, SkeletonInfo, Stance as GameStance,
+    anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActionFlags,
+    ActorFrameIn, ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
+    PoseOut, QueryMask, Ray, RootMotionMode, SkeletonInfo, SpeedClass, Stance as GameStance,
 };
 
 /// The player's reference.
@@ -59,6 +65,115 @@ const BLOCKED_SHARE: f32 = 0.7;
 const BLOCKED_FROM: f32 = 0.5;
 /// Frames longer than this (a hitch) are not judged.
 const BLOCKED_DT: f32 = 0.1;
+/// Seconds between reads of the mod's settings (config.toml).
+const SETTINGS_EVERY: f32 = 1.0;
+
+/// Airborne: a rise faster than this (units/s) is a jump, not a step off a ledge.
+const JUMP_RISE: f32 = 60.0;
+/// Off the ground without a jump this long, or falling faster than
+/// `FALL_FROM`, is a fall; shorter is a bump in the ground.
+const AIR_GRACE: f32 = 0.15;
+/// A jump pressed this many seconds before leaving the ground counts as one.
+const JUMP_RECENT: f32 = 0.3;
+/// Ground speeds (units/s) at which the jump and landing clips go from the
+/// standing ones to the walk's, the run's and the sprint's.
+const AIR_GAITS: [f32; 3] = [60.0, 230.0, 400.0];
+/// A landing this fast downwards (units/s) is a heavy one.
+const HEAVY_LANDING: f32 = 650.0;
+/// Seconds a landing holds the body after it touches down, before motion
+/// matching goes on (standing, moving): a standing one plays its whole
+/// settling, a moving one hands back to the stride.
+const LAND_HOLD: [f32; 2] = [0.7, 0.3];
+/// A take-off starts this long before the clip leaves the ground (its push),
+/// and shows for at most `RISE_HOLD` before the fall loop, or until the
+/// capsule falls faster than `FALL_FROM` (units/s).
+const TAKEOFF_LEAD: f32 = 0.08;
+const RISE_HOLD: f32 = 0.45;
+const FALL_FROM: f32 = 150.0;
+/// A landing starts this long before the clip touches down.
+const TOUCHDOWN_LEAD: f32 = 0.03;
+
+/// A jump clip and the second it starts from.
+type AirClip = Option<(u32, f32)>;
+
+/// The jump clips the bank has, found by name (README.md, "Jumps").
+#[derive(Default)]
+struct AirClips {
+    /// Take-offs from just before they leave the ground: standing, walking,
+    /// running, sprinting.
+    start: [AirClip; 4],
+    fall: AirClip,
+    /// Landings from just before they touch down: light then heavy, each
+    /// standing, walking, running, sprinting.
+    land: [[AirClip; 4]; 2],
+}
+
+impl AirClips {
+    fn new(bank: &Bank) -> AirClips {
+        let find = |part: &str, from: fn(&Clip) -> f32| {
+            bank.clips
+                .iter()
+                .position(|c| c.gait == Gait::Air && c.name.contains(part))
+                .map(|i| (i as u32, from(&bank.clips[i])))
+        };
+        let gaits = ["Stand", "Walk", "Run", "Sprint"];
+        AirClips {
+            start: gaits.map(|g| {
+                find(&format!("Jump_F_Start_{g}"), |c| {
+                    (air::takeoff(c) - TAKEOFF_LEAD).max(0.0)
+                })
+            }),
+            fall: find("Jump_Loop_Fall", |_| 0.0),
+            land: ["Light", "Heavy"].map(|w| {
+                gaits.map(|g| {
+                    find(&format!("Jump_F_Land_{g}_{w}"), |c| {
+                        (air::touchdown(c) - TOUCHDOWN_LEAD).max(0.0)
+                    })
+                })
+            }),
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.fall.is_some()
+    }
+
+    /// The clip for `gait` (0 standing to 3 sprinting), or the nearest slower one.
+    fn pick(row: &[AirClip; 4], gait: usize) -> AirClip {
+        (0..=gait.min(3))
+            .rev()
+            .find_map(|g| row[g])
+            .or_else(|| row.iter().flatten().next().copied())
+    }
+}
+
+/// The gait (0 standing to 3 sprinting) of a ground speed.
+fn air_gait(speed: f32) -> usize {
+    AIR_GAITS.iter().filter(|&&s| speed >= s).count()
+}
+
+/// Where an actor is in a jump.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum AirPhase {
+    #[default]
+    Ground,
+    /// Off the ground without a jump, not yet for `AIR_GRACE` (a bump, a step
+    /// down): the stride plays on.
+    Leaving,
+    Rising,
+    Falling,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Air {
+    phase: AirPhase,
+    /// The fastest fall so far (units/s, positive down).
+    fall_speed: f32,
+    /// Seconds since a jump was asked for.
+    since_jump: f32,
+    /// Seconds in the air.
+    time: f32,
+}
 
 /// What a frame decided for the pose step.
 struct Pending {
@@ -130,6 +245,8 @@ struct Watch {
     stance: Option<(f32, u32, bool)>,
     /// The capsule is being stopped by something (said once until it moves freely).
     blocked: bool,
+    /// Sprint clips are playing (said when they start).
+    sprinting: bool,
 }
 
 impl Watch {
@@ -244,6 +361,11 @@ struct Motion {
     /// Motion matching, when the bank's clips carry root motion.
     db: Option<Database>,
     players: HashMap<u32, Player>,
+    air_clips: AirClips,
+    air: HashMap<u32, Air>,
+    /// The stick's pace curve (config.toml), and the seconds since it was read.
+    curve: Curve,
+    curve_age: Option<f32>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -286,6 +408,32 @@ fn vec3(v: V3) -> Vec3 {
 }
 
 impl Motion {
+    /// Reads the stick's settings now and then (a change in the menu shows
+    /// within a second).
+    fn read_settings(&mut self, dt: f32) {
+        let age = self.curve_age.map_or(SETTINGS_EVERY, |a| a + dt);
+        if age < SETTINGS_EVERY {
+            self.curve_age = Some(age);
+            return;
+        }
+        let d = Curve::default();
+        let get = |key: &str, default: f32| config::get_float(key).map_or(default, |v| v as f32);
+        let curve = Curve {
+            walk_at: get("stick_walk_at", d.walk_at),
+            run_at: get("stick_run_at", d.run_at),
+            least: get("stick_least", d.least),
+        }
+        .checked();
+        if self.curve_age.is_none() || curve != self.curve {
+            info(&format!(
+                "motion-overhaul: stick: a full walk at {:.2} of a push, a run from {:.2}, the least pace {:.2} of the walk's",
+                curve.walk_at, curve.run_at, curve.least
+            ));
+        }
+        self.curve = curve;
+        self.curve_age = Some(0.0);
+    }
+
     fn load_bank(&mut self) {
         if self.bank.is_some() || self.bank_failed {
             return;
@@ -322,6 +470,14 @@ impl Motion {
                                 db.clips()
                             ));
                             self.db = Some(db);
+                            self.air_clips = AirClips::new(&bank);
+                            if self.air_clips.ready() {
+                                let n = self.air_clips.start.iter().flatten().count()
+                                    + self.air_clips.land.iter().flatten().flatten().count();
+                                info(&format!(
+                                    "motion-overhaul: jumps: a fall loop and {n} take-off and landing clips"
+                                ));
+                            }
                         }
                         Err(e) => warn(&format!(
                             "motion-overhaul: the matching database cannot be read ({e}): the locomotion graph poses the body"
@@ -421,11 +577,112 @@ impl Motion {
     }
 }
 
-/// Frames whose pose the game keeps.
-fn game_pose(frame: &ActorFrameIn) -> bool {
+/// Frames whose pose the game keeps (`jumps`: the mod has jump clips, so the
+/// air is its own).
+fn game_pose(frame: &ActorFrameIn, jumps: bool) -> bool {
     frame.flags.intersects(
         FrameFlags::FIRST_PERSON | FrameFlags::SUSPENDED | FrameFlags::RAGDOLLED | FrameFlags::DEAD,
-    ) || matches!(frame.intent.stance, GameStance::Airborne | GameStance::Swim)
+    ) || frame.intent.stance == GameStance::Swim
+        || (frame.intent.stance == GameStance::Airborne && !jumps)
+}
+
+/// A frame of the airborne states: a take-off or the fall when the actor
+/// leaves the ground, the fall once the take-off ends, a landing when it is
+/// back; each played by `player` with no search until it has shown. Returns
+/// the lines to log.
+fn air_step(
+    air: &mut Air,
+    player: &mut Player,
+    bank: &Bank,
+    clips: &AirClips,
+    frame: &ActorFrameIn,
+    dt: f32,
+    jumped: bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let name = |c: u32| bank.clips[c as usize].name.clone();
+    air.since_jump = if jumped { 0.0 } else { air.since_jump + dt };
+    let airborne = frame.intent.stance == GameStance::Airborne;
+    let ground_speed = frame.velocity.x.hypot(frame.velocity.y);
+    let rise = frame.velocity.z;
+    match (air.phase, airborne) {
+        (AirPhase::Ground, true) => {
+            air.time = 0.0;
+            air.fall_speed = (-rise).max(0.0);
+            let gait = air_gait(ground_speed);
+            let start = AirClips::pick(&clips.start, gait);
+            let jump = rise > JUMP_RISE || air.since_jump < JUMP_RECENT;
+            if let (true, Some((c, from))) = (jump, start) {
+                player.play(bank, c, from, f32::MAX);
+                air.phase = AirPhase::Rising;
+                lines.push(format!(
+                    "jump at {ground_speed:.0} units/s: {} from {from:.2} s",
+                    name(c)
+                ));
+            } else {
+                air.phase = AirPhase::Leaving;
+            }
+        }
+        (AirPhase::Leaving, true) => {
+            air.time += dt;
+            air.fall_speed = air.fall_speed.max(-rise);
+            if air.time >= AIR_GRACE || rise < -FALL_FROM {
+                if let Some((c, from)) = clips.fall {
+                    player.play(bank, c, from, f32::MAX);
+                    air.phase = AirPhase::Falling;
+                    lines.push(format!(
+                        "off the ground at {ground_speed:.0} units/s: {}",
+                        name(c)
+                    ));
+                }
+            }
+        }
+        (AirPhase::Leaving, false) => air.phase = AirPhase::Ground,
+        (AirPhase::Rising, true) => {
+            air.time += dt;
+            air.fall_speed = air.fall_speed.max(-rise);
+            if player.at_end(bank) || air.time >= RISE_HOLD || rise < -FALL_FROM {
+                if let Some((c, from)) = clips.fall {
+                    player.play(bank, c, from, f32::MAX);
+                    air.phase = AirPhase::Falling;
+                }
+            }
+        }
+        (AirPhase::Falling, true) => {
+            air.time += dt;
+            air.fall_speed = air.fall_speed.max(-rise);
+        }
+        (AirPhase::Rising | AirPhase::Falling, false) => {
+            let heavy = usize::from(air.fall_speed > HEAVY_LANDING);
+            let gait = air_gait(
+                ground_speed.max(
+                    frame
+                        .intent
+                        .desired_velocity
+                        .x
+                        .hypot(frame.intent.desired_velocity.y)
+                        * 0.5,
+                ),
+            );
+            if let Some((c, from)) = AirClips::pick(&clips.land[heavy], gait) {
+                let left = bank.clips[c as usize].length() - from;
+                let hold = (LAND_HOLD[usize::from(gait > 0)] + TOUCHDOWN_LEAD).min(left);
+                player.play(bank, c, from, hold);
+                lines.push(format!(
+                    "landed after {:.2} s falling at {:.0} units/s: {}",
+                    air.time,
+                    air.fall_speed,
+                    name(c)
+                ));
+            } else {
+                // No landing: matching takes over from the fall at once.
+                player.play(bank, player.clip, player.time, 1e-3);
+            }
+            air.phase = AirPhase::Ground;
+        }
+        (AirPhase::Ground, false) => {}
+    }
+    lines
 }
 
 struct MotionOverhaul;
@@ -461,6 +718,7 @@ impl CodeModV04 for MotionOverhaul {
         let mut guard = MOTION.lock().unwrap();
         let motion = guard.get_or_insert_with(Motion::default);
         motion.load_bank();
+        motion.read_settings(dt);
         let mut out = Vec::with_capacity(frames.len());
         // Foot IK rays: (out index, foot, ray), and each posed frame's feet height.
         let mut rays: Vec<(usize, usize, Ray)> = Vec::new();
@@ -473,7 +731,16 @@ impl CodeModV04 for MotionOverhaul {
                 motion.learn_skeleton(frame.actor, skeleton);
             }
             let wanted = frame.intent.desired_velocity;
-            let wanted = [wanted.x, wanted.y];
+            let mut wanted = [wanted.x, wanted.y];
+            // A stick pushed part way: the pace from the mod's curve, not the
+            // game's switch from a walk to a run (a sprint keeps its own).
+            if let Some(a) = &frame.intent.analog {
+                let len = length(wanted);
+                if len > 1e-3 && frame.intent.speed_class != SpeedClass::Sprint {
+                    let pace = motion.curve.pace(a.push, a.walk_speed, a.full_speed);
+                    wanted = [wanted[0] / len * pace, wanted[1] / len * pace];
+                }
+            }
             let heading = frame.intent.desired_facing;
             let mut state = LocoState::from_bytes(&frame.state);
             let feet = read_feet(&frame.state);
@@ -483,10 +750,15 @@ impl CodeModV04 for MotionOverhaul {
                 .targets
                 .get(&frame.skeleton_id)
                 .and_then(Option::as_ref);
+            let jumps = motion.db.is_some() && motion.air_clips.ready();
             let posing = match (&motion.bank, target) {
-                (Some(_), Some(_)) => motion.graphs[0].ready() && !learned && !game_pose(&frame),
+                (Some(_), Some(_)) => {
+                    motion.graphs[0].ready() && !learned && !game_pose(&frame, jumps)
+                }
                 _ => false,
             };
+            let airborne = frame.intent.stance == GameStance::Airborne;
+            let mut feet = feet;
             // The capsule moves as the simulation says while the mod poses the
             // body, else as the player asks (the game's own movement).
             let last_move = motion.moved.remove(&frame.actor);
@@ -511,7 +783,19 @@ impl CodeModV04 for MotionOverhaul {
                     }
                 }
                 let scale = target.map_or(DEFAULT_SCALE, |t| t.rig.scale);
-                sim.step(dt, wanted, heading, sneaking, scale)
+                if airborne {
+                    // The game carries the capsule through the air; the body
+                    // keeps its momentum and turns with the heading.
+                    let flying = [frame.velocity.x, frame.velocity.y];
+                    sim.step(dt, flying, heading, false, scale);
+                    sim.vel = flying;
+                    sim.acc = [0.0, 0.0];
+                    let fade = (FOOT_FOLLOW * dt).min(1.0);
+                    feet = feet.map(|f| f * (1.0 - fade));
+                    [flying[0] * dt, flying[1] * dt]
+                } else {
+                    sim.step(dt, wanted, heading, sneaking, scale)
+                }
             } else {
                 sim.hold(wanted, heading, sneaking);
                 [wanted[0] * dt, wanted[1] * dt]
@@ -534,6 +818,7 @@ impl CodeModV04 for MotionOverhaul {
                         // Motion matching: the wish ahead, from the simulation.
                         let mut ahead = Ahead {
                             crouch: sneaking,
+                            sprint: frame.intent.speed_class == SpeedClass::Sprint,
                             ..Ahead::default()
                         };
                         for (k, t) in AHEAD_SECONDS.iter().enumerate() {
@@ -542,9 +827,33 @@ impl CodeModV04 for MotionOverhaul {
                             ahead.yaw[k] = yaw;
                         }
                         let player = motion.players.entry(frame.actor).or_default();
-                        let (blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
+                        let air = motion.air.entry(frame.actor).or_default();
+                        let jumped = frame.intent.actions.contains(ActionFlags::JUMP);
+                        let lines =
+                            air_step(air, player, bank, &motion.air_clips, &frame, dt, jumped);
+                        for line in lines {
+                            info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
+                        }
+                        let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
+                        if airborne {
+                            // The capsule rises by itself: a clip's own rise of
+                            // the hips would lift the body twice.
+                            blend.pelvis.z = blend.pelvis.z.min(0.0);
+                        }
                         body_yaw = player.body_yaw;
                         lean_share = MM_LEAN;
+                        let clip = &bank.clips[player.clip as usize];
+                        let sprint_clip = mm::is_sprint(clip);
+                        let watch = motion.watches.entry(frame.actor).or_default();
+                        if sprint_clip && !watch.sprinting {
+                            info(&format!(
+                                "motion-overhaul: {:08X}: sprint clips from {} at {:.0} units/s",
+                                frame.actor,
+                                clip.name,
+                                sim.speed()
+                            ));
+                        }
+                        watch.sprinting = sprint_clip;
                         blend
                     } else if crouch <= 0.0 {
                         motion.graphs[0].update(bank, &mut state, dt, right, forward, scale)
@@ -622,7 +931,9 @@ impl CodeModV04 for MotionOverhaul {
                         },
                     );
                     let crouch_note = if motion.db.is_some() {
-                        if sneaking {
+                        if airborne {
+                            " (airborne)".to_string()
+                        } else if sneaking {
                             " (crouched)".to_string()
                         } else {
                             String::new()
@@ -644,13 +955,12 @@ impl CodeModV04 for MotionOverhaul {
                     );
                     motion.report(frame.actor, dt, sim.speed(), &used, &notes);
                     let wanted_speed = (wanted[0] * wanted[0] + wanted[1] * wanted[1]).sqrt();
-                    let lines = motion.watches.entry(frame.actor).or_default().feed(
-                        dt,
-                        &sim,
-                        body_yaw,
-                        heading,
-                        wanted_speed,
-                    );
+                    let watch = motion.watches.entry(frame.actor).or_default();
+                    if airborne {
+                        // In the air the keys do not steer: nothing to sum up.
+                        *watch = Watch::default();
+                    }
+                    let lines = watch.feed(dt, &sim, body_yaw, heading, wanted_speed);
                     for line in lines {
                         info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
                     }
@@ -659,6 +969,7 @@ impl CodeModV04 for MotionOverhaul {
                     motion.pending.remove(&frame.actor);
                     motion.watches.remove(&frame.actor);
                     motion.players.remove(&frame.actor);
+                    motion.air.remove(&frame.actor);
                 }
             }
             out.push(MotionOut {

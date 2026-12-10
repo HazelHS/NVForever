@@ -298,10 +298,12 @@ queue of fading clips: cheaper and sharper than the Godot reference's crossfade 
 [design]
 
 **As built [design, observed in game 2026-12-10]** (`examples/codemods/motion-overhaul/core/src/mm.rs`):
-- the database is every frame of the bank's clips with root motion (and the idles), 28 features
+- the database is every frame of the bank's clips with root motion (and the idles), 29 features
   in source metres in the root's frame: ankle places and velocities, hip velocity, the root's
-  place and facing 1/3, 2/3 and 1 s ahead, and the stance; each group normalised by its spread
-  and weighted (feet 0.75, velocities 1, trajectory places 1, facings 1.5, stance 4);
+  place and facing 1/3, 2/3 and 1 s ahead, the stance and a sprint flag (a clip named for the
+  sprint; the query's while the engine's speed class is `sprint`, so a hard run start does not
+  play a sprint start); each group normalised by its spread and weighted (feet 0.75,
+  velocities 1, trajectory places 1, facings 1.5, stance 4, sprint 2);
 - motion-bake builds it and stores it in the bank (building it at start-up overruns the mod's
   start-up fuel); the GASP-style set of 288 clips gives 28,169 frames;
 - the query's trajectory is the character simulation run ahead in closed form; its pose half is
@@ -314,6 +316,28 @@ queue of fading clips: cheaper and sharper than the Godot reference's crossfade 
 
 Unreal's glTF exporter drops the root's motion; FBX exports converted with Blender keep it
 (`tools/fbx2gltf.py`) [observed, 2026-12-10].
+
+With the sprint and jump clips the list is 326 clips, 313 of them searched (30,236 frames).
+The sprint is matched like any gait: the engine's player frame carries the sprint's velocity
+and `speed-class` `sprint` (code-mods-0.4-animation.md §6.3), so the faster trajectory finds
+the sprint clips. [design]
+
+**Jumps, as built [design]** (`src/lib.rs` `air_step`, `core/src/air.rs`): clips of gait
+`air` are never searched; a small state machine plays them through the matcher's held-clip
+mode (`Player::play`: no search while held, the switch inertialized as any other):
+- leaving the ground rising faster than 60 units/s, or within 0.3 s of the Jump control,
+  plays the take-off for the pace (standing, walk, run, sprint at 60, 230, 400 units/s);
+  otherwise the fall loop;
+- the take-off shows for up to 0.45 s or until the capsule falls at 150 units/s, then the
+  fall loop;
+- touching down plays the landing for the pace and the drop (heavy from 650 units/s down)
+  for 0.7 s standing or 0.3 s moving, then matching resumes;
+- the source clips include their run-up and their fall: a take-off starts 0.08 s before its
+  clip leaves the ground and a landing 0.03 s before its clip touches down, both found from
+  the ankles' heights against the clip's root (the root rises with the body in these clips,
+  so the ankles sink under their standing height in the air) [observed: the
+  `M_Neutral_Jump_F_*` clips' ankle heights frame by frame, 2026-12-10];
+- the hips may not rise above their rest offset in the air (the capsule already rises).
 
 ### 7.5 Fallback without motion matching
 
@@ -431,6 +455,12 @@ the current body positions (T§6.5).
 | `player-root-motion` | list: responsive, balanced, grounded | balanced |
 | `foot-ik` | bool | true |
 | `debug-overlay` | bool | false |
+
+**As built** (`examples/codemods/motion-overhaul/config.toml`): the stick's pace curve only,
+`stick_walk_at` 0.45, `stick_run_at` 0.95 and `stick_least` 0.35 (`core/src/stick.rs`). The
+engine reports the stick's push and the walk's and a full push's speeds (`intent.analog`);
+the mod turns them into a pace: the walk grows with the push to `stick_walk_at`, then eases
+to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 
 ## 14. Tools
 

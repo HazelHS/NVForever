@@ -396,6 +396,30 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-air"
+source = "[design] Motion overhaul jumps, sprint and the stick's pace (examples/codemods/motion-overhaul/src/lib.rs air_step, core/src/air.rs; engine/nvf-play/src/codemod_p4a.rs player_frame, core/src/stick.rs): with motion matching the mod poses the body in the air, a take-off from where its clip leaves the ground, the fall loop, a landing from where its clip touches down, each by the pace and blended in; the motion frame carries the sprint's velocity and a sprint speed class, and a stick's push (intent.analog) is shaped by the mod's own curve (config.toml) into a pace between the walk's and the run's"
+note = "Needs the clip bank (clips-matching.toml with the sprint and jump clips) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Sprint is bound to G on the Controls tab at 3 s (no key by default). At the open spot, facing south, the camera at the player's side: a standing jump at 6.5 s; from 8.5 s the stick pushed 0.3, 0.55, 0.7, 0.85 and fully ahead, 1.2 s each (the move aid's forward share is the stick's push); at 13.9 s the player is put back at the open spot (the stick's run ends among fences) and runs on; G held from 14.2 s to 16.6 s sprints, with a jump at 15.7 s; stop at 17 s. The pictures (motion-air-*.png) are checked by hand: the take-off, the tuck and the landing's give, the stride lengthening with the push, the sprint's longer stride and lean"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body"]
+paths = ["engine/nvf-play/src/codemod_p4a.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "3:bind:Sprint=G", NVF_PLAY_TEST_CONTROL = "4.5:view,5:zoom=300,5.5:orbit=90:5,6.5:jump,15.7:jump", NVF_PLAY_TEST_GOTO = "13.9:-67758:2867:8900", NVF_PLAY_TEST_MOVE = "8.5:0.3:0,9.7:0.55:0,10.9:0.7:0,12.1:0.85:0,13.3:1:0,17:0:0", NVF_PLAY_TEST_KEYS = "14.2:g:2.4", NVF_PLAY_TEST_SHOTS = "6.55:{repo}/target/smoke/motion-air-stand-jump-0.05.png,6.75:{repo}/target/smoke/motion-air-stand-jump-0.25.png,6.95:{repo}/target/smoke/motion-air-stand-jump-0.45.png,7.2:{repo}/target/smoke/motion-air-stand-jump-0.7.png,7.5:{repo}/target/smoke/motion-air-stand-jump-1.0.png,11.8:{repo}/target/smoke/motion-air-stick-0.7.png,12.9:{repo}/target/smoke/motion-air-stick-0.85.png,15.3:{repo}/target/smoke/motion-air-sprint.png,15.85:{repo}/target/smoke/motion-air-sprint-jump-0.15.png,16.1:{repo}/target/smoke/motion-air-sprint-jump-0.4.png,16.4:{repo}/target/smoke/motion-air-sprint-jump-0.7.png,16.7:{repo}/target/smoke/motion-air-sprint-jump-1.0.png,17.0:{repo}/target/smoke/motion-air-sprint-jump-1.3.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--sprint", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 20
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: jumps: a fall loop and (\d+) take-off and landing clips', range = [4, 12], label = "the bank's jump clips are found" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: jump at (\d+) units/s: M_Neutral_Jump_F_Start_Stand', range = [0, 59], label = "a standing jump plays the standing take-off" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed after \d+\.\d\d s falling at \d+ units/s: M_Neutral_Jump_F_Land_', min = 2, label = "each jump ends in a landing clip" },
+  { text = "motion-overhaul: stick: a full walk at 0.45 of a push, a run from 0.95, the least pace 0.35 of the walk's", label = "the mod reads its stick settings (config.toml defaults)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed \d+ to (\d+) units/s over', range = [170, 260], label = "the stick pushed 0.7: the mod's curve asks for a pace between the walk's and the run's" },
+  { text = "controls: Sprint bound to G (was None)", label = "the run binds Sprint on the Controls tab" },
+  { re = 'sprint: started', label = "G held sprints" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: sprint clips from M_Neutral_Sprint_', label = "the mod plays the sprint clips while sprinting" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed \d+ to (\d+) units/s over', range = [440, 560], label = "the sprint's speed reaches the mod (1.45 x the run)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: jump at (\d+) units/s: M_Neutral_Jump_F_Start_Sprint', range = [400, 600], label = "a jump while sprinting plays the sprint's take-off" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-wall"
 source = "[design] Motion overhaul character simulation (examples/codemods/motion-overhaul/src/lib.rs, Moved): the pose step's real capsule move (actual-displacement) is fed back, so when a wall stops the capsule the simulated velocity drops to what the capsule really did and the body stops running in place"
 note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. In Goodsprings, facing south, a brick wall stands a few steps in front of the player [observed in this scenario's earlier spot, 2026-12-10]; the player runs into it from 5 s to 9 s. motion-wall.png at 8 s shows the body against the wall, standing or shuffling rather than in a full run"

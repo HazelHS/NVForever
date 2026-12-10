@@ -516,7 +516,7 @@ fn import(args: &Args) -> Result<(), String> {
             baked.planted[0],
             baked.planted[1]
         );
-        if !matches!(gait, Gait::Idle | Gait::Other) && c.speed() > 0.2 {
+        if !matches!(gait, Gait::Idle | Gait::Air | Gait::Other) && c.speed() > 0.2 {
             let off = (travel - entry.angle + 540.0).rem_euclid(360.0) - 180.0;
             if off.abs() > 30.0 {
                 println!(

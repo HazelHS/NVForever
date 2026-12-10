@@ -1,0 +1,20 @@
+[stick_walk_at]
+type = "float"
+default = 0.45
+min = 0.05
+max = 0.95
+description = "Controller: how far the stick is pushed (0 to 1) when the walk reaches its full pace."
+
+[stick_run_at]
+type = "float"
+default = 0.95
+min = 0.1
+max = 1.0
+description = "Controller: how far the stick is pushed (0 to 1) from which the body runs; between the two the pace eases from walk to run."
+
+[stick_least]
+type = "float"
+default = 0.35
+min = 0.0
+max = 1.0
+description = "Controller: the slowest pace a small push asks for, as a share of the walk's."

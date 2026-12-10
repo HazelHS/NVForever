@@ -23,6 +23,8 @@ pub enum Gait {
     Walk = 1,
     Run = 2,
     Sprint = 3,
+    /// Jumps, falls and landings: played by the airborne states, never searched.
+    Air = 4,
     Other = 255,
 }
 
@@ -33,6 +35,7 @@ impl Gait {
             1 => Gait::Walk,
             2 => Gait::Run,
             3 => Gait::Sprint,
+            4 => Gait::Air,
             _ => Gait::Other,
         }
     }
@@ -42,6 +45,7 @@ impl Gait {
             "walk" => Gait::Walk,
             "run" => Gait::Run,
             "sprint" => Gait::Sprint,
+            "air" => Gait::Air,
             "other" => Gait::Other,
             _ => return None,
         })
@@ -208,6 +212,10 @@ impl Writer {
             self.0.extend_from_slice(&v.to_le_bytes());
         }
     }
+}
+
+fn f32_at(c: &[u8], at: usize) -> f32 {
+    f32::from_le_bytes([c[at], c[at + 1], c[at + 2], c[at + 3]])
 }
 
 struct Reader<'a> {
@@ -379,10 +387,18 @@ impl Bank {
                 .0
                 .iter()
                 .map(|c| {
-                    let f = |i: usize| {
-                        i16::from_le_bytes(c[i * 2..i * 2 + 2].try_into().unwrap()) as f32 / 32767.0
-                    };
-                    Q::new(f(0), f(1), f(2), f(3)).normalized()
+                    const S: f32 = 1.0 / 32767.0;
+                    let (x, y, z, w) = (
+                        i16::from_le_bytes([c[0], c[1]]) as f32 * S,
+                        i16::from_le_bytes([c[2], c[3]]) as f32 * S,
+                        i16::from_le_bytes([c[4], c[5]]) as f32 * S,
+                        i16::from_le_bytes([c[6], c[7]]) as f32 * S,
+                    );
+                    // Stored unit length: only the rounding is mended, by one
+                    // Newton step instead of a square root (a bank is millions
+                    // of rotations, read inside the start-up fuel).
+                    let k = 1.5 - 0.5 * (x * x + y * y + z * z + w * w);
+                    Q::new(x * k, y * k, z * k, w * k)
                 })
                 .collect();
             let pelvis = r
@@ -403,16 +419,31 @@ impl Bank {
             if k != 0 && k != frames as usize {
                 return Err(format!("clip {name}: {k} root places for {frames} frames"));
             }
-            let root = (0..k)
-                .map(|_| Ok([r.f32()?, r.f32()?, r.f32()?]))
-                .collect::<Result<Vec<_>, String>>()?;
+            let root = r
+                .take(k * 12)?
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .map(|c| [f32_at(c, 0), f32_at(c, 4), f32_at(c, 8)])
+                .collect();
             let k = r.count(24)?;
             if k != 0 && k != frames as usize {
                 return Err(format!("clip {name}: {k} feet for {frames} frames"));
             }
-            let feet = (0..k)
-                .map(|_| Ok([r.v3()?, r.v3()?]))
-                .collect::<Result<Vec<_>, String>>()?;
+            let feet = r
+                .take(k * 24)?
+                .as_chunks::<24>()
+                .0
+                .iter()
+                .map(|c| {
+                    let v = |o: usize| V3 {
+                        x: f32_at(c, o),
+                        y: f32_at(c, o + 4),
+                        z: f32_at(c, o + 8),
+                    };
+                    [v(0), v(12)]
+                })
+                .collect();
             clips.push(Clip {
                 name,
                 stance,

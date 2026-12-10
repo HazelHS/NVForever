@@ -2,9 +2,11 @@
 //! Motion overhaul core: shared by the mod (in Wasm) and `motion-bake` (native).
 //! See docs/codemods/anim-overhaul-mod.md.
 
+pub mod air;
 pub mod bank;
 pub mod graph;
 pub mod math;
 pub mod mm;
 pub mod retarget;
 pub mod sim;
+pub mod stick;

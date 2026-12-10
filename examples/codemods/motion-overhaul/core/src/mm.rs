@@ -20,20 +20,21 @@ use crate::sim::wrap;
 
 /// Feature layout: ankles' places (6), ankles' velocities (6), hip velocity
 /// (3), trajectory places at three times ahead (6), trajectory facings (6),
-/// stance (1).
-pub const FEATURES: usize = 28;
+/// stance (1), sprint (1).
+pub const FEATURES: usize = 29;
 /// The trajectory's times ahead, in frames of the bank's rate (30 a second).
 pub const AHEAD: [usize; 3] = [10, 20, 30];
 /// The same in seconds, for the query.
 pub const AHEAD_SECONDS: [f32; 3] = [1.0 / 3.0, 2.0 / 3.0, 1.0];
 /// Feature groups: first, end, weight.
-const GROUPS: [(usize, usize, f32); 6] = [
+const GROUPS: [(usize, usize, f32); 7] = [
     (0, 6, 0.75),
     (6, 12, 1.0),
     (12, 15, 1.0),
     (15, 21, 1.0),
     (21, 27, 1.5),
     (27, 28, 4.0),
+    (28, 29, 2.0),
 ];
 const DB_MAGIC: &[u8; 4] = b"MMDB";
 /// Seconds between searches while a clip plays on.
@@ -184,7 +185,15 @@ fn features(clip: &Clip, f: usize) -> [f32; FEATURES] {
     } else {
         0.0
     };
+    out[28] = if is_sprint(clip) { 1.0 } else { 0.0 };
     out
+}
+
+/// A sprint clip, by its name (the GASP-style sets name their gait, as
+/// `M_Neutral_Sprint_Start_F_Lfoot`): matched only while the engine says the
+/// actor sprints, like a crouched clip only while crouched.
+pub fn is_sprint(clip: &Clip) -> bool {
+    clip.gait == Gait::Sprint || (clip.gait != Gait::Air && clip.name.contains("_Sprint_"))
 }
 
 /// The searchable frames of a clip: none without root motion (an idle needs
@@ -192,7 +201,7 @@ fn features(clip: &Clip, f: usize) -> [f32; FEATURES] {
 /// its end.
 fn searchable(clip: &Clip) -> usize {
     let frames = clip.frames as usize;
-    if clip.root.is_empty() && clip.gait != Gait::Idle {
+    if clip.gait == Gait::Air || (clip.root.is_empty() && clip.gait != Gait::Idle) {
         return 0;
     }
     if clip.looping {
@@ -407,6 +416,8 @@ pub struct Ahead {
     pub moved: [[f32; 2]; 3],
     pub yaw: [f32; 3],
     pub crouch: bool,
+    /// The engine's speed class is a sprint.
+    pub sprint: bool,
 }
 
 /// One actor's motion-matching playback (kept in the mod's memory).
@@ -423,6 +434,9 @@ pub struct Player {
     offset_pelvis: V3,
     offset_age: f32,
     last: Option<(Vec<Q>, V3)>,
+    /// Seconds left with no search: a clip chosen by [`Player::play`] plays on
+    /// (a non-looping one holds its last frame).
+    locked: f32,
 }
 
 fn decay(age: f32, halflife: f32) -> f32 {
@@ -444,6 +458,46 @@ fn pose_at(bank: &Bank, clip: u32, time: f32) -> (Vec<Q>, V3) {
 }
 
 impl Player {
+    /// Moves to `clip` at `time`, the old pose's difference decaying from it
+    /// (inertialization).
+    fn switch_to(&mut self, bank: &Bank, clip: u32, time: f32) {
+        if let Some((last_rot, last_pelvis)) = &self.last {
+            let (rot, pelvis) = pose_at(bank, clip, time);
+            self.offset = last_rot
+                .iter()
+                .zip(&rot)
+                .map(|(a, b)| (*a * b.conj()).normalized())
+                .collect();
+            self.offset_pelvis = *last_pelvis - pelvis;
+            self.offset_age = 0.0;
+        }
+        self.clip = clip;
+        self.time = time;
+        self.started = true;
+    }
+
+    /// Plays `clip` from `time` with no search for `lock` seconds (the airborne
+    /// states' jumps, falls and landings), blended in from the pose shown.
+    pub fn play(&mut self, bank: &Bank, clip: u32, time: f32, lock: f32) {
+        if !self.started {
+            self.last = None;
+        }
+        self.switch_to(bank, clip, time);
+        self.locked = lock.max(0.0);
+        self.since_search = 0.0;
+    }
+
+    /// Whether a clip played by [`Player::play`] still holds the body.
+    pub fn is_locked(&self) -> bool {
+        self.locked > 0.0
+    }
+
+    /// Whether the playing clip has reached its end (a non-looping one).
+    pub fn at_end(&self, bank: &Bank) -> bool {
+        let clip = &bank.clips[self.clip as usize];
+        !clip.looping && self.time >= clip.length() - 1e-4
+    }
+
     /// The normalised query: the playing frame's pose half and the wish's
     /// trajectory in the body's frame (`scale`: game units a source metre).
     fn query(
@@ -478,6 +532,8 @@ impl Player {
         }
         let crouch = if ahead.crouch { 1.0 } else { 0.0 };
         q[27] = (crouch - db.mean[27]) * db.scale[27];
+        let sprint = if ahead.sprint { 1.0 } else { 0.0 };
+        q[28] = (sprint - db.mean[28]) * db.scale[28];
         q
     }
 
@@ -496,6 +552,8 @@ impl Player {
         let mut switch = None;
         // A switch's difference shows whole on its own frame, then decays.
         self.offset_age += dt;
+        let was_locked = self.locked > 0.0;
+        self.locked = (self.locked - dt).max(0.0);
         let mut force = !self.started;
         if !self.started {
             self.body_yaw = sim_yaw;
@@ -507,7 +565,7 @@ impl Player {
             self.time += dt;
             if !clip.looping && self.time >= clip.length() {
                 self.time = clip.length();
-                force = true;
+                force = !was_locked || self.locked <= 0.0;
             }
             let after = place_at_time(clip, self.time);
             self.body_yaw = wrap(self.body_yaw - wrap(after.yaw - before.yaw));
@@ -530,10 +588,12 @@ impl Player {
             None
         };
         let crouch_now = bank.clips[self.clip as usize].stance == Stance::Crouch;
-        if self.since_search >= SEARCH_EVERY
+        let due = self.since_search >= SEARCH_EVERY
             || force
             || (self.started && crouch_now != ahead.crouch)
-        {
+            // A held clip's lock just ran out: matching takes over at once.
+            || (was_locked && self.locked <= 0.0);
+        if due && self.locked <= 0.0 {
             self.since_search = 0.0;
             let q = self.query(db, ahead, scale, playing);
             // With nothing playing there is no pose to match: the trajectory alone.
@@ -547,26 +607,13 @@ impl Player {
                 let better = current.is_none_or(|c| cost < c * SWITCH_SHARE) || force;
                 if !same_place && better {
                     let new_time = f as f32 / bank.clips[clip as usize].rate;
-                    if let Some((last_rot, last_pelvis)) = &self.last {
-                        // Inertialization: the old pose's difference decays.
-                        let (rot, pelvis) = pose_at(bank, clip, new_time);
-                        self.offset = last_rot
-                            .iter()
-                            .zip(&rot)
-                            .map(|(a, b)| (*a * b.conj()).normalized())
-                            .collect();
-                        self.offset_pelvis = *last_pelvis - pelvis;
-                        self.offset_age = 0.0;
-                    }
                     switch = Some(Switch {
                         from: self.started.then_some(self.clip),
                         to: clip,
                         frame: f,
                         cost,
                     });
-                    self.clip = clip;
-                    self.time = new_time;
-                    self.started = true;
+                    self.switch_to(bank, clip, new_time);
                 }
             }
         }
@@ -784,6 +831,62 @@ mod tests {
         }
         assert_eq!(p.clip, 3);
         assert!(p.body_yaw < before - 0.05, "{} {}", p.body_yaw, before);
+    }
+
+    #[test]
+    fn sprint_clips_play_only_while_the_engine_says_sprint() {
+        let mut bank = bank();
+        bank.clips.push(clip(
+            "M_Neutral_Sprint_Start_F_Lfoot",
+            Gait::Other,
+            Stance::Stand,
+            4.5,
+            0.0,
+            false,
+            61,
+        ));
+        let db = Database::new(&bank);
+        let pick = |sprint: bool| {
+            let mut p = Player::default();
+            let ahead = Ahead {
+                sprint,
+                ..ahead_of(4.5, 0.0, false)
+            };
+            for _ in 0..10 {
+                p.update(&bank, &db, 1.0 / 30.0, &ahead, 0.0, 1.0);
+            }
+            p.clip
+        };
+        assert_eq!(pick(false), 2, "a fast run is not a sprint");
+        assert_eq!(pick(true), 5, "sprinting: the sprint clip");
+    }
+
+    #[test]
+    fn a_played_clip_holds_until_its_lock_ends_then_matching_takes_over() {
+        let mut bank = bank();
+        bank.clips
+            .push(clip("land", Gait::Air, Stance::Stand, 0.0, 0.0, false, 10));
+        let db = Database::new(&bank);
+        assert_eq!(db.clip_entries[5].1, 0, "an air clip is never searched");
+        let mut p = Player::default();
+        let run = ahead_of(4.0, 0.0, false);
+        for _ in 0..5 {
+            p.update(&bank, &db, 1.0 / 30.0, &run, 0.0, 1.0);
+        }
+        p.play(&bank, 5, 0.0, 0.5);
+        // The run is wished for, but the landing plays (and holds its end).
+        for _ in 0..14 {
+            let (_, s) = p.update(&bank, &db, 1.0 / 30.0, &run, 0.0, 1.0);
+            assert!(s.is_none());
+            assert_eq!(p.clip, 5);
+        }
+        assert!(p.at_end(&bank));
+        let mut back = None;
+        for _ in 0..3 {
+            back = back.or(p.update(&bank, &db, 1.0 / 30.0, &run, 0.0, 1.0).1);
+        }
+        assert_eq!(back.map(|s| s.to), Some(2), "back to the run");
+        assert!(!p.is_locked());
     }
 
     #[test]
