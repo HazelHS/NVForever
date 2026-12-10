@@ -127,7 +127,12 @@ and `NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1`, and it saves screenshots to
 
 - **Player only.** NPCs are milestone D.
 - **No starts, stops, turns in place or pivots.** The loops blend in and out.
-  Those clips need root motion in the bake, which is the next step.
+  Those clips need root motion in the bake. The glTF exports used so far lost it:
+  their root is still in both position and yaw. A turn clip's planted foot never
+  turns, and its pivot foot ends where it began [observed: `M_Neutral_Stand_Turn_090_L`,
+  2026-12-10]. Start and stop clips slide their feet in place, so their travel could
+  be rebuilt from the planted feet, but their heading change cannot. Exports that
+  keep the root's track are needed before these clips can be used.
 - **Foot IK is height only.** The feet do not turn to match a slope's angle.
   It has only been seen on flat ground so far.
 - **Weapon handling is the game's.** The arms are the game's while a weapon is

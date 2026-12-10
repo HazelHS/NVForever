@@ -414,7 +414,7 @@ the current body positions (T§6.5).
 
 | Mod milestone | Needs tier phase | Result |
 |---|---|---|
-| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn |
+| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. The source exports lost the root's position and yaw, so their start, stop and turn clips need a re-export that keeps the root track [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched |
 | D. NPCs | M3 | NPCs within budget with LOD |
