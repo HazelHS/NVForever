@@ -853,6 +853,11 @@ fn to_intent(i: &Intent) -> motion_types::Intent {
         weapon_drawn: i.weapon_drawn,
         actions: to_action_flags(i.actions),
         path_corners: i.path_corners.iter().copied().map(to_vec3).collect(),
+        analog: i.analog.map(|a| motion_types::AnalogPush {
+            push: a.push,
+            walk_speed: a.walk_speed,
+            full_speed: a.full_speed,
+        }),
     }
 }
 

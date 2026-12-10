@@ -58,6 +58,18 @@ interface motion-types {
         pose-resumed,
     }
 
+    // A stick's push this frame (the player's, with a controller or touch):
+    // how far it is pushed, 0 to 1, and the ground speeds (units/s) in its
+    // direction of a walk and of a full push (a walk too when the Run key asks
+    // for one). The engine moves the capsule by its own rule (a walk under a
+    // set push, a run beyond); a mod that moves the capsule may shape the pace
+    // from these itself.
+    record analog-push {
+        push: f32,
+        walk-speed: f32,
+        full-speed: f32,
+    }
+
     // What the actor wants to do this frame. The player's comes from input; an
     // NPC's from its AI and path following.
     record intent {
@@ -71,6 +83,8 @@ interface motion-types {
         weapon-drawn: bool,
         actions: action-flags,
         path-corners: list<vec3>,
+        // The stick's push (none with keys, and for NPCs).
+        analog: option<analog-push>,
     }
 
     record ground-sample {

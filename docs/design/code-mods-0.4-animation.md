@@ -150,6 +150,8 @@ interface motion-types {
         weapon-type: string,         // vanilla prefix: "1hp", "2hr", "h2h", … (animation.md §9.1)
         weapon-drawn: bool,
         actions: list<action-flag>,  // fire, reload, jump, equip, melee, … this frame
+        analog: option<analog-push>, // player with a stick: { push 0–1, walk-speed,
+                                     // full-speed } (units/s, this direction); none with keys
     }
 
     record actor-frame-in {
@@ -248,6 +250,12 @@ interface movement-control {
 - **NPC intent** (`intent.desired-velocity`, `path-corners`, `desired-facing`) is what
   vanilla AI and path following already compute; exposing it is what lets a mod animate
   NPCs without owning their AI. [design]
+- **Player intent** carries the velocity the engine itself moves by: a sprint's included
+  (`speed-class` `sprint` from half a sprint on), and the walk a stick pushed less than
+  `pad::STICK_WALK_BELOW` gets. With a stick, `analog` also gives the push and the speeds
+  of a walk and of a full push in that direction (a walk when the Run key asks for one),
+  so a mod that moves the capsule can shape the pace itself (the motion overhaul's curve
+  is the mod's own setting, not the engine's). Keys and NPCs send none. [design]
 
 ### 6.4 `spatial-batch` (capability `game.read`)
 

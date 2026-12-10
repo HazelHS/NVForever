@@ -23,7 +23,7 @@ pub use fnv_codemod;
 use fnv_codemod::modifiers::{OwnerScope, TierKind};
 use fnv_codemod::owned_handles::{HandleKind, HandleToken};
 use fnv_codemod::phase4a::{
-    ActionFlags, ActorFrameIn, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
+    ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
     GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit,
     RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
     Stance, SuspendReason, SweepHit, MAX_PACKAGE_FILE_BYTES,
@@ -711,9 +711,27 @@ fn player_frame(
     player: &Player,
     phys: &PhysState,
     first_person: bool,
+    sprint: (f32, f32),
 ) -> ActorFrameIn {
     let [vx, vy] = crate::player::velocity(intent, player.heading, speeds);
     let moving = vx != 0.0 || vy != 0.0;
+    // A sprint, as the step moves it: from the gait's velocity to a multiple of the run's
+    // by its eased share (`crate::sprint`, `player::step`).
+    let (share, multiple) = sprint;
+    let [vx, vy] = if share > 0.0 && moving {
+        let run = crate::player::velocity(
+            &MoveIntent {
+                walk: false,
+                analog_scale: 1.0,
+                ..*intent
+            },
+            player.heading,
+            speeds,
+        );
+        crate::sprint::sprint_velocity([vx, vy], run, share, multiple)
+    } else {
+        [vx, vy]
+    };
     let (velocity, grounded, swimming) =
         phys.player.as_ref().map_or(([0.0; 3], true, false), |c| {
             (
@@ -731,11 +749,34 @@ fn player_frame(
     } else {
         Stance::Stand
     };
-    let speed_class = match (moving, intent.walk) {
-        (false, _) => SpeedClass::Idle,
-        (true, true) => SpeedClass::Walk,
-        (true, false) => SpeedClass::Run,
+    let speed_class = if !moving {
+        SpeedClass::Idle
+    } else if share >= crate::sprint::RUN_GAIT_FROM {
+        SpeedClass::Sprint
+    } else if intent.walk {
+        SpeedClass::Walk
+    } else {
+        SpeedClass::Run
     };
+    // A stick pushed part way: the push and the speeds a mod may shape the pace from
+    // (the WIT `analog-push`). Keys push fully, the stick's length 1 or more.
+    let push = intent.forward.hypot(intent.right);
+    let analog = (moving && push < 0.999).then(|| {
+        let speed_of = |walk: bool| {
+            let full = MoveIntent {
+                walk,
+                analog_scale: 1.0,
+                ..*intent
+            };
+            let [x, y] = crate::player::velocity(&full, player.heading, speeds);
+            x.hypot(y)
+        };
+        AnalogPush {
+            push,
+            walk_speed: speed_of(true),
+            full_speed: speed_of(intent.walk && !intent.walk_by_push),
+        }
+    });
     let mut actions = 0;
     if intent.jump {
         actions |= ActionFlags::JUMP;
@@ -762,6 +803,7 @@ fn player_frame(
             stance,
             speed_class,
             actions: ActionFlags(actions),
+            analog,
             ..Default::default()
         },
         speed_mult: 1.0,
@@ -1104,6 +1146,10 @@ pub fn motion_prepare(
         ResMut<MotionFrame>,
         ResMut<RootMotionOverride>,
     ),
+    sprinting: (
+        Option<Res<crate::stance::StanceMotion>>,
+        Option<Res<crate::sprint::SprintTuning>>,
+    ),
 ) {
     root.player = None;
     root.npcs.clear();
@@ -1150,7 +1196,12 @@ pub fn motion_prepare(
     let claims = bridge.pose_claims();
     let movement = bridge.movement_claims();
     let first_person = !control.as_deref().is_some_and(|c| c.own_third_person());
-    let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person);
+    let sprint = sprinting
+        .0
+        .as_deref()
+        .zip(sprinting.1.as_deref())
+        .map_or((0.0, 1.0), |(s, t)| (s.sprint_share, t.speed));
+    let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person, sprint);
     player_input.intent.weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out);
     if let Some(c) = combat.as_deref() {
         player_input.intent.weapon_type = weapon_prefix(&c.forms, c.player_weapon()).to_owned();
@@ -1981,12 +2032,54 @@ mod tests {
             placed: None,
         };
         let phys = PhysState::default();
-        let f = player_frame(&intent, speeds, &player, &phys, false);
+        let f = player_frame(&intent, speeds, &player, &phys, false, (0.0, 1.0));
         assert_eq!(f.actor, PLAYER);
         assert_eq!(f.intent.speed_class, SpeedClass::Run);
         let v = f.intent.desired_velocity;
         assert!((v[0].hypot(v[1]) - 300.0).abs() < 1e-3, "{v:?}");
         assert!(!f.flags.contains(FrameFlags::FIRST_PERSON));
+        // A full sprint: the run's velocity times the sprint's multiple.
+        let f = player_frame(&intent, speeds, &player, &phys, false, (1.0, 1.5));
+        assert_eq!(f.intent.speed_class, SpeedClass::Sprint);
+        let v = f.intent.desired_velocity;
+        assert!((v[0].hypot(v[1]) - 450.0).abs() < 1e-3, "{v:?}");
+    }
+
+    #[test]
+    fn a_stick_reports_its_push_and_the_speeds() {
+        let speeds = MoveSpeeds {
+            walk: 80.0,
+            run: 300.0,
+        };
+        let player = Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: 0.0,
+            feet: [0.0; 3],
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        };
+        let phys = PhysState::default();
+        let frame = |forward: f32, walk: bool, walk_by_push: bool| {
+            let intent = MoveIntent {
+                forward,
+                walk,
+                walk_by_push,
+                ..Default::default()
+            };
+            player_frame(&intent, speeds, &player, &phys, false, (0.0, 1.0)).intent
+        };
+        assert_eq!(frame(1.0, false, false).analog, None, "keys: no push");
+        // Pushed 0.4: the engine walks, a full push would run.
+        let i = frame(0.4, true, true);
+        assert_eq!(i.speed_class, SpeedClass::Walk);
+        let a = i.analog.expect("a push");
+        assert!((a.push - 0.4).abs() < 1e-6);
+        assert!((a.walk_speed - 80.0).abs() < 1e-3 && (a.full_speed - 300.0).abs() < 1e-3);
+        // The Run key's walk: a full push walks too.
+        let a = frame(0.8, true, false).analog.expect("a push");
+        assert!((a.full_speed - 80.0).abs() < 1e-3);
     }
 }
 

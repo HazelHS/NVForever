@@ -194,9 +194,12 @@ pub struct MoveIntent {
     pub jump: bool,
     /// Touch analog speed share. One preserves legacy keyboard/controller speed.
     pub analog_scale: f32,
+    /// `walk` comes from a stick pushed less than `pad::STICK_WALK_BELOW` alone (a full
+    /// push would run): for a code mod's view of the push (`codemod_p4a::player_frame`).
+    pub walk_by_push: bool,
 }
 impl Default for MoveIntent {
-    fn default() -> Self { Self { forward: 0.0, right: 0.0, walk: false, sneak: false, jump: false, analog_scale: 1.0 } }
+    fn default() -> Self { Self { forward: 0.0, right: 0.0, walk: false, sneak: false, jump: false, analog_scale: 1.0, walk_by_push: false } }
 }
 
 /// The player's toggles: Always Run (Caps Lock), sneaking (Ctrl), Auto Move (Q).
@@ -905,6 +908,7 @@ pub fn read_input(
     intent.forward = if control.auto_move { 1.0 } else { axis(Control::Forward, Control::Back) };
     intent.right = axis(Control::SlideRight, Control::SlideLeft);
     intent.walk = control.always_run == input.pressed(Control::Run);
+    intent.walk_by_push = false;
     // A controller's left stick moves the way it is pushed; pushed a little the player
     // walks (with Always Run on) [design, `crate::pad`].
     if let Some(v) = input.move_stick().filter(|v| *v != Vec2::ZERO) {
@@ -913,6 +917,7 @@ pub fn read_input(
         }
         intent.right = v.x;
         if control.always_run && v.length() < crate::pad::STICK_WALK_BELOW {
+            intent.walk_by_push = !intent.walk;
             intent.walk = true;
         }
     }
@@ -922,7 +927,7 @@ pub fn read_input(
         if !control.auto_move {
             intent.forward = touch_axes.y; intent.right = touch_axes.x;
             intent.analog_scale = touch_axes.length().min(1.0);
-            if control.always_run && touch_axes.length() < crate::pad::STICK_WALK_BELOW { intent.walk = true; }
+            if control.always_run && touch_axes.length() < crate::pad::STICK_WALK_BELOW { intent.walk_by_push = !intent.walk; intent.walk = true; }
         } else { intent.right = touch_axes.x; }
     }
     intent.sneak = held_sneak.as_deref().map_or(control.sneak, |held| {

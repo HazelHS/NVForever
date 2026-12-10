@@ -389,6 +389,19 @@ pub struct Intent {
     pub weapon_drawn: bool,
     pub actions: ActionFlags,
     pub path_corners: Vec<[f32; 3]>,
+    /// A stick's push (the player's, with a controller or touch); `None` with keys and
+    /// for NPCs.
+    #[serde(default)]
+    pub analog: Option<AnalogPush>,
+}
+
+/// How far a stick is pushed (0–1) and the ground speeds, units/s, of a walk and of a
+/// full push in its direction (the WIT `analog-push`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AnalogPush {
+    pub push: f32,
+    pub walk_speed: f32,
+    pub full_speed: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
