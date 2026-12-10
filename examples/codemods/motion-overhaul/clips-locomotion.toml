@@ -1,0 +1,159 @@
+# Milestone A clip list: standing and crouched idles, and walk, run, sprint and
+# crouch loops by direction.
+# `file` names a clip in the source folder (motion-bake --source); nothing here
+# is the clip itself. angle: travel direction, degrees from forward, + right;
+# stance: stand (default) or crouch.
+
+[[clip]]
+file = "M_Neutral_Stand_Idle_Loop"
+gait = "idle"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_F"
+gait = "walk"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_FR"
+gait = "walk"
+angle = 45
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_RR"
+gait = "walk"
+angle = 90
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_BR"
+gait = "walk"
+angle = 135
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_B"
+gait = "walk"
+angle = 180
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_BL"
+gait = "walk"
+angle = -135
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_LL"
+gait = "walk"
+angle = -90
+
+[[clip]]
+file = "M_Neutral_Walk_Loop_FL"
+gait = "walk"
+angle = -45
+
+[[clip]]
+file = "M_Neutral_Run_Loop_F"
+gait = "run"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Run_Loop_FR"
+gait = "run"
+angle = 45
+
+[[clip]]
+file = "M_Neutral_Run_Loop_RR"
+gait = "run"
+angle = 90
+
+[[clip]]
+file = "M_Neutral_Run_Loop_BR"
+gait = "run"
+angle = 135
+
+[[clip]]
+file = "M_Neutral_Run_Loop_B"
+gait = "run"
+angle = 180
+
+[[clip]]
+file = "M_Neutral_Run_Loop_BL"
+gait = "run"
+angle = -135
+
+[[clip]]
+file = "M_Neutral_Run_Loop_LL"
+gait = "run"
+angle = -90
+
+[[clip]]
+file = "M_Neutral_Run_Loop_FL"
+gait = "run"
+angle = -45
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_F"
+gait = "sprint"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_FR"
+gait = "sprint"
+angle = 45
+
+[[clip]]
+file = "M_Neutral_Sprint_Loop_FL"
+gait = "sprint"
+angle = -45
+
+[[clip]]
+file = "M_Neutral_Crouch_Idle_Loop"
+stance = "crouch"
+gait = "idle"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_F"
+stance = "crouch"
+gait = "walk"
+angle = 0
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_FR"
+stance = "crouch"
+gait = "walk"
+angle = 45
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_RR"
+stance = "crouch"
+gait = "walk"
+angle = 90
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_BR"
+stance = "crouch"
+gait = "walk"
+angle = 135
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_B"
+stance = "crouch"
+gait = "walk"
+angle = 180
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_BL"
+stance = "crouch"
+gait = "walk"
+angle = -135
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_LL"
+stance = "crouch"
+gait = "walk"
+angle = -90
+
+[[clip]]
+file = "M_Neutral_Crouch_Loop_FL"
+stance = "crouch"
+gait = "walk"
+angle = -45

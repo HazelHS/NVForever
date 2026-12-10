@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Motion overhaul core: shared by the mod (in Wasm) and `motion-bake` (native).
+//! See docs/codemods/anim-overhaul-mod.md.
+
+pub mod bank;
+pub mod graph;
+pub mod math;
+pub mod retarget;

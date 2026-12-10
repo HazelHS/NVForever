@@ -1,6 +1,12 @@
 # Motion overhaul mod (design, working title)
 
-Status: **design, nothing built** (2026-12-09, branch `feat/anim-overhaul-design`).
+Status: **milestone A built** (2026-12-10, branch `feat/anim-overhaul-design`):
+[examples/codemods/motion-overhaul](../../examples/codemods/motion-overhaul/README.md)
+holds the `motion-bake` tool, the shared `motion-core` crate and the mod. The
+player stands, walks, runs, sprints and sneaks through the fallback graph (§7.5),
+retargeted at run time (§4.2). This was seen in game on the owner's install with a
+locally baked bank: smoke `codemod-motion-overhaul` and its screenshots. Milestones
+B to F and the rest of this document are still design.
 It needs the proposed Code Mods 0.4 motion tier:
 [docs/design/code-mods-0.4-animation.md](../design/code-mods-0.4-animation.md) (called
 "the tier doc" below; its section numbers are written T§n).
@@ -126,7 +132,37 @@ source-pose = "t"                 # t or a; the tool aligns both skeletons' rest
   [documented: the skeletons as exported to glTF]. A profile per source skeleton, per
   target skeleton.
 
-### 4.2 Steps (in `motion-bake`)
+### 4.2 Steps
+
+**As built (milestone A) [design, observed in game 2026-12-10].** The retarget is
+split. `motion-bake` writes motion that does not depend on any skeleton, and the
+mod finishes the retarget at run time against the rest pose the engine sends in
+`skeleton-info` (T§6.2). The bank holds nothing of any target skeleton, and one
+bank serves every skeleton a profile names.
+
+- **Bake.** Per bone, it stores the world rotation delta from the source rest
+  pose, `D(t) = R(t) · R_rest⁻¹`, in a canonical frame: +X right, +Y forward, +Z up.
+  Forward is where the source's toes point at rest. It also stores, per bone, the
+  rest direction towards its aim bone, the pelvis offset (metres), the mean ground
+  velocity from the planted feet, and the left heel strikes (step cycles).
+- **Mod.** Each posed bone gets the world rotation `A · D(t) · A⁻¹ · S · R_rest`.
+  - `A` turns the canonical frame into the target's model frame; the target's
+    forward is found from its toes.
+  - `S` is the smallest turn that lays the target bone's rest direction onto the
+    source's (rest shape: A-pose onto T-pose). A bone without an aim inherits its
+    parent's.
+  - Locals are `G_parent⁻¹ · G`.
+  - The pelvis offset is scaled by the ratio of the leg lengths (hip to ankle).
+  - The skeleton's root is never written: the engine places it in the world.
+- **Measured on the male skeleton** (offline preview against the rest pose and in
+  game):
+  - 74.8 units a metre and +Y forward.
+  - Planted ankles sit at the rest ankle height (7.07 units).
+  - Planted feet slide back at the clip's own speed to within about 10 %, so with
+    the playback rate matched to the movement speed they stay put.
+
+The steps below are the full plan. Steps 1 to 5 are done as above; the IK
+post-pass (6) and the validation thresholds (7) are not built yet.
 
 1. **Rest-pose alignment**: put source and target in the same reference pose (T or A),
    then express every source rotation as a change from its rest pose.
@@ -355,7 +391,12 @@ the current body positions (T§6.5).
 
 ## 14. Tools
 
-- `motion-bake import <glb…> --profile <toml>`: retarget, validate, write clips.
+- `motion-bake import --profile P --clips C --source DIR --out BANK`: bake the
+  clips a list names (built, milestone A).
+- `motion-bake report` and `motion-bake preview --skeleton S.json --png`: list a
+  bank, and retarget it onto a rest skeleton offline. `preview` reports the scale,
+  ankle heights, the slide of planted feet and the blend's choices, and draws a
+  contact sheet (built).
 - `motion-bake detect`: foot contacts and sync markers into the sidecars.
 - `motion-bake build`: mirror, extract features, normalise, write the database and bank
   with the schema hash.
@@ -367,7 +408,7 @@ the current body positions (T§6.5).
 
 | Mod milestone | Needs tier phase | Result |
 |---|---|---|
-| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK |
+| A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips and foot IK: standing and crouched loops in 8 directions, idle to sprint, arms left to the game with a weapon drawn |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched |
 | D. NPCs | M3 | NPCs within budget with LOD |

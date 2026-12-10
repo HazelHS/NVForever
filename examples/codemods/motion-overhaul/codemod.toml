@@ -1,0 +1,13 @@
+id = "motion-overhaul"
+name = "Motion Overhaul"
+version = "0.1.0"
+api = "0.4"
+component = "mod.wasm"
+authors = ["NVForever contributors"]
+license = "MIT OR Apache-2.0"
+description = "Milestone A of the motion overhaul (docs/codemods/anim-overhaul-mod.md): the player walks, runs and sprints with glTF clips retargeted at run time onto the game's skeleton through a locomotion blend graph. Needs a clip bank baked on your machine (README.md)."
+permissions = ["anim.pose", "anim.movement", "anim.assets", "game.read"]
+function-prefix = "MotionOverhaul_"
+
+[limits]
+memory-mb = 128

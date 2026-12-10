@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The clip bank: motion baked skeleton-neutral, so that it holds nothing of any
+//! target skeleton (the mod finishes the retarget at run time, `retarget`).
+//!
+//! Everything is in the **canonical frame**: +X right, +Y forward, +Z up, the
+//! character standing at the origin. Rotations are **world deltas from the
+//! source's rest pose**, `D(t) = R(t) · R_rest⁻¹`, so a bone at rest has the
+//! identity. Lengths are in source metres; the mod scales them by the ratio of
+//! the target's leg length to `source_leg`.
+//!
+//! Layout (little-endian): `NVMB`, version u32, then the fields in the order
+//! of `Bank` below; strings are u16 length + UTF-8, lists are u32 count + items.
+
+use crate::math::{Q, V3};
+
+pub const MAGIC: &[u8; 4] = b"NVMB";
+pub const VERSION: u32 = 2;
+
+/// What a clip is for in the locomotion graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gait {
+    Idle = 0,
+    Walk = 1,
+    Run = 2,
+    Sprint = 3,
+    Other = 255,
+}
+
+impl Gait {
+    pub fn from_u8(v: u8) -> Gait {
+        match v {
+            0 => Gait::Idle,
+            1 => Gait::Walk,
+            2 => Gait::Run,
+            3 => Gait::Sprint,
+            _ => Gait::Other,
+        }
+    }
+    pub fn parse(s: &str) -> Option<Gait> {
+        Some(match s {
+            "idle" => Gait::Idle,
+            "walk" => Gait::Walk,
+            "run" => Gait::Run,
+            "sprint" => Gait::Sprint,
+            "other" => Gait::Other,
+            _ => return None,
+        })
+    }
+}
+
+/// Where a track sits on the body: a mod may leave the arms to the game (a
+/// drawn weapon) while it poses the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Body = 0,
+    ArmLeft = 1,
+    ArmRight = 2,
+}
+
+impl Region {
+    pub fn from_u8(v: u8) -> Region {
+        match v {
+            1 => Region::ArmLeft,
+            2 => Region::ArmRight,
+            _ => Region::Body,
+        }
+    }
+    pub fn is_arm(self) -> bool {
+        self != Region::Body
+    }
+}
+
+/// The locomotion set a clip belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stance {
+    Stand = 0,
+    Crouch = 1,
+}
+
+impl Stance {
+    pub fn from_u8(v: u8) -> Stance {
+        if v == 1 {
+            Stance::Crouch
+        } else {
+            Stance::Stand
+        }
+    }
+    pub fn parse(s: &str) -> Option<Stance> {
+        match s {
+            "stand" => Some(Stance::Stand),
+            "crouch" => Some(Stance::Crouch),
+            _ => None,
+        }
+    }
+}
+
+/// One retargeted bone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// The target bone's name (as `skeleton-info` reports it).
+    pub target: String,
+    /// The source bone, for reports only.
+    pub source: String,
+    /// The target bone this bone points at in its rest pose (empty: none). With
+    /// `source_dir` it gives the rest-shape correction.
+    pub target_aim: String,
+    /// The direction the source bone points at its aim bone in the source rest
+    /// pose, canonical frame.
+    pub source_dir: Option<V3>,
+    pub region: Region,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub name: String,
+    pub stance: Stance,
+    pub gait: Gait,
+    /// Travel direction, degrees from forward, positive to the right.
+    pub angle: f32,
+    pub looping: bool,
+    /// Frames a second.
+    pub rate: f32,
+    pub frames: u32,
+    /// Mean ground velocity, canonical frame, source metres a second (from the
+    /// planted feet when the clip has no root motion).
+    pub velocity: V3,
+    /// Seconds at which the left foot plants, ascending: the clip's step cycles.
+    pub cycles: Vec<f32>,
+    /// `frames × tracks` world deltas, frame-major.
+    pub rot: Vec<Q>,
+    /// Per frame: the pelvis' offset from its rest place, canonical, metres.
+    pub pelvis: Vec<V3>,
+}
+
+impl Clip {
+    pub fn length(&self) -> f32 {
+        (self.frames.saturating_sub(1)) as f32 / self.rate
+    }
+    pub fn speed(&self) -> f32 {
+        V3 {
+            z: 0.0,
+            ..self.velocity
+        }
+        .length()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bank {
+    pub tracks: Vec<Track>,
+    /// The track whose bone carries the pelvis offset.
+    pub pelvis_track: u32,
+    /// Source leg length (hip to ankle), metres.
+    pub source_leg: f32,
+    /// Target bones for the leg length and the forward direction: thigh, calf,
+    /// foot and toe, left then right.
+    pub target_legs: [[String; 4]; 2],
+    pub clips: Vec<Clip>,
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn str(&mut self, s: &str) {
+        let b = s.as_bytes();
+        self.0
+            .extend_from_slice(&(b.len().min(u16::MAX as usize) as u16).to_le_bytes());
+        self.0
+            .extend_from_slice(&b[..b.len().min(u16::MAX as usize)]);
+    }
+    fn v3(&mut self, v: V3) {
+        self.f32(v.x);
+        self.f32(v.y);
+        self.f32(v.z);
+    }
+    fn q(&mut self, q: Q) {
+        for c in q.to_array() {
+            self.f32(c);
+        }
+    }
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self.at.checked_add(n).filter(|&e| e <= self.bytes.len());
+        let end = end.ok_or_else(|| format!("bank ends early at byte {}", self.at))?;
+        let out = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(out)
+    }
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn f32(&mut self) -> Result<f32, String> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn count(&mut self, item_bytes: usize) -> Result<usize, String> {
+        let n = self.u32()? as usize;
+        if n.saturating_mul(item_bytes) > self.bytes.len() - self.at {
+            return Err(format!("bank list of {n} items is longer than the file"));
+        }
+        Ok(n)
+    }
+    fn str(&mut self) -> Result<String, String> {
+        let n = u16::from_le_bytes(self.take(2)?.try_into().unwrap()) as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|e| e.to_string())
+    }
+    fn v3(&mut self) -> Result<V3, String> {
+        Ok(V3 {
+            x: self.f32()?,
+            y: self.f32()?,
+            z: self.f32()?,
+        })
+    }
+}
+
+impl Bank {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer(Vec::new());
+        w.0.extend_from_slice(MAGIC);
+        w.u32(VERSION);
+        w.u32(self.tracks.len() as u32);
+        for t in &self.tracks {
+            w.str(&t.target);
+            w.str(&t.source);
+            w.str(&t.target_aim);
+            match t.source_dir {
+                Some(d) => {
+                    w.u8(1);
+                    w.v3(d);
+                }
+                None => w.u8(0),
+            }
+            w.u8(t.region as u8);
+        }
+        w.u32(self.pelvis_track);
+        w.f32(self.source_leg);
+        for leg in &self.target_legs {
+            for name in leg {
+                w.str(name);
+            }
+        }
+        w.u32(self.clips.len() as u32);
+        for c in &self.clips {
+            w.str(&c.name);
+            w.u8(c.stance as u8);
+            w.u8(c.gait as u8);
+            w.f32(c.angle);
+            w.u8(c.looping as u8);
+            w.f32(c.rate);
+            w.u32(c.frames);
+            w.v3(c.velocity);
+            w.u32(c.cycles.len() as u32);
+            for &t in &c.cycles {
+                w.f32(t);
+            }
+            for &q in &c.rot {
+                w.q(q);
+            }
+            for &p in &c.pelvis {
+                w.v3(p);
+            }
+        }
+        w.0
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Bank, String> {
+        let mut r = Reader { bytes, at: 0 };
+        if r.take(4)? != MAGIC {
+            return Err("not a motion bank (no NVMB)".into());
+        }
+        let version = r.u32()?;
+        if version != VERSION {
+            return Err(format!(
+                "motion bank version {version}, this mod reads {VERSION}"
+            ));
+        }
+        let n = r.count(4)?;
+        let mut tracks = Vec::with_capacity(n);
+        for _ in 0..n {
+            let target = r.str()?;
+            let source = r.str()?;
+            let target_aim = r.str()?;
+            let source_dir = if r.u8()? == 1 { Some(r.v3()?) } else { None };
+            let region = Region::from_u8(r.u8()?);
+            tracks.push(Track {
+                target,
+                source,
+                target_aim,
+                source_dir,
+                region,
+            });
+        }
+        let pelvis_track = r.u32()?;
+        if pelvis_track as usize >= tracks.len() {
+            return Err("pelvis track out of range".into());
+        }
+        let source_leg = r.f32()?;
+        let mut target_legs: [[String; 4]; 2] = Default::default();
+        for leg in &mut target_legs {
+            for name in leg.iter_mut() {
+                *name = r.str()?;
+            }
+        }
+        let n = r.count(16)?;
+        let mut clips = Vec::with_capacity(n);
+        for _ in 0..n {
+            let name = r.str()?;
+            let stance = Stance::from_u8(r.u8()?);
+            let gait = Gait::from_u8(r.u8()?);
+            let angle = r.f32()?;
+            let looping = r.u8()? != 0;
+            let rate = r.f32()?;
+            let frames = r.u32()?;
+            let velocity = r.v3()?;
+            let k = r.count(4)?;
+            let cycles = (0..k).map(|_| r.f32()).collect::<Result<Vec<_>, _>>()?;
+            let rots = (frames as usize)
+                .checked_mul(tracks.len())
+                .ok_or("clip too large")?;
+            if rots.saturating_mul(16) > bytes.len() - r.at || frames == 0 || rate <= 0.0 {
+                return Err(format!("clip {name}: bad frame count or rate"));
+            }
+            // Bulk reads: a bank is megabytes, read inside a time budget.
+            let rot = r
+                .take(rots * 16)?
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .map(|c| {
+                    let f = |i: usize| f32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
+                    Q::new(f(0), f(1), f(2), f(3))
+                })
+                .collect();
+            let pelvis = r
+                .take(frames as usize * 12)?
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .map(|c| {
+                    let f = |i: usize| f32::from_le_bytes(c[i * 4..i * 4 + 4].try_into().unwrap());
+                    V3 {
+                        x: f(0),
+                        y: f(1),
+                        z: f(2),
+                    }
+                })
+                .collect();
+            clips.push(Clip {
+                name,
+                stance,
+                gait,
+                angle,
+                looping,
+                rate,
+                frames,
+                velocity,
+                cycles,
+                rot,
+                pelvis,
+            });
+        }
+        if r.at != bytes.len() {
+            return Err(format!("{} bytes after the last clip", bytes.len() - r.at));
+        }
+        Ok(Bank {
+            tracks,
+            pelvis_track,
+            source_leg,
+            target_legs,
+            clips,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::v3;
+
+    pub(crate) fn sample() -> Bank {
+        Bank {
+            tracks: vec![
+                Track {
+                    target: "Pelvis".into(),
+                    source: "pelvis".into(),
+                    target_aim: String::new(),
+                    source_dir: None,
+                    region: Region::Body,
+                },
+                Track {
+                    target: "Thigh".into(),
+                    source: "thigh_l".into(),
+                    target_aim: "Calf".into(),
+                    source_dir: Some(v3(0.0, 0.0, -1.0)),
+                    region: Region::ArmLeft,
+                },
+            ],
+            pelvis_track: 0,
+            source_leg: 0.85,
+            target_legs: Default::default(),
+            clips: vec![Clip {
+                name: "walk".into(),
+                stance: Stance::Crouch,
+                gait: Gait::Walk,
+                angle: 0.0,
+                looping: true,
+                rate: 30.0,
+                frames: 2,
+                velocity: v3(0.0, 1.4, 0.0),
+                cycles: vec![0.0],
+                rot: vec![Q::IDENTITY; 4],
+                pelvis: vec![V3::ZERO; 2],
+            }],
+        }
+    }
+
+    #[test]
+    fn a_bank_reads_back_what_was_written() {
+        let bank = sample();
+        assert_eq!(Bank::from_bytes(&bank.to_bytes()).unwrap(), bank);
+    }
+
+    #[test]
+    fn a_cut_bank_is_refused() {
+        let bytes = sample().to_bytes();
+        for cut in [3, 10, bytes.len() - 1] {
+            assert!(Bank::from_bytes(&bytes[..cut]).is_err());
+        }
+    }
+}

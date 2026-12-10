@@ -1,0 +1,7 @@
+# Third-party animation files (Mixamo and others) and everything baked from them are
+# never committed: they are fetched and baked on the author's machine (README.md).
+/source/
+/package/clips/
+/target/
+/bake/target/
+mod.wasm

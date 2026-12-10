@@ -352,6 +352,27 @@ expect = [
 forbid = [{ re = 'codemod\[motion-creatures\]: .*?(stopped|init failed)' }, { re = 'codemod rig: actor [0-9A-F]{8}: dropped, its ragdoll was taken out', label = "the corpse system leaves living rigs alone (they were set aside and built again every frame)" }]
 
 [[scenario]]
+name = "codemod-motion-overhaul"
+source = "[design] Motion overhaul milestone A (docs/codemods/anim-overhaul-mod.md §15) on the API 0.4 motion tier: the mod reads its baked clip bank from its package, retargets it at run time onto the skeleton the engine sends, and poses the player through its locomotion blend while driving the player's movement"
+note = "Needs a clip bank baked on the machine (examples/codemods/motion-overhaul/README.md: motion-bake import into package/clips/locomotion.nvmb; no clips are in the repository). Build the mod (fnvtool codemod build), then set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The view turns south at 2 s, goes to third person at 3 s; the player runs ahead from 5 s, ahead-right from 9 s, right from 12 s, back from 15 s, walks ahead from 18 s and stops at 21 s, sneaks ahead from 22 s, draws the 9mm pistol (equipped by the test aid) at 27 s and walks ahead with it, jumps at 32 s (the game's own pose in the air); the camera is circled to the side for the run ahead, the run back, the walk, the sneak and the pistol walk; screenshots go to target/smoke/motion-overhaul-*.png."
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body"]
+paths = ["engine/nvf-play/src/codemod_p4a.rs", "engine/nvforever/src/codemod_motion.rs", "crates/fnv-codemod/src/runtime/v04.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_EQUIP = "000E3778", NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "3:view,3.5:zoom=320,6.5:orbit=90:5,8.5:release,16:orbit=90:5,17.5:release,19:orbit=90:5,20.5:release,22:sneak,24:orbit=90:5,25.5:release,26.5:sneak,27:weapon,29:orbit=90:5,30.5:release,32:jump", NVF_PLAY_TEST_MOVE = "5:1:0,9:1:1,12:0:1,15:-1:0,18:1:0:walk,21:0:0,22.5:1:0,26:0:0,28:1:0:walk,31:0:0", NVF_PLAY_TEST_SHOTS = "4:{repo}/target/smoke/motion-overhaul-idle.png,7.5:{repo}/target/smoke/motion-overhaul-run-side.png,10.5:{repo}/target/smoke/motion-overhaul-run-diagonal.png,13.5:{repo}/target/smoke/motion-overhaul-run-right.png,17:{repo}/target/smoke/motion-overhaul-run-back-side.png,20:{repo}/target/smoke/motion-overhaul-walk-side.png,23:{repo}/target/smoke/motion-overhaul-stopped.png,25:{repo}/target/smoke/motion-overhaul-crouch-side.png,30:{repo}/target/smoke/motion-overhaul-pistol-side.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 35
+expect = [
+  { text = "codemod[motion-overhaul]: motion-overhaul: claimed the player's pose and movement", count = 1, label = "the gameplay instance claims the player once" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: bank of [1-9]\d* clips, [1-9]\d* tracks, locomotion graph ready, crouched ready', label = "the motion instance reads the clip bank from its package" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: skeleton "[^"]*" of [1-9]\d* bones: [1-9]\d* of [1-9]\d* tracks, scale \d+\.\d units/m', label = "the bank is retargeted onto the skeleton the engine sends" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at 0 units/s: \S+ 1\.00', label = "standing still plays the idle alone" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at [1-9]\d* units/s: \S+ \d\.\d\d(, \S+ \d\.\d\d)*$', label = "moving blends the locomotion loops" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at [1-9]\d* units/s: .* \(crouched\)$', label = "sneaking plays the crouched loops" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at [1-9]\d* units/s: .* \(arms to the game\)$', label = "with a weapon drawn the arms are left to the game's clips" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+
+[[scenario]]
 name = "codemod-cape"
 source = "[design] Code-mod visual tier and the authored SDK cape (docs/design/code-mods.md §8.11, §9.1, §14–16)."
 note = "Build examples/codemods/cape in place, then stage a new home with python examples/codemods/cape/make_fixture.py --stage-home DIR. Set NVF_SMOKE_CODEMOD_CAPE_HOME to that absolute path. Use a quick build with dev-aids. The probe samples the actual Bevy bone transforms after the visual tick."

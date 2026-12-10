@@ -1,0 +1,77 @@
+# Retarget profile: the Unreal Engine 5 mannequin skeleton (as exported to glTF)
+# onto the New Vegas human skeleton. Source names are the mannequin's as they
+# appear in the glTF files; target names are the Biped-style names the game's
+# human skeleton uses [observed: docs/spec-notes ragdoll and animation notes,
+# confirmed in game by the mod's skeleton report].
+#
+# bones: [source, target] or [source, target, source aim, target aim]. The aims
+# give each bone's rest direction, so differing rest shapes (an A-pose arm onto
+# a T-pose arm) are laid onto each other; a bone without one inherits its
+# parent's correction. Spine: the mannequin's five bones onto three.
+
+name = "ue5-mannequin"
+up = "+y"
+root = "root"
+pelvis = "pelvis"
+# The first bone of each arm: it and everything under it is the arm region.
+arm-l = "clavicle_l"
+arm-r = "clavicle_r"
+leg-l = ["thigh_l", "calf_l", "foot_l", "ball_l"]
+leg-r = ["thigh_r", "calf_r", "foot_r", "ball_r"]
+target-leg-l = ["Bip01 L Thigh", "Bip01 L Calf", "Bip01 L Foot", "Bip01 L Toe0"]
+target-leg-r = ["Bip01 R Thigh", "Bip01 R Calf", "Bip01 R Foot", "Bip01 R Toe0"]
+bones = [
+  ["pelvis", "Bip01 Pelvis"],
+  ["spine_01", "Bip01 Spine"],
+  ["spine_03", "Bip01 Spine1"],
+  ["spine_05", "Bip01 Spine2"],
+  ["neck_01", "Bip01 Neck"],
+  ["neck_02", "Bip01 Neck1"],
+  ["head", "Bip01 Head"],
+  ["thigh_l", "Bip01 L Thigh", "calf_l", "Bip01 L Calf"],
+  ["calf_l", "Bip01 L Calf", "foot_l", "Bip01 L Foot"],
+  ["foot_l", "Bip01 L Foot", "ball_l", "Bip01 L Toe0"],
+  ["ball_l", "Bip01 L Toe0"],
+  ["clavicle_l", "Bip01 L Clavicle", "upperarm_l", "Bip01 L UpperArm"],
+  ["upperarm_l", "Bip01 L UpperArm", "lowerarm_l", "Bip01 L Forearm"],
+  ["lowerarm_l", "Bip01 L Forearm", "hand_l", "Bip01 L Hand"],
+  ["hand_l", "Bip01 L Hand", "middle_01_l", "Bip01 L Finger2"],
+  ["thumb_01_l", "Bip01 L Thumb1", "thumb_02_l", "Bip01 L Thumb11"],
+  ["thumb_02_l", "Bip01 L Thumb11", "thumb_03_l", "Bip01 L Thumb12"],
+  ["thumb_03_l", "Bip01 L Thumb12"],
+  ["index_01_l", "Bip01 L Finger1", "index_02_l", "Bip01 L Finger11"],
+  ["index_02_l", "Bip01 L Finger11", "index_03_l", "Bip01 L Finger12"],
+  ["index_03_l", "Bip01 L Finger12"],
+  ["middle_01_l", "Bip01 L Finger2", "middle_02_l", "Bip01 L Finger21"],
+  ["middle_02_l", "Bip01 L Finger21", "middle_03_l", "Bip01 L Finger22"],
+  ["middle_03_l", "Bip01 L Finger22"],
+  ["ring_01_l", "Bip01 L Finger3", "ring_02_l", "Bip01 L Finger31"],
+  ["ring_02_l", "Bip01 L Finger31", "ring_03_l", "Bip01 L Finger32"],
+  ["ring_03_l", "Bip01 L Finger32"],
+  ["pinky_01_l", "Bip01 L Finger4", "pinky_02_l", "Bip01 L Finger41"],
+  ["pinky_02_l", "Bip01 L Finger41", "pinky_03_l", "Bip01 L Finger42"],
+  ["pinky_03_l", "Bip01 L Finger42"],
+  ["thigh_r", "Bip01 R Thigh", "calf_r", "Bip01 R Calf"],
+  ["calf_r", "Bip01 R Calf", "foot_r", "Bip01 R Foot"],
+  ["foot_r", "Bip01 R Foot", "ball_r", "Bip01 R Toe0"],
+  ["ball_r", "Bip01 R Toe0"],
+  ["clavicle_r", "Bip01 R Clavicle", "upperarm_r", "Bip01 R UpperArm"],
+  ["upperarm_r", "Bip01 R UpperArm", "lowerarm_r", "Bip01 R Forearm"],
+  ["lowerarm_r", "Bip01 R Forearm", "hand_r", "Bip01 R Hand"],
+  ["hand_r", "Bip01 R Hand", "middle_01_r", "Bip01 R Finger2"],
+  ["thumb_01_r", "Bip01 R Thumb1", "thumb_02_r", "Bip01 R Thumb11"],
+  ["thumb_02_r", "Bip01 R Thumb11", "thumb_03_r", "Bip01 R Thumb12"],
+  ["thumb_03_r", "Bip01 R Thumb12"],
+  ["index_01_r", "Bip01 R Finger1", "index_02_r", "Bip01 R Finger11"],
+  ["index_02_r", "Bip01 R Finger11", "index_03_r", "Bip01 R Finger12"],
+  ["index_03_r", "Bip01 R Finger12"],
+  ["middle_01_r", "Bip01 R Finger2", "middle_02_r", "Bip01 R Finger21"],
+  ["middle_02_r", "Bip01 R Finger21", "middle_03_r", "Bip01 R Finger22"],
+  ["middle_03_r", "Bip01 R Finger22"],
+  ["ring_01_r", "Bip01 R Finger3", "ring_02_r", "Bip01 R Finger31"],
+  ["ring_02_r", "Bip01 R Finger31", "ring_03_r", "Bip01 R Finger32"],
+  ["ring_03_r", "Bip01 R Finger32"],
+  ["pinky_01_r", "Bip01 R Finger4", "pinky_02_r", "Bip01 R Finger41"],
+  ["pinky_02_r", "Bip01 R Finger41", "pinky_03_r", "Bip01 R Finger42"],
+  ["pinky_03_r", "Bip01 R Finger42"],
+]
