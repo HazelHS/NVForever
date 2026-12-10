@@ -65,6 +65,13 @@ const BLOCKED_SHARE: f32 = 0.7;
 const BLOCKED_FROM: f32 = 0.5;
 /// Frames longer than this (a hitch) are not judged.
 const BLOCKED_DT: f32 = 0.1;
+/// Under `ROOT_UNTIL` units/s the playing clip's root carries up to
+/// `ROOT_SHARE` of the capsule's move, less the faster (all of it the
+/// simulation's from there) [design: slow moves follow the feet, fast ones the
+/// simulation's response].
+const ROOT_SHARE: f32 = 0.8;
+const ROOT_UNTIL: f32 = 220.0;
+
 /// Seconds between reads of the mod's settings (config.toml).
 const SETTINGS_EVERY: f32 = 1.0;
 
@@ -763,7 +770,7 @@ impl CodeModV04 for MotionOverhaul {
             // The capsule moves as the simulation says while the mod poses the
             // body, else as the player asks (the game's own movement).
             let last_move = motion.moved.remove(&frame.actor);
-            let moved = if posing {
+            let mut moved = if posing {
                 // Something stopped the capsule last frame: the body slows with
                 // it (and slides along a wall as the capsule did).
                 if let Some(m) = last_move.filter(|m| m.dt > 0.0 && m.dt <= BLOCKED_DT) {
@@ -801,11 +808,6 @@ impl CodeModV04 for MotionOverhaul {
                 sim.hold(wanted, heading, sneaking);
                 [wanted[0] * dt, wanted[1] * dt]
             };
-            let displacement = Vec3 {
-                x: moved[0],
-                y: moved[1],
-                z: 0.0,
-            };
             match (&motion.bank, target) {
                 (Some(bank), Some(target)) if posing => {
                     // The locomotion reads the simulated velocity in the
@@ -835,7 +837,28 @@ impl CodeModV04 for MotionOverhaul {
                         for line in lines {
                             info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
                         }
+                        // The clip plays at the capsule's pace (its stride meets
+                        // the ground it covers); in the air at its own.
+                        let body_before = player.body_yaw;
+                        player.pace = (!airborne).then(|| sim.speed() / scale.max(1e-3));
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
+                        if !airborne {
+                            // Slow, the clip's own root carries part of the
+                            // capsule: a start's first moments, a slow walk, a
+                            // tight turn, so the capsule does not move ahead of
+                            // the feet.
+                            let share =
+                                ROOT_SHARE * (1.0 - sim.speed() / ROOT_UNTIL).clamp(0.0, 1.0);
+                            if share > 0.0 {
+                                let [r, f] = player.root_step.map(|v| v * scale);
+                                let (sn, cs) = body_before.sin_cos();
+                                let root = [r * cs + f * sn, -r * sn + f * cs];
+                                moved = [
+                                    moved[0] + (root[0] - moved[0]) * share,
+                                    moved[1] + (root[1] - moved[1]) * share,
+                                ];
+                            }
+                        }
                         if airborne {
                             // The capsule rises by itself: a clip's own rise of
                             // the hips would lift the body twice.
@@ -946,8 +969,13 @@ impl CodeModV04 for MotionOverhaul {
                     } else {
                         String::new()
                     };
+                    let rate_note = motion
+                        .players
+                        .get(&frame.actor)
+                        .filter(|p| motion.db.is_some() && (p.rate - 1.0).abs() > 0.02)
+                        .map_or(String::new(), |p| format!(" (played at {:.2})", p.rate));
                     let notes = format!(
-                        "{crouch_note}{}",
+                        "{rate_note}{crouch_note}{}",
                         if arms_to_game {
                             " (arms to the game)"
                         } else {
@@ -973,6 +1001,11 @@ impl CodeModV04 for MotionOverhaul {
                     motion.air.remove(&frame.actor);
                 }
             }
+            let displacement = Vec3 {
+                x: moved[0],
+                y: moved[1],
+                z: 0.0,
+            };
             out.push(MotionOut {
                 actor: frame.actor,
                 state: write_state(&state, feet, &sim),

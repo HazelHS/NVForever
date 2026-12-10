@@ -248,6 +248,16 @@ speed), orientation warping (turn the lower body towards the actual travel direc
 distance matching (pick the stop clip's time so the feet land where the capsule stops).
 The engine's `actual-displacement` (T§6.1) feeds the next frame. [design]
 
+**As built [design]** (`examples/codemods/motion-overhaul`): the mixed mode, by speed, and
+play-rate matching in place of stride warping:
+- under 220 units/s the playing clip's root carries up to 80 % of the capsule's move (all of
+  it the simulation's from 220 on), so a start's still first moments, a slow walk and a tight
+  turn do not move the capsule ahead of the feet (play feedback of 2026-12-10);
+- the playing clip runs at 0.75 to 1.35 of its rate so its root's ground speed meets the
+  capsule's (`mm::warp_rate`); a non-looping clip still standing while the capsule moves (a
+  start's first moments) plays at 1.35; a standing loop keeps its rate; in the air clips play
+  at their own rate.
+
 ## 7. Motion matching
 
 ### 7.1 Features (per database frame, then normalised)

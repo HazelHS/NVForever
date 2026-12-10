@@ -37,6 +37,39 @@ const GROUPS: [(usize, usize, f32); 7] = [
     (28, 29, 2.0),
 ];
 const DB_MAGIC: &[u8; 4] = b"MMDB";
+/// Play-rate warp: a clip plays between these shares of its own rate so its
+/// ground speed meets the capsule's [design: GASP-style play-rate matching of
+/// the stride to the movement].
+pub const WARP_MIN: f32 = 0.75;
+pub const WARP_MAX: f32 = 1.35;
+/// Under this ground speed (m/s) a clip counts as standing: it plays at its
+/// own rate, a start's still first moments hurried by `WARP_MAX` when the
+/// capsule already moves.
+const WARP_STILL: f32 = 0.25;
+
+/// The clip's ground speed (m/s) about `t`, from its root.
+pub fn clip_speed(clip: &Clip, t: f32) -> f32 {
+    let h = 2.0 / clip.rate.max(1.0);
+    let (a, b) = (place_at_time(clip, t - h), place_at_time(clip, t + h));
+    (b.x - a.x).hypot(b.y - a.y) / (2.0 * h)
+}
+
+/// The rate to play `clip` at, about `t`, for a capsule at `pace` m/s.
+pub fn warp_rate(clip: &Clip, t: f32, pace: f32) -> f32 {
+    if clip.root.is_empty() {
+        return 1.0;
+    }
+    let speed = clip_speed(clip, t);
+    if speed < WARP_STILL {
+        return if pace > WARP_STILL && !clip.looping {
+            WARP_MAX
+        } else {
+            1.0
+        };
+    }
+    (pace / speed).clamp(WARP_MIN, WARP_MAX)
+}
+
 /// Seconds between searches while a clip plays on.
 pub const SEARCH_EVERY: f32 = 0.1;
 /// Seconds for a switch's pose difference to halve.
@@ -437,6 +470,13 @@ pub struct Player {
     /// Seconds left with no search: a clip chosen by [`Player::play`] plays on
     /// (a non-looping one holds its last frame).
     locked: f32,
+    /// The capsule's ground speed (m/s, source metres) the playing clip is
+    /// warped to (`warp_rate`); `None` plays clips at their own rate.
+    pub pace: Option<f32>,
+    /// The last update's root move in the body's frame before it (right,
+    /// forward, source metres) and the play rate it used.
+    pub root_step: [f32; 2],
+    pub rate: f32,
 }
 
 fn decay(age: f32, halflife: f32) -> f32 {
@@ -557,17 +597,22 @@ impl Player {
         let mut force = !self.started;
         if !self.started {
             self.body_yaw = sim_yaw;
+            self.root_step = [0.0; 2];
+            self.rate = 1.0;
         }
         if self.started {
             // Play on; the body turns as the clip's root turns.
             let clip = &bank.clips[self.clip as usize];
             let before = place_at_time(clip, self.time);
-            self.time += dt;
+            self.rate = self.pace.map_or(1.0, |p| warp_rate(clip, self.time, p));
+            self.time += dt * self.rate;
             if !clip.looping && self.time >= clip.length() {
                 self.time = clip.length();
                 force = !was_locked || self.locked <= 0.0;
             }
             let after = place_at_time(clip, self.time);
+            let step = before.to_local(after);
+            self.root_step = [step.x, step.y];
             self.body_yaw = wrap(self.body_yaw - wrap(after.yaw - before.yaw));
         }
         // Held near the simulation's yaw.
@@ -831,6 +876,34 @@ mod tests {
         }
         assert_eq!(p.clip, 3);
         assert!(p.body_yaw < before - 0.05, "{} {}", p.body_yaw, before);
+    }
+
+    #[test]
+    fn a_clip_plays_faster_or_slower_to_meet_the_capsule() {
+        let walk = clip("walk", Gait::Walk, Stance::Stand, 1.5, 0.0, true, 31);
+        assert!((clip_speed(&walk, 0.5) - 1.5).abs() < 1e-3);
+        assert!((warp_rate(&walk, 0.5, 1.2) - 0.8).abs() < 1e-3, "slower");
+        assert_eq!(warp_rate(&walk, 0.5, 0.3), WARP_MIN, "no slower than the least");
+        assert_eq!(warp_rate(&walk, 0.5, 4.0), WARP_MAX);
+        let idle = clip("idle", Gait::Idle, Stance::Stand, 0.0, 0.0, true, 61);
+        assert_eq!(warp_rate(&idle, 0.5, 1.0), 1.0, "a standing loop keeps its rate");
+        let start = clip("start", Gait::Other, Stance::Stand, 0.0, 0.0, false, 31);
+        assert_eq!(warp_rate(&start, 0.1, 1.0), 1.0, "no root: its own rate");
+
+        // The root's step follows the warp: a capsule at 1.2 m/s, a walk of 1.5.
+        let bank = bank();
+        let db = Database::new(&bank);
+        let mut p = Player {
+            pace: Some(1.2),
+            ..Player::default()
+        };
+        let ahead = ahead_of(1.5, 0.0, false);
+        for _ in 0..5 {
+            p.update(&bank, &db, 1.0 / 30.0, &ahead, 0.0, 1.0);
+        }
+        assert_eq!(p.clip, 1);
+        assert!((p.rate - 0.8).abs() < 1e-3, "{}", p.rate);
+        assert!((p.root_step[1] - 1.2 / 30.0).abs() < 1e-3, "{:?}", p.root_step);
     }
 
     #[test]

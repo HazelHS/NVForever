@@ -64,7 +64,13 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   - So starts, stops, pivots, turns while moving and turns on the spot play
     when the wish calls for them, standing and crouched.
   - The body turns as the playing clip's root turns, held near the simulation's
-    yaw. The capsule follows the simulation.
+    yaw. The capsule follows the simulation, and at low speed partly the clip:
+    under 220 units/s the clip's own root carries up to 80 % of the move, so the
+    capsule does not set off before the feet do.
+  - The playing clip runs faster or slower (0.75 to 1.35 of its rate) so its
+    stride covers the ground the capsule does: a slow walk plays the walk
+    slower instead of sliding the feet. The log's clip line says the rate
+    ("played at 0.80").
   - Sprinting: the engine sends the sprint's velocity and speed class, so the
     faster trajectory picks the sprint clips (loops, starts, stops, turns).
 - **Jumps (`air_step` in `src/lib.rs`, `core/src/air.rs`), with motion
