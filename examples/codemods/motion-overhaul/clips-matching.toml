@@ -3092,3 +3092,60 @@ file = "M_Neutral_GetUp_Front"
 gait = "air"
 angle = 0
 loop = false
+
+# Reaching to break a fall (the Falling state's motor targets, src/lib.rs
+# fall_reach): held poses, never searched.
+
+[[clip]]
+file = "M_ragdoll_reach_back"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_down"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_forward"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_left"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_right"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_up"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_up_back"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_up_left"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_reach_up_right"
+gait = "air"
+angle = 0
+loop = false

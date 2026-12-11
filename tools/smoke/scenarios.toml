@@ -532,17 +532,19 @@ forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be 
 
 [[scenario]]
 name = "codemod-motion-overhaul-fall"
-source = "[design] Motion overhaul falling and getting up (anim-overhaul-mod.md §9.6, milestone E; core/src/fall.rs): a hit crippling a person's leg makes the whole physical rig limp; once it lies still the rig goes back to the pose and a get-up clip for the way the chest faces, turned the way the body lies, stands it up, matching taking over at its end"
-note = "Needs the clip bank with M_Neutral_GetUp_Back and _Front (clips-matching.toml) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Easy Pete is moved 300 units in front of the player at 3 s; at 6 s the aid's hit cripples his left leg (location 7). motion-fall-*.png at 6.6 (falling), 8.5 (down), 9.5 (getting up) and 12 s (up) are checked by hand"
+source = "[design] Motion overhaul falling and getting up (anim-overhaul-mod.md §9.6, milestone E; core/src/fall.rs): a hit crippling a person's leg powers the whole physical rig softly toward GASP's reaching poses for the way the body tips (the arms out to break the fall, the head held), limp after 0.9 s; once it lies still the rig goes back to the pose and a get-up clip for the way the chest faces, turned the way the body lies, stands it up, matching taking over at its end"
+note = "Needs the clip bank with M_Neutral_GetUp_Back and _Front (clips-matching.toml) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Easy Pete is moved 300 units in front of the player at 3 s; at 6 s the aid's hit cripples his left leg (location 7). motion-fall-*.png at 6.2 and 6.4 (reaching), 6.6 (falling), 8.5 (down), 9.5 (getting up) and 12 s (up) are checked by hand"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "actors"]
 paths = ["engine/nvforever/src/codemod_rig.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvf-play/src/knockouts.rs", "examples/codemods/motion-overhaul/**"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:EasyPeteRef:5:limb=LeftMobilityCondition:at=7", NVF_PLAY_TEST_SHOTS = "6.6:{repo}/target/smoke/motion-fall-6.png,8.5:{repo}/target/smoke/motion-fall-8.png,9.5:{repo}/target/smoke/motion-fall-9.png,12:{repo}/target/smoke/motion-fall-12.png" }
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:EasyPeteRef:5:limb=LeftMobilityCondition:at=7", NVF_PLAY_TEST_SHOTS = "6.2:{repo}/target/smoke/motion-fall-reach-a.png,6.4:{repo}/target/smoke/motion-fall-reach-b.png,6.6:{repo}/target/smoke/motion-fall-6.png,8.5:{repo}/target/smoke/motion-fall-8.png,9.5:{repo}/target/smoke/motion-fall-9.png,12:{repo}/target/smoke/motion-fall-12.png" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 14
 expect = [
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: getting up: 2 clips', label = "the bank's get-up clips are found" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a hit crippling the .*Leg.* fells it: the whole body goes limp', label = "the crippling hit fells Easy Pete" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: getting up: 2 clips; reaching to break a fall: 4 ways', label = "the bank's get-up and reaching clips are found" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a hit crippling the .*Leg.* fells it', label = "the crippling hit fells Easy Pete" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: falling, it reaches (forward|right|back|left) to break the fall \(M_ragdoll_reach_', label = "falling, his arms reach the way he tips" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: down after \d\.\d s: the body goes limp', label = "down, the body goes limp" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after \d+\.\d s, face (up|down); gets up by M_Neutral_GetUp_(Back|Front)', label = "once he lies still he gets up by the clip for the way he faces" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: up again \d+\.\d s after the fall', label = "matching takes over when the get-up ends" },
 ]

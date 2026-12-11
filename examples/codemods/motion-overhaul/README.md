@@ -226,8 +226,9 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **Hit reactions.** Standing or walking, a hit plays a reaction for the
   side it came from and how hard (an arm light, a crippling hit heavy);
   moving lets you go after a moment.
-- **Falling.** A hit that cripples a person's leg drops them: the body
-  falls limp, and once it lies still they get up, rolling up off their back
+- **Falling.** A hit that cripples a person's leg drops them: as they go
+  down their arms reach out the way they tip to break the fall and the head
+  is held up, then the body goes limp; once it lies still they get up, rolling up off their back
   or pushing up off their front. `fall` (on) turns it off; `fall_player`
   (off) lets it drop you too.
 - **Stumble.** Running, a hit shoves your step the way it went, a leg hit

@@ -15,6 +15,48 @@ pub const FALL_MOST: f32 = 4.0;
 /// [design; by eye].
 pub const SETTLED_SPEED: f32 = 40.0;
 
+/// Seconds a fall is powered, the arms reaching to break it and the head
+/// held, before the body goes limp [design; by eye].
+pub const FALL_POWERED: f32 = 0.9;
+
+/// The ways a falling body reaches, clockwise from forward (the bank's
+/// `M_ragdoll_reach_*` clips).
+pub const REACH_WAYS: [&str; 4] = ["forward", "right", "back", "left"];
+
+/// The tip a fall reads as no tip (units): below it the push's way counts.
+pub const TIP_LEAST: f32 = 5.0;
+
+/// How strongly each body is held to the reaching pose while falling, by its
+/// bone's name: the arms stiff enough to reach, the head held, the spine
+/// loose and the legs looser, so the body still falls [design; by eye].
+pub fn reach_stiffness(bone: &str) -> f32 {
+    let b = bone.to_ascii_lowercase();
+    if b.contains("arm") || b.contains("hand") || b.contains("clavicle") {
+        1500.0
+    } else if b.contains("head") || b.contains("neck") {
+        800.0
+    } else if b.contains("spine") || b.contains("pelvis") {
+        300.0
+    } else {
+        60.0
+    }
+}
+
+/// The two reach ways a tip lies between and their weights, from the tip
+/// in the body's frame (right, forward); the way the push went (`push`, the
+/// same frame) while the body has not tipped yet.
+pub fn reach_weights(tip: [f32; 2], push: [f32; 2]) -> [(usize, f32); 2] {
+    let way = if tip[0].hypot(tip[1]) >= TIP_LEAST { tip } else { push };
+    if way[0].hypot(way[1]) < 1e-4 {
+        return [(0, 1.0), (1, 0.0)];
+    }
+    // Clockwise from forward, in quarters.
+    let quarters = way[0].atan2(way[1]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::FRAC_PI_2;
+    let first = (quarters.floor() as usize) % 4;
+    let w = quarters - quarters.floor();
+    [(first, 1.0 - w), ((first + 1) % 4, w)]
+}
+
 /// Whether a hit fells the actor: it cripples a leg.
 pub fn fells(part: &str, crippled: bool) -> bool {
     crippled && part.to_ascii_lowercase().contains("leg")
@@ -66,6 +108,23 @@ mod tests {
 
     fn v3(x: f32, y: f32, z: f32) -> V3 {
         V3 { x, y, z }
+    }
+
+    #[test]
+    fn a_fall_reaches_the_way_the_body_tips() {
+        // Tipping straight back: the back reach alone.
+        let w = reach_weights([0.0, -20.0], [0.0, 0.0]);
+        assert_eq!(w[0].0, 2);
+        assert!((w[0].1 - 1.0).abs() < 1e-4);
+        // Forward and to the right alike: forward and right half each.
+        let w = reach_weights([10.0, 10.0], [0.0, 0.0]);
+        assert_eq!((w[0].0, w[1].0), (0, 1));
+        assert!((w[0].1 - 0.5).abs() < 1e-4 && (w[1].1 - 0.5).abs() < 1e-4);
+        // Not tipped yet: the push's way (to the left).
+        let w = reach_weights([0.5, 0.5], [-1.0, 0.0]);
+        assert_eq!(w[0].0, 3);
+        assert!(reach_stiffness("Bip01 L Forearm") > reach_stiffness("Bip01 Spine1"));
+        assert!(reach_stiffness("Bip01 Spine1") > reach_stiffness("Bip01 R Calf"));
     }
 
     #[test]

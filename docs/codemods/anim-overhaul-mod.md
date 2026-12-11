@@ -571,7 +571,7 @@ come, as is an additive recoil.
 | Animated | Kinematic, follow the pose | Full |
 | Reacting | Hit region powered (stiff, then loosening), rest kinematic | Full, blended under the physical region |
 | Stumbling | Lower body powered, balance controller active | Stumble clips as motor targets |
-| Falling | All powered, low stiffness, "protect" pose targets (arms toward the fall direction) | — |
+| Falling | All powered, low stiffness, "protect" pose targets (arms toward the fall direction) | GASP's ragdoll reach clips as motor targets (built, §9.6) |
 | Down | Limp, then powered toward a lying pose | — |
 | Getting up | Kinematic again | Get-up clip chosen from `pose-from-bodies` (face up or down) |
 
@@ -670,9 +670,18 @@ location, so a leg hit is not seen there). Not built yet: the balance controller
 
 `core/src/fall.rs`, `src/lib.rs` `start_fall` and `fall_down`. A hit that cripples a leg
 (`hit-taken` with `crippled` and a leg body part) fells a person in full detail who is on
-the ground and not crossing, sliding or already down: every body of the physical rig goes
-limp at once, the struck body pushed the way the hit went by `hit_push` (backwards from the
-way the body faces when the hit carries no direction). The engine sees the root body is not
+the ground and not crossing, sliding or already down: the struck body is pushed the way the
+hit went by `hit_push` (backwards from the way the body faces when the hit carries no
+direction), and the fall goes through §9.1's Falling state before Down. **Falling** (the
+first 0.9 s, `fall_reach`): every body is powered, softly, toward a reaching pose from
+GASP's ragdoll set (`M_ragdoll_reach_forward`, `_right`, `_back`, `_left`, played on from
+the fall's start): the two for the way the body tips (the head's place over the pelvis
+against where it was as it fell, in the frame the body faced; the push's way until it has
+tipped 5 units) mixed by angle. The arms are held hardest (1500), the head and neck next
+(800), the spine loosely (300) and the legs hardly (60), so the body still falls while the
+hands go out to the ground and the head is kept off it [design; stiffness by eye]. Logged
+when the way it reaches most changes ("falling, it reaches back to break the fall").
+**Down**: then every body goes limp ("down after N s: the body goes limp"). The engine sees the root body is not
 kinematic and makes the actor `ragdolled` (stunned: no root motion, an NPC does not attack;
 code-mods-0.4-animation.md §M4), so the mod stops posing it and physics draws the body. The
 mod times the fall in the prepare stage: once the body has been down 1.2 s and every body
@@ -693,7 +702,11 @@ crippling the {part} fells it", "lay still after N s, face up|down; gets up by C
 again N s after the fall". Smoke `codemod-motion-overhaul-fall` (the hit aid's new
 `:at=<location>` puts the hit on the left leg: the aid's hits otherwise land at location 0,
 the torso); its shots show Easy Pete falling, lying on his back, sitting up and on his feet
-fighting [observed, 2026-12-11]. The engine's own stagger still fires for the felling hit
+fighting, and at 6.4 and 6.6 s (shots `motion-fall-reach-*`) sitting down hard with a
+hand out behind him, then down with both arms out [observed, 2026-12-11]. The reach can
+flip for a frame between ways while the tip is near nothing (back, forward, back in one
+run). Stumbling with a balance controller (§9.3) is not built: it needs the centre of mass
+and foot contacts from the engine. The engine's own stagger still fires for the felling hit
 when it is the actor's first hit (the mod turns the engine's reactions off when it first
 reads the rig) [observed]. [design; values by eye]
 

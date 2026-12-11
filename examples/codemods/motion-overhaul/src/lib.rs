@@ -996,6 +996,8 @@ struct Motion {
     fall_on: bool,
     fall_player: bool,
     getups: [Option<u32>; 2],
+    /// The reaching clips while falling, by [`fall::REACH_WAYS`].
+    reaches: [Option<u32>; 4],
     /// Each actor's reaction clip playing, its age (seconds), and the count of
     /// reactions played (the next variant).
     hit_playing: HashMap<u32, f32>,
@@ -1261,6 +1263,16 @@ struct Fall {
     head: u16,
     pelvis: u16,
     bodies: u16,
+    /// The way the body faced as it fell (game heading) and the push's way
+    /// in that frame (right, forward); whether the body has gone limp, and
+    /// the way it last reached (logged when it changes).
+    facing: f32,
+    push: [f32; 2],
+    /// The head's place over the pelvis as it fell (world x, y): a tip is
+    /// counted from it, a standing body's lean being no tip.
+    lean: [f32; 2],
+    limp: bool,
+    reached: Option<usize>,
     rise: Option<Rise>,
 }
 
@@ -1298,7 +1310,9 @@ fn start_fall(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, head
     let state = |b: u16| states.iter().find(|s| s.body == b);
     let forward = fall::chest_forward(q(state(chest)?.rot), heading);
     let bodies = u16::try_from(map.parents.len()).ok()?;
-    set_all(actor, bodies, BodyMode::Limp);
+    // Powered: the arms reach and the head is held while it falls
+    // ([`fall_reach`]), limp once it is down.
+    set_all(actor, bodies, BodyMode::Powered);
     let mut pos = vec![V3 { x: f32::MAX, y: f32::MAX, z: f32::MAX }; map.parents.len()];
     for b in &states {
         if let Some(p) = pos.get_mut(usize::from(b.body)) {
@@ -1318,7 +1332,49 @@ fn start_fall(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, head
             Vec3 { x: way.x * push, y: way.y * push, z: way.z * push },
         );
     }
-    Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, rise: None })
+    let (s, c) = heading.sin_cos();
+    let push = [way.x * c - way.y * s, way.x * s + way.y * c];
+    let lean = match (state(head), state(pelvis)) {
+        (Some(h), Some(p)) => [h.pos.x - p.pos.x, h.pos.y - p.pos.y],
+        _ => [0.0; 2],
+    };
+    Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, facing: heading, push, lean, limp: false, reached: None, rise: None })
+}
+
+/// A falling body's frame: its bodies held, softly, to a reaching pose for
+/// the way it tips (the two nearest reach clips mixed, played on from the
+/// fall's start), the arms out to break the fall and the head held. A line
+/// to log when the way it reaches most changes.
+fn fall_reach(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, map: &RigMap, reaches: [Option<u32>; 4]) -> Option<String> {
+    let states = physical_rig::body_states(actor).ok()?;
+    let at = |b: u16| states.iter().find(|s| s.body == b).map(|s| v3(s.pos));
+    let (pelvis, head) = (at(f.pelvis)?, at(f.head)?);
+    let (s, c) = f.facing.sin_cos();
+    let (dx, dy) = (head.x - pelvis.x - f.lean[0], head.y - pelvis.y - f.lean[1]);
+    let tip = [dx * c - dy * s, dx * s + dy * c];
+    let ways = fall::reach_weights(tip, f.push);
+    let clip_of = |w: usize| reaches[w].or(reaches[0]);
+    let (a, b) = (clip_of(ways[0].0)?, clip_of(ways[1].0)?);
+    let (ra, pa) = mm::pose_at(bank, a, f.age);
+    let (rb, pb) = mm::pose_at(bank, b, f.age);
+    let w = ways[1].1;
+    let rot: Vec<Q> = ra.iter().zip(&rb).map(|(x, y)| x.nlerp(*y, w)).collect();
+    let (_, world) = target.rig.pose(&rot, pa + (pb - pa) * w);
+    let targets: Vec<MotorTarget> = (0..map.parents.len())
+        .filter_map(|b| {
+            let up = usize::try_from(map.parents[b]).ok()?;
+            let (bone, up_bone) = (map.bones[b]?, map.bones[up]?);
+            let rel = react::relative(world.get(up_bone)?.0, world.get(bone)?.0);
+            let k = fall::reach_stiffness(&map.names[b]);
+            Some(MotorTarget { body: u16::try_from(b).ok()?, rot: quat(rel), stiffness: k, damping: react::damping(k), max_torque: 1.0e9 })
+        })
+        .collect();
+    let _ = physical_rig::set_targets(actor, &targets);
+    let most = if ways[0].1 >= ways[1].1 { ways[0].0 } else { ways[1].0 };
+    (f.reached != Some(most)).then(|| {
+        f.reached = Some(most);
+        format!("falling, it reaches {} to break the fall ({})", fall::REACH_WAYS[most], bank.clips[clip_of(most).unwrap_or(a) as usize].name)
+    })
 }
 
 /// A fallen body's frame: once it lies still, the get-up clip for the way
@@ -1757,10 +1813,14 @@ impl Motion {
                                 bank.clips.iter().position(|c| c.gait == Gait::Air && c.name.contains("GetUp_") && c.name.ends_with(side)).map(|i| i as u32)
                             };
                             self.getups = [getup("_Back"), getup("_Front")];
+                            self.reaches = fall::REACH_WAYS.map(|w| {
+                                bank.clips.iter().position(|c| c.gait == Gait::Air && c.name.ends_with(&format!("_reach_{w}"))).map(|i| i as u32)
+                            });
                             if self.getups.iter().any(Option::is_some) {
                                 info(&format!(
-                                    "motion-overhaul: getting up: {} clips",
-                                    self.getups.iter().flatten().count()
+                                    "motion-overhaul: getting up: {} clips; reaching to break a fall: {} ways",
+                                    self.getups.iter().flatten().count(),
+                                    self.reaches.iter().flatten().count()
                                 ));
                             }
                             if self.hit_reacts.count() > 0 {
@@ -2248,7 +2308,17 @@ impl CodeModV04 for MotionOverhaul {
             }
             if let (Some(f), Some(bank), Some(target)) = (motion.falls.get_mut(&frame.actor), &motion.bank, target) {
                 f.age += dt;
-                if f.rise.is_none() {
+                if !f.limp {
+                    if f.age >= fall::FALL_POWERED {
+                        f.limp = true;
+                        set_all(frame.actor, f.bodies, BodyMode::Limp);
+                        info(&format!("motion-overhaul: {:08X}: down after {:.1} s: the body goes limp", frame.actor, f.age));
+                    } else if let Some(map) = motion.rigs.get(&frame.actor) {
+                        if let Some(line) = fall_reach(f, frame.actor, bank, target, map, motion.reaches) {
+                            info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
+                        }
+                    }
+                } else if f.rise.is_none() {
                     if let Some(line) = fall_down(f, frame.actor, bank, target, motion.getups) {
                         info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
                     }
@@ -2453,7 +2523,7 @@ impl CodeModV04 for MotionOverhaul {
                     let way = V3 { x: hit.direction.x, y: hit.direction.y, z: hit.direction.z };
                     if let Some(f) = start_fall(frame.actor, target, &mut motion.rigs, facing, &hit.body_part, way, motion.hit_push) {
                         info(&format!(
-                            "motion-overhaul: {:08X}: a hit crippling the {} fells it: the whole body goes limp",
+                            "motion-overhaul: {:08X}: a hit crippling the {} fells it",
                             frame.actor,
                             hit.body_part
                         ));
