@@ -219,9 +219,8 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   `holster_out`, `holster_back` and `holster_down` the place of the
   weapon's middle (where it pivots) from the chest (units; 11 left, 1 in
   front, 15 below). Drawing and putting away play none of the game's
-  clips: the right hand takes the weapon from the sling and brings it up,
-  or brings it to the sling and lets go, in the clips' time, holding its
-  grip all the way (the intent's `weapon-move`). Pistols stay on the right hip.
+  clips (their reach to the back): the weapon goes straight between the
+  hand and the sling. Pistols stay on the right hip.
 
 ## Bake a bank
 

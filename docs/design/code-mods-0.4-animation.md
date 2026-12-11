@@ -1008,28 +1008,16 @@ what the game built. `read-game-clip`: §25. [design]
   intertia", about "a single pivot point where it is attached"]. `sway` (0 to 1) is how
   much of that swing is shown.
 - **Drawing it and putting it away.** The draw and unequip clips, which reach over the
-  shoulder to the back, do not play for a slung weapon; in their time at the equip rate
-  the weapon hand does the move (`player_body::SlingMove`) [design: owner 2026-12-11,
-  "the trigger hand stay attached (active IK) to the gun, for the duration of the lerp
-  to holstering ... lerp the hand IK to the trigger grip position then blend into the
-  drawn weapon pose, both ... within the same time frame as the original"]:
-  - *drawing*, for the first 40% the weapon hangs (and swings) in the sling while the
-    hand reaches its grip there; at 40% the hand takes it, and the arm eases from the
-    grip at the sling to the game's drawn pose while the body eases into it;
-  - *putting away*, the weapon stays in the hand while the arm brings the grip to the
-    sling's resting place (80% of the time) and the body eases out of the drawn pose (by
-    60%); there the hand lets go, the weapon hangs still from the sling and swings from
-    there, and the arm eases back to the body's pose.
-
-  The engine reaches the game pose's right arm to the grip (`reach_arm`, a two-bone
-  reach) and tells a pose mod the move in its intent, `weapon-move`: drawing or putting
-  away, how far along, the sling's bone, where the right hand holds the grip local to
-  that bone, how much of the hand's place that is (`hold`), and the drawn pose's share
-  for the rest of the body (`drawn`); the motion overhaul holds its own right hand there
-  (`retarget::hold`) and blends its body by `drawn`. The weapon's grip in the hand is
-  where the draw clip leaves the `Weapon` node, so the weapon stays on the hand all the
-  way. The log gives the anchor's and the grip's places in the bind pose the first time
-  a weapon hangs in the sling.
+  shoulder to the back, do not play for a slung weapon: the weapon goes between the hand
+  and the sling as the hands time it (in the hand from the draw's hand-over, in the sling
+  from the put-away's) [design: owner 2026-12-11, "disable the grab and put away
+  animations while the new holstering / sling is enabled"]. A slide from the hand to the
+  sling in the clip's time (the first try), then the right hand held to the grip by
+  two-bone IK through both moves, were tried on 2026-12-11 and taken out: some weapons
+  turned over in the hand, the hand missed the grip, and the sling's place drifted over
+  repeated draws [observed: owner, 2026-12-11]. Doing it well needs where each weapon
+  model is held (sockets), left for later. The log gives the anchor's and the grip's
+  places in the bind pose the first time a weapon hangs in the sling.
 - **The motion overhaul** hangs it from the chest, the grip 11 units left of and 15 below
   `Bip01 Spine2`, at the lower ribs: a rough rifle sling. The hip, tried first, looked
   wrong [observed: owner, 2026-12-10, "just bellow the left shoulder on the lower part of

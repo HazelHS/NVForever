@@ -1129,92 +1129,9 @@ struct Sling {
     /// The weapon's turn in the world and its angular velocity (radians per second).
     turn: Quat,
     spin: Vec3,
-    /// On its way between the sling and the hand, in place of the draw or put-away clip.
-    moving: Option<SlingMove>,
-    /// Drawing: where the weapon hung in the sling (its anchor's frame) when the hand
-    /// took it, the hand's place from then on.
-    grab: Option<Transform>,
-    /// The weapon was in the hand last frame: it hangs still when it goes to the sling.
-    was_held: bool,
-    /// The move this frame, for the code mod's motion intent (`weapon-move`).
-    out: Option<nvf_play::codemod_p4a::WeaponMove>,
     /// The weapon model measured and its middle, the centre of its meshes' bounds in the
     /// `Weapon` node's frame: the sling's pivot ([`measure_weapon`]).
     middle: Option<(Entity, Vec3)>,
-}
-
-/// A slung weapon drawn or put away without the game's clip, in its time [design: owner
-/// 2026-12-11, "the trigger hand stay attached (active IK) to the gun, for the duration
-/// of the lerp to holstering ... lerp the hand IK to the trigger grip position then blend
-/// into the drawn weapon pose"]. Drawing, the hand reaches for the grip while the weapon
-/// hangs in the sling (to [`DRAW_REACH`] of the time), then brings it to the drawn pose;
-/// putting away, the hand brings it to the sling (to [`STOW_LET_GO`]) and lets go.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct SlingMove {
-    drawing: bool,
-    /// Seconds since it began, and the seconds it takes (the game's clip's, at the
-    /// Equip Speed perks' rate).
-    t: f32,
-    length: f32,
-}
-
-/// Of a slung weapon's draw, the share the hand takes to reach the grip in the sling
-/// [design].
-const DRAW_REACH: f32 = 0.4;
-/// Of putting a slung weapon away, the share the hand holds it on its way to the sling
-/// [design].
-const STOW_LET_GO: f32 = 0.8;
-/// Of putting a slung weapon away, the share over which the body leaves the drawn pose
-/// [design].
-const STOW_BODY: f32 = 0.6;
-
-fn smooth01(k: f32) -> f32 {
-    let k = k.clamp(0.0, 1.0);
-    k * k * (3.0 - 2.0 * k)
-}
-
-impl SlingMove {
-    fn progress(&self) -> f32 {
-        (self.t / self.length.max(1e-3)).clamp(0.0, 1.0)
-    }
-
-    /// The weapon is in the hand (otherwise in the sling).
-    fn held(&self) -> bool {
-        let p = self.progress();
-        if self.drawing { p >= DRAW_REACH } else { p < STOW_LET_GO }
-    }
-
-    /// How much of the weapon hand's place is the sling's grip: up to all of it where
-    /// the hand takes or leaves the weapon there, none at the drawn end.
-    fn hold(&self) -> f32 {
-        let p = self.progress();
-        let at = if self.drawing { DRAW_REACH } else { STOW_LET_GO };
-        if p < at { smooth01(p / at) } else { 1.0 - smooth01((p - at) / (1.0 - at)) }
-    }
-
-    /// The drawn pose's share for the rest of the body.
-    fn drawn(&self) -> f32 {
-        let p = self.progress();
-        if self.drawing { smooth01((p - DRAW_REACH) / (1.0 - DRAW_REACH)) } else { 1.0 - smooth01(p / STOW_BODY) }
-    }
-}
-
-/// Puts an arm's hand (`bones`: upper arm, forearm, hand) at `target` (the model's
-/// space), `weight` of the way from where the clips hold it, by a two-bone reach.
-fn reach_arm(a: &mut Animator, bones: [Option<usize>; 3], target: Affine3A, weight: f32) {
-    let ([Some(upper), Some(fore), Some(hand)], true) = (bones, weight > 0.0) else { return };
-    let rot = |a: &Animator, b: usize| a.model_space(b).to_scale_rotation_translation().1;
-    let (u, k, h) = (a.model_space(upper).translation.into(), a.model_space(fore).translation.into(), a.model_space(hand).translation.into());
-    let (_, hand_turn, to) = target.to_scale_rotation_translation();
-    let (arm, elbow) = crate::foot_ik::two_bone(u, k, h, to, Vec3::NEG_Y);
-    let up = a.skel.parents[upper].map_or(Quat::IDENTITY, |p| rot(a, p));
-    let (upper_now, fore_now) = (rot(a, upper), rot(a, fore));
-    let upper_new = (arm * upper_now).normalize();
-    let fore_new = (arm * elbow * fore_now).normalize();
-    let w = weight.clamp(0.0, 1.0);
-    for (b, local) in [(upper, up.inverse() * upper_new), (fore, upper_new.inverse() * fore_new), (hand, fore_new.inverse() * hand_turn)] {
-        a.locals[b].rotation = a.locals[b].rotation.slerp(local.normalize(), w).normalize();
-    }
 }
 
 /// The meshes' bounds, place and visibility, to measure the weapon model.
@@ -1411,34 +1328,6 @@ mod sling_tests {
     /// The weight's place from the pivot.
     fn tip(q: Quat) -> Vec3 {
         q * Vec3::X * SLING_REACH
-    }
-
-    #[test]
-    fn a_slung_weapon_moves_between_sling_and_hand_in_the_clip_time() {
-        let at = |drawing: bool, p: f32| SlingMove { drawing, t: p * 0.8, length: 0.8 };
-        // Drawing: the hand reaches the grip at the sling, takes it, brings it up.
-        let d = |p| at(true, p);
-        assert!(!d(0.0).held() && d(0.0).hold() == 0.0 && d(0.0).drawn() == 0.0);
-        assert!(!d(0.39).held() && d(0.39).hold() > 0.99 && d(0.39).drawn() == 0.0);
-        assert!(d(0.4).held() && d(0.4).hold() == 1.0);
-        assert!(d(1.0).held() && d(1.0).hold() == 0.0 && d(1.0).drawn() == 1.0);
-        // Putting away: the hand brings it to the sling and lets go there.
-        let a = |p| at(false, p);
-        assert!(a(0.0).held() && a(0.0).hold() == 0.0 && a(0.0).drawn() == 1.0);
-        assert!(a(0.79).held() && a(0.79).hold() > 0.99 && a(0.79).drawn() == 0.0);
-        assert!(!a(0.8).held() && a(0.8).hold() == 1.0);
-        assert!(!a(1.0).held() && a(1.0).hold() == 0.0);
-        // Smooth: no jump of the hand's share from frame to frame (60 a second; the
-        // quickest part, the arm back after letting go, 0.16 s here, moves at most about
-        // 0.16 a frame).
-        for drawing in [true, false] {
-            let mut last = at(drawing, 0.0).hold();
-            for i in 1..=48 {
-                let h = SlingMove { drawing, t: i as f32 / 60.0, length: 0.8 }.hold();
-                assert!((h - last).abs() < 0.2, "{drawing} {i}: {last} -> {h}");
-                last = h;
-            }
-        }
     }
 
     #[test]
@@ -4269,26 +4158,17 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             };
             Some((spec, anchor?, rig.weapon_node?))
         });
-    if slung.is_none() {
-        rig.sling.moving = None;
-    }
     for ev in events {
         match ev {
-            // A slung weapon is drawn and put away without the game's clips, which reach
-            // over the shoulder to the back: the hand takes it from the sling or brings it
-            // there, holding its grip, in the clip's time ([`SlingMove`]).
-            HandEvent::StartHolster | HandEvent::StartDraw if slung.is_some() => {
-                let drawing = matches!(ev, HandEvent::StartDraw);
-                let clip = if drawing { &draw } else { &put_away };
-                let length = clip.as_ref().map_or(0.5, |c| c.clip.length() / f.equip_rate.max(0.01));
-                rig.sling.moving = Some(SlingMove { drawing, t: 0.0, length });
-                rig.sling.grab = None;
+            // A slung weapon is drawn and put away with neither the equip nor the unequip
+            // clip, which reach over the shoulder to the back: it goes between the hand and
+            // the sling as the hands time it [design: owner 2026-12-11, "disable the grab
+            // and put away animations while the new holstering / sling is enabled"; a hand
+            // reaching the sling waits on sockets for the weapon models].
+            HandEvent::StartDraw | HandEvent::StartHolster if slung.is_some() => {
                 rig.animator.cut(TAG_EQUIP);
-                if drawing {
-                    info!("player body: the hand takes the weapon from the sling and draws it in {length:.2} s (no draw clip)");
-                } else {
-                    info!("player body: the hand brings the weapon from the drawn pose to the sling in {length:.2} s (no put-away clip)");
-                }
+                let what = if matches!(ev, HandEvent::StartDraw) { "drawn" } else { "put away" };
+                info!("player body: the slung weapon is {what} with no clip");
             }
             // At the Equip Speed perks' rate (Quick Draw), as the hands time it.
             // With movement inertia in first person the clip shows at once and the arms ease
@@ -4326,35 +4206,18 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             HandEvent::ToHolster | HandEvent::Drawn | HandEvent::Holstered => {}
         }
     }
-    // The move goes on until its time is up and the hands are done (so the game's clip
-    // never starts at its end), or until the hands turn the other way.
-    if let Some(m) = rig.sling.moving.as_mut() {
-        m.t += f.dt;
-        let done = m.progress() >= 1.0;
-        let ends = match f.hands.phase {
-            WeaponPhase::Drawing => !m.drawing,
-            WeaponPhase::Holstering => m.drawing,
-            WeaponPhase::Drawn => !m.drawing || done,
-            WeaponPhase::Holstered => m.drawing || done,
-        };
-        if ends {
-            rig.sling.moving = None;
-        }
-    }
-    // The weapon is in the hand: as the hands have it, or as a slung weapon's move does.
-    let held = rig.sling.moving.map_or(f.hands.in_hand, |m| m.held());
     // In the hand, the `Weapon` node rests where the draw clip leaves it: the aim and
     // movement clips of some types (`2hh`, `1hp`) do not drive it, and the draw, attack
     // and reload clips that do agree on the place [observed: animation.md §9.7;
     // hypothesis: the game leaves the node where the last clip put it].
     if let Some(n) = rig.weapon_node {
-        let rest = draw.as_ref().filter(|_| held).and_then(|c| c.weapon_end(skel.locals[n]));
+        let rest = draw.as_ref().filter(|_| f.hands.in_hand).and_then(|c| c.weapon_end(skel.locals[n]));
         rig.animator.set_rest(n, rest);
     }
     // So do the weapon's parts the draw clip moves: the 9mm pistol's hammer stays cocked
     // while held, as its draw clip leaves it; the aim clip does not key it [observed:
     // animation.md §9.8, the game's 9mm cocked at idle in the owner's screenshot].
-    rig.animator.set_extra_rest(draw.as_ref().filter(|_| held).map(|c| &c.clip));
+    rig.animator.set_extra_rest(draw.as_ref().filter(|_| f.hands.in_hand).map(|c| &c.clip));
     // In the hand, the weapon hangs from the bone the draw clip's `prn:` names (`Bip01 R
     // ForeTwist` for fists, `Bip01 R Hand` for a rifle), taken from the draw clip of the
     // weapon held now: a weapon equipped while another is out (a script's EquipItem after
@@ -4362,9 +4225,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // (before 2026-10-20 the bone was taken only when a draw put the weapon in the hand,
     // and a varmint rifle given after drawing the fists hung from the forearm, below the
     // first-person view).
-    // A slung weapon on its way between the sling and the hand is in the hand while the
-    // move holds it there ([`SlingMove::held`]).
-    if held {
+    if f.hands.in_hand {
         rig.weapon_parent = draw.as_ref().and_then(|c| c.keys.prn.as_ref()).and_then(|(_, b)| bone(b)).or_else(|| bone("Bip01 R Hand"));
         rig.holstered_weapon = None;
         rig.sling.on = false;
@@ -4597,8 +4458,8 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             debug!("player {:?} rig: jam clip {}", rig.view, c.path);
         }
     }
-    // (Not the unequip clip of a weapon sliding to a code mod's sling.)
-    if matches!(f.hands.phase, WeaponPhase::Drawing | WeaponPhase::Holstering) && rig.sling.moving.is_none() {
+    // (Neither clip for a weapon in a code mod's sling.)
+    if matches!(f.hands.phase, WeaponPhase::Drawing | WeaponPhase::Holstering) && slung.is_none() {
         let c = if f.hands.phase == WeaponPhase::Drawing { &draw } else { &put_away };
         if let Some(c) = c {
             want.push((c.clone(), TAG_EQUIP, 1.0, Mode::Once));
@@ -4907,11 +4768,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     a.pose();
     // A code mod's sling: the weapon hangs at its place from its anchor bone, swinging
     // about it.
-    if rig.sling.on && !held {
-        if rig.sling.was_held {
-            // Let go of at the sling's place: it hangs still from there.
-            rig.sling.last = None;
-        }
+    if rig.sling.on && !f.hands.in_hand {
         if let (Some(w), Some(p), Some(spec)) = (rig.weapon_node, rig.weapon_parent, f.sling) {
             let a = &rig.animator;
             let anchor_bind = bind_model(&a.skel.locals, &a.skel.parents, p);
@@ -4923,44 +4780,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             let (_, anchor_turn, _) = (affine(root) * a.model_space(p)).to_scale_rotation_translation();
             let pivot = (affine(root) * a.model_space(p)).transform_point3(place);
             let turn = swing_sling(&mut rig.sling, pivot, (anchor_turn * still.rotation).normalize(), root.rotation, f.dt, spec.sway);
-            let local = hang(place, (anchor_turn.inverse() * turn).normalize(), scale, middle);
-            // Drawing: the hand reaches for it where it hangs now.
-            if rig.sling.moving.is_some_and(|m| m.drawing) {
-                rig.sling.grab = Some(local);
-            }
-            rig.animator.locals[w] = local;
-        }
-    }
-    rig.sling.was_held = held;
-    // A slung weapon's move: the weapon hand on the grip ([`SlingMove`]).
-    rig.sling.out = None;
-    if let (Some(m), Some((spec, anchor, n))) = (rig.sling.moving, slung) {
-        let hand = bone("Bip01 R Hand");
-        let grip_bone = draw.as_ref().and_then(|c| c.keys.prn.as_ref()).and_then(|(_, b)| bone(b)).or(hand);
-        let grip = draw.as_ref().and_then(|c| c.weapon_end(skel.locals[n])).unwrap_or(skel.locals[n]);
-        if let (Some(hand), Some(grip_bone)) = (hand, grip_bone) {
-            let a = &rig.animator;
-            // Where the weapon is when the hand holds it at the sling: where it hung
-            // when the hand took it (drawing), or its resting place (putting away).
-            let still = || {
-                let middle = rig.sling.middle.map_or(Vec3::ZERO, |(_, m)| m);
-                sling_local(&spec, bind_model(&a.skel.locals, &a.skel.parents, anchor), a.locals[n].scale, middle)
-            };
-            let weapon = if m.drawing { rig.sling.grab.unwrap_or_else(still) } else { still() };
-            let hand_in_grip = a.model_space(grip_bone).inverse() * a.model_space(hand);
-            let at = affine(weapon) * affine(grip).inverse() * hand_in_grip;
-            let (hold, drawn) = (m.hold(), m.drawn());
-            let target = a.model_space(anchor) * at;
-            reach_arm(&mut rig.animator, ["Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand"].map(bone), target, hold);
-            let (_, rot, pos) = at.to_scale_rotation_translation();
-            rig.sling.out = Some(nvf_play::codemod_p4a::WeaponMove {
-                drawing: m.drawing,
-                progress: m.progress(),
-                anchor: skel.names.get(anchor).cloned().flatten().unwrap_or_default(),
-                hand: nvf_play::codemod_p4a::fnv_codemod::phase4a::BonePose { rot: rot.to_array(), pos: pos.to_array() },
-                hold,
-                drawn,
-            });
+            rig.animator.locals[w] = hang(place, (anchor_turn.inverse() * turn).normalize(), scale, middle);
         }
     }
     // Which way the weapon model's top faces, read once a weapon while it is aimed in
@@ -5947,7 +5767,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (turn_by_mod, holster_by_mod, weapon_bounds, weapon_move)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::control::TurnByMod>>, Option<Res<nvf_play::codemod_p4a::HolsterByMod>>, WeaponBounds, Option<ResMut<nvf_play::codemod_p4a::WeaponMoveNow>>)),
+    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (turn_by_mod, holster_by_mod, weapon_bounds)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::control::TurnByMod>>, Option<Res<nvf_play::codemod_p4a::HolsterByMod>>, WeaponBounds)),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -6519,11 +6339,6 @@ fn drive_body(
         measure_weapon(&mut body.third, frame.drawn.unwrap_or(frame.prefix), &sighting_nodes, &weapon_bounds);
     }
     let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents, &script_edited)).map(|(e, _)| e + eye_sink);
-    if let Some(mut m) = weapon_move {
-        if m.0 != body.third.sling.out {
-            m.0 = body.third.sling.out.clone();
-        }
-    }
     // The third-person body's melee attack clip carries the player by its root's travel
     // (actors.md §8.13), turned by the heading and scaled with the body.
     if let Some(d) = body.third.carry.filter(|_| dt > 0.0) {

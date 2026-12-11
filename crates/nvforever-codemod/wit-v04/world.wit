@@ -70,26 +70,6 @@ interface motion-types {
         full-speed: f32,
     }
 
-    // A weapon in a code mod's sling (movement-control.set-holster) on its way
-    // between the sling and the hand, in place of the game's draw or put-away
-    // clip and in its time: `drawing` or putting away, and how far along (0 to
-    // 1). The engine moves the weapon: it hangs in the sling while the hand
-    // reaches for it and after the hand lets go, and in the hand between.
-    // `hand` is where the weapon hand (`Bip01 R Hand`) holds its grip, local
-    // to the `anchor` bone the sling hangs from, so a mod puts the hand there
-    // on its own pose; `hold` is how much of the hand's place that is (0 to 1:
-    // all of it while the weapon is in the hand away from the game's grip),
-    // and `drawn` the share of the drawn weapon's pose for the rest of the
-    // body (the game's aim, 0 holstered to 1 drawn).
-    record weapon-move {
-        drawing: bool,
-        progress: f32,
-        anchor: string,
-        hand: bone-pose,
-        hold: f32,
-        drawn: f32,
-    }
-
     // What the actor wants to do this frame. The player's comes from input; an
     // NPC's from its AI and path following.
     record intent {
@@ -105,8 +85,6 @@ interface motion-types {
         path-corners: list<vec3>,
         // The stick's push (none with keys, and for NPCs).
         analog: option<analog-push>,
-        // A slung weapon being drawn or put away (the player's only).
-        weapon-move: option<weapon-move>,
     }
 
     record ground-sample {

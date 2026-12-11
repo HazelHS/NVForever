@@ -468,14 +468,13 @@ front and side views of a rifle slung so, 43°, then 7° more down at their word
 swinging freely about that one pivot as a hanging weight with inertia (`holster_sway` 1)
 [design: owner 2026-12-10, from a reference picture; 2026-12-11]. The left hip, tried
 first, looked wrong [observed: owner, 2026-12-10]. Drawing it and putting it away play
-none of the game's clips (their reach over the shoulder); in their time the right hand
-does it, the weapon on its grip all the way: drawing, it reaches the grip at the sling
-(the first 40%) and brings the weapon up as the body eases into the drawn pose; putting
-away, it brings the weapon to the sling (80%), the body easing out of the drawn pose, and
-lets go [design: owner 2026-12-11, "the trigger hand stay attached (active IK) to the
-gun"]. The engine says where the hand holds the grip, local to the sling's bone, in the
-intent's `weapon-move`; the mod holds its own right arm there by two-bone IK
-(`retarget::hold`), `hold` of the way, and blends its spine and left arm by `drawn`. The place and the angles
+none of the game's clips (their reach over the shoulder): the weapon goes between the
+hand and the sling as the hands time it [design: owner 2026-12-11, "disable the grab and
+put away animations while the new holstering / sling is enabled"]. A right hand held to
+the grip by IK through the move was tried the same day and taken out: some weapons turned
+over in the hand, the hand missed the grip, and the sling's place drifted over repeated
+draws [observed: owner, 2026-12-11]; doing it well needs the weapon models' sockets
+(where the hand holds each), left for later. The place and the angles
 are first guesses, to be checked in play.
 
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon

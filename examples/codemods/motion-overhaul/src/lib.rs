@@ -606,8 +606,6 @@ struct Pending {
     speed: f32,
     /// Aiming (the intent's aim point).
     aiming: bool,
-    /// A slung weapon being drawn or put away.
-    sling_move: Option<SlingMove>,
 }
 
 /// A frame's asked and real capsule moves (world x, y) and its seconds.
@@ -763,19 +761,6 @@ struct Target {
     /// all but those under the hands (the fingers' grip and the weapon stay
     /// the game's).
     aim: Option<(AimSet, Vec<u32>)>,
-    /// The skeleton's bone names (a slung weapon's anchor bone).
-    names: Vec<String>,
-}
-
-/// A slung weapon on its way between the sling and the hand (the intent's
-/// `weapon-move`): the drawn pose's share for the body, how much of the
-/// weapon hand's place is on the grip at the sling, the bone the sling hangs
-/// from and the hand's place local to it.
-struct SlingMove {
-    drawn: f32,
-    hold: f32,
-    anchor: String,
-    hand: (Q, V3),
 }
 
 /// Motion-instance memory.
@@ -1134,7 +1119,6 @@ impl Motion {
                     all,
                     body,
                     aim,
-                    names: skeleton.names.clone(),
                 })
             }
             Err(e) => {
@@ -1721,15 +1705,7 @@ impl CodeModV04 for MotionOverhaul {
                         }
                         feet_z.insert(out.len(), z);
                     }
-                    // A slung weapon drawn or put away: the engine moves it and
-                    // says how the arms and body go with it.
-                    let sling_move = frame.intent.weapon_move.as_ref().map(|m| SlingMove {
-                        drawn: m.drawn,
-                        hold: m.hold,
-                        anchor: m.anchor.clone(),
-                        hand: (q(m.hand.rot).normalized(), v3(m.hand.pos)),
-                    });
-                    let arms_to_game = frame.intent.weapon_drawn || sling_move.is_some();
+                    let arms_to_game = frame.intent.weapon_drawn;
                     let used = blend.used.clone();
                     motion.pending.insert(
                         frame.actor,
@@ -1742,7 +1718,6 @@ impl CodeModV04 for MotionOverhaul {
                             planned: moved,
                             speed: sim.speed(),
                             aiming: frame.intent.aim_target.is_some(),
-                            sling_move,
                         },
                     );
                     let crouch_note = if motion.db.is_some() {
@@ -1873,12 +1848,9 @@ impl CodeModV04 for MotionOverhaul {
                 &pending.adjust,
             );
             // The weapon aim eases in on a draw and out on a holster.
-            // A slung weapon's draw or put-away sets it as the weapon moves.
             let share = motion.aim.entry(post.actor).or_insert(0.0);
             let step = dt / AIM_EASE;
-            *share = if let Some(m) = &pending.sling_move {
-                m.drawn.clamp(0.0, 1.0)
-            } else if pending.arms_to_game {
+            *share = if pending.arms_to_game {
                 (*share + step).min(1.0)
             } else {
                 (*share - step).max(0.0)
@@ -1894,8 +1866,7 @@ impl CodeModV04 for MotionOverhaul {
             } else {
                 &target.all
             };
-            let moving = pending.sling_move.as_ref();
-            if let (Some((set, drawn)), Some(game), true) = (&target.aim, &game, share > 0.0 || moving.is_some()) {
+            if let (Some((set, drawn)), Some(game), true) = (&target.aim, &game, share > 0.0) {
                 // The spine bends part way into the game's aim; the hands go
                 // where the game's weapon clips hold them, the arms reaching
                 // by IK from our shoulders.
@@ -1929,14 +1900,6 @@ impl CodeModV04 for MotionOverhaul {
                         }
                     }
                     bones = drawn;
-                    // The weapon hand on the slung weapon's grip, where the
-                    // engine holds it (local to the sling's bone).
-                    if let Some(m) = moving {
-                        let anchor = target.names.iter().position(|n| *n == m.anchor);
-                        if let (Some(anchor), Some(&arm)) = (anchor, set.arms.first()) {
-                            target.rig.hold(&mut local, arm, anchor, m.hand, m.hold);
-                        }
-                    }
                     let far = reach.iter().copied().fold(0.0, f32::max);
                     let said = motion.aim_said.entry(post.actor).or_insert(f32::MAX);
                     *said += dt;

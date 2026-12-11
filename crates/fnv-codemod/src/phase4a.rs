@@ -301,12 +301,6 @@ pub struct BonePose {
     pub pos: [f32; 3],
 }
 
-impl Default for BonePose {
-    fn default() -> Self {
-        Self::IDENTITY
-    }
-}
-
 impl BonePose {
     pub const IDENTITY: Self = Self {
         rot: [0.0, 0.0, 0.0, 1.0],
@@ -399,23 +393,6 @@ pub struct Intent {
     /// for NPCs.
     #[serde(default)]
     pub analog: Option<AnalogPush>,
-    /// A slung weapon being drawn or put away (the WIT `weapon-move`).
-    #[serde(default)]
-    pub weapon_move: Option<WeaponMove>,
-}
-
-/// A weapon in a code mod's sling on its way between the sling and the hand (the WIT
-/// `weapon-move`): drawing or putting away, how far along (0 to 1), where the weapon
-/// hand holds the grip in the frame of the `anchor` bone the sling hangs from, how much
-/// of the hand's place that is, and the drawn pose's share for the rest of the body.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WeaponMove {
-    pub drawing: bool,
-    pub progress: f32,
-    pub anchor: String,
-    pub hand: BonePose,
-    pub hold: f32,
-    pub drawn: f32,
 }
 
 /// How far a stick is pushed (0–1) and the ground speeds, units/s, of a walk and of a
