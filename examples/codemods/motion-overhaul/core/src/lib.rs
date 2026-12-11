@@ -5,6 +5,7 @@
 pub mod air;
 pub mod bank;
 pub mod graph;
+pub mod kick;
 pub mod look;
 pub mod math;
 pub mod mm;

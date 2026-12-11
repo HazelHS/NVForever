@@ -47,6 +47,13 @@ min = 0.0
 max = 30.0
 description = "With a weapon drawn: how much further (game units) the hands are moved out ahead while turning, all of it in a sharp turn, so the weapon stays in front of the shoulder."
 
+[recoil]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+description = "How much a shot kicks the upper body back and a little aside (0 none, 1 the weapon type's own kick, up to 3); the arms and weapon ride it and the spring settles in about 0.3 s."
+
 [look_at]
 type = "bool"
 default = true

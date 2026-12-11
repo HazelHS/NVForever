@@ -475,7 +475,7 @@ note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NV
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "player-body"]
 paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/codemod_p4a.rs", "examples/codemods/motion-overhaul/**"]
-env = { NVF_PLAY_TEST_GIVE = "0007EA24:1,00004240:20", NVF_PLAY_TEST_CONSOLE = "3:player.equipitem 0007EA24;3.3:close", NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "4.5:view,5:zoom=260,5.5:orbit=90:5,8:orbit=180:5,10:orbit=90:5,10.5:weapon,12:aim,13.5:release,14:weapon", NVF_PLAY_TEST_MOVE = "17:1:0,19.5:0:0", NVF_PLAY_TEST_SHOTS = "7:{repo}/target/smoke/motion-sling-side.png,9.5:{repo}/target/smoke/motion-sling-front.png,13.9:{repo}/target/smoke/motion-sling-held.png,14.3:{repo}/target/smoke/motion-sling-stow-0.3.png,14.6:{repo}/target/smoke/motion-sling-stow-0.6.png,15:{repo}/target/smoke/motion-sling-stow-1.0.png,16.5:{repo}/target/smoke/motion-sling-stowed.png,18:{repo}/target/smoke/motion-sling-run.png,18.5:{repo}/target/smoke/motion-sling-run-2.png,19.9:{repo}/target/smoke/motion-sling-stop.png" }
+env = { NVF_PLAY_TEST_GIVE = "0007EA24:1,00004240:20", NVF_PLAY_TEST_CONSOLE = "3:player.equipitem 0007EA24;3.3:close", NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "4.5:view,5:zoom=260,5.5:orbit=90:5,8:orbit=180:5,10:orbit=90:5,10.5:weapon,12:aim,12.8:fire,13.5:release,14:weapon", NVF_PLAY_TEST_MOVE = "17:1:0,19.5:0:0", NVF_PLAY_TEST_SHOTS = "7:{repo}/target/smoke/motion-sling-side.png,9.5:{repo}/target/smoke/motion-sling-front.png,13.9:{repo}/target/smoke/motion-sling-held.png,14.3:{repo}/target/smoke/motion-sling-stow-0.3.png,14.6:{repo}/target/smoke/motion-sling-stow-0.6.png,15:{repo}/target/smoke/motion-sling-stow-1.0.png,16.5:{repo}/target/smoke/motion-sling-stowed.png,18:{repo}/target/smoke/motion-sling-run.png,18.5:{repo}/target/smoke/motion-sling-run-2.png,19.9:{repo}/target/smoke/motion-sling-stop.png" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 21
 expect = [
@@ -484,6 +484,7 @@ expect = [
   { re = "player body: aiming the \\w+, the weapon's up is its local \\(-?0\\.\\d\\d, 0\\.9\\d, ", label = "the weapon model's up is its +Y (WEAPON_UP)" },
   { text = 'player body: the slung weapon is drawn with no clip', label = "drawing the slung rifle plays no draw clip" },
   { text = 'player body: the slung weapon is put away with no clip', label = "putting the rifle away plays no put-away clip" },
+  { text = 'codemod[motion-overhaul]: motion-overhaul: 00000014: a 2hr shot kicks the upper body 4.5 degrees back', label = "a shot kicks the upper body back (recoil)" },
   { re = 'player body: the 2hr model is \d+ units long and \d+ high, its middle \(-?\d+\.\d, -?\d+\.\d, -?\d+\.\d\) from its grip: the sling.s pivot', label = "the rifle model's middle is measured for the sling's pivot" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]

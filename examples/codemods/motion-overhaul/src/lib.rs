@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use motion_core::air;
 use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
+use motion_core::kick::{self, Kick};
 use motion_core::look::{Look, LookLimits, LookSet};
 use motion_core::math::{Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
@@ -33,7 +34,7 @@ use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
     anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActionFlags,
-    ActorFrameIn, ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
+    ActorFrameIn, ActorPost, AnimEvent, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
     HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
     TurnMode,
 };
@@ -109,6 +110,10 @@ const AIM_TURN_AHEAD: f32 = 6.0;
 /// (made to sum to 1 over those found), measured in the chest's frame.
 const LOOK_CHAIN: [(&str, f32); 3] = [("Bip01 Neck", 0.2), ("Bip01 Neck1", 0.3), ("Bip01 Head", 0.5)];
 const LOOK_CHEST: [&str; 2] = ["Bip01 Spine2", "Bip01 Spine1"];
+/// The spine bones a shot's kick tips back, lowest first, with their shares.
+const KICK_SPINE: [(&str, f32); 3] = [("Bip01 Spine", 0.2), ("Bip01 Spine1", 0.3), ("Bip01 Spine2", 0.5)];
+/// A shot's sideways kick against its upward one, at most (either way).
+const KICK_SIDE: f32 = 0.3;
 const TURN_FULL: f32 = 0.5;
 const AHEAD_FROM: f32 = 150.0;
 const AHEAD_FULL: f32 = 550.0;
@@ -613,6 +618,9 @@ struct Pending {
     aiming: bool,
     /// Where the head looks, in the model (the intent's look point).
     look: Option<V3>,
+    /// Shots fired since the last frame, and the weapon type.
+    shots: u32,
+    weapon_type: String,
 }
 
 /// A frame's asked and real capsule moves (world x, y) and its seconds.
@@ -770,6 +778,8 @@ struct Target {
     aim: Option<(AimSet, Vec<u32>)>,
     /// The head look's bones ([`LOOK_CHAIN`]).
     look: Option<LookSet>,
+    /// The spine a shot's kick tips ([`KICK_SPINE`]).
+    kick: Option<LookSet>,
 }
 
 /// Motion-instance memory.
@@ -821,6 +831,13 @@ struct Motion {
     looks: HashMap<u32, Look>,
     look_on: bool,
     look_limits: LookLimits,
+    /// Each actor's shot kick, the share of the kick shown (config `recoil`)
+    /// and the shots so far (each shot's sideways kick from it).
+    kicks: HashMap<u32, Kick>,
+    recoil: f32,
+    shots: u32,
+    /// The weapon type each actor's kick was last logged for.
+    kick_told: HashMap<u32, String>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -998,6 +1015,11 @@ impl Motion {
                 look_limits.down.to_degrees()
             ));
         }
+        let recoil = get("recoil", 1.0).clamp(0.0, 3.0);
+        if self.curve_age.is_none() || recoil != self.recoil {
+            info(&format!("motion-overhaul: a shot kicks the upper body back, {recoil:.2} of the weapon type's kick"));
+        }
+        self.recoil = recoil;
         self.look_on = look_on;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
@@ -1165,12 +1187,20 @@ impl Motion {
                     )),
                     None => warn(&format!("motion-overhaul: {actor:08X}: no chest, neck or head bones: no head look")),
                 }
+                let kick = LookSet::new(
+                    &skeleton.parents,
+                    LOOK_CHEST.iter().find_map(|n| find(n)),
+                    &KICK_SPINE.map(|(n, share)| (find(n), share)),
+                    forward,
+                    rig.frame.rotate(V3 { x: 0.0, y: 0.0, z: 1.0 }),
+                );
                 Some(Target {
                     rig,
                     all,
                     body,
                     aim,
                     look,
+                    kick,
                 })
             }
             Err(e) => {
@@ -1776,6 +1806,8 @@ impl CodeModV04 for MotionOverhaul {
                                 let (dx, dy) = (t.x - frame.root.pos.x, t.y - frame.root.pos.y);
                                 V3 { x: dx * c - dy * s, y: dx * s + dy * c, z: t.z - frame.root.pos.z }
                             }),
+                            shots: frame.events.iter().filter(|e| matches!(e, AnimEvent::Fire)).count() as u32,
+                            weapon_type: frame.intent.weapon_type.clone(),
                         },
                     );
                     let crouch_note = if motion.db.is_some() {
@@ -1973,6 +2005,29 @@ impl CodeModV04 for MotionOverhaul {
                             ahead.length()
                         ));
                     }
+                }
+            }
+            // A shot kicks the upper body back (and a little aside), a spring
+            // that settles; the arms and the weapon ride the chest.
+            let up = kick::recoil(&pending.weapon_type).filter(|_| pending.arms_to_game).map_or(0.0, |r| r * motion.recoil);
+            if pending.shots > 0 && up > 0.0 && motion.kick_told.get(&post.actor) != Some(&pending.weapon_type) {
+                info(&format!(
+                    "motion-overhaul: {:08X}: a {} shot kicks the upper body {:.1} degrees back",
+                    post.actor,
+                    pending.weapon_type,
+                    up.to_degrees()
+                ));
+                motion.kick_told.insert(post.actor, pending.weapon_type.clone());
+            }
+            for _ in 0..pending.shots {
+                motion.shots = motion.shots.wrapping_add(1);
+                let side = (motion.shots.wrapping_mul(2_654_435_761) >> 16 & 0xff) as f32 / 127.5 - 1.0;
+                motion.kicks.entry(post.actor).or_default().hit(up, up * KICK_SIDE * side);
+            }
+            if let Some(k) = motion.kicks.get_mut(&post.actor) {
+                k.step(dt);
+                if let (Some(set), false) = (&target.kick, k.still()) {
+                    target.rig.look(&mut local, set, k.angle[1], k.angle[0]);
                 }
             }
             // The head turns toward where the actor looks (for the player, where

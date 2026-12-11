@@ -435,6 +435,17 @@ the head easing back ahead rather than swinging across. It eases over about 0.15
 alike at any frame rate. NPCs look where the engine's intent says, when it says (none
 yet). `look_at` turns it off. Unit tests in `core/src/look.rs`.
 
+**Recoil** (as built, 2026-12-11; core `kick`, config `recoil`). Layer 4's first additive:
+each `fire` event kicks a damped spring (28 rad/s, damping 0.55: the peak about 0.05 s
+after the shot, settled within about 0.3 s, stepped by its exact solution so any frame
+rate shows the same kick) that tips the upper body back, spread up `Bip01 Spine` 0.2,
+`Spine1` 0.3 and `Spine2` 0.5 in the chest's frame, and a little aside (up to 0.3 of the
+kick either way, varying shot to shot). The arms and the weapon ride the chest; the head
+look, laid on after it, keeps the eyes on the point. By weapon type: `1hp` 2.5°, `2ha`
+2°, `2hr` 4.5°, `2hh` 3°, `2hl` 6°, none for melee and unarmed; kicks pile up to at most
+20° [design; values by eye]. `recoil` scales it (0 none, up to 3). The game's own attack
+clips still move the hands as they do. Smoke `codemod-motion-overhaul-sling` fires once.
+
 **Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
@@ -601,7 +612,7 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 |---|---|---|
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
-| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks (§8 as built) |
+| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
