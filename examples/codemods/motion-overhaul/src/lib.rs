@@ -29,6 +29,8 @@ use motion_core::sim::{self, Sim};
 use motion_core::stick::Curve;
 use motion_core::traverse::{self, Beyond, Crossing, Kind, Sight, Timing};
 use nvforever_codemod::config;
+use nvforever_codemod::v02::spatial_query;
+use nvforever_codemod::{actors, events, refs, Event};
 use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
@@ -850,6 +852,85 @@ static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
 /// the sprint and the holster are sent again on it when their settings change.
 static MOVEMENT: Mutex<Option<MovementClaim>> = Mutex::new(None);
 
+/// NPCs within this many units of the player are posed by the mod, nearest
+/// first, up to config `npc_count` (milestone D, anim-overhaul-mod.md §10);
+/// past [`NPC_LET_GO`] they go back to the game [design; values hypothesis:
+/// inside the engine's every-frame range, `LOD_NEAR` 1024, to its every-second].
+const NPC_REACH: f32 = 1500.0;
+const NPC_LET_GO: f32 = 2000.0;
+/// Seconds between looks for NPCs to take or let go.
+const NPC_LOOK_EVERY: f32 = 1.0;
+const NPC_COUNT: f32 = 6.0;
+
+/// The gameplay instance's NPC pose claims and the time since it last looked.
+#[derive(Default)]
+struct Npcs {
+    claims: HashMap<u32, pose_control::PoseClaim>,
+    since: f32,
+    count: usize,
+}
+
+static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
+
+/// Takes the pose of the people (actors with a race: not creatures) near the
+/// player, nearest first, up to `npc_count`, and lets go of those gone far,
+/// dead or over the count. Their movement stays the game's.
+fn look_for_npcs(dt: f32) {
+    let mut guard = NPCS.lock().unwrap();
+    let npcs = guard.get_or_insert_with(Npcs::default);
+    npcs.since += dt;
+    if npcs.since < NPC_LOOK_EVERY {
+        return;
+    }
+    npcs.since = 0.0;
+    let count = config::get_float("npc_count").map_or(NPC_COUNT, |v| v as f32).clamp(0.0, 12.0) as usize;
+    if count != npcs.count {
+        info(&format!("motion-overhaul: up to {count} people near the player are posed by motion matching"));
+        npcs.count = count;
+    }
+    let Ok(at) = refs::position(PLAYER) else { return };
+    let mut near: Vec<(f32, u32)> = spatial_query::actors_in_radius(at, NPC_LET_GO, 64)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|&a| a != PLAYER && !actors::is_dead(a) && actors::race(a).is_ok())
+        .filter_map(|a| Some((refs::distance(PLAYER, a).ok()?, a)))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Kept: those still within reach of letting go, nearest first, to the count.
+    let keep: Vec<u32> = near
+        .iter()
+        .filter(|(d, a)| *d <= NPC_REACH || (npcs.claims.contains_key(a) && *d <= NPC_LET_GO))
+        .take(count)
+        .map(|&(_, a)| a)
+        .collect();
+    let gone: Vec<u32> = npcs.claims.keys().copied().filter(|a| !keep.contains(a)).collect();
+    for actor in gone {
+        if let Some(claim) = npcs.claims.remove(&actor) {
+            let _ = pose_control::release_pose(claim);
+            info(&format!("motion-overhaul: {actor:08X} goes back to the game's pose"));
+        }
+    }
+    for actor in keep {
+        if npcs.claims.contains_key(&actor) {
+            continue;
+        }
+        let spec = ClaimSpec {
+            bones: ClaimBones::All,
+            extra: Vec::new(),
+            priority: 60,
+            // The game's own pose comes along for the weapon aim.
+            vanilla_as_input: true,
+        };
+        match pose_control::claim_pose(actor, &spec) {
+            Ok(claim) => {
+                info(&format!("motion-overhaul: {actor:08X} is posed by motion matching"));
+                npcs.claims.insert(actor, claim);
+            }
+            Err(e) => warn(&format!("motion-overhaul: {actor:08X} not claimed: {}", e.message)),
+        }
+    }
+}
+
 /// Sends the camera (config `camera_*`), the controller's sprint (`pad_sprint_toggle`)
 /// and the holster (`holster_*`) on the player's movement claim.
 fn send_movement_settings(movement: MovementClaim) {
@@ -1393,7 +1474,21 @@ impl CodeModV04 for MotionOverhaul {
         // settings change in the menu (`on_config_changed`).
         send_movement_settings(movement);
         *MOVEMENT.lock().unwrap() = Some(movement);
+        // People near the player: looked for each second.
+        if let Err(e) = events::subscribe(events::Filter {
+            kind: events::Kind::Tick,
+            subject: None,
+            form: None,
+        }) {
+            warn(&format!("motion-overhaul: no NPCs posed: {}", e.message));
+        }
         Ok(())
+    }
+
+    fn on_event(event: Event) {
+        if let Event::Tick(dt) = event {
+            look_for_npcs(dt);
+        }
     }
 
     fn on_config_changed(key: &str) {

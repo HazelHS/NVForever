@@ -2211,6 +2211,12 @@ pub trait LivePhase2bQueries {
         radius: f32,
         height: f32,
     ) -> Option<HostSweepHit>;
+    /// A sweep that never hits actor `ignore`'s own capsule (Code Mods 0.4
+    /// `spatial-batch`). By default the plain [`Self::sweep_capsule`].
+    fn sweep_capsule_for(&self, from: [f32; 3], to: [f32; 3], radius: f32, height: f32, ignore: u32) -> Option<HostSweepHit> {
+        let _ = ignore;
+        self.sweep_capsule(from, to, radius, height)
+    }
     fn find_ledge(
         &self,
         origin: [f32; 3],
@@ -2230,6 +2236,13 @@ pub trait LivePhase2bQueries {
     fn sample_terrain_height(&self, x: f32, y: f32) -> Option<f32>;
     fn get_biome(&self, pos: [f32; 3]) -> Option<String>;
     fn raycast(&self, from: [f32; 3], to: [f32; 3]) -> Option<HostRayHit>;
+    /// A ray that hits actors (their capsules and hit volumes) only when
+    /// `actors`, and never actor `ignore`'s own capsule (Code Mods 0.4
+    /// `spatial-batch` masks). By default the plain [`Self::raycast`].
+    fn raycast_for(&self, from: [f32; 3], to: [f32; 3], actors: bool, ignore: u32) -> Option<HostRayHit> {
+        let _ = (actors, ignore);
+        self.raycast(from, to)
+    }
     fn estimate_radial_count(&self, origin: [f32; 3], radius: f32, affect_actors: bool) -> u32;
 }
 
@@ -2258,14 +2271,16 @@ pub fn with_live_phase2b_queries<R>(
     f()
 }
 
-/// A ray through the queries lent for this code-mod call (Code Mods 0.4 `spatial-batch`).
-pub(crate) fn lent_raycast(from: [f32; 3], to: [f32; 3]) -> Option<HostRayHit> {
-    with_lent_queries(|q| q.raycast(from, to)).flatten()
+/// A ray through the queries lent for this code-mod call (Code Mods 0.4
+/// `spatial-batch`), with its mask's actor choice
+/// ([`LivePhase2bQueries::raycast_for`]).
+pub(crate) fn lent_raycast_for(from: [f32; 3], to: [f32; 3], actors: bool, ignore: u32) -> Option<HostRayHit> {
+    with_lent_queries(|q| q.raycast_for(from, to, actors, ignore)).flatten()
 }
 
 /// A capsule sweep through the queries lent for this code-mod call (Code Mods 0.4 `spatial-batch`).
-pub(crate) fn lent_sweep_capsule(from: [f32; 3], to: [f32; 3], radius: f32, height: f32) -> Option<HostSweepHit> {
-    with_lent_queries(|q| q.sweep_capsule(from, to, radius, height)).flatten()
+pub(crate) fn lent_sweep_capsule(from: [f32; 3], to: [f32; 3], radius: f32, height: f32, ignore: u32) -> Option<HostSweepHit> {
+    with_lent_queries(|q| q.sweep_capsule_for(from, to, radius, height, ignore)).flatten()
 }
 
 fn with_lent_queries<R>(f: impl FnOnce(&dyn LivePhase2bQueries) -> R) -> Option<R> {
@@ -2323,8 +2338,12 @@ impl LivePhase2bQueries for ScriptTickPhase2bQueries<'_> {
         radius: f32,
         height: f32,
     ) -> Option<HostSweepHit> {
+        self.sweep_capsule_for(from, to, radius, height, FormId::PLAYER_REF.0)
+    }
+
+    fn sweep_capsule_for(&self, from: [f32; 3], to: [f32; 3], radius: f32, height: f32, ignore: u32) -> Option<HostSweepHit> {
         let mut phys = self.phys.borrow_mut();
-        let hit = phys.codemod_sweep_capsule(from, to, radius, height, Some(FormId::PLAYER_REF.0))?;
+        let hit = phys.codemod_sweep_capsule(from, to, radius, height, Some(ignore))?;
         Some(HostSweepHit {
             point: hit.point,
             normal: hit.normal,
@@ -2414,18 +2433,28 @@ impl LivePhase2bQueries for ScriptTickPhase2bQueries<'_> {
     }
 
     fn raycast(&self, from: [f32; 3], to: [f32; 3]) -> Option<HostRayHit> {
+        self.raycast_for(from, to, true, 0)
+    }
+
+    fn raycast_for(&self, from: [f32; 3], to: [f32; 3], actors: bool, ignore: u32) -> Option<HostRayHit> {
         let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if !len.is_finite() || len <= 1e-4 {
             return None;
         }
         let dir = [d[0] / len, d[1] / len, d[2] / len];
+        let mut phys = self.phys.borrow_mut();
+        // A ray from inside an NPC's capsule (a foot ray from above its own
+        // ankle) hit that capsule where it started; the player's is left out
+        // by `PhysState::ray` [observed: 2026-12-11, Easy Pete's feet].
+        let exclude = phys.npcs.get(&ignore).map(|b| b.ch.key()).into_iter().collect();
         let filter = fnv_phys::world::Filter {
+            exclude,
+            no_actors: !actors,
             exclude_layers: fnv_phys::layers::character_ignores()
                 .union(fnv_phys::layers::actor_volumes()),
             ..Default::default()
         };
-        let mut phys = self.phys.borrow_mut();
         let hit = phys.ray(from, dir, len, filter)?;
         Some(HostRayHit {
             point: hit.point,
@@ -4154,5 +4183,27 @@ mod tests {
             "expected move-x == 1.0 while holding D with zeroed MoveIntent, got {}",
             reg.axis(InputAxis::MoveX)
         );
+    }
+    #[test]
+    fn a_ray_from_inside_an_npcs_own_capsule_reaches_the_ground() {
+        use crate::phys::{cells::PhysCell, LoadedCell};
+        const NPC: u32 = 0x801;
+        let mut phys = PhysState::default();
+        phys.cells.insert(PhysCell::Exterior(0, 0), LoadedCell { refs: Vec::new(), surface: None });
+        phys.world.add_terrain((0, 0), &vec![0.0; fnv_world::land::SIDE.pow(2)]);
+        assert!(phys.add_npc(NPC, [1024.0, 1024.0, 0.0]));
+        let feet = phys.npcs[&NPC].ch.feet;
+        let (from, to) = ([feet[0], feet[1], feet[2] + 40.0], [feet[0], feet[1], feet[2] - 60.0]);
+        let cell = std::cell::RefCell::new(&mut phys);
+        let q = ScriptTickPhase2bQueries::new(&cell, &[], 0, None);
+        // A foot ray (statics and terrain, its own actor ignored) reaches the ground...
+        let hit = q.raycast_for(from, to, false, NPC).expect("the ground");
+        assert!(hit.point[2].abs() < 1.0, "{:?}", hit.point);
+        // ...as does one that may hit actors but not this one.
+        let hit = q.raycast_for(from, to, true, NPC).expect("the ground");
+        assert!(hit.point[2].abs() < 1.0, "{:?}", hit.point);
+        // One that may hit every actor stops in the capsule it starts in.
+        let hit = q.raycast(from, to).expect("the capsule");
+        assert!(hit.distance < 1.0, "{hit:?}");
     }
 }

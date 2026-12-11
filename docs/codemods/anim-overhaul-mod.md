@@ -562,6 +562,26 @@ the current body positions (T§6.5).
 - LOD (T§5.3): LOD 0 full; LOD 1–2 fallback graph, no search, no foot IK; LOD 3 vanilla.
 - Budget target: 20 NPCs at LOD 0 within the tier budget [hypothesis: measured in T§11 M2].
 
+**As built, first step of milestone D (2026-12-11).** The gameplay instance looks each
+second for people near the player (`spatial_query::actors-in-radius`; an actor with a
+race, so creatures stay the game's) and claims the pose of the nearest within 1500 units,
+up to `npc_count` (default 6, 0 none), letting go past 2000 units, at death or past the
+count. Only the pose: their movement stays the game's (no movement claim; the mod's
+capsule moves are not used), and the character simulation follows the capsule through
+`actual-displacement`. The same per-actor motion matching, foot IK, weapon aim, recoil
+and flinch as the player's run on them; the head look waits on a look point the engine
+does not send for NPCs yet. The engine sends their real heading as the root yaw (a
+standing NPC was sent 0 before) and suspends, as `scripted`, an NPC on furniture or
+playing a special idle, so sitting, leaning and package idles stay the game's
+(code-mods-0.4-animation.md §23). The engine's LOD thins far ones (every 2nd or 4th
+frame). Smoke `codemod-motion-overhaul-flinch` checks that Easy Pete, brought near, is
+claimed and posed. Two engine fixes came with it: the foot rays (`ignore-actor` the NPC)
+started inside the NPC's own capsule and hit it, so the foot IK lifted each foot its whole
+24 units and the NPC stood in the air with bent knees [observed: Easy Pete, 2026-12-11];
+the engine's rays now honour `ignore-actor` and the mask's `actors` bit. And the engine's
+own foot placement and head turning leave the bones a mod's pose claim covers alone.
+Not checked yet: many NPCs' cost, and how a crowd looks.
+
 ## 11. Cover (animation and movement only)
 
 - **Player**: a registered action (`input-camera.register-action`) checks for a cover
@@ -621,7 +641,7 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body and hits throw it (§8 as built) |
-| D. NPCs | M3 | NPCs within budget with LOD |
+| D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
 

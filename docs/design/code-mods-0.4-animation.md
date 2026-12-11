@@ -577,8 +577,12 @@ and its tests named here]
 - `lower-body` / `upper-body` split the skeleton by `Bip01` bone names [hypothesis:
   naming of the human skeleton; a skeleton-independent split needs the skeleton's own
   data].
-- Ray and sweep masks are not honoured: rays hit statics and terrain and skip actors'
-  bodies; sweeps skip the player.
+- Masks are honoured for actors only: rays and sweeps always hit statics and terrain and
+  skip actors' hit volumes; a ray hits actors' capsules only with the `actors` bit, and
+  neither ever hits `ignore-actor`'s own capsule (a foot ray from above an NPC's ankle
+  starts inside it: before this it hit there and lifted the foot 24 units [observed:
+  2026-12-11, Easy Pete in Goodsprings]). Sweeps hit other actors' capsules whatever the
+  mask.
 - Intent: velocity, facing, stance, walk/run and jump only; no aim, look, weapon or
   path corners yet. Ground normal is always up.
 - The budget is `[CodeMods] MotionBudgetMs` (default 4 ms), shared by both stages and all
@@ -859,6 +863,15 @@ what the game built. `read-game-clip`: §25. [design]
   (whose attacks are their body's), send an empty type, not drawn. [design]
 - **Checked.** Unit tests `weapon_types_are_the_animation_prefixes` and
   `events_follow_changes_between_frames`. [design]
+
+**NPC headings and the engine's own animation** (2026-12-11). An NPC's root yaw and
+`desired-facing` are its body's heading, as the engine turns it (`nav.rs`; collected with
+the weapons, `MotionFrame::npc_headings`): before, a standing NPC was sent 0, and a mod's
+foot rays and look points faced north. An NPC the engine animates itself for now, on
+furniture (getting on, on it, getting off) or playing a special idle (`ActorIdle`), is sent
+suspended, its `pose-suspended` reason `scripted` (`MotionFrame::npc_busy`,
+`derive_events_scripted`), so a locomotion mod leaves sitting and package idles to the game.
+Unit test `an_npc_busy_with_the_engines_own_animation_is_suspended_as_scripted`. [design]
 
 ## 24. Stunned players and impacts (2026-12-09)
 

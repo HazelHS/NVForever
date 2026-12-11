@@ -111,18 +111,39 @@ fn npc_combat_events(
 
 /// NPCs' held weapons for the motion tier's intent (design §23): each rig's
 /// weapon stance prefix and whether it should be drawn. Only while a mod
-/// holds a claim; kept in step without reallocating the unchanged.
+/// holds a claim; kept in step without reallocating the unchanged. Also each
+/// NPC's heading as its body is turned, the root yaw its frame is sent, and the
+/// NPCs busy with a special idle or on furniture, sent suspended.
 fn npc_weapons(
     bridge: Option<Res<Phase4aBridge>>,
     frame: Option<ResMut<MotionFrame>>,
     holds: Query<(&ActorRig, &crate::weapons::WeaponHold)>,
+    turned: Query<(&ActorRig, &Transform, Option<&crate::idles::ActorIdle>)>,
+    furniture: Option<Res<crate::furniture::Furnishings>>,
 ) {
     let Some(mut frame) = frame else { return };
     if !bridge.is_some_and(|b| b.has_claims()) {
         if !frame.npc_weapons.is_empty() {
             frame.npc_weapons.clear();
         }
+        if !frame.npc_headings.is_empty() {
+            frame.npc_headings.clear();
+        }
+        frame.npc_busy.clear();
         return;
+    }
+    // Each NPC's heading, as `nav.rs` turns its body (`tr_heading`), and those
+    // the engine animates itself for now: playing a special idle or on furniture.
+    frame.npc_headings.clear();
+    frame.npc_busy.clear();
+    for (rig, t, idle) in &turned {
+        frame.npc_headings.insert(rig.reference, crate::nav::tr_heading(t));
+        if idle.is_some_and(|i| i.0.cur.is_some()) {
+            frame.npc_busy.insert(rig.reference);
+        }
+    }
+    if let Some(f) = furniture.as_deref() {
+        frame.npc_busy.extend(f.users_now());
     }
     let mut live = HashSet::new();
     for (rig, hold) in &holds {
@@ -319,6 +340,20 @@ fn claim_covers(claim: &PoseClaimInfo, index: u32, name: &str) -> bool {
     by_group || claim.spec.extra.iter().any(|extra| extra == name)
 }
 
+/// The actors whose code-mod pose claim covers the bone `name`. The engine's
+/// own foot placement (foot_ik.rs) and head turning (head_look.rs) leave those
+/// bones to the mod, which places the feet and turns the head itself: the
+/// engine's work there would only be written over [design].
+pub(crate) fn mod_posed(bridge: Option<&Phase4aBridge>, name: &str) -> HashSet<u32> {
+    bridge.map_or_else(HashSet::new, |b| {
+        b.pose_claims()
+            .iter()
+            .filter(|c| claim_covers(c, u32::MAX, name))
+            .map(|c| c.actor)
+            .collect()
+    })
+}
+
 /// One claimed actor's skeleton and engine state at finalize.
 struct Posed {
     root: Entity,
@@ -327,18 +362,13 @@ struct Posed {
     post: ActorPost,
 }
 
-fn actor_state(actor: u32, player: &Player, phys: &PhysState) -> Option<([f32; 3], f32, bool)> {
+fn actor_state(actor: u32, player: &Player, phys: &PhysState, headings: &HashMap<u32, f32>) -> Option<([f32; 3], f32, bool)> {
     if actor == PLAYER {
         let grounded = phys.player.as_ref().is_none_or(|c| c.grounded);
         return Some((player.feet, player.heading, grounded));
     }
     let body = phys.npcs.get(&actor)?;
-    let [vx, vy] = body.velocity;
-    let yaw = if vx.hypot(vy) > 1.0 {
-        vx.atan2(vy)
-    } else {
-        0.0
-    };
+    let yaw = nvf_play::codemod_p4a::npc_yaw(body, headings.get(&actor).copied());
     Some((body.ch.feet, yaw, body.ch.grounded))
 }
 
@@ -374,7 +404,7 @@ fn pose_finalize(
         let Some(&from) = frame.prepared_root.get(&actor) else {
             continue;
         };
-        let Some((feet, yaw, grounded)) = actor_state(actor, &player, &phys) else {
+        let Some((feet, yaw, grounded)) = actor_state(actor, &player, &phys, &frame.npc_headings) else {
             continue;
         };
         let Ok(skeleton) = skeletons.get(root) else {

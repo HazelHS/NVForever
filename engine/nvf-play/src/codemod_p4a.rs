@@ -24,7 +24,7 @@ use fnv_codemod::modifiers::{OwnerScope, TierKind};
 use fnv_codemod::owned_handles::{HandleKind, HandleToken};
 use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
-    GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, Ray, RayHit,
+    GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, QueryMask, Ray, RayHit,
     RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
     CameraSpec, HolsterSpec, SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
 };
@@ -469,11 +469,17 @@ impl Phase4aHost for Phase4aBridge {
     }
 
     fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
-        // M1: statics and terrain through the lent queries (they skip actors'
-        // bodies); the mask's `actors` bit is not honoured yet.
+        // Statics and terrain through the lent queries (they skip actors' hit
+        // volumes); actors' capsules only with the mask's `actors` bit, and
+        // never `ignore_actor`'s own.
         rays.iter()
             .map(|ray| {
-                let hit = crate::codemod_p2b::lent_raycast(ray.from, ray.to)?;
+                let hit = crate::codemod_p2b::lent_raycast_for(
+                    ray.from,
+                    ray.to,
+                    ray.mask.contains(QueryMask::ACTORS),
+                    ray.ignore_actor,
+                )?;
                 Some(RayHit {
                     point: hit.point,
                     normal: hit.normal,
@@ -496,7 +502,7 @@ impl Phase4aHost for Phase4aBridge {
         sweeps
             .iter()
             .map(|s| {
-                let hit = crate::codemod_p2b::lent_sweep_capsule(s.from, s.to, s.radius, s.height)?;
+                let hit = crate::codemod_p2b::lent_sweep_capsule(s.from, s.to, s.radius, s.height, s.ignore_actor)?;
                 let d = [
                     s.to[0] - s.from[0],
                     s.to[1] - s.from[1],
@@ -635,6 +641,15 @@ pub struct MotionFrame {
     /// `weapon-drawn` (design §6.7, §23). Creatures and actors with no
     /// weapon held are absent: an empty type, not drawn.
     pub npc_weapons: HashMap<u32, (String, bool)>,
+    /// Each drawn NPC's heading (radians, clockwise from north), as its body
+    /// is turned (`nvforever::codemod_motion::npc_weapons`): the root yaw sent,
+    /// so a mod's foot rays and look points face the way the NPC does, standing
+    /// too (before 2026-12-11 a standing NPC was sent a yaw of 0).
+    pub npc_headings: HashMap<u32, f32>,
+    /// NPCs the engine animates itself for now: on furniture, or playing a
+    /// special idle (a package's or a script's). Sent suspended (`scripted`),
+    /// so a mod's locomotion does not take their pose.
+    pub npc_busy: std::collections::HashSet<u32>,
 }
 
 /// The animation prefix of `weapon` (WEAP Animation Type, `fnv_actor::weapon::
@@ -979,6 +994,13 @@ pub struct Seen {
 /// (design §6.7): rising action flags, the weapon drawn or put away, sneak,
 /// landing, death and suspension. The first frame seen sends none.
 pub fn derive_events(prev: Option<&Seen>, now: &ActorFrameIn) -> (Vec<AnimEvent>, Seen) {
+    derive_events_scripted(prev, now, false)
+}
+
+/// [`derive_events`], for an actor suspended because the engine animates it
+/// itself (`scripted`: furniture, a special idle), so a suspension not for
+/// death or a knock-out is said to be `scripted` rather than `dialogue`.
+pub fn derive_events_scripted(prev: Option<&Seen>, now: &ActorFrameIn, scripted: bool) -> (Vec<AnimEvent>, Seen) {
     let seen = Seen {
         flags: now.flags.0,
         stance: Some(now.intent.stance),
@@ -999,6 +1021,8 @@ pub fn derive_events(prev: Option<&Seen>, now: &ActorFrameIn) -> (Vec<AnimEvent>
                 SuspendReason::Dead
             } else if seen.flags & FrameFlags::RAGDOLLED != 0 {
                 SuspendReason::OutCold
+            } else if scripted {
+                SuspendReason::Scripted
             } else {
                 SuspendReason::Dialogue
             },
@@ -1169,6 +1193,14 @@ pub fn suspension_flags(dead: bool, out_cold: bool, talking: bool) -> u8 {
 
 /// [`suspension_flags`] from the script runtime's game state. The player is
 /// in a conversation whenever one runs; an actor when it is the speaker.
+/// Whether `actor` speaks in the conversation running now.
+fn actor_talking(script: Option<&ScriptState>, actor: u32) -> bool {
+    script
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| rt.game.dialogue.as_ref())
+        .is_some_and(|c| c.actor == FormId(actor))
+}
+
 fn actor_suspension(script: Option<&ScriptState>, actor: u32) -> u8 {
     let Some(g) = script.and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else {
         return 0;
@@ -1193,18 +1225,25 @@ pub fn claims_by_mod(claims: &[PoseClaimInfo]) -> BTreeMap<String, Vec<u32>> {
     out
 }
 
+/// An NPC's root yaw: its body's heading when it is known, else the way it
+/// walks (0 standing).
+pub fn npc_yaw(body: &crate::phys::NpcBody, heading: Option<f32>) -> f32 {
+    let [vx, vy] = body.velocity;
+    heading.unwrap_or(if vx.hypot(vy) > 1.0 { vx.atan2(vy) } else { 0.0 })
+}
+
 /// A walked actor's frame. Its wanted velocity is what its walking system
-/// asked for this step; its facing follows that velocity [design: NPC
-/// headings are not in the physics state].
+/// asked for this step; it faces its body's heading ([`npc_yaw`]).
 fn npc_frame(
     actor: u32,
     body: &crate::phys::NpcBody,
     lod: u8,
     weapon: Option<&(String, bool)>,
+    heading: Option<f32>,
 ) -> ActorFrameIn {
     let [vx, vy] = body.velocity;
     let moving = vx.hypot(vy) > 1.0;
-    let yaw = if moving { vx.atan2(vy) } else { 0.0 };
+    let yaw = npc_yaw(body, heading);
     let ch = &body.ch;
     let stance = if ch.swimming {
         Stance::Swim
@@ -1393,11 +1432,13 @@ pub fn motion_prepare(
                 continue;
             };
             (
-                npc_frame(actor, body, lod, frame.npc_weapons.get(&actor)),
+                npc_frame(actor, body, lod, frame.npc_weapons.get(&actor), frame.npc_headings.get(&actor).copied()),
                 lod_runs(lod, frame.tick, actor),
             )
         };
-        let suspension = actor_suspension(script.as_deref(), actor);
+        let busy = actor != PLAYER && frame.npc_busy.contains(&actor);
+        let suspension = actor_suspension(script.as_deref(), actor) | if busy { FrameFlags::SUSPENDED } else { 0 };
+        let scripted = busy && suspension & (FrameFlags::DEAD | FrameFlags::RAGDOLLED) == 0 && !actor_talking(script.as_deref(), actor);
         input.flags.0 |= suspension;
         if frame.stunned.contains(&actor) {
             input.flags.0 |= FrameFlags::RAGDOLLED;
@@ -1406,7 +1447,7 @@ pub fn motion_prepare(
             frame.suspended.insert(actor);
         }
         // Events are seen every frame and wait while LOD holds the actor.
-        let (events, seen) = derive_events(frame.seen.get(&actor), &input);
+        let (events, seen) = derive_events_scripted(frame.seen.get(&actor), &input, scripted);
         frame.seen.insert(actor, seen);
         let pending = frame.pending.entry(actor).or_default();
         pending.extend(events);
@@ -2019,6 +2060,18 @@ mod tests {
         assert!(dead.contains(FrameFlags::SUSPENDED) && dead.contains(FrameFlags::DEAD));
         let cold = FrameFlags(suspension_flags(false, true, false));
         assert!(cold.contains(FrameFlags::SUSPENDED) && cold.contains(FrameFlags::RAGDOLLED));
+    }
+
+    #[test]
+    fn an_npc_busy_with_the_engines_own_animation_is_suspended_as_scripted() {
+        let mut f = ActorFrameIn::default();
+        let (_, seen) = derive_events_scripted(None, &f, false);
+        f.flags = FrameFlags(FrameFlags::SUSPENDED);
+        let (events, seen) = derive_events_scripted(Some(&seen), &f, true);
+        assert_eq!(events, [AnimEvent::PoseSuspended(SuspendReason::Scripted)]);
+        f.flags = FrameFlags(0);
+        let (events, _) = derive_events_scripted(Some(&seen), &f, false);
+        assert_eq!(events, [AnimEvent::PoseResumed]);
     }
 
     #[test]

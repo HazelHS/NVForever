@@ -204,6 +204,14 @@ pub struct Furnishings {
     startup: Vec<String>,
 }
 
+impl Furnishings {
+    /// The references of the actors on a piece of furniture now (getting on, on it or
+    /// getting off).
+    pub fn users_now(&self) -> impl Iterator<Item = u32> + '_ {
+        self.users.values().flatten().map(|&(_, user)| user)
+    }
+}
+
 /// Why a clip does not fit the actor's skeleton (`missing_body_nodes`), if it does not.
 fn misfit(rig: &ActorRig, path: &str, clip: &Clip) -> Option<String> {
     let tracks = clip.tracks.iter().map(|(n, _)| n.as_str());

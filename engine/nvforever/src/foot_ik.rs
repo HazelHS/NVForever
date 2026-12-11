@@ -340,10 +340,13 @@ fn place(
     mut transforms: Query<&mut Transform>,
     mut stats: ResMut<FootIkStats>,
     mut land: Local<LandCache>,
+    bridge: Option<Res<nvf_play::codemod_p4a::Phase4aBridge>>,
 ) {
     let t0 = std::time::Instant::now();
     let ease = 1.0 - (-EASE_RATE * time.delta_secs()).exp();
     let cam = camera.iter().next().map(|g| g.translation());
+    // Feet a code mod poses are the mod's to place (codemod_motion.rs).
+    let modded = crate::codemod_motion::mod_posed(bridge.as_deref(), "Bip01 L Thigh");
     if let Some(p) = phys.as_deref_mut() {
         p.world.update_queries();
     }
@@ -376,7 +379,7 @@ fn place(
         // Actor space (the root's own frame, z up, skeleton units) to Bevy world.
         let to_world = parent * root_t.compute_affine();
         let near = cam.is_none_or(|c| c.distance(to_world.translation.into()) <= ACTIVE_RADIUS);
-        let active = settings.enabled && stands && near;
+        let active = settings.enabled && stands && near && !modded.contains(&rig.reference);
         if stands && !near {
             stats.out[3] += 1;
         }

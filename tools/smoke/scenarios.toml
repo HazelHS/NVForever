@@ -516,6 +516,9 @@ args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading"
 run_seconds = 9
 expect = [
   { re = 'test aid: 0x[0-9A-F]{8} hits 0x00000014 for 1: health', label = "Pete's hit lands on the player" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80 is posed by motion matching", label = "Easy Pete, near the player, is claimed for motion matching (npc_count)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: skeleton "[^"]*" of [1-9]\d* bones: [1-9]\d* of [1-9]\d* tracks', label = "Pete's skeleton is retargeted" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80 at \d+ units/s: ', label = "Pete is posed by the mod (its report)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a hit to the Torso throws the upper body [3-5]\.\d degrees back and -?0\.0 aside', label = "a hit from the front throws the body back (5 degrees at most, Pete not quite straight ahead) with no twist" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]

@@ -502,6 +502,7 @@ pub(crate) fn track(
     mut stats: ResMut<HeadLookStats>,
     mut people: Local<Vec<Person>>,
     mut seen: Local<Vec<Seen>>,
+    bridge: Option<Res<nvf_play::codemod_p4a::Phase4aBridge>>,
 ) {
     let t0 = std::time::Instant::now();
     let dt = time.delta_secs();
@@ -527,6 +528,8 @@ pub(crate) fn track(
         people.push(Person { reference: rig.reference, npc: look.npc, eyes });
     }
 
+    // Heads a code mod poses are the mod's to turn (codemod_motion.rs).
+    let modded = crate::codemod_motion::mod_posed(bridge.as_deref(), "Bip01 Head");
     let mut now = 0;
     for (rig, g, vis, dying, corpse, off, forced, name, mut look) in &mut actors {
         let look = &mut *look;
@@ -537,7 +540,7 @@ pub(crate) fn track(
             look.written = [None; MAX_CHAIN];
             continue;
         }
-        if talk.as_ref().is_some_and(|t| t.turns_head(rig.reference)) {
+        if modded.contains(&rig.reference) || talk.as_ref().is_some_and(|t| t.turns_head(rig.reference)) {
             // A conversation turns this head itself, from where it was (dialogue_look.rs
             // wrote the bones this frame): hands off, and from the animation again after.
             look.ease.reset();
