@@ -621,6 +621,8 @@ struct Pending {
     /// Shots fired since the last frame, and the weapon type.
     shots: u32,
     weapon_type: String,
+    /// Hits taken since the last frame: the body part, the kick's pitch and yaw.
+    flinches: Vec<(String, f32, f32)>,
 }
 
 /// A frame's asked and real capsule moves (world x, y) and its seconds.
@@ -835,6 +837,8 @@ struct Motion {
     /// and the shots so far (each shot's sideways kick from it).
     kicks: HashMap<u32, Kick>,
     recoil: f32,
+    /// The share of a hit's flinch shown (config `flinch`).
+    flinch: f32,
     shots: u32,
     /// The weapon type each actor's kick was last logged for.
     kick_told: HashMap<u32, String>,
@@ -1020,6 +1024,11 @@ impl Motion {
             info(&format!("motion-overhaul: a shot kicks the upper body back, {recoil:.2} of the weapon type's kick"));
         }
         self.recoil = recoil;
+        let flinch = get("flinch", 1.0).clamp(0.0, 3.0);
+        if self.curve_age.is_none() || flinch != self.flinch {
+            info(&format!("motion-overhaul: a hit throws the upper body the way it travels, {flinch:.2} of the body part's flinch"));
+        }
+        self.flinch = flinch;
         self.look_on = look_on;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
@@ -1808,6 +1817,27 @@ impl CodeModV04 for MotionOverhaul {
                             }),
                             shots: frame.events.iter().filter(|e| matches!(e, AnimEvent::Fire)).count() as u32,
                             weapon_type: frame.intent.weapon_type.clone(),
+                            flinches: frame
+                                .events
+                                .iter()
+                                .filter_map(|e| match e {
+                                    AnimEvent::HitTaken(hit) => Some(hit),
+                                    _ => None,
+                                })
+                                .map(|hit| {
+                                    // Into the model: +X the actor's right, +Y its heading.
+                                    let (s, c) = frame.root.yaw.sin_cos();
+                                    let turn = |x: f32, y: f32| (x * c - y * s, x * s + y * c);
+                                    let (dx, dy) = turn(hit.direction.x, hit.direction.y);
+                                    let (px, py) = turn(hit.point.x - frame.root.pos.x, hit.point.y - frame.root.pos.y);
+                                    let (pitch, yaw) = kick::flinch(
+                                        kick::flinch_size(&hit.body_part),
+                                        V3 { x: dx, y: dy, z: hit.direction.z },
+                                        V3 { x: px, y: py, z: 0.0 },
+                                    );
+                                    (hit.body_part.clone(), pitch, yaw)
+                                })
+                                .collect(),
                         },
                     );
                     let crouch_note = if motion.db.is_some() {
@@ -2023,6 +2053,17 @@ impl CodeModV04 for MotionOverhaul {
                 motion.shots = motion.shots.wrapping_add(1);
                 let side = (motion.shots.wrapping_mul(2_654_435_761) >> 16 & 0xff) as f32 / 127.5 - 1.0;
                 motion.kicks.entry(post.actor).or_default().hit(up, up * KICK_SIDE * side);
+            }
+            for (part, pitch, yaw) in &pending.flinches {
+                let (pitch, yaw) = (pitch * motion.flinch, yaw * motion.flinch);
+                info(&format!(
+                    "motion-overhaul: {:08X}: a hit to the {} throws the upper body {:.1} degrees back and {:.1} aside",
+                    post.actor,
+                    if part.is_empty() { "body" } else { part.as_str() },
+                    pitch.to_degrees(),
+                    yaw.to_degrees()
+                ));
+                motion.kicks.entry(post.actor).or_default().hit(pitch, yaw);
             }
             if let Some(k) = motion.kicks.get_mut(&post.actor) {
                 k.step(dt);

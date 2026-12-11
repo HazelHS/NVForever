@@ -958,6 +958,9 @@ pub struct HitFeedback {
     pub target: Option<(String, f32, f32, f32)>,
     /// Hits the player took since [`player_flinch`] last looked.
     pub player_hits: Vec<PlayerHit>,
+    /// Hits the player took since the code mods were last told (`hit-taken`,
+    /// `codemod_p4a`), at most [`PLAYER_HITS_KEPT`].
+    pub player_hits_for_mods: Vec<PlayerHitAt>,
     /// Actors whose arm a hit crippled since [`disarm`] last looked.
     pub disarms: Vec<FormId>,
     /// Health the player lost to hits since the screen's blood last looked, each with
@@ -971,6 +974,45 @@ pub struct PlayerHit {
     pub crippled: bool,
     pub part_crippled: bool,
     pub torso_crippled: bool,
+}
+
+/// A hit the player took, as the code mods are told it (`hit-taken`): where it
+/// struck and the way it travelled (world, a unit vector; zeros when unknown),
+/// the body location (`GetHitLocation`'s index) and whether it crippled that part.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerHitAt {
+    pub point: [f32; 3],
+    pub direction: [f32; 3],
+    pub location: i32,
+    pub part_crippled: bool,
+}
+
+/// At most this many of the player's hits wait for the code mods; none read them
+/// without a mod, and the oldest go first.
+pub const PLAYER_HITS_KEPT: usize = 16;
+
+/// The player's hit for the code mods: the shot's own place and way when it has them
+/// (`GetHit3DData`), else from the attacker toward the player.
+fn player_hit_at(sim: &SimState, info: &HitInfo, part_crippled: bool) -> PlayerHitAt {
+    let player = ref_pos(sim, FormId::PLAYER_REF);
+    let direction = info
+        .hit_dir
+        .and_then(fnv_game::combat::unit_hit_dir)
+        .or_else(|| {
+            let (from, to) = (ref_pos(sim, info.attacker?)?, player?);
+            fnv_game::combat::unit_hit_dir([to[0] - from[0], to[1] - from[1], to[2] - from[2]])
+        })
+        .unwrap_or([0.0; 3]);
+    let point = info.hit_pos.or(player).unwrap_or([0.0; 3]);
+    PlayerHitAt { point, direction, location: info.location, part_crippled }
+}
+
+/// Keeps `hit` for the code mods, the oldest dropped past [`PLAYER_HITS_KEPT`].
+fn keep_for_mods(feedback: &mut HitFeedback, hit: PlayerHitAt) {
+    if feedback.player_hits_for_mods.len() >= PLAYER_HITS_KEPT {
+        feedback.player_hits_for_mods.remove(0);
+    }
+    feedback.player_hits_for_mods.push(hit);
 }
 
 /// Height above a destructible's position its stage explosions go off [design].
@@ -5526,6 +5568,7 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
         // Still a hit: a crippled torso flinches (`player_flinch`).
         let torso_crippled = with_world(rt, sim, |rt| rt.game.is_crippled(FormId::PLAYER_REF, fnv_game::combat::TORSO));
         feedback.player_hits.push(PlayerHit { crippled: false, part_crippled: false, torso_crippled });
+        keep_for_mods(feedback, player_hit_at(sim, &info, false));
         let health = with_world(rt, sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::HEALTH).unwrap_or(0.0));
         return Some(HitResult { health, immune: true, ..HitResult::default() });
     }
@@ -5543,7 +5586,9 @@ fn hit_player(rt: &mut crate::script::Runtime, sim: &mut SimState, dealt: f32, i
     }
     if !r.died {
         let torso_crippled = with_world(rt, sim, |rt| rt.game.is_crippled(FormId::PLAYER_REF, fnv_game::combat::TORSO));
-        feedback.player_hits.push(PlayerHit { crippled: r.crippled, part_crippled: r.limb.is_some_and(|(_, c)| c <= 0.0), torso_crippled });
+        let part_crippled = r.limb.is_some_and(|(_, c)| c <= 0.0);
+        feedback.player_hits.push(PlayerHit { crippled: r.crippled, part_crippled, torso_crippled });
+        keep_for_mods(feedback, player_hit_at(sim, &info, part_crippled));
     }
     if r.died {
         stats.player_died = true;

@@ -1047,6 +1047,37 @@ pub struct CombatCounts {
     reloads: u32,
 }
 
+/// The player's stance and sprint, and the hits waiting for the code mods.
+type PlayerExtras<'w> = (
+    Option<Res<'w, crate::stance::StanceMotion>>,
+    Option<Res<'w, crate::sprint::SprintTuning>>,
+    Option<ResMut<'w, crate::combat::HitFeedback>>,
+);
+
+/// The player's hits as `hit-taken` events: where each struck and the way it
+/// travelled (zeros when unknown); no shove (force 0), the weapon type not sent.
+pub fn player_hit_events(hits: &[crate::combat::PlayerHitAt]) -> Vec<AnimEvent> {
+    let mut events = Vec::new();
+    for hit in hits {
+        let part = usize::try_from(hit.location)
+            .ok()
+            .and_then(|l| fnv_combat::data::BODY_LOCATIONS.get(l))
+            .map_or(String::new(), |n| (*n).to_owned());
+        events.push(AnimEvent::HitTaken(HitInfo {
+            point: hit.point,
+            direction: hit.direction,
+            force: 0.0,
+            body_part: part.clone(),
+            weapon_type: String::new(),
+            crippled: hit.part_crippled,
+        }));
+        if hit.part_crippled && !part.is_empty() {
+            events.push(AnimEvent::LimbCrippled(part));
+        }
+    }
+    events
+}
+
 /// Fire or melee-start for each attack and reload-start for each reload
 /// combat started since `prev` (none on the first frame). The reload time is
 /// the reload clip's length at its rate, 0 when the clip is not known yet.
@@ -1266,17 +1297,22 @@ pub fn motion_prepare(
         ResMut<MotionFrame>,
         ResMut<RootMotionOverride>,
     ),
-    sprinting: (
-        Option<Res<crate::stance::StanceMotion>>,
-        Option<Res<crate::sprint::SprintTuning>>,
-    ),
+    sprinting: PlayerExtras<'_>,
 ) {
+    let (stance_motion, sprint_tuning, mut feedback) = sprinting;
+    let sprinting = (stance_motion, sprint_tuning);
     root.player = None;
     root.player_pass = None;
     root.npcs.clear();
     let hits: Vec<_> = hits.read().copied().collect();
     let pushes: Vec<_> = pushes.read().copied().collect();
     let mut hit_events = hit_events(&hits, &pushes);
+    if let Some(f) = feedback.as_deref_mut() {
+        let mine = player_hit_events(&std::mem::take(&mut f.player_hits_for_mods));
+        if !mine.is_empty() {
+            hit_events.entry(PLAYER).or_default().extend(mine);
+        }
+    }
     for (actor, event) in std::mem::take(&mut frame.combat_in) {
         if actor != PLAYER {
             hit_events.entry(actor).or_default().push(event);
@@ -2270,6 +2306,21 @@ mod tests {
         assert_eq!((none.body_part.as_str(), none.force), ("", 0.0));
         assert_eq!(out[&8].len(), 1);
         assert!(!out.contains_key(&9), "a killing hit is the death event's");
+    }
+
+    #[test]
+    fn the_players_hits_become_events_with_their_way() {
+        use crate::combat::PlayerHitAt;
+        let out = player_hit_events(&[
+            PlayerHitAt { point: [1.0, 2.0, 3.0], direction: [0.0, 1.0, 0.0], location: 7, part_crippled: true },
+            PlayerHitAt { point: [0.0; 3], direction: [0.0; 3], location: -1, part_crippled: false },
+        ]);
+        let AnimEvent::HitTaken(first) = &out[0] else { panic!("{out:?}") };
+        assert_eq!((first.body_part.as_str(), first.point, first.direction, first.force), ("Left Leg 1", [1.0, 2.0, 3.0], [0.0, 1.0, 0.0], 0.0));
+        assert_eq!(out[1], AnimEvent::LimbCrippled("Left Leg 1".into()));
+        let AnimEvent::HitTaken(second) = &out[2] else { panic!("{out:?}") };
+        assert_eq!(second.body_part, "");
+        assert_eq!(out.len(), 3);
     }
 
     #[test]

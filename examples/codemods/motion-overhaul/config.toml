@@ -54,6 +54,13 @@ min = 0.0
 max = 3.0
 description = "How much a shot kicks the upper body back and a little aside (0 none, 1 the weapon type's own kick, up to 3); the arms and weapon ride it and the spring settles in about 0.3 s."
 
+[flinch]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+description = "How much a hit throws the upper body the way the hit travels (0 none, 1 the body part's own flinch: the head and torso most, the legs least, up to 3); it settles in about 0.3 s."
+
 [look_at]
 type = "bool"
 default = true

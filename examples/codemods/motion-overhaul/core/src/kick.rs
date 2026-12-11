@@ -79,6 +79,36 @@ pub fn recoil(weapon_type: &str) -> Option<f32> {
     Some(f32::to_radians(degrees))
 }
 
+/// A hit's flinch by the body part it struck (the game's body location
+/// names: `Head 1`, `Torso`, `Left Arm 1`, `Right Leg 2`, ...): how far the
+/// upper body is thrown (radians) [design; values by eye]. Legs throw the upper
+/// body least: their stumble is the physical reactions' (milestone E).
+pub fn flinch_size(part: &str) -> f32 {
+    let degrees = if part.contains("Head") || part.contains("Brain") {
+        7.0
+    } else if part.contains("Arm") {
+        3.5
+    } else if part.contains("Leg") || part.contains("Foot") {
+        2.0
+    } else {
+        5.0
+    };
+    f32::to_radians(degrees)
+}
+
+/// The kick of a hit of `size` travelling `direction` and striking at `point`
+/// from the chest, both in the model (x right, y forward, z up): the pitch
+/// (back when it travels toward the back) and the yaw (the side it struck goes
+/// the way it travels). A hit with no way known throws the body back.
+pub fn flinch(size: f32, direction: crate::math::V3, point: crate::math::V3) -> (f32, f32) {
+    let flat = (direction.x * direction.x + direction.y * direction.y).sqrt();
+    let (dx, dy) = if flat > 1e-3 { (direction.x / flat, direction.y / flat) } else { (0.0, -1.0) };
+    let reach = (point.x * point.x + point.y * point.y).sqrt();
+    // The turn about the vertical a push at the point gives, as a share.
+    let twist = if reach > 1e-3 { (point.x * dy - point.y * dx) / reach } else { 0.0 };
+    (-dy * size, twist * size * 0.6)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +151,24 @@ mod tests {
             k.step(1.0 / 60.0);
         }
         assert!(k.angle[0] <= MOST + 1e-6, "{:?}", k.angle);
+    }
+
+    #[test]
+    fn a_hit_throws_the_body_the_way_it_travels() {
+        use crate::math::v3;
+        let size = flinch_size("Torso");
+        // From the front (travelling back, -y): the body tips back, no twist.
+        let (pitch, yaw) = flinch(size, v3(0.0, -1.0, 0.0), v3(0.0, 5.0, 0.0));
+        assert!((pitch - size).abs() < 1e-6 && yaw.abs() < 1e-6, "{pitch} {yaw}");
+        // From behind: forward.
+        assert!(flinch(size, v3(0.0, 1.0, 0.0), v3(0.0, -5.0, 0.0)).0 < 0.0);
+        // From the front on the right shoulder: that shoulder goes back, a turn
+        // clockwise seen from above (negative yaw).
+        let (_, yaw) = flinch(size, v3(0.0, -1.0, 0.0), v3(8.0, 2.0, 0.0));
+        assert!(yaw < -0.5 * size * 0.6, "{yaw}");
+        // No way known: back.
+        assert!((flinch(size, v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0)).0 - size).abs() < 1e-6);
+        assert!(flinch_size("Head 1") > flinch_size("Torso") && flinch_size("Left Leg 1") < flinch_size("Left Arm 1"));
     }
 
     #[test]

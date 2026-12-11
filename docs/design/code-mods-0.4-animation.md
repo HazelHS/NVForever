@@ -879,6 +879,14 @@ what the game built. `read-game-clip`: §25. [design]
   change stands for them, so a blow to a limb that does not slow the pelvis does no
   damage. [design; hypothesis: that the original charges ragdoll impacts at all is
   not checked]
+- **The player's hits reach mods** (2026-12-11). A hit on the player is sent to the
+  player's frame as `hit-taken` (and `limb-crippled` when it crippled the part), as an
+  NPC's is: combat keeps each (`HitFeedback::player_hits_for_mods`, at most 16 waiting,
+  the oldest dropped) with where it struck and the way it travelled, the shot's own
+  (`GetHit3DData`) when it has them, else from the attacker toward the player; the
+  frame sends them (`codemod_p4a::player_hit_events`). There is no shove (force 0) and
+  no weapon type. Unit test `the_players_hits_become_events_with_their_way`; smoke
+  `codemod-motion-overhaul-flinch`. [design]
 - **Checked.** Unit tests `a_stunned_player_cannot_fire_or_reload` and
   `impacts_are_the_speed_lost_beyond_gravity`. Not yet seen in game. [design]
 

@@ -446,6 +446,14 @@ look, laid on after it, keeps the eyes on the point. By weapon type: `1hp` 2.5°
 20° [design; values by eye]. `recoil` scales it (0 none, up to 3). The game's own attack
 clips still move the hands as they do. Smoke `codemod-motion-overhaul-sling` fires once.
 
+**Flinch** (as built, 2026-12-11; core `kick::flinch`, config `flinch`). Each `hit-taken`
+kicks the same spring as a shot: the upper body is thrown the way the hit travels (back
+when it travels toward the back) and twisted by the side it struck, as a push there
+would; by body part, the head 7°, the torso 5°, an arm 3.5°, a leg 2° (a leg's stumble
+is milestone E's) [design; values by eye]. The player's own hits reach mods since this
+step (code-mods-0.4-animation.md §24). `flinch` scales it (0 none, up to 3). Smoke
+`codemod-motion-overhaul-flinch`.
+
 **Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
@@ -612,7 +620,7 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 |---|---|---|
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
-| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body (§8 as built) |
+| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body and hits throw it (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |

@@ -503,6 +503,21 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: the capsule was held back \(moved \d+\.\d of \d+\.\d units\); the body slows with it', label = "the wall's stop reaches the simulation" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at ([0-9]|[1-9]\d) units/s: ', label = "against the wall the body slows to a stand or a shuffle (under 100 units/s)" },
 ]
+
+[[scenario]]
+name = "codemod-motion-overhaul-flinch"
+source = "[design] Motion overhaul flinch (examples/codemods/motion-overhaul/core/src/kick.rs flinch; anim-overhaul-mod.md §8 layer 4): a hit on the player reaches the mod as hit-taken (engine/nvf-play/src/combat.rs player_hit_at, codemod_p4a.rs player_hit_events) and throws the upper body the way the hit travels, a spring that settles"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. At the open spot in Goodsprings facing south, third person; Easy Pete is brought 300 units south of the player at 3 s and hits the player for 1 at 6 s (the hit aid, no shot of its own: its way is from Pete to the player, north). The hit travels toward the player's back, so the body tips back with no twist; Pete stands a little off straight ahead, so less than the torso's whole 5 degrees (4.3 on 2026-12-11). motion-flinch.png at 6.05 s is checked by hand"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body", "combat"]
+paths = ["engine/nvf-play/src/codemod_p4a.rs", "engine/nvf-play/src/combat.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:player:1:by=EasyPeteRef", NVF_PLAY_TEST_SHOTS = "6.05:{repo}/target/smoke/motion-flinch.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 9
+expect = [
+  { re = 'test aid: 0x[0-9A-F]{8} hits 0x00000014 for 1: health', label = "Pete's hit lands on the player" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a hit to the Torso throws the upper body [3-5]\.\d degrees back and -?0\.0 aside', label = "a hit from the front throws the body back (5 degrees at most, Pete not quite straight ahead) with no twist" },
+]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]

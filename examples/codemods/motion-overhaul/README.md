@@ -211,6 +211,8 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **Recoil.** Each shot kicks the upper body back and a little aside,
   a spring that settles in about 0.3 s, by weapon type (a rifle more
   than a pistol); `recoil` (1) scales it, 0 turns it off.
+- **Flinch.** A hit throws the upper body the way it travels, the head
+  and torso most, the legs least; `flinch` (1) scales it.
 - **Head look.** The neck and head turn toward where the camera looks,
   up to `look_yaw` (70°) either way, `look_up` (35°) and `look_down`
   (40°); with the camera looking back at you the head eases back ahead.
