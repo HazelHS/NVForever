@@ -1266,10 +1266,7 @@ pub fn motion_prepare(
         ResMut<MotionFrame>,
         ResMut<RootMotionOverride>,
     ),
-    sprinting: (
-        Option<Res<crate::stance::StanceMotion>>,
-        Option<Res<crate::sprint::SprintTuning>>,
-    ),
+    sprinting: PlayerExtras,
 ) {
     root.player = None;
     root.player_pass = None;
@@ -1324,6 +1321,7 @@ pub fn motion_prepare(
         .map_or((0.0, 1.0), |(s, t)| (s.sprint_share, t.speed));
     let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person, sprint);
     player_input.intent.weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    player_input.intent.weapon_move = sprinting.2.as_deref().and_then(|m| m.0.clone());
     if let Some(c) = control.as_deref() {
         (player_input.intent.look_target, player_input.intent.aim_target) =
             view_targets(c, &player);
@@ -1657,6 +1655,21 @@ fn publish_camera(
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct HolsterByMod(pub Option<HolsterSpec>);
 
+/// The sprint's share and pace and a slung weapon's move, for the player's motion frame.
+type PlayerExtras<'w> = (
+    Option<Res<'w, crate::stance::StanceMotion>>,
+    Option<Res<'w, crate::sprint::SprintTuning>>,
+    Option<Res<'w, WeaponMoveNow>>,
+);
+
+/// The player's slung weapon on its way between the sling and the hand this frame, as the
+/// player's body moves it (`nvforever::player_body`), for the motion intent's
+/// `weapon-move`.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct WeaponMoveNow(pub Option<WeaponMove>);
+
+pub use fnv_codemod::phase4a::WeaponMove;
+
 /// Publishes the holster a mod asked for ([`HolsterByMod`]).
 fn publish_holster(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<HolsterByMod>) {
     let now = HolsterByMod(bridge.and_then(|b| b.player_holster()).filter(|h| h.sling));
@@ -1707,6 +1720,7 @@ pub fn install(app: &mut App) {
     .init_resource::<crate::control::SprintByMod>()
     .init_resource::<crate::control::CameraByMod>()
     .init_resource::<HolsterByMod>()
+    .init_resource::<WeaponMoveNow>()
     .add_systems(Update, (publish_turn, publish_sprint, publish_camera, publish_holster).before(crate::PlaySet::Input))
     .add_systems(
         Update,

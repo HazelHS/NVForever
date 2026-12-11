@@ -578,17 +578,25 @@ pub const HOLSTERED_SHOULDER: [f32; 2] = [0.0, -10.0];
 /// Goodsprings, among 35-50 across, 0-10 up and 60-100 behind: 40/5/60 cut the rifle off at
 /// the bottom, 45/10 pushed the head into the corner, 80 or more left the shoulder small].
 pub const AIM_SHOULDER: [f32; 2] = [35.0, 5.0];
-pub const AIM_DISTANCE: f32 = 70.0;
+/// How much closer than the wheel's distance it comes, game units: 0 no zoom, at most 50
+/// [design: owner 2026-12-11, "the camera zoom when aiming option slider should start at
+/// 0 and go up to 50", 0 being no zoom; it was a distance behind, 70 of 40 to 170].
+pub const AIM_ZOOM: f32 = 50.0;
 /// The spots' sliders: sideways, up, and the aiming spot's distance, from the first to the
 /// second, game units in whole steps of [`SPOT_SLIDER_STEP`] [design].
 pub const SPOT_X: (f32, f32) = (-60.0, 60.0);
 pub const SPOT_Z: (f32, f32) = (-40.0, 40.0);
-pub const AIM_DISTANCES: (f32, f32) = (40.0, 170.0);
+pub const AIM_ZOOMS: (f32, f32) = (0.0, 50.0);
 pub const SPOT_SLIDER_STEP: f32 = 5.0;
-/// The most the third-person camera's spot (its shoulder offset and distance) moves on its
-/// way to another spot, game units per 1/60 s, so the move takes as long at any frame rate
-/// [design: owner 2026-12-07, #6536].
-pub const SHOULDER_STEP: f32 = 25.0;
+/// The third-person camera's spot (its shoulder offset and distance) glides to another spot,
+/// starting and stopping softly, in about this many seconds at any frame rate (a
+/// critically damped spring's smoothing time): between the drawn and holstered spots
+/// [design: owner 2026-12-11, "should lerp between drawn and holstered rather than
+/// snapping instantly"; it moved 25 units every 1/60 s before, 40 units in two frames]...
+pub const SPOT_GLIDE: f32 = 0.3;
+/// ... and to and from the aiming spot, quicker, so the sights come up with the aim
+/// [design].
+pub const AIM_GLIDE: f32 = 0.12;
 /// How close the third-person camera may come to what is behind it, game units
 /// [engineering choice].
 const WALL_MARGIN: f32 = 8.0;
@@ -651,8 +659,8 @@ impl Default for HolsteredCamera {
 }
 
 /// The aiming camera spot (the settings page's Gameplay › Camera rows): on, in third person
-/// with a gun drawn and the aim (Block) held, the camera comes in to `spot`, `distance` behind
-/// (no farther than the wheel's distance), close behind the right shoulder, and goes back as
+/// with a gun drawn and the aim (Block) held, the camera comes in to `spot`, `zoom` closer
+/// than the wheel's distance, close behind the right shoulder, and goes back as
 /// the aim is let go ([`ease_spot`]) [design: owner 2026-12-08, #6536, off by
 /// default until the owner settles it; not in the original].
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
@@ -660,13 +668,13 @@ pub struct AimCamera {
     pub on: bool,
     /// Right and up of the pivot, game units, as [`ControlSettings::shoulder`].
     pub spot: [f32; 2],
-    /// How far behind, game units.
-    pub distance: f32,
+    /// How much closer than the wheel's distance, game units.
+    pub zoom: f32,
 }
 
 impl Default for AimCamera {
     fn default() -> Self {
-        AimCamera { on: false, spot: AIM_SHOULDER, distance: AIM_DISTANCE }
+        AimCamera { on: false, spot: AIM_SHOULDER, zoom: AIM_ZOOM }
     }
 }
 
@@ -694,7 +702,7 @@ impl CameraSpot {
 /// is away; else the `drawn` shoulder; both of those at the wheel's distance.
 pub fn wanted_spot(drawn: [f32; 2], zoom: f32, holstered: Option<&HolsteredCamera>, aiming: Option<&AimCamera>, weapon_out: bool, gun_aimed: bool) -> (CameraSpot, [f32; 3]) {
     match (aiming.filter(|a| a.on && gun_aimed), holstered.filter(|h| h.on && !weapon_out)) {
-        (Some(a), _) => (CameraSpot::Aiming, [a.spot[0], a.spot[1], zoom.min(a.distance)]),
+        (Some(a), _) => (CameraSpot::Aiming, [a.spot[0], a.spot[1], (zoom - a.zoom).max(0.0)]),
         (None, Some(h)) => (CameraSpot::Holstered, [h.spot[0], h.spot[1], zoom]),
         (None, None) => (CameraSpot::Drawn, [drawn[0], drawn[1], zoom]),
     }
@@ -725,18 +733,33 @@ pub(crate) fn stop_part(value: f32, least: f32, step: f32, stops: usize) -> f32 
     crate::settings::choice_part(((value - least) / step).round().max(0.0) as usize, stops)
 }
 
+/// The camera spot's glide: where it is, the spot it last arrived at, and its speed.
+type EasedSpot = (Option<[f32; 3]>, Option<CameraSpot>, [f32; 3]);
+
 /// The camera's spot (shoulder offset right and up, distance behind) `dt` seconds on from
-/// `now`, on its way to `want` in a straight line by at most [`SHOULDER_STEP`] units per
-/// 1/60 s.
-pub fn ease_spot(now: [f32; 3], want: [f32; 3], dt: f32) -> [f32; 3] {
-    let d: [f32; 3] = std::array::from_fn(|i| want[i] - now[i]);
-    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    let step = SHOULDER_STEP * 60.0 * dt;
-    if len <= step {
-        want
-    } else {
-        std::array::from_fn(|i| now[i] + d[i] / len * step)
+/// `now` moving at `speed` (units/s, updated), on its way to `want` as a critically damped
+/// spring of smoothing time `glide` seconds: it starts and stops softly and does not
+/// overshoot. It arrives (exactly `want`, at rest) within a quarter of a unit.
+pub fn ease_spot(now: [f32; 3], speed: &mut [f32; 3], want: [f32; 3], dt: f32, glide: f32) -> [f32; 3] {
+    if dt <= 0.0 {
+        return now;
     }
+    let omega = 2.0 / glide.max(1e-3);
+    let x = omega * dt;
+    let decay = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        let change = now[i] - want[i];
+        let temp = (speed[i] + omega * change) * dt;
+        speed[i] = (speed[i] - omega * temp) * decay;
+        out[i] = want[i] + (change + temp) * decay;
+    }
+    let off = (0..3).map(|i| (out[i] - want[i]).powi(2)).sum::<f32>().sqrt();
+    if off < 0.25 {
+        *speed = [0.0; 3];
+        return want;
+    }
+    out
 }
 
 pub fn init_settings(mut commands: Commands, sim: Res<SimState>) {
@@ -1681,7 +1704,7 @@ pub fn place_camera(
     mut phys: ResMut<PhysState>,
     mut cams: Query<&mut Transform, With<PlayerCamera>>,
     mut told: Local<Option<bool>>,
-    mut eased: Local<(Option<[f32; 3]>, Option<CameraSpot>)>,
+    mut eased: Local<EasedSpot>,
     mut lagged: Local<Lagged>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     cam_layers: Option<Res<crate::codemod_p2b::CameraLayerState>>,
@@ -1713,8 +1736,9 @@ pub fn place_camera(
     let gun_aimed = control.aiming && control.weapon_out && !combat.as_deref().is_some_and(crate::combat::Combat::player_weapon_blocks);
     let (spot, wanted) = wanted_spot(drawn, zoom, holstered.as_deref(), aiming.as_deref(), control.weapon_out, gun_aimed);
     let wanted = shoulder_side(wanted, by_mod.as_deref());
-    let (at, arrived) = &mut *eased;
-    let now = ease_spot(at.unwrap_or(wanted), wanted, time.delta_secs());
+    let (at, arrived, speed) = &mut *eased;
+    let glide = if spot == CameraSpot::Aiming || *arrived == Some(CameraSpot::Aiming) { AIM_GLIDE } else { SPOT_GLIDE };
+    let now = ease_spot(at.unwrap_or(wanted), speed, wanted, time.delta_secs(), glide);
     if now == wanted && *arrived != Some(spot) {
         if arrived.is_some() {
             info!("camera: shoulder eased to {} ({:.0}, {:.0}), {:.0} behind", spot.name(), now[0], now[1], now[2]);
@@ -2245,27 +2269,36 @@ mod tests {
     }
 
     #[test]
-    fn the_spot_eases_at_the_same_pace_at_any_frame_rate() {
-        // From the drawn shoulder to the holstered spot: 40 units at 25 per 1/60 s, about
-        // 27 ms whatever the frame rate (a frame more at most), never more in one frame.
+    fn the_spot_glides_at_the_same_pace_at_any_frame_rate() {
+        // From the drawn shoulder to the holstered spot (40 units): softly, never past it,
+        // half way in about the same time and there within a second whatever the frame
+        // rate, its first frame's step small (no snap).
         let (from, to) = ([DEFAULT_SHOULDER[0], DEFAULT_SHOULDER[1], 170.0], [HOLSTERED_SHOULDER[0], HOLSTERED_SHOULDER[1], 170.0]);
-        let arrive = |fps: f32| {
-            let (mut s, mut t) = (from, 0.0);
+        let run = |fps: f32| {
+            let (mut s, mut v, mut t, mut half, mut first) = (from, [0.0; 3], 0.0, None, None);
             while s != to {
-                let next = ease_spot(s, to, 1.0 / fps);
+                let next = ease_spot(s, &mut v, to, 1.0 / fps, SPOT_GLIDE);
                 let moved = (0..3).map(|i| (next[i] - s[i]).powi(2)).sum::<f32>().sqrt();
-                assert!(moved <= SHOULDER_STEP * 60.0 / fps + 1e-3, "{moved} units in a frame at {fps} fps");
+                first.get_or_insert(moved);
+                assert!((next[0] - to[0]) * (from[0] - to[0]) >= -1e-4, "past the spot at {fps} fps");
                 (s, t) = (next, t + 1.0 / fps);
+                if half.is_none() && (s[0] - to[0]).abs() <= 20.0 {
+                    half = Some(t);
+                }
+                assert!(t < 1.5, "not there at {fps} fps");
             }
-            t
+            (half.unwrap(), t, first.unwrap())
         };
-        let least = 40.0 / (SHOULDER_STEP * 60.0);
+        let (half60, _, _) = run(60.0);
+        assert!(half60 > 0.15 && half60 < 0.4, "half way in {half60} s");
         for fps in [30.0, 60.0, 144.0] {
-            let t = arrive(fps);
-            assert!(t >= least - 1e-4 && t < least + 1.0 / fps + 1e-4, "{t} s at {fps} fps");
+            let (half, all, first) = run(fps);
+            assert!((half - half60).abs() <= 1.0 / 30.0 + 1e-4, "half way in {half} s at {fps} fps");
+            assert!(all < 1.2, "there in {all} s at {fps} fps");
+            assert!(first < 40.0 * 0.15, "{first} units in the first frame at {fps} fps");
         }
         // With the clock stopped (a menu) it stays.
-        assert_eq!(ease_spot(from, to, 0.0), from);
+        assert_eq!(ease_spot(from, &mut [0.0; 3], to, 0.0, SPOT_GLIDE), from);
     }
 
     #[test]
@@ -2275,9 +2308,11 @@ mod tests {
         let aiming = AimCamera { on: true, ..default() };
         let at = |h: Option<&HolsteredCamera>, a: Option<&AimCamera>, out: bool, aimed: bool, zoom: f32| wanted_spot(drawn, zoom, h, a, out, aimed);
         // A gun aimed: the aiming spot, close behind the shoulder.
-        assert_eq!(at(Some(&holstered), Some(&aiming), true, true, zoom), (CameraSpot::Aiming, [AIM_SHOULDER[0], AIM_SHOULDER[1], AIM_DISTANCE]));
-        // Zoomed in closer than the aiming distance, the camera does not go back out.
-        assert_eq!(at(None, Some(&aiming), true, true, MIN_DISTANCE).1[2], MIN_DISTANCE);
+        assert_eq!(at(Some(&holstered), Some(&aiming), true, true, zoom), (CameraSpot::Aiming, [AIM_SHOULDER[0], AIM_SHOULDER[1], zoom - AIM_ZOOM]));
+        // The zoom is from the wheel's distance, never past the shoulder; none leaves it.
+        assert_eq!(at(None, Some(&aiming), true, true, MIN_DISTANCE).1[2], MIN_DISTANCE - AIM_ZOOM);
+        assert_eq!(at(None, Some(&AimCamera { zoom: 200.0, ..aiming }), true, true, zoom).1[2], 0.0);
+        assert_eq!(at(None, Some(&AimCamera { zoom: 0.0, ..aiming }), true, true, zoom).1[2], zoom);
         // Drawn and not aimed (or blocking with a melee weapon: not `gun_aimed`), the drawn
         // shoulder at the wheel's distance; away, the holstered spot.
         assert_eq!(at(Some(&holstered), Some(&aiming), true, false, zoom), (CameraSpot::Drawn, [drawn[0], drawn[1], zoom]));
@@ -2293,7 +2328,7 @@ mod tests {
         let ranges = [
             (SPOT_X, vec![-60.0, HOLSTERED_SHOULDER[0], DEFAULT_SHOULDER[0], AIM_SHOULDER[0], 60.0]),
             (SPOT_Z, vec![-40.0, HOLSTERED_SHOULDER[1], AIM_SHOULDER[1], 40.0]),
-            (AIM_DISTANCES, vec![40.0, AIM_DISTANCE, DEFAULT_DISTANCE]),
+            (AIM_ZOOMS, vec![0.0, AIM_ZOOM]),
         ];
         for (range, stops) in ranges {
             let slider = crate::settings::Slider::choice(spot_stops(range), |_| 0.0, |_, _| {}, |_| String::new());

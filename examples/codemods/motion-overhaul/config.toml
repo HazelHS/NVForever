@@ -113,7 +113,7 @@ description = "How far behind the chest the slung weapon's middle hangs (units; 
 
 [holster_down]
 type = "float"
-default = 8.0
+default = 15.0
 min = -20.0
 max = 40.0
 description = "How far below the chest bone the slung weapon's middle hangs (units; below 0 above)."

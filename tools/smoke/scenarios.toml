@@ -459,7 +459,7 @@ expect = [
   { text = "codemod[motion-overhaul]: motion-overhaul: the controller's Sprint button toggles a sprint", label = "the mod asks for the controller sprint toggle (movement-control.set-sprint)" },
   { text = "code mods: a mod holding the player's movement makes the controller's Sprint button a toggle", label = "the engine takes the mod's sprint toggle" },
   { re = 'code mods: the third-person camera: shoulder switch on, follow lag 0\.\d\d s, turn lag 0\.\d\d s', label = "the engine takes the mod's camera (movement-control.set-camera)" },
-  { re = 'code mods: back-carried weapons hang in a sling from the chest: grip at \(-11, -?0, -8\) from it', label = "the engine takes the mod's sling (movement-control.set-holster)" },
+  { re = 'code mods: back-carried weapons hang in a sling from the chest: grip at \(-11, 1, -15\) from it', label = "the engine takes the mod's sling (movement-control.set-holster)" },
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over \d\.\d\d m, \d\.\d\d m ahead \(at a sprint\): M_Neutral_Traversal_', label = "a sprint at a fence crosses it with no jump" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over after \d\.\d\d s', label = "the crossing ends and matching takes over" },
@@ -469,7 +469,7 @@ forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be 
 [[scenario]]
 name = "codemod-motion-overhaul-sling"
 source = "[design] Motion overhaul sling (examples/codemods/motion-overhaul/src/lib.rs holster_spec; movement-control.set-holster; engine/nvforever/src/player_body.rs sling_local, swing_sling): a rifle put away hangs in a sling from the chest, its grip just below the left shoulder at the lower ribs, barrel down and back, swinging as the body moves [design: owner 2026-12-10]"
-note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. A Varmint Rifle is given and equipped, not drawn, so it is carried on the back (`Bip01 Spine2`). The pictures (motion-sling-*.png) are checked by hand: the side view at 7 s and the front at 9.5 s show the rifle at the left side, the trigger toward the floor; drawn at 10.5 s and aimed at 12 s (which logs the weapon model's up, the sling's WEAPON_UP), put away at 14 s it slides from the hand to the sling with no reach to the back (motion-sling-stow-*.png); the run from 17 s and the stop at 19.9 s show its swing"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. A Varmint Rifle is given and equipped, not drawn, so it is carried on the back (`Bip01 Spine2`). The pictures (motion-sling-*.png) are checked by hand: the side view at 7 s and the front at 9.5 s show the rifle at the left side, the trigger toward the floor; drawn at 10.5 s, the right hand reaching for the grip at the sling and bringing the rifle up (no reach to the back), and aimed at 12 s (which logs the weapon model's up, the sling's WEAPON_UP); put away at 14 s the right hand brings it to the sling and lets go, with no reach to the back (motion-sling-stow-*.png); the run from 17 s and the stop at 19.9 s show its swing"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "player-body"]
 paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/codemod_p4a.rs", "examples/codemods/motion-overhaul/**"]
@@ -480,7 +480,8 @@ expect = [
   { re = 'code mods: back-carried weapons hang in a sling from the chest', label = "the engine takes the mod's sling (movement-control.set-holster)" },
   { re = "player body: the put-away weapon \\(\\w+\\) hangs in a code mod's sling from Bip01 Spine2", label = "the rifle hangs from the chest bone" },
   { re = "player body: aiming the \\w+, the weapon's up is its local \\(-?0\\.\\d\\d, 0\\.9\\d, ", label = "the weapon model's up is its +Y (WEAPON_UP)" },
-  { re = 'player body: the weapon slides from the hand to the sling in \d\.\d\d s \(no put-away clip\)', label = "putting the rifle away slides it to the sling" },
+  { re = 'player body: the hand takes the weapon from the sling and draws it in \d\.\d\d s \(no draw clip\)', label = "drawing the slung rifle: the hand takes it from the sling" },
+  { re = 'player body: the hand brings the weapon from the drawn pose to the sling in \d\.\d\d s \(no put-away clip\)', label = "putting the rifle away: the hand brings it to the sling" },
   { re = 'player body: the 2hr model is \d+ units long, its middle \(-?\d+\.\d, -?\d+\.\d, -?\d+\.\d\) from its grip: the sling.s pivot', label = "the rifle model's middle is measured for the sling's pivot" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]

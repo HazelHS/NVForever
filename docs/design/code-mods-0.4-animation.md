@@ -1007,17 +1007,34 @@ what the game built. `read-game-clip`: §25. [design]
   free in all directions (within some limits) and move as a physics object that has
   intertia", about "a single pivot point where it is attached"]. `sway` (0 to 1) is how
   much of that swing is shown.
-- **Putting it away.** The unequip clip, which reaches over the shoulder to the back,
-  does not play for a slung weapon: from the start of the put-away the weapon hangs from
-  the sling's bone and slides from where the hand held it to its swinging place, eased,
-  in the clip's time at the equip rate (`Sling::stow`) [design: owner 2026-12-11, "a
-  simple lerp ... taking the same amount of frames as the animation"]. The draw clip still
-  reaches over the shoulder; the weapon moves to the hand at its key. The log gives the anchor's and the
-  grip's places in the bind pose the first time a weapon hangs in the sling.
-- **The motion overhaul** hangs it from the chest, the grip 11 units left of and 8 below
+- **Drawing it and putting it away.** The draw and unequip clips, which reach over the
+  shoulder to the back, do not play for a slung weapon; in their time at the equip rate
+  the weapon hand does the move (`player_body::SlingMove`) [design: owner 2026-12-11,
+  "the trigger hand stay attached (active IK) to the gun, for the duration of the lerp
+  to holstering ... lerp the hand IK to the trigger grip position then blend into the
+  drawn weapon pose, both ... within the same time frame as the original"]:
+  - *drawing*, for the first 40% the weapon hangs (and swings) in the sling while the
+    hand reaches its grip there; at 40% the hand takes it, and the arm eases from the
+    grip at the sling to the game's drawn pose while the body eases into it;
+  - *putting away*, the weapon stays in the hand while the arm brings the grip to the
+    sling's resting place (80% of the time) and the body eases out of the drawn pose (by
+    60%); there the hand lets go, the weapon hangs still from the sling and swings from
+    there, and the arm eases back to the body's pose.
+
+  The engine reaches the game pose's right arm to the grip (`reach_arm`, a two-bone
+  reach) and tells a pose mod the move in its intent, `weapon-move`: drawing or putting
+  away, how far along, the sling's bone, where the right hand holds the grip local to
+  that bone, how much of the hand's place that is (`hold`), and the drawn pose's share
+  for the rest of the body (`drawn`); the motion overhaul holds its own right hand there
+  (`retarget::hold`) and blends its body by `drawn`. The weapon's grip in the hand is
+  where the draw clip leaves the `Weapon` node, so the weapon stays on the hand all the
+  way. The log gives the anchor's and the grip's places in the bind pose the first time
+  a weapon hangs in the sling.
+- **The motion overhaul** hangs it from the chest, the grip 11 units left of and 15 below
   `Bip01 Spine2`, at the lower ribs: a rough rifle sling. The hip, tried first, looked
   wrong [observed: owner, 2026-12-10, "just bellow the left shoulder on the lower part of
-  where the ribs are"]. Smoke `codemod-motion-overhaul-sling`.
+  where the ribs are"]; 8 below was a hand's width too high [observed: owner,
+  2026-12-11]. Smoke `codemod-motion-overhaul-sling`.
 - **Checked.** Unit tests `a_holster_spec_is_kept_within_bounds_and_its_axes_made_square`,
   `a_holster_spec_holds_only_on_a_held_player_movement_claim`,
   `the_slung_weapon_hangs_at_its_place_with_its_barrel_along_the_spec` and

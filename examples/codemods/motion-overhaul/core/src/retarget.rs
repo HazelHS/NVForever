@@ -432,6 +432,11 @@ impl Rig {
         aim(&self.parents, &self.order, local, game, set, spine, ahead, follow)
     }
 
+    /// Holds an arm's hand on a place local to a bone ([`hold`]).
+    pub fn hold(&self, local: &mut [Pose], arm: [usize; 3], anchor: usize, hand: Pose, weight: f32) -> Option<f32> {
+        hold(&self.parents, &self.order, local, arm, anchor, hand, weight)
+    }
+
 }
 
 /// The bones the weapon aim works on: the spine bones that share the aim's
@@ -554,6 +559,48 @@ pub fn aim(
     Some(reach)
 }
 
+/// Puts an arm's hand (`arm`: upper arm, forearm, hand) at `hand`, a place and
+/// turn local to bone `anchor` (where it holds a weapon hanging from that
+/// bone), `weight` of the way from where this pose has it (0 to 1), the upper
+/// arm and forearm reaching it by two-bone IK in the plane the elbow bends in
+/// now. Gives the reach (the shoulder-to-target distance over the arm's
+/// length; above 1 the arm is straight and short of it), or `None` when the
+/// bones do not fit the pose.
+pub fn hold(
+    parents: &[i32],
+    order: &[usize],
+    local: &mut [Pose],
+    arm: [usize; 3],
+    anchor: usize,
+    hand: Pose,
+    weight: f32,
+) -> Option<f32> {
+    let n = parents.len();
+    if local.len() != n || anchor >= n || arm.iter().any(|&b| b >= n) {
+        return None;
+    }
+    let weight = weight.clamp(0.0, 1.0);
+    let ours = world(parents, order, local);
+    let (ar, ap) = ours[anchor];
+    let (target, turn) = (ap + ar.rotate(hand.1), (ar * hand.0).normalized());
+    let [upper, fore, end] = arm;
+    let (a, b, c) = (ours[upper].1, ours[fore].1, ours[end].1);
+    let length = ((b - a).length() + (c - b).length()).max(1e-6);
+    let reach = (target - a).length() / length;
+    if weight <= 0.0 {
+        return Some(reach);
+    }
+    let bend = (b - a).cross(c - b).normalized().unwrap_or(v3(0.0, 0.0, 1.0));
+    let (gu, gf) = two_bone([a, b, c], target, (ours[upper].0, ours[fore].0), bend);
+    let parent = |b: usize| usize::try_from(parents[b]).ok().filter(|&p| p < n);
+    let up = parent(upper).map_or(Q::IDENTITY, |p| ours[p].0);
+    for (bone, above, rot) in [(upper, up, gu), (fore, gu, gf), (end, gf, turn)] {
+        let wanted = (above.conj() * rot).normalized();
+        local[bone].0 = local[bone].0.nlerp(wanted, weight).normalized();
+    }
+    Some(reach)
+}
+
 /// A hand farther than this share of the arm's reach swings the shoulder
 /// toward it, by at most `SHOULDER_MOST` radians [design: owner 2026-12-10,
 /// the shoulders follow while the arms make up the rest].
@@ -648,6 +695,33 @@ mod tests {
             clips: Vec::new(),
             matching: Vec::new(),
         }
+    }
+
+    #[test]
+    fn hold_puts_the_hand_on_a_place_local_to_the_anchor() {
+        // A chest turned a quarter about Z, an arm hanging bent from it.
+        let parents = [-1, 0, 1, 2];
+        let chest = Q::from_axis_angle(v3(0.0, 0.0, 1.0), std::f32::consts::FRAC_PI_2);
+        let mut local: Vec<Pose> = vec![
+            (chest, v3(0.0, 0.0, 100.0)),
+            (Q::IDENTITY, v3(10.0, 0.0, 0.0)),
+            (Q::IDENTITY, v3(0.0, 2.0, -25.0)),
+            (Q::IDENTITY, v3(0.0, -2.0, -25.0)),
+        ];
+        let order = topological(&parents);
+        let turn = Q::from_axis_angle(v3(1.0, 0.0, 0.0), 0.7);
+        let hand = (turn, v3(-5.0, 20.0, -15.0));
+        let mut half = local.clone();
+        let reach = hold(&parents, &order, &mut local, [1, 2, 3], 0, hand, 1.0).unwrap();
+        assert!(reach < 1.0, "{reach}");
+        let w = world(&parents, &order, &local);
+        let want = v3(0.0, 0.0, 100.0) + chest.rotate(hand.1);
+        assert!((w[3].1 - want).length() < 0.05, "{:?} {:?}", w[3].1, want);
+        assert!((chest * turn).dot(w[3].0).abs() > 0.9999);
+        // None of the way leaves the pose as it is.
+        let before = half.clone();
+        hold(&parents, &order, &mut half, [1, 2, 3], 0, hand, 0.0).unwrap();
+        assert_eq!(half, before);
     }
 
     fn close(a: V3, b: V3) -> bool {

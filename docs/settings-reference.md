@@ -261,8 +261,8 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - In full: On: in third person with your weapon away the camera sits at its own spot,
   straight behind you by default (sideways 0, height −10), and with the weapon drawn over
   your right shoulder as before (40 to the right, −10). Drawing or putting the weapon away
-  moves it from one spot to the other, at most 25 units every sixtieth of a second, so the
-  move takes as long at any frame rate. The crosshair stays on the camera's line, so what
+  glides it from one spot to the other, starting and stopping softly, in about a third
+  of a second at any frame rate. The crosshair stays on the camera's line, so what
   you activate or shoot is what it shows. Off: the camera keeps the drawn shoulder spot.
   Not in the original.
 - Off by default (owner decision 2026-12-07, #6536).
@@ -288,10 +288,10 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - On the page: On: in third person, aiming a gun brings the camera in close behind your right
   shoulder, set below; letting go takes it back. Off: it stays where it is.
 - In full: On: in third person, holding Block (aim) with a gun drawn brings the camera in
-  close behind your right shoulder, looking past it: 35 to the right, 5 up and 70 behind by
-  default (not aiming: 40, −10 and the mouse wheel's distance, 170 at the start), never
-  farther than the wheel has it. Letting go takes it back. It moves at most 25 units every
-  sixtieth of a second, so as fast at any frame rate. The crosshair is the camera's line
+  closer behind your right shoulder, looking past it: 35 to the right, 5 up and 50 nearer
+  than the mouse wheel's distance by default (not aiming: 40, −10 and the wheel's
+  distance, 170 at the start, so 120 behind). Letting go takes it back. It glides there and back
+  quicker than between the holstered and drawn spots, the same at any frame rate. The crosshair is the camera's line
   there too, so shots still go where it shows. Blocking with fists or a melee weapon leaves
   the camera where it is. Off: the camera stays put while you aim. Not in the original.
 - Off by default until the owner settles it (owner decision 2026-12-08, #6536).
@@ -313,11 +313,12 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   off.
 - Registered in `engine/nvf-play/src/player.rs`
 
-### `aim-shoulder-camera-distance`: Aiming camera distance
+### `aim-shoulder-camera-distance`: Aiming camera zoom
 
-- On the page: How far behind you the camera sits while you aim, in game units, never farther
-  than the mouse wheel has it (170 at the start).
-- A slider: 40 to 170 in steps of 5; 70 by default. Greyed while Closer camera while aiming is
+- On the page: How much closer the camera comes while you aim, in game units: 0 no zoom, up
+  to 50 nearer than the mouse wheel has it.
+- A slider: 0 to 50 in steps of 5; 50 by default (owner 2026-12-11; it was the distance
+  behind, 40 to 170). Greyed while Closer camera while aiming is
   off.
 - Registered in `engine/nvf-play/src/player.rs`
 

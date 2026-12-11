@@ -988,6 +988,14 @@ fn to_intent(i: &Intent) -> motion_types::Intent {
             walk_speed: a.walk_speed,
             full_speed: a.full_speed,
         }),
+        weapon_move: i.weapon_move.as_ref().map(|m| motion_types::WeaponMove {
+            drawing: m.drawing,
+            progress: m.progress,
+            anchor: m.anchor.clone(),
+            hand: to_pose(m.hand),
+            hold: m.hold,
+            drawn: m.drawn,
+        }),
     }
 }
 

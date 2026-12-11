@@ -159,16 +159,19 @@ point].
   off by default; the owner 2026-12-07, #6536): in third person with the weapon away the
   camera sits at a shoulder offset of its own (Holstered camera sideways and height, 0
   and −10 by default: straight behind), with it drawn at the shoulder above. Drawing or
-  holstering moves the offset in a straight line between the two at most 25 units per
-  1/60 s, so the move takes as long at any frame rate; it moves in first person too, so
-  a change of view finds it in place.
+  holstering glides the offset between the two as a critically damped spring (smoothing
+  time 0.3 s, `SPOT_GLIDE`), soft at both ends and as long at any frame rate [design:
+  owner 2026-12-11, "should lerp between drawn and holstered rather than snapping
+  instantly"; at 25 units per 1/60 s before, the 40 units took two frames]; it moves in
+  first person too, so a change of view finds it in place.
 - Aiming spot (the switch "Closer camera while aiming", on for the owner's test; the owner
   2026-12-08, #6536): in third person, Block held with a gun drawn brings the camera in
-  close behind the right shoulder, looking past it: 35 right, 5 up and 70 behind by
-  default (Aiming camera sideways, height and distance), never farther than the wheel's
-  distance, the head and shoulder large at the lower left of the picture and the crosshair
-  clear of them; letting go takes it back, by the same straight move (offset and distance
-  together) at the same pace. Fists and melee weapons, which block, leave it. The
+  closer behind the right shoulder, looking past it: 35 right, 5 up and 50 nearer than
+  the wheel's distance by default (Aiming camera sideways, height and zoom; the zoom 0,
+  none, to 50, owner 2026-12-11; before, a distance behind of 70, 40 to 170, never
+  farther than the wheel's), the head and shoulder large at the lower left of the picture and the crosshair
+  clear of them; letting go takes it back, by the same glide (offset and distance
+  together), quicker (`AIM_GLIDE`, 0.12 s). Fists and melee weapons, which block, leave it. The
   crosshair is placed from where the camera is, so the shots, which aim from the eye at
   the point on its line, still land under it. The log says `camera: shoulder eased to
   aiming`, `… to holstered` or `… to drawn` when the camera arrives [design: not in the

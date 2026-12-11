@@ -461,15 +461,21 @@ spring arm found in UE5"].
 **Holster** (as built, 2026-12-10; config `holster_*`, on by default). Through
 `movement-control.set-holster` (code-mods-0.4-animation.md §30): a weapon the game carries
 on the back hangs in a sling at the left side instead, as Metal Gear Solid V carries a
-rifle: from the chest (`Bip01 Spine2`), the grip just below the left shoulder at the lower
-ribs, the barrel 50° down and back and 30° out from the body (measured from the owner's
+rifle: from the chest (`Bip01 Spine2`), the weapon's middle 11 units left of it and 15
+below (a hand's width lower than the first 8, owner 2026-12-11), at the lower ribs, the barrel 50° down and back and 30° out from the body (measured from the owner's
 front and side views of a rifle slung so, 43°, then 7° more down at their word,
 2026-12-11), the trigger toward the floor, each weapon held at its own middle,
 swinging freely about that one pivot as a hanging weight with inertia (`holster_sway` 1)
 [design: owner 2026-12-10, from a reference picture; 2026-12-11]. The left hip, tried
-first, looked wrong [observed: owner, 2026-12-10]. Putting it away plays no unequip clip
-(its reach over the shoulder): the weapon slides from the hand to the sling in the clip's
-time [design: owner 2026-12-11]. The place and the angles
+first, looked wrong [observed: owner, 2026-12-10]. Drawing it and putting it away play
+none of the game's clips (their reach over the shoulder); in their time the right hand
+does it, the weapon on its grip all the way: drawing, it reaches the grip at the sling
+(the first 40%) and brings the weapon up as the body eases into the drawn pose; putting
+away, it brings the weapon to the sling (80%), the body easing out of the drawn pose, and
+lets go [design: owner 2026-12-11, "the trigger hand stay attached (active IK) to the
+gun"]. The engine says where the hand holds the grip, local to the sling's bone, in the
+intent's `weapon-move`; the mod holds its own right arm there by two-bone IK
+(`retarget::hold`), `hold` of the way, and blends its spine and left arm by `drawn`. The place and the angles
 are first guesses, to be checked in play.
 
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon

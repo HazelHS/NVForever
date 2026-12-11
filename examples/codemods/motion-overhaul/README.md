@@ -207,7 +207,7 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   your moves, `camera_turn_lag` (0.06 s, none while aiming) behind the
   view's turns. `camera_shoulder_switch` turns the switch off. The aiming
   camera's zoom is the engine's own: Gameplay › Camera › Closer camera
-  while aiming, and its Aiming camera distance.
+  while aiming, and its Aiming camera zoom.
 - **The holster** (`movement-control.set-holster`). In third person a
   weapon the game carries on the back hangs in a sling at the left side
   instead, from just below the shoulder at the lower ribs, angled down and
@@ -217,7 +217,11 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   `holster_sway` (1) sets how much of the swing shows, `holster_angle` (50°) and
   `holster_flare` (30°) the barrel's angle down and out, and
   `holster_out`, `holster_back` and `holster_down` the place of the
-  weapon's middle (where it pivots) from the chest (units). Pistols stay on the right hip.
+  weapon's middle (where it pivots) from the chest (units; 11 left, 1 in
+  front, 15 below). Drawing and putting away play none of the game's
+  clips: the right hand takes the weapon from the sling and brings it up,
+  or brings it to the sling and lets go, in the clips' time, holding its
+  grip all the way (the intent's `weapon-move`). Pistols stay on the right hip.
 
 ## Bake a bank
 
