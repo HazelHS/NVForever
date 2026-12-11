@@ -3078,3 +3078,17 @@ file = "M_Relaxed_Stand_Idle_Break_v12"
 gait = "air"
 angle = 0
 loop = false
+
+# Getting up from a fall, face up (Back) or face down (Front): held, never
+# searched (src/lib.rs Fall).
+[[clip]]
+file = "M_Neutral_GetUp_Back"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_GetUp_Front"
+gait = "air"
+angle = 0
+loop = false

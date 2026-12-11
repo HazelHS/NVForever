@@ -627,7 +627,8 @@ fn decay(age: f32, halflife: f32) -> f32 {
     (-age * std::f32::consts::LN_2 / halflife.max(1e-4)).exp()
 }
 
-fn pose_at(bank: &Bank, clip: u32, time: f32) -> (Vec<Q>, V3) {
+/// A clip's pose at `time` (clamped, or round a loop).
+pub fn pose_at(bank: &Bank, clip: u32, time: f32) -> (Vec<Q>, V3) {
     let tracks = bank.tracks.len();
     let mut rot = vec![QAccum::default(); tracks];
     let mut pelvis = V3::ZERO;

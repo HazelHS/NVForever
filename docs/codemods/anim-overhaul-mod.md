@@ -666,6 +666,37 @@ location, so a leg hit is not seen there). Not built yet: the balance controller
 §9.3 (it needs `center-of-mass` and contacts), falling, down and getting up; a hit's
 `force` does not size the push.
 
+### 9.6 As built: falling and getting up (milestone E, 2026-12-11)
+
+`core/src/fall.rs`, `src/lib.rs` `start_fall` and `fall_down`. A hit that cripples a leg
+(`hit-taken` with `crippled` and a leg body part) fells a person in full detail who is on
+the ground and not crossing, sliding or already down: every body of the physical rig goes
+limp at once, the struck body pushed the way the hit went by `hit_push` (backwards from the
+way the body faces when the hit carries no direction). The engine sees the root body is not
+kinematic and makes the actor `ragdolled` (stunned: no root motion, an NPC does not attack;
+code-mods-0.4-animation.md §M4), so the mod stops posing it and physics draws the body. The
+mod times the fall in the prepare stage: once the body has been down 1.2 s and every body
+moves slower than 40 units/s, or after 4 s whatever it does, it reads the chest's rotation
+against the chest's forward taken from the pose it fell from: forward above the horizontal
+is face up (`M_Neutral_GetUp_Back`), else face down (`M_Neutral_GetUp_Front`). The rig goes
+back to kinematic: the engine moves the character under the pelvis and eases each bone from
+where physics drew it to the pose (0.2 s). The get-up clip plays from its start, held to its
+end less 0.3 s, at the heading that lays its first pose the way the fallen body lies (pelvis
+to head, `fall::rise_heading`), the capsule moved once so the clip's pelvis lands on the
+fallen one. While it rises the actor wishes no move, faces that heading, has no foot IK and
+no airborne state (stood back under its pelvis the capsule may drop a little, which played
+a take-off and landing over the get-up before this was held off); matching takes over at
+its end. The hit that fells sends nothing to the finalize stage, so no hit reaction powers
+the limb it struck. Config `fall` (people, default on) and `fall_player` (you, default off:
+a few seconds without control); with `hit_push` 0 there is no rig and no fall. Logs: "a hit
+crippling the {part} fells it", "lay still after N s, face up|down; gets up by CLIP", "up
+again N s after the fall". Smoke `codemod-motion-overhaul-fall` (the hit aid's new
+`:at=<location>` puts the hit on the left leg: the aid's hits otherwise land at location 0,
+the torso); its shots show Easy Pete falling, lying on his back, sitting up and on his feet
+fighting [observed, 2026-12-11]. The engine's own stagger still fires for the felling hit
+when it is the actor's first hit (the mod turns the engine's reactions off when it first
+reads the rig) [observed]. [design; values by eye]
+
 ## 10. NPCs
 
 - Claim pose and movement for humanoid actors whose skeleton has a profile, when their 3D
@@ -772,7 +803,8 @@ engine reports the stick's push and the walk's and a full push's speeds (`intent
 the mod turns them into a pace: the walk grows with the push to `stick_walk_at`, then eases
 to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 `relaxed` (bool, default true) and `relaxed_player` (bool, default false) choose who moves
-in the Relaxed style at ease (§7.2). [design]
+in the Relaxed style at ease (§7.2). `fall` (bool, default true) and `fall_player` (bool,
+default false): a hit crippling a leg fells people, and you (§9.6). [design]
 
 ## 14. Tools
 
@@ -797,7 +829,7 @@ in the Relaxed style at ease (§7.2). [design]
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body and hits throw it (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
-| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5) |
+| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by GASP's get-up clips (§9.6) |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
 
 ## 16. Risks

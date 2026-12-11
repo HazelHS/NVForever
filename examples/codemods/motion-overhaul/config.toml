@@ -85,6 +85,16 @@ type = "bool"
 default = false
 description = "You move in the relaxed style too while at ease (with the weapon holstered, out of combat); off, you always move ready."
 
+[fall]
+type = "bool"
+default = true
+description = "A hit that cripples a person's leg fells them: the body falls limp, and once it lies still they get up the way they lie (face up or face down). Needs hit_push above 0."
+
+[fall_player]
+type = "bool"
+default = false
+description = "A hit that cripples your leg fells you too: you fall and get up as people do, a few seconds without control."
+
 [npc_count]
 type = "float"
 default = 6.0

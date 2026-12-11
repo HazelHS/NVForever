@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use motion_core::air;
+use motion_core::fall;
 use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::kick::{self, Kick};
@@ -447,6 +448,10 @@ struct Idle {
 const IDLE_BREAK_AFTER: f32 = 8.0;
 const IDLE_SPREAD: f32 = 4.0;
 const IDLE_BREAK_TAIL: f32 = 0.3;
+
+/// Seconds a fall may take to get up after it lies still, past which it is
+/// dropped (something kept the actor from posing) [design].
+const FALL_RISE_MOST: f32 = 4.0;
 
 /// Starts, plays out or lets go of an idle break; a line to log when one
 /// starts.
@@ -985,6 +990,12 @@ struct Motion {
     idle_breaks: IdleBreaks,
     idles: HashMap<u32, Idle>,
     hit_reacts: HitReacts,
+    /// Falls under way (config `fall`, `fall_player`) and the get-up clips,
+    /// face up and face down.
+    falls: HashMap<u32, Fall>,
+    fall_on: bool,
+    fall_player: bool,
+    getups: [Option<u32>; 2],
     /// Each actor's reaction clip playing, its age (seconds), and the count of
     /// reactions played (the next variant).
     hit_playing: HashMap<u32, f32>,
@@ -1123,18 +1134,7 @@ fn react_step(
     rigs: &mut HashMap<u32, RigMap>,
     reacts: &mut HashMap<u32, Reaction>,
 ) {
-    if let std::collections::hash_map::Entry::Vacant(slot) = rigs.entry(actor) {
-        // The rig's layout, once the engine has built it.
-        let Ok(layout) = physical_rig::layout(actor) else { return };
-        let bones = layout.bodies.iter().map(|b| target.names.iter().position(|n| n == b)).collect();
-        info(&format!(
-            "motion-overhaul: {actor:08X}: a physical rig of {} bodies; hits loosen and push them, the game's staggers off",
-            layout.bodies.len()
-        ));
-        let _ = physical_rig::set_hit_reactions(actor, false);
-        slot.insert(RigMap { bones, parents: layout.parents, names: layout.bodies });
-    }
-    let Some(map) = rigs.get(&actor) else { return };
+    let Some(map) = rig_map(actor, target, rigs) else { return };
     if !hits.is_empty() {
         if let Ok(states) = physical_rig::body_states(actor) {
             let mut pos = vec![V3 { x: f32::MAX, y: f32::MAX, z: f32::MAX }; map.parents.len()];
@@ -1233,6 +1233,134 @@ fn react_step(
             reacts.remove(&actor);
         }
     }
+}
+
+/// An actor's physical rig's bodies, read once the engine has built it.
+fn rig_map<'a>(actor: u32, target: &Target, rigs: &'a mut HashMap<u32, RigMap>) -> Option<&'a RigMap> {
+    if let std::collections::hash_map::Entry::Vacant(slot) = rigs.entry(actor) {
+        let layout = physical_rig::layout(actor).ok()?;
+        let bones = layout.bodies.iter().map(|b| target.names.iter().position(|n| n == b)).collect();
+        info(&format!(
+            "motion-overhaul: {actor:08X}: a physical rig of {} bodies; hits loosen and push them, the game's staggers off",
+            layout.bodies.len()
+        ));
+        let _ = physical_rig::set_hit_reactions(actor, false);
+        slot.insert(RigMap { bones, parents: layout.parents, names: layout.bodies });
+    }
+    rigs.get(&actor)
+}
+
+/// A fall under way (§9.6): the whole rig limp until the body lies still,
+/// then a get-up clip.
+struct Fall {
+    age: f32,
+    /// The chest's forward in its own frame (from the pose it fell from), and
+    /// the chest, head and pelvis bodies.
+    forward: V3,
+    chest: u16,
+    head: u16,
+    pelvis: u16,
+    bodies: u16,
+    rise: Option<Rise>,
+}
+
+/// Getting up: the clip, the heading it plays at, the capsule's move that
+/// puts the clip's pelvis on the fallen one, and whether it has started.
+#[derive(Clone, Copy)]
+struct Rise {
+    clip: u32,
+    heading: f32,
+    shift: [f32; 2],
+    started: bool,
+}
+
+/// The body named first of `names` in a rig.
+fn body_named(map: &RigMap, names: &[&str]) -> Option<u16> {
+    names.iter().find_map(|n| map.names.iter().position(|b| b == n)).and_then(|i| u16::try_from(i).ok())
+}
+
+/// Every body of a rig in one mode.
+fn set_all(actor: u32, bodies: u16, mode: BodyMode) {
+    let modes: Vec<(u16, BodyMode)> = (0..bodies).map(|b| (b, mode)).collect();
+    let _ = physical_rig::set_modes(actor, &modes);
+}
+
+/// Fells an actor: its whole rig goes limp, pushed at the struck body the
+/// way the hit went (backwards from `heading` when it went no way).
+#[allow(clippy::too_many_arguments)]
+fn start_fall(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, heading: f32, part: &str, way: V3, push: f32) -> Option<Fall> {
+    let map = rig_map(actor, target, rigs)?;
+    let states = physical_rig::body_states(actor).ok()?;
+    let root = u16::try_from(map.parents.iter().position(|&p| p < 0)?).ok()?;
+    let pelvis = body_named(map, &["Bip01 Pelvis"]).unwrap_or(root);
+    let chest = body_named(map, &["Bip01 Spine2", "Bip01 Spine1", "Bip01 Spine"]).unwrap_or(pelvis);
+    let head = body_named(map, &["Bip01 Head", "Bip01 Neck"]).unwrap_or(chest);
+    let state = |b: u16| states.iter().find(|s| s.body == b);
+    let forward = fall::chest_forward(q(state(chest)?.rot), heading);
+    let bodies = u16::try_from(map.parents.len()).ok()?;
+    set_all(actor, bodies, BodyMode::Limp);
+    let mut pos = vec![V3 { x: f32::MAX, y: f32::MAX, z: f32::MAX }; map.parents.len()];
+    for b in &states {
+        if let Some(p) = pos.get_mut(usize::from(b.body)) {
+            *p = v3(b.pos);
+        }
+    }
+    let way = way.normalized().unwrap_or_else(|| {
+        let (s, c) = heading.sin_cos();
+        V3 { x: -s, y: -c, z: 0.0 }
+    });
+    if let Some(b) = react::struck(&map.names, &pos, part, V3 { x: 0.0, y: 0.0, z: 0.0 }).and_then(|b| u16::try_from(b).ok()) {
+        let at = pos[usize::from(b)];
+        let _ = physical_rig::impulse_at(
+            actor,
+            b,
+            Vec3 { x: at.x, y: at.y, z: at.z },
+            Vec3 { x: way.x * push, y: way.y * push, z: way.z * push },
+        );
+    }
+    Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, rise: None })
+}
+
+/// A fallen body's frame: once it lies still, the get-up clip for the way
+/// its chest faces, turned to the way it lies, and the rig back to the
+/// pose. A line to log when it starts to get up.
+fn fall_down(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, getups: [Option<u32>; 2]) -> Option<String> {
+    let states = physical_rig::body_states(actor).ok()?;
+    let fastest = states.iter().map(|s| v3(s.lin_vel).length()).fold(0.0, f32::max);
+    if !fall::settled(f.age, fastest) {
+        return None;
+    }
+    let state = |b: u16| states.iter().find(|s| s.body == b);
+    let (chest, head, pelvis) = (state(f.chest)?, state(f.head)?, state(f.pelvis)?);
+    let up = fall::face_up(q(chest.rot), f.forward);
+    let side = usize::from(!up);
+    let clip = getups[side].or(getups[1 - side]);
+    set_all(actor, f.bodies, BodyMode::Kinematic);
+    let world_way = fall::lying_way(v3(pelvis.pos), v3(head.pos));
+    let Some(clip) = clip else {
+        f.rise = Some(Rise { clip: u32::MAX, heading: world_way, shift: [0.0; 2], started: true });
+        return Some(format!("lay still after {:.1} s; no get-up clip", f.age));
+    };
+    // The clip's first pose in its model (+Y forward).
+    let (rot, pel) = mm::pose_at(bank, clip, 0.0);
+    let (_, model) = target.rig.pose(&rot, pel);
+    let bone = |n: &str| target.names.iter().position(|b| b == n);
+    let (mp, mh) = (bone("Bip01 Pelvis").and_then(|i| model.get(i)), bone("Bip01 Head").and_then(|i| model.get(i)));
+    let (heading, shift) = match (mp, mh) {
+        (Some(p), Some(h)) => {
+            let heading = fall::rise_heading(world_way, fall::lying_way(p.1, h.1));
+            let off = fall::to_world([p.1.x, p.1.y], heading);
+            (heading, [-off[0], -off[1]])
+        }
+        _ => (world_way, [0.0; 2]),
+    };
+    f.rise = Some(Rise { clip, heading, shift, started: false });
+    Some(format!(
+        "lay still after {:.1} s, face {}; gets up by {}",
+        f.age,
+        if up { "up" } else { "down" },
+        bank.clips[clip as usize].name
+    ))
 }
 
 /// A skeleton's shape: its file, bone names and parents, and with no file
@@ -1552,6 +1680,21 @@ impl Motion {
         }
         self.relaxed = relaxed;
         self.relaxed_player = relaxed_player;
+        let fall_on = config::get_bool("fall").unwrap_or(true);
+        let fall_player = config::get_bool("fall_player").unwrap_or(false);
+        if self.curve_age.is_none() || (fall_on, fall_player) != (self.fall_on, self.fall_player) {
+            info(&format!(
+                "motion-overhaul: a hit that cripples a leg {}",
+                match (fall_on, fall_player) {
+                    (false, false) => "fells nobody",
+                    (true, false) => "fells people (not you), who get up when they lie still",
+                    (false, true) => "fells you (not others), and you get up when you lie still",
+                    (true, true) => "fells people and you, who get up when they lie still",
+                }
+            ));
+        }
+        self.fall_on = fall_on;
+        self.fall_player = fall_player;
         self.look_on = look_on;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
@@ -1610,6 +1753,16 @@ impl Motion {
                             self.cross_clips = CrossClips::new(&bank);
                             self.idle_breaks = IdleBreaks::new(&bank);
                             self.hit_reacts = HitReacts::new(&bank);
+                            let getup = |side: &str| {
+                                bank.clips.iter().position(|c| c.gait == Gait::Air && c.name.contains("GetUp_") && c.name.ends_with(side)).map(|i| i as u32)
+                            };
+                            self.getups = [getup("_Back"), getup("_Front")];
+                            if self.getups.iter().any(Option::is_some) {
+                                info(&format!(
+                                    "motion-overhaul: getting up: {} clips",
+                                    self.getups.iter().flatten().count()
+                                ));
+                            }
                             if self.hit_reacts.count() > 0 {
                                 info(&format!(
                                     "motion-overhaul: hit reactions: {} clips",
@@ -2088,10 +2241,39 @@ impl CodeModV04 for MotionOverhaul {
                 }
                 _ => false,
             };
-            let airborne = frame.intent.stance == GameStance::Airborne;
+            // A fall: down until the body lies still, then up by a get-up
+            // clip, the actor wishing nothing and facing the way it rises.
+            if frame.flags.contains(FrameFlags::DEAD) {
+                motion.falls.remove(&frame.actor);
+            }
+            if let (Some(f), Some(bank), Some(target)) = (motion.falls.get_mut(&frame.actor), &motion.bank, target) {
+                f.age += dt;
+                if f.rise.is_none() {
+                    if let Some(line) = fall_down(f, frame.actor, bank, target, motion.getups) {
+                        info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
+                    }
+                }
+                if f.age > fall::FALL_MOST + FALL_RISE_MOST {
+                    set_all(frame.actor, f.bodies, BodyMode::Kinematic);
+                    motion.falls.remove(&frame.actor);
+                }
+            }
+            let rising = motion.falls.get(&frame.actor).and_then(|f| f.rise).map(|r| r.heading);
+            let down = motion.falls.get(&frame.actor).is_some_and(|f| f.rise.is_none());
+            let heading = rising.unwrap_or(heading);
+            if rising.is_some() {
+                wanted = [0.0; 2];
+            }
+            // Stood back under its pelvis, the capsule may drop a little:
+            // no take-off or landing over the get-up.
+            let airborne = frame.intent.stance == GameStance::Airborne && rising.is_none();
             let mut feet = feet;
+            if rising.is_some() {
+                feet = [0.0; 2];
+            }
             // A slide carries the capsule at its own speed.
             let mut sliding = None;
+            let mut rise_shift: Option<[f32; 2]> = None;
             let was_crossing = motion.crossings.contains_key(&frame.actor);
             if let (true, false, Some(bank), Some(_)) =
                 (posing, was_crossing, &motion.bank, &motion.db)
@@ -2254,7 +2436,36 @@ impl CodeModV04 for MotionOverhaul {
                     _ => None,
                 })
                 .collect();
+            let may_fall = if frame.actor == PLAYER { motion.fall_player } else { motion.fall_on };
+            if posing
+                && may_fall
+                && motion.hit_push > 0.0
+                && !reduced
+                && motion.db.is_some()
+                && rising.is_none()
+                && !down
+                && crossing.is_none()
+                && !airborne
+                && sliding.is_none()
+            {
+                if let (Some(hit), Some(target)) = (hits.iter().find(|h| fall::fells(&h.body_part, h.crippled)), target) {
+                    let facing = motion.players.get(&frame.actor).map_or(frame.root.yaw, |p| p.body_yaw);
+                    let way = V3 { x: hit.direction.x, y: hit.direction.y, z: hit.direction.z };
+                    if let Some(f) = start_fall(frame.actor, target, &mut motion.rigs, facing, &hit.body_part, way, motion.hit_push) {
+                        info(&format!(
+                            "motion-overhaul: {:08X}: a hit crippling the {} fells it: the whole body goes limp",
+                            frame.actor,
+                            hit.body_part
+                        ));
+                        motion.reacts.remove(&frame.actor);
+                        motion.falls.insert(frame.actor, f);
+                    }
+                }
+            }
+            let down = down || motion.falls.get(&frame.actor).is_some_and(|f| f.rise.is_none());
             let react_clip = posing
+                && !down
+                && rising.is_none()
                 && !hits.is_empty()
                 && !reduced
                 && motion.db.is_some()
@@ -2264,7 +2475,7 @@ impl CodeModV04 for MotionOverhaul {
                 && !airborne
                 && sliding.is_none()
                 && !sneaking;
-            if posing && frame.actor == PLAYER && motion.stumble > 0.0 && crossing.is_none() && !airborne && sliding.is_none() && !react_clip {
+            if posing && !down && rising.is_none() && frame.actor == PLAYER && motion.stumble > 0.0 && crossing.is_none() && !airborne && sliding.is_none() && !react_clip {
                 for hit in frame.events.iter().filter_map(|e| match e {
                     AnimEvent::HitTaken(hit) => Some(hit),
                     _ => None,
@@ -2368,8 +2579,9 @@ impl CodeModV04 for MotionOverhaul {
                         let player = motion.players.entry(frame.actor).or_default();
                         let air = motion.air.entry(frame.actor).or_default();
                         let jumped = frame.intent.actions.contains(ActionFlags::JUMP);
-                        // A crossing's clip is its own: no jump, no fall.
-                        let lines = if crossing.is_some() {
+                        // A crossing's clip is its own, and a get-up's: no
+                        // jump, no fall.
+                        let lines = if crossing.is_some() || rising.is_some() {
                             Vec::new()
                         } else {
                             air_step(air, player, bank, &motion.air_clips, &frame, dt, jumped)
@@ -2407,7 +2619,28 @@ impl CodeModV04 for MotionOverhaul {
                             && sliding.is_none()
                             && !sneaking
                             && !frame.intent.weapon_drawn
+                            && rising.is_none()
                             && !hit;
+                        // Getting up: the clip from its start, the body turned
+                        // to the way it lay; then matching takes over.
+                        if let Some(f) = motion.falls.get_mut(&frame.actor) {
+                            if let Some(r) = f.rise.as_mut() {
+                                if !r.started {
+                                    r.started = true;
+                                    let length = bank.clips[r.clip as usize].length();
+                                    player.play(bank, r.clip, 0.0, (length - IDLE_BREAK_TAIL).max(0.0));
+                                    player.body_yaw = r.heading;
+                                    sim.yaw = r.heading;
+                                    rise_shift = Some(r.shift);
+                                } else if !player.is_locked() {
+                                    info(&format!(
+                                        "motion-overhaul: {:08X}: up again {:.1} s after the fall",
+                                        frame.actor, f.age
+                                    ));
+                                    motion.falls.remove(&frame.actor);
+                                }
+                            }
+                        }
                         let idle = motion.idles.entry(frame.actor).or_default();
                         if let Some(line) = idle_step(idle, player, bank, &motion.idle_breaks, frame.actor, still, dt) {
                             info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
@@ -2531,7 +2764,7 @@ impl CodeModV04 for MotionOverhaul {
                     // Where the clip puts the ankles in the world: the model's +X
                     // is the actor's right, +Y its heading (clockwise from north).
                     let (s, c) = frame.root.yaw.sin_cos();
-                    if frame.ground.grounded && crossing.is_none() && !reduced {
+                    if frame.ground.grounded && crossing.is_none() && !reduced && rising.is_none() {
                         let (_, world) =
                             target.rig.pose_adjusted(&blend.rot, blend.pelvis, &adjust);
                         let z = frame.root.pos.z;
@@ -2605,6 +2838,7 @@ impl CodeModV04 for MotionOverhaul {
                             hits: frame
                                 .events
                                 .iter()
+                                .filter(|_| !down)
                                 .filter_map(|e| match e {
                                     AnimEvent::HitTaken(hit) => Some((
                                         hit.body_part.clone(),
@@ -2663,6 +2897,9 @@ impl CodeModV04 for MotionOverhaul {
                     motion.air.remove(&frame.actor);
                     motion.crossings.remove(&frame.actor);
                 }
+            }
+            if let Some([x, y]) = rise_shift {
+                moved = [moved[0] + x, moved[1] + y];
             }
             let displacement = Vec3 {
                 x: moved[0],
