@@ -121,6 +121,25 @@ pub fn region(parents: &[i32], near: usize) -> Vec<u16> {
     under(top).into_iter().filter_map(|b| u16::try_from(b).ok()).collect()
 }
 
+/// How hard a hit on `part` shoves the step, game units a second of ground
+/// velocity: a leg most (the body loses its footing), the torso less, the head
+/// and arms a little; a crippled leg more [design; values by eye, a step of
+/// about 20 to 40 units back to the wish's pace].
+pub fn stumble(part: &str, crippled: bool) -> f32 {
+    let p = part.to_ascii_lowercase();
+    let leg = p.contains("leg");
+    let base = if leg {
+        150.0
+    } else if p.contains("torso") || p.is_empty() {
+        70.0
+    } else if p.contains("head") || p.contains("brain") {
+        50.0
+    } else {
+        30.0
+    };
+    base + if crippled && leg { 100.0 } else { 0.0 }
+}
+
 /// One actor's reaction: the powered bodies and the seconds since the hit.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reaction {
@@ -234,6 +253,14 @@ mod tests {
         assert_eq!(struck(&names, &pos, "", v(0.0, 0.0, 150.0)), Some(3));
         // Neither a part nor a point: the torso.
         assert_eq!(struck(&names, &pos, "", feet), Some(2));
+    }
+
+    #[test]
+    fn a_leg_hit_shoves_the_step_most() {
+        assert!(stumble("Left Leg 1", false) > stumble("Torso", false));
+        assert!(stumble("Torso", false) > stumble("Right Arm 1", false));
+        assert!(stumble("Right Leg 2", true) > stumble("Right Leg 2", false));
+        assert_eq!(stumble("Right Arm 1", true), stumble("Right Arm 1", false), "a crippled arm: no worse footing");
     }
 
     #[test]

@@ -863,6 +863,8 @@ struct Motion {
     /// units a second; 0 none): each rig's bodies by skeleton bone, and each
     /// actor's reaction under way.
     hit_push: f32,
+    /// How far a hit shoves the player's step (config `stumble`, 0 none).
+    stumble: f32,
     rigs: HashMap<u32, RigMap>,
     reacts: HashMap<u32, Reaction>,
 }
@@ -1342,6 +1344,18 @@ impl Motion {
             ));
         }
         self.hit_push = hit_push;
+        let stumble = get("stumble", 1.0).clamp(0.0, 3.0);
+        if self.curve_age.is_none() || stumble != self.stumble {
+            info(&format!(
+                "motion-overhaul: a hit {}",
+                if stumble > 0.0 {
+                    format!("shoves your step the way it went, a leg's most ({stumble:.2})")
+                } else {
+                    "shoves no steps".into()
+                }
+            ));
+        }
+        self.stumble = stumble;
         self.look_on = look_on;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
@@ -1969,6 +1983,30 @@ impl CodeModV04 for MotionOverhaul {
             }
             // The capsule moves as the simulation says while the mod poses the
             // body, else as the player asks (the game's own movement).
+            // A hit shoves the player's step the way it went: the velocity
+            // springs back to the wish, the capsule moving a step, and motion
+            // matching finds the steps that catch it.
+            if posing && frame.actor == PLAYER && motion.stumble > 0.0 && crossing.is_none() && !airborne && sliding.is_none() {
+                for hit in frame.events.iter().filter_map(|e| match e {
+                    AnimEvent::HitTaken(hit) => Some(hit),
+                    _ => None,
+                }) {
+                    let way = [hit.direction.x, hit.direction.y];
+                    let len = way[0].hypot(way[1]);
+                    let shove = react::stumble(&hit.body_part, hit.crippled) * motion.stumble;
+                    if len < 1e-3 || shove <= 0.0 {
+                        continue;
+                    }
+                    sim.vel[0] += way[0] / len * shove;
+                    sim.vel[1] += way[1] / len * shove;
+                    info(&format!(
+                        "motion-overhaul: {:08X}: a hit to the {} shoves the step {shove:.0} units/s{}",
+                        frame.actor,
+                        if hit.body_part.is_empty() { "body" } else { hit.body_part.as_str() },
+                        if hit.crippled { ", the leg crippled" } else { "" }
+                    ));
+                }
+            }
             let last_move = motion.moved.remove(&frame.actor);
             let mut moved = if posing {
                 // Something stopped the capsule last frame: the body slows with

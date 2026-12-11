@@ -222,6 +222,9 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   way the hit went and stiffens back into the pose within about half a
   second, instead of the game's staggers; `hit_push` (6000) sets the push,
   0 turns it off (the game's staggers play again).
+- **Stumble.** A hit shoves your step the way it went, a leg hit most,
+  and you take a step to catch yourself; `stumble` (1) scales it, 0 turns
+  it off.
 - **Head look.** The neck and head turn toward where the camera looks,
   up to `look_yaw` (70°) either way, `look_up` (35°) and `look_down`
   (40°); with the camera looking back at you the head eases back ahead.

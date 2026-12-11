@@ -592,8 +592,19 @@ chest 3.4 units (the spine's joint limits hold it; a larger push moves it little
 and the joints end up to 35 degrees off the pose as it takes them back, the neck the
 farthest (on Pete, walking off to fight, the head, 48); an arm hit looses the arm alone,
 20 degrees at the forearm. Why the neck and head stay that far off is not known: their
-joint limits against the head look's turn are one guess [hypothesis]. Not built yet:
-stumbling (§9.3), falling, down and getting up; a hit's `force` does not size the push.
+joint limits against the head look's turn are one guess [hypothesis].
+
+**A step shoved** (first step toward Stumbling, 2026-12-11; core `react::stumble`, config
+`stumble`). A hit on the player adds to the character simulation's ground velocity the
+way it went: a leg 150 units/s (250 crippled), the torso 70, the head 50, an arm 30,
+scaled by `stumble` (1; 0 none, up to 3) [design; values by eye]. The velocity springs
+back to the wish, the capsule moves the step, and motion matching picks the clips that
+catch it, the lean following the change. Not while crossing, in the air or sliding;
+NPCs' movement is the game's, so not on them. Smoke `codemod-motion-overhaul-flinch`
+sees the torso's 70 (the hit aid's limb option does not reach the player's hit
+location, so a leg hit is not seen there). Not built yet: the balance controller of
+§9.3 (it needs `center-of-mass` and contacts), falling, down and getting up; a hit's
+`force` does not size the push.
 
 ## 10. NPCs
 

@@ -68,6 +68,13 @@ min = 0.0
 max = 60000.0
 description = "Where a hit strikes, the body goes loose, is pushed the way the hit went by this much (0 off: the game's staggers play) and stiffens back into the pose within half a second."
 
+[stumble]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+description = "How hard a hit shoves your step the way it went (0 none, 1 a leg hit most, up to 3): you take a step to catch yourself."
+
 [npc_count]
 type = "float"
 default = 6.0
