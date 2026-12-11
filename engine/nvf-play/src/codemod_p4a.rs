@@ -567,6 +567,10 @@ pub struct MotionStats {
     pub total_us: f64,
     pub actor_frames: u64,
     pub most_actors: usize,
+    /// Since start: each stage's time (microseconds), for the exit report's
+    /// split.
+    pub prepare_us: f64,
+    pub finalize_us: f64,
 }
 
 impl MotionStats {
@@ -816,6 +820,8 @@ impl MotionFrame {
         };
         s.peak_us = s.peak_us.max(us);
         s.total_us += f64::from(us);
+        s.prepare_us += s.prepare.as_secs_f64() * 1e6;
+        s.finalize_us += took.as_secs_f64() * 1e6;
         s.frames += 1;
     }
 
@@ -830,9 +836,14 @@ impl MotionFrame {
                 let mean = if s.frames == 0 { 0.0 } else { s.total_us / s.frames as f64 };
                 let actors = if s.frames == 0 { 0.0 } else { s.actor_frames as f64 / s.frames as f64 };
                 let per_actor = if s.actor_frames == 0 { 0.0 } else { s.total_us / s.actor_frames as f64 };
+                let stage = |us: f64| if s.frames == 0 { 0.0 } else { us / s.frames as f64 };
                 format!(
-                    "codemod[{id}] motion: {} frames, {mean:.0} us a frame on average, peak {:.0} us; {actors:.1} actors a frame on average, up to {}; {per_actor:.0} us per actor and frame",
-                    s.frames, s.peak_us, s.most_actors
+                    "codemod[{id}] motion: {} frames, {mean:.0} us a frame on average, peak {:.0} us; {actors:.1} actors a frame on average, up to {}; {per_actor:.0} us per actor and frame; prepare {:.0} us and finalize {:.0} us a frame on average",
+                    s.frames,
+                    s.peak_us,
+                    s.most_actors,
+                    stage(s.prepare_us),
+                    stage(s.finalize_us)
                 )
             })
             .collect()
@@ -2134,7 +2145,7 @@ mod tests {
         frame.record_finalize("m", Duration::from_micros(100));
         assert_eq!(
             frame.summary(),
-            ["codemod[m] motion: 3 frames, 267 us a frame on average, peak 400 us; 3.3 actors a frame on average, up to 4; 80 us per actor and frame"]
+            ["codemod[m] motion: 3 frames, 267 us a frame on average, peak 400 us; 3.3 actors a frame on average, up to 4; 80 us per actor and frame; prepare 167 us and finalize 100 us a frame on average"]
         );
     }
 

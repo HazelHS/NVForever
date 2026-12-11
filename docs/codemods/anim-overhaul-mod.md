@@ -214,6 +214,9 @@ from foot height and velocity). [design]
 
 Bank format: per-clip key frames resampled to 30 Hz, rotations quantised to 3 × 16 bit
 (smallest-three), translations only for the root, pelvis and bones that need them.
+**As built**: four 16-bit components a rotation, kept as stored in memory once read and
+decoded when sampled (core `bank.rs` `Clip::rot_at`), the load being one copy a clip
+inside the start-up fuel (§8 idle breaks).
 Uploaded once to `motion-kernels.upload-clip-bank` when the kernels exist, else kept in
 the mod's memory. [design]
 
@@ -454,6 +457,19 @@ is milestone E's) [design; values by eye]. The player's own hits reach mods sinc
 step (code-mods-0.4-animation.md §24). `flinch` scales it (0 none, up to 3). Smoke
 `codemod-motion-overhaul-flinch`.
 
+**Idle breaks** (as built, 2026-12-11; `src/lib.rs` `idle_step`). The bank holds the six
+neutral standing idle breaks of the source (`M_Neutral_Stand_Idle_Break_v01`-`v06`,
+gait "air": held, never searched). Standing still for 8 s plus up to 4 s by actor (so a
+crowd does not break together), with no wish to move, no weapon drawn, not crouched, on
+the ground and not hit that frame, a person in full detail plays the next break
+(`Player::play`, held for its length less 0.3 s); matching then blends back into the
+idle. Any move lets go of the break at once, matching finding the start. People in
+reduced detail (§10) do not break. Smoke `codemod-motion-overhaul-idle` [design; values
+by eye]. Six 5 to 8 s clips made the bank too big to load inside the motion tier's
+start-up fuel (200 million instructions; it had been close): a loaded bank now keeps
+each clip's rotations as their stored bytes and decodes the two keys a sample needs
+(`Clip::rot_at`), so loading is a copy a clip (§5).
+
 **Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
@@ -594,9 +610,24 @@ farthest (on Pete, walking off to fight, the head, 48); an arm hit looses the ar
 20 degrees at the forearm. Why the neck and head stay that far off is not known: their
 joint limits against the head look's turn are one guess [hypothesis].
 
+**Hit reaction clips** (2026-12-11; `src/lib.rs` `HitReacts`). The bank holds the
+source's 13 `MM_HitReact_*` clips (gait "air", 0.8 to 1.4 s), by the side the hit came
+from (Front, Back, Left, Right) and its weight (Lgt, Med, Hvy). A hit on a person in full
+detail standing or walking (under 150 units/s, on the ground, not crouched, crossing or
+sliding) plays one, chosen by the way the hit travels in the body's frame (travelling
+back: it came from the front) and by weight (crippling: heavy; an arm: light; else
+medium; a side without that weight takes the next lighter), the variants in turn; it is
+held for its length less 0.3 s, a move taking over after 0.35 s. A hit with no known way
+(the hit aid's on NPCs) counts as from the front. The physical push and the flinch spring
+still run on top. Faster than that, the step is shoved instead (below). Smoke
+`codemod-motion-overhaul-flinch`: the player's front torso hit plays
+`MM_HitReact_Front_Med_01`, Pete's arm hits `MM_HitReact_Right_Lgt_01`, and Easy Pete,
+hit with no way, a front one [observed: 2026-12-11; the 0.2 s shot hunched forward, the
+0.5 s one staggering with an arm out] [design; values by eye].
+
 **A step shoved** (first step toward Stumbling, 2026-12-11; core `react::stumble`, config
 `stumble`). A hit on the player adds to the character simulation's ground velocity the
-way it went: a leg 150 units/s (250 crippled), the torso 70, the head 50, an arm 30,
+way it went, when no hit reaction clip plays (moving at 150 units/s or more): a leg 150 units/s (250 crippled), the torso 70, the head 50, an arm 30,
 scaled by `stumble` (1; 0 none, up to 3) [design; values by eye]. The velocity springs
 back to the wish, the capsule moves the step, and motion matching picks the clips that
 catch it, the lean following the change. Not while crossing, in the air or sliding;
@@ -651,7 +682,10 @@ budget table). Three things keep a crowd inside it, all in the mod:
 Measured with six people and the player: before the bounds, about 0.8 ms a frame on
 average and peaks of 2.6 to 3.4 ms (alone on the machine); with them, 0.8 ms and a peak
 of 1.8 ms with three games running [observed: the run's exit line
-`codemod[motion-overhaul] motion: ...`, nvf-play `MotionFrame::summary`].
+`codemod[motion-overhaul] motion: ...`, nvf-play `MotionFrame::summary`; the line now
+ends with each stage's mean, `prepare N us and finalize M us a frame on average`: about
+two thirds is the prepare stage, 335 to 464 µs against 169 to 205 with five people,
+2026-12-11].
 The walk cycle's phase wraps without a loop now (`graph.rs` `wrap_phase`).
 
 **Levels of detail (2026-12-11; core `lod.rs`).** Of the people posed, the 3 nearest the

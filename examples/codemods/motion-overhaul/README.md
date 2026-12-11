@@ -223,9 +223,15 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   way the hit went and stiffens back into the pose within about half a
   second, instead of the game's staggers; `hit_push` (6000) sets the push,
   0 turns it off (the game's staggers play again).
-- **Stumble.** A hit shoves your step the way it went, a leg hit most,
-  and you take a step to catch yourself; `stumble` (1) scales it, 0 turns
-  it off.
+- **Hit reactions.** Standing or walking, a hit plays a reaction for the
+  side it came from and how hard (an arm light, a crippling hit heavy);
+  moving lets you go after a moment.
+- **Stumble.** Running, a hit shoves your step the way it went, a leg hit
+  most, and you take a step to catch yourself; `stumble` (1) scales it, 0
+  turns it off.
+- **Idle breaks.** Stand still a while with no weapon out and you shift
+  your weight, look around or stretch (one of six idle breaks), until you
+  move.
 - **Head look.** The neck and head turn toward where the camera looks,
   up to `look_yaw` (70°) either way, `look_up` (35°) and `look_down`
   (40°); with the camera looking back at you the head eases back ahead.

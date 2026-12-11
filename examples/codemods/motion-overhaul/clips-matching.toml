@@ -2118,3 +2118,123 @@ file = "M_Neutral_Traversal_Mantle_1_0_stand_F_Lfoot"
 gait = "air"
 angle = 0
 loop = false
+
+# Idle breaks (gait "air": held, never searched): played after standing
+# still a while, then matching takes over again.
+
+[[clip]]
+file = "M_Neutral_Stand_Idle_Break_v01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Stand_Idle_Break_v02"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Stand_Idle_Break_v03"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Stand_Idle_Break_v04"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Stand_Idle_Break_v05"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Stand_Idle_Break_v06"
+gait = "air"
+angle = 0
+loop = false
+
+# Hit reactions (gait "air": held, never searched): by the way the hit
+# came (Front, Back, Left, Right) and its weight (Lgt, Med, Hvy).
+
+[[clip]]
+file = "MM_HitReact_Back_Lgt_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Back_Med_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Front_Hvy_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Front_Lgt_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Front_Lgt_02"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Front_Lgt_03"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Front_Lgt_04"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Front_Med_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Front_Med_02"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Left_Lgt_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Left_Med_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Right_Lgt_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_HitReact_Right_Med_01"
+gait = "air"
+angle = 0
+loop = false

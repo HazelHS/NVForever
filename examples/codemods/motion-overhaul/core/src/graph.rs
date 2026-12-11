@@ -208,8 +208,8 @@ pub fn sample_into(
     let i1 = (i0 + 1).min(last);
     let t = f - i0 as f32;
     for (k, acc) in rot.iter_mut().enumerate().take(tracks) {
-        let a = clip.rot[i0 * tracks + k];
-        let b = clip.rot[i1 * tracks + k];
+        let a = clip.rot_at(i0 * tracks + k);
+        let b = clip.rot_at(i1 * tracks + k);
         acc.add(a.nlerp(b, t), weight);
     }
     *pelvis = *pelvis + clip.pelvis[i0].lerp(clip.pelvis[i1], t) * weight;
@@ -370,6 +370,7 @@ mod tests {
         // One track, turning about Z by `turn` × the clip's time.
         let frames = 31;
         Clip {
+            packed: Vec::new(),
             name: name.into(),
             stance: Stance::Stand,
             gait,

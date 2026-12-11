@@ -40,7 +40,7 @@ use nvforever_codemod::v04::{
     anim_assets, motion_types, movement_control, physical_rig, pose_control, spatial_batch, ActionFlags, BodyMode, MotorTarget,
     ActorFrameIn, ActorPost, AnimEvent, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
     HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
-    TurnMode,
+    TurnMode, HitInfo,
 };
 
 /// The player's reference.
@@ -324,6 +324,147 @@ const CROSS_HOLD: [f32; 3] = [0.25, 0.2, 0.35];
 /// After a crossing, a sprint crosses nothing for this long (seconds).
 const CROSS_REST: f32 = 0.15;
 const KINDS: [Kind; 3] = [Kind::Hurdle, Kind::Vault, Kind::Mantle];
+
+/// The hit reactions: by the side the hit came from (front, back, left,
+/// right) and its weight (light, medium, heavy), each a list of variants.
+#[derive(Default)]
+struct HitReacts {
+    clips: [[Vec<u32>; 3]; 4],
+}
+
+const HIT_SIDES: [&str; 4] = ["Front", "Back", "Left", "Right"];
+const HIT_WEIGHTS: [&str; 3] = ["Lgt", "Med", "Hvy"];
+/// Under this ground speed (units/s) a hit plays a reaction clip; faster,
+/// the step is shoved instead (`stumble`). A reaction lets a move take over
+/// after `HIT_REACT_MIN` seconds, and leaves its last `IDLE_BREAK_TAIL` to
+/// matching [design; by eye].
+const HIT_REACT_UNDER: f32 = 150.0;
+const HIT_REACT_MIN: f32 = 0.35;
+
+impl HitReacts {
+    fn new(bank: &Bank) -> HitReacts {
+        let mut r = HitReacts::default();
+        for (i, c) in bank.clips.iter().enumerate() {
+            if c.gait != Gait::Air || !c.name.contains("HitReact_") {
+                continue;
+            }
+            let side = HIT_SIDES.iter().position(|s| c.name.contains(&format!("_{s}_")));
+            let weight = HIT_WEIGHTS.iter().position(|w| c.name.contains(&format!("_{w}_")));
+            if let (Some(s), Some(w)) = (side, weight) {
+                r.clips[s][w].push(i as u32);
+            }
+        }
+        r
+    }
+
+    fn count(&self) -> usize {
+        self.clips.iter().flatten().map(Vec::len).sum()
+    }
+
+    /// A clip for a hit from `side` of `weight`, the nearest lighter weight
+    /// when the side has none of it, the `n`th variant.
+    fn pick(&self, side: usize, weight: usize, n: usize) -> Option<u32> {
+        (0..=weight).rev().find_map(|w| {
+            let v = &self.clips[side][w];
+            (!v.is_empty()).then(|| v[n % v.len()])
+        })
+    }
+}
+
+/// The side a hit came from, from the way it travels in the body's frame
+/// (right, forward): travelling back, it came from the front.
+fn hit_side(travel: [f32; 2]) -> usize {
+    let [right, forward] = travel;
+    if forward.abs() >= right.abs() {
+        if forward <= 0.0 { 0 } else { 1 }
+    } else if right >= 0.0 {
+        2
+    } else {
+        3
+    }
+}
+
+/// A hit's weight: a crippling hit heavy, the head, torso and legs medium,
+/// an arm light.
+fn hit_weight(part: &str, crippled: bool) -> usize {
+    let p = part.to_ascii_lowercase();
+    if crippled {
+        2
+    } else if p.contains("arm") {
+        0
+    } else {
+        1
+    }
+}
+
+/// The idle breaks: standing clips played after a while still, held (never
+/// searched), matching taking over at their end.
+#[derive(Default)]
+struct IdleBreaks {
+    clips: Vec<u32>,
+}
+
+impl IdleBreaks {
+    fn new(bank: &Bank) -> IdleBreaks {
+        IdleBreaks {
+            clips: bank
+                .clips
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.gait == Gait::Air && c.name.contains("Stand_Idle_Break"))
+                .map(|(i, _)| i as u32)
+                .collect(),
+        }
+    }
+}
+
+/// One actor's idle: seconds standing still, whether a break plays, and
+/// which break comes next.
+#[derive(Default)]
+struct Idle {
+    still: f32,
+    playing: bool,
+    next: usize,
+}
+
+/// Seconds standing still before an idle break, plus up to `IDLE_SPREAD` by
+/// actor so a crowd does not break together; the last seconds of a break
+/// are left to matching, which blends back into the idle [design; by eye].
+const IDLE_BREAK_AFTER: f32 = 8.0;
+const IDLE_SPREAD: f32 = 4.0;
+const IDLE_BREAK_TAIL: f32 = 0.3;
+
+/// Starts, plays out or lets go of an idle break; a line to log when one
+/// starts.
+fn idle_step(idle: &mut Idle, player: &mut Player, bank: &Bank, breaks: &IdleBreaks, actor: u32, still: bool, dt: f32) -> Option<String> {
+    if !still {
+        if idle.playing && player.is_locked() {
+            // A move lets go at once: matching finds the start.
+            player.play(bank, player.clip, player.time, 1e-3);
+        }
+        idle.playing = false;
+        idle.still = 0.0;
+        return None;
+    }
+    idle.still += dt;
+    if idle.playing {
+        if !player.is_locked() {
+            idle.playing = false;
+            idle.still = 0.0;
+        }
+        return None;
+    }
+    let after = IDLE_BREAK_AFTER + (actor % 97) as f32 / 96.0 * IDLE_SPREAD;
+    if idle.still < after || player.is_locked() || breaks.clips.is_empty() {
+        return None;
+    }
+    let clip = breaks.clips[(idle.next + actor as usize) % breaks.clips.len()];
+    idle.next += 1;
+    let length = bank.clips[clip as usize].length();
+    player.play(bank, clip, 0.0, (length - IDLE_BREAK_TAIL).max(0.0));
+    idle.playing = true;
+    Some(format!("an idle break, {} ({length:.1} s)", bank.clips[clip as usize].name))
+}
 
 /// The traversal clips: by kind (hurdle, vault, mantle), by gait (standing,
 /// walking, running).
@@ -826,6 +967,13 @@ struct Motion {
     slide_clips: SlideClips,
     slides: HashMap<u32, Slide>,
     cross_clips: CrossClips,
+    idle_breaks: IdleBreaks,
+    idles: HashMap<u32, Idle>,
+    hit_reacts: HitReacts,
+    /// Each actor's reaction clip playing, its age (seconds), and the count of
+    /// reactions played (the next variant).
+    hit_playing: HashMap<u32, f32>,
+    hit_count: usize,
     crossings: HashMap<u32, Cross>,
     /// Seconds left before a sprint crosses again, per actor.
     cross_rest: HashMap<u32, f32>,
@@ -1420,6 +1568,20 @@ impl Motion {
                             self.air_clips = AirClips::new(&bank);
                             self.slide_clips = SlideClips::new(&bank);
                             self.cross_clips = CrossClips::new(&bank);
+                            self.idle_breaks = IdleBreaks::new(&bank);
+                            self.hit_reacts = HitReacts::new(&bank);
+                            if self.hit_reacts.count() > 0 {
+                                info(&format!(
+                                    "motion-overhaul: hit reactions: {} clips",
+                                    self.hit_reacts.count()
+                                ));
+                            }
+                            if !self.idle_breaks.clips.is_empty() {
+                                info(&format!(
+                                    "motion-overhaul: idle breaks: {} clips",
+                                    self.idle_breaks.clips.len()
+                                ));
+                            }
                             if self.cross_clips.count() > 0 {
                                 info(&format!(
                                     "motion-overhaul: traversal: {} hurdle, vault and mantle clips",
@@ -2041,7 +2203,27 @@ impl CodeModV04 for MotionOverhaul {
             // A hit shoves the player's step the way it went: the velocity
             // springs back to the wish, the capsule moving a step, and motion
             // matching finds the steps that catch it.
-            if posing && frame.actor == PLAYER && motion.stumble > 0.0 && crossing.is_none() && !airborne && sliding.is_none() {
+            // Standing or walking, a hit plays a reaction clip (in full
+            // detail) instead of the shove.
+            let hits: Vec<&HitInfo> = frame
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    AnimEvent::HitTaken(hit) => Some(hit),
+                    _ => None,
+                })
+                .collect();
+            let react_clip = posing
+                && !hits.is_empty()
+                && !reduced
+                && motion.db.is_some()
+                && motion.hit_reacts.count() > 0
+                && sim.speed() < HIT_REACT_UNDER
+                && crossing.is_none()
+                && !airborne
+                && sliding.is_none()
+                && !sneaking;
+            if posing && frame.actor == PLAYER && motion.stumble > 0.0 && crossing.is_none() && !airborne && sliding.is_none() && !react_clip {
                 for hit in frame.events.iter().filter_map(|e| match e {
                     AnimEvent::HitTaken(hit) => Some(hit),
                     _ => None,
@@ -2161,6 +2343,47 @@ impl CodeModV04 for MotionOverhaul {
                             .then(|| sim.speed() / scale.max(1e-3));
                         // The player searches when due; others share what is
                         // left of the frame's searches.
+                        // Standing still a while: an idle break.
+                        let hit = frame.events.iter().any(|e| matches!(e, AnimEvent::HitTaken(_)));
+                        let still = length(wanted) < 1.0
+                            && sim.speed() < 5.0
+                            && !airborne
+                            && crossing.is_none()
+                            && sliding.is_none()
+                            && !sneaking
+                            && !frame.intent.weapon_drawn
+                            && !hit;
+                        let idle = motion.idles.entry(frame.actor).or_default();
+                        if let Some(line) = idle_step(idle, player, bank, &motion.idle_breaks, frame.actor, still, dt) {
+                            info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
+                        }
+                        // A hit's reaction clip; a move takes over after a moment.
+                        if react_clip {
+                            let hit = hits[0];
+                            let travel = sim.to_body([hit.direction.x, hit.direction.y]);
+                            let (side, weight) = (hit_side(travel), hit_weight(&hit.body_part, hit.crippled));
+                            if let Some(c) = motion.hit_reacts.pick(side, weight, motion.hit_count) {
+                                motion.hit_count += 1;
+                                let clip = &bank.clips[c as usize];
+                                player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
+                                motion.hit_playing.insert(frame.actor, 0.0);
+                                info(&format!(
+                                    "motion-overhaul: {:08X}: a hit from the {} ({}) plays {}",
+                                    frame.actor,
+                                    HIT_SIDES[side].to_ascii_lowercase(),
+                                    if hit.body_part.is_empty() { "body" } else { hit.body_part.as_str() },
+                                    clip.name
+                                ));
+                            }
+                        } else if let Some(age) = motion.hit_playing.get_mut(&frame.actor) {
+                            *age += dt;
+                            if !player.is_locked() {
+                                motion.hit_playing.remove(&frame.actor);
+                            } else if *age >= HIT_REACT_MIN && length(wanted) > 1.0 {
+                                player.play(bank, player.clip, player.time, 1e-3);
+                                motion.hit_playing.remove(&frame.actor);
+                            }
+                        }
                         player.hold_search = frame.actor != PLAYER && searches >= NPC_SEARCHES;
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
                         player.hold_search = false;

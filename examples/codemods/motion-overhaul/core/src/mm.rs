@@ -809,6 +809,7 @@ mod tests {
             });
         }
         Clip {
+            packed: Vec::new(),
             name: name.into(),
             stance,
             gait,

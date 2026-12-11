@@ -49,6 +49,7 @@ mod tests {
 
     fn clip_with(heights: &[(f32, f32)]) -> Clip {
         Clip {
+            packed: Vec::new(),
             name: "jump".into(),
             stance: Stance::Stand,
             gait: Gait::Air,

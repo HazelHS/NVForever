@@ -362,6 +362,7 @@ fn bake_clip(
         .collect();
     Ok(Baked {
         clip: Clip {
+            packed: Vec::new(),
             name: entry.name.clone().unwrap_or_else(|| entry.file.clone()),
             stance,
             gait,

@@ -310,6 +310,7 @@ mod tests {
     /// A clip running at 5 m/s, 10 frames a second, its root rising as given.
     fn clip_with(rise: &[f32]) -> Clip {
         Clip {
+            packed: Vec::new(),
             name: "Traversal".into(),
             stance: Stance::Stand,
             gait: Gait::Air,

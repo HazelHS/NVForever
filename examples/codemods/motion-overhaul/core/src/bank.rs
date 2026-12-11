@@ -115,6 +115,40 @@ pub struct Track {
     pub region: Region,
 }
 
+/// A rotation stored as four 16-bit components (`Bank::to_bytes`' `q16`).
+fn q_from16(c: &[u8]) -> Q {
+    const S: f32 = 1.0 / 32767.0;
+    let (x, y, z, w) = (
+        i16::from_le_bytes([c[0], c[1]]) as f32 * S,
+        i16::from_le_bytes([c[2], c[3]]) as f32 * S,
+        i16::from_le_bytes([c[4], c[5]]) as f32 * S,
+        i16::from_le_bytes([c[6], c[7]]) as f32 * S,
+    );
+    // Stored unit length: only the rounding is mended, by one Newton step
+    // instead of a square root.
+    let k = 1.5 - 0.5 * (x * x + y * y + z * z + w * w);
+    Q::new(x * k, y * k, z * k, w * k)
+}
+
+impl Clip {
+    /// Rotation `i` of `frames × tracks` (frame-major).
+    pub fn rot_at(&self, i: usize) -> Q {
+        match self.packed.get(i * 8..i * 8 + 8) {
+            Some(c) => q_from16(c),
+            None => self.rot.get(i).copied().unwrap_or(Q::IDENTITY),
+        }
+    }
+
+    /// How many rotations the clip holds.
+    pub fn rot_len(&self) -> usize {
+        if self.packed.is_empty() {
+            self.rot.len()
+        } else {
+            self.packed.len() / 8
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     pub name: String,
@@ -131,8 +165,13 @@ pub struct Clip {
     pub velocity: V3,
     /// Seconds at which the left foot plants, ascending: the clip's step cycles.
     pub cycles: Vec<f32>,
-    /// `frames × tracks` world deltas, frame-major.
+    /// `frames × tracks` world deltas, frame-major ([`Clip::rot_at`]): as
+    /// built (the bake, tests), or as read from a bank, kept as its stored
+    /// 16-bit quaternions in `packed` (8 bytes each, `rot` empty) and
+    /// decoded when sampled, so a bank of millions of rotations loads by
+    /// one copy a clip inside the start-up fuel.
     pub rot: Vec<Q>,
+    pub packed: Vec<u8>,
     /// Per frame: the pelvis' offset from its rest place, canonical, metres.
     pub pelvis: Vec<V3>,
     /// Per frame: the root's place against its place at the first frame, in that
@@ -214,6 +253,9 @@ impl Writer {
         self.f32(v.x);
         self.f32(v.y);
         self.f32(v.z);
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.0.extend_from_slice(b);
     }
     /// A unit quaternion in 16-bit fixed point (about 3e-5 a component).
     fn q16(&mut self, q: Q) {
@@ -312,8 +354,12 @@ impl Bank {
             for &t in &c.cycles {
                 w.f32(t);
             }
-            for &q in &c.rot {
-                w.q16(q);
+            if c.packed.is_empty() {
+                for &q in &c.rot {
+                    w.q16(q);
+                }
+            } else {
+                w.bytes(&c.packed);
             }
             for &p in &c.pelvis {
                 w.v3(p);
@@ -396,27 +442,8 @@ impl Bank {
             if rots.saturating_mul(8) > bytes.len() - r.at || frames == 0 || rate <= 0.0 {
                 return Err(format!("clip {name}: bad frame count or rate"));
             }
-            // Bulk reads: a bank is megabytes, read inside a time budget.
-            let rot = r
-                .take(rots * 8)?
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|c| {
-                    const S: f32 = 1.0 / 32767.0;
-                    let (x, y, z, w) = (
-                        i16::from_le_bytes([c[0], c[1]]) as f32 * S,
-                        i16::from_le_bytes([c[2], c[3]]) as f32 * S,
-                        i16::from_le_bytes([c[4], c[5]]) as f32 * S,
-                        i16::from_le_bytes([c[6], c[7]]) as f32 * S,
-                    );
-                    // Stored unit length: only the rounding is mended, by one
-                    // Newton step instead of a square root (a bank is millions
-                    // of rotations, read inside the start-up fuel).
-                    let k = 1.5 - 0.5 * (x * x + y * y + z * z + w * w);
-                    Q::new(x * k, y * k, z * k, w * k)
-                })
-                .collect();
+            // Kept as stored: decoded when sampled (`Clip::rot_at`).
+            let packed = r.take(rots * 8)?.to_vec();
             let pelvis = r
                 .take(frames as usize * 12)?
                 .as_chunks::<12>()
@@ -481,7 +508,8 @@ impl Bank {
                 frames,
                 velocity,
                 cycles,
-                rot,
+                rot: Vec::new(),
+                packed,
                 pelvis,
                 root,
                 rise,
@@ -531,6 +559,7 @@ mod tests {
             source_leg: 0.85,
             target_legs: Default::default(),
             clips: vec![Clip {
+                packed: Vec::new(),
                 name: "walk".into(),
                 stance: Stance::Crouch,
                 gait: Gait::Walk,
@@ -560,11 +589,16 @@ mod tests {
         let bank = sample();
         let back = Bank::from_bytes(&bank.to_bytes()).unwrap();
         // Rotations come back to within the 16-bit step.
-        for (a, b) in back.clips[0].rot.iter().zip(&bank.clips[0].rot) {
+        assert_eq!(back.clips[0].rot_len(), bank.clips[0].rot.len());
+        for (i, b) in bank.clips[0].rot.iter().enumerate() {
+            let a = back.clips[0].rot_at(i);
             assert!(a.dot(*b).abs() > 1.0 - 1e-6, "{a:?} {b:?}");
         }
+        // Written again as read: the same bytes.
+        assert_eq!(back.to_bytes(), bank.to_bytes());
         let mut same = back.clone();
         same.clips[0].rot = bank.clips[0].rot.clone();
+        same.clips[0].packed = Vec::new();
         assert_eq!(same, bank);
     }
 
