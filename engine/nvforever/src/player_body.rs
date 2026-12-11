@@ -1132,6 +1132,59 @@ struct Sling {
     /// Sliding from the hand to the sling: where the hand held it (in the sling bone's
     /// frame), the seconds since, and the seconds it takes (the put-away clip's).
     stow: Option<(Transform, f32, f32)>,
+    /// The weapon model measured and its middle, the centre of its meshes' bounds in the
+    /// `Weapon` node's frame: the sling's pivot ([`measure_weapon`]).
+    middle: Option<(Entity, Vec3)>,
+}
+
+/// The meshes' bounds, place and visibility, to measure the weapon model.
+type WeaponBounds<'w, 's> = Query<'w, 's, (Option<&'static bevy::camera::primitives::Aabb>, &'static GlobalTransform, Option<&'static InheritedVisibility>)>;
+
+/// Measures the rig's weapon model once its meshes are in: its middle, the centre of the
+/// bounds of its shown meshes in the `Weapon` node's frame, where a sling holds it
+/// [design: owner 2026-12-11, "the pivot point should be set in the exact middle of all
+/// long guns"].
+fn measure_weapon(rig: &mut Rig, weapon: &str, tree: &Query<(Option<&Name>, Option<&Children>)>, bounds: &WeaponBounds) {
+    let (Some(model), Some(node)) = (rig.weapon_model, rig.weapon_node.and_then(|n| rig.animator.nodes.get(n).copied())) else {
+        rig.sling.middle = None;
+        return;
+    };
+    if rig.sling.middle.is_some_and(|(m, _)| m == model) {
+        return;
+    }
+    let Ok((_, at, _)) = bounds.get(node) else { return };
+    let to_node = at.affine().inverse();
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    let mut stack = vec![model];
+    let mut seen = 0;
+    while let Some(e) = stack.pop() {
+        seen += 1;
+        if seen > 4096 {
+            break;
+        }
+        if let Ok((Some(b), g, shown)) = bounds.get(e) {
+            if shown.is_none_or(|v| v.get()) {
+                let m = to_node * g.affine();
+                for i in 0..8 {
+                    let sign = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
+                    let p = m.transform_point3(Vec3::from(b.center) + Vec3::from(b.half_extents) * sign);
+                    (lo, hi) = (lo.min(p), hi.max(p));
+                }
+            }
+        }
+        if let Ok((_, Some(children))) = tree.get(e) {
+            stack.extend(children.iter());
+        }
+    }
+    if lo.x > hi.x {
+        return; // Its meshes are not in yet.
+    }
+    let middle = (lo + hi) * 0.5;
+    info!(
+        "player body: the {weapon} model is {:.0} units long, its middle ({:.1}, {:.1}, {:.1}) from its grip: the sling's pivot",
+        hi.x - lo.x, middle.x, middle.y, middle.z
+    );
+    rig.sling.middle = Some((model, middle));
 }
 
 /// The weapon model's up, the way its top faces (`Weapon` node axes; +X is the barrel,
@@ -1173,10 +1226,11 @@ fn bind_model(locals: &[Transform], parents: &[Option<usize>], i: usize) -> Affi
     m
 }
 
-/// The `Weapon` node's resting place under the anchor bone for a sling: its grip at
-/// `place` from the bone, its barrel (+X) along the spec's `barrel` and its top
-/// ([`WEAPON_UP`]) along `top`, in the actor's frame of the bind pose.
-fn sling_local(spec: &HolsterSpec, anchor_bind: Affine3A, scale: Vec3) -> Transform {
+/// The `Weapon` node's resting place under the anchor bone for a sling: the weapon's
+/// `middle` (its own frame; the grip is its origin) at `place` from the bone, its barrel
+/// (+X) along the spec's `barrel` and its top ([`WEAPON_UP`]) along `top`, in the actor's
+/// frame of the bind pose.
+fn sling_local(spec: &HolsterSpec, anchor_bind: Affine3A, scale: Vec3, middle: Vec3) -> Transform {
     let barrel = Vec3::from(spec.barrel);
     let top = Vec3::from(spec.top);
     let to = Mat3::from_cols(barrel, top, barrel.cross(top));
@@ -1185,7 +1239,14 @@ fn sling_local(spec: &HolsterSpec, anchor_bind: Affine3A, scale: Vec3) -> Transf
     let turn = Quat::from_mat3(&(to * from.transpose())).normalize();
     let (ps, pr, _) = anchor_bind.to_scale_rotation_translation();
     let inv = pr.inverse();
-    Transform { translation: (inv * Vec3::from(spec.place)) / ps.max(Vec3::splat(1e-4)), rotation: (inv * turn).normalize(), scale }
+    let rotation = (inv * turn).normalize();
+    hang((inv * Vec3::from(spec.place)) / ps.max(Vec3::splat(1e-4)), rotation, scale, middle)
+}
+
+/// The `Weapon` node's place with its `middle` at `pivot` (both in the parent's frame),
+/// turned by `rotation`.
+fn hang(pivot: Vec3, rotation: Quat, scale: Vec3, middle: Vec3) -> Transform {
+    Transform { translation: pivot - rotation * (scale * middle), rotation, scale }
 }
 
 /// Steps the slung weapon by `dt` as a body hanging from its pivot at `pivot` in the
@@ -1253,13 +1314,18 @@ mod sling_tests {
         // A pelvis turned and moved in the bind pose: the place and the barrel stay in
         // the actor's frame.
         let pelvis = Affine3A::from_rotation_translation(Quat::from_rotation_z(1.2) * Quat::from_rotation_x(0.4), Vec3::new(1.0, 2.0, 66.0));
-        let local = sling_local(&spec(), pelvis, Vec3::ONE);
+        let local = sling_local(&spec(), pelvis, Vec3::ONE, Vec3::ZERO);
         let model = pelvis * affine(local);
         assert!(model.translation.distance(Vec3A::new(-13.0, -1.0, 60.0)) < 1e-3, "{:?}", model.translation);
         let barrel = model.transform_vector3(Vec3::X);
         assert!(barrel.distance(Vec3::new(0.0, -0.6, -0.8)) < 1e-3, "{barrel:?}");
         let top = model.transform_vector3(WEAPON_UP);
         assert!(top.distance(Vec3::new(0.0, -0.8, 0.6)) < 1e-3, "{top:?}");
+        // Measured, its middle hangs at the place instead of its grip.
+        let middle = Vec3::new(12.0, 1.0, -2.0);
+        let local = sling_local(&spec(), pelvis, Vec3::ONE, middle);
+        let at = (pelvis * affine(local)).transform_point3(middle);
+        assert!(at.distance(Vec3::new(-13.0, -1.0, 60.0)) < 1e-3, "{at:?}");
     }
 
     /// The weight's place from the pivot.
@@ -4177,7 +4243,8 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         if let Some((spec, anchor, n)) = slung {
             rig.weapon_parent = Some(anchor);
             let anchor_bind = bind_model(&skel.locals, &skel.parents, anchor);
-            let still = sling_local(&spec, anchor_bind, skel.locals[n].scale);
+            let middle = rig.sling.middle.map_or(Vec3::ZERO, |(_, m)| m);
+            let still = sling_local(&spec, anchor_bind, skel.locals[n].scale, middle);
             rig.holstered_weapon = Some(still);
             rig.sling.on = true;
             let weapon = f.drawn.unwrap_or(f.prefix).to_string();
@@ -4716,11 +4783,15 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         if let (Some(w), Some(p), Some(spec)) = (rig.weapon_node, rig.weapon_parent, f.sling) {
             let a = &rig.animator;
             let anchor_bind = bind_model(&a.skel.locals, &a.skel.parents, p);
-            let still = sling_local(&spec, anchor_bind, a.locals[w].scale);
+            let middle = rig.sling.middle.map_or(Vec3::ZERO, |(_, m)| m);
+            let scale = a.locals[w].scale;
+            let still = sling_local(&spec, anchor_bind, scale, middle);
+            // The pivot: the weapon's middle, held at the sling's place.
+            let place = still.translation + still.rotation * (scale * middle);
             let (_, anchor_turn, _) = (affine(root) * a.model_space(p)).to_scale_rotation_translation();
-            let pivot = (affine(root) * a.model_space(p)).transform_point3(still.translation);
+            let pivot = (affine(root) * a.model_space(p)).transform_point3(place);
             let turn = swing_sling(&mut rig.sling, pivot, (anchor_turn * still.rotation).normalize(), root.rotation, f.dt, spec.sway);
-            let mut local = Transform { rotation: (anchor_turn.inverse() * turn).normalize(), ..still };
+            let mut local = hang(place, (anchor_turn.inverse() * turn).normalize(), scale, middle);
             // Sliding from the hand: eased from where the hand held it to the swinging
             // sling, over the put-away clip's time; done once the hands have let go.
             if let Some((from, t, length)) = rig.sling.stow.as_mut() {
@@ -5719,7 +5790,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (turn_by_mod, holster_by_mod)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::control::TurnByMod>>, Option<Res<nvf_play::codemod_p4a::HolsterByMod>>)),
+    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (turn_by_mod, holster_by_mod, weapon_bounds)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::control::TurnByMod>>, Option<Res<nvf_play::codemod_p4a::HolsterByMod>>, WeaponBounds)),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -6287,6 +6358,9 @@ fn drive_body(
     let heading_turn = Quat::from_rotation_z(-player.heading);
     let root = Transform { translation: Vec3::from_array(feet) - sink + heading_turn * body_motion.root_offset, rotation: heading_turn * lean * body_motion.root_rotation, scale: Vec3::splat(body.scale * script_scale) };
     let third = Posed { root, look_pitch: player.pitch, special: &idles.third, sequences: &sequences.third, sequence_dt: dt, pipboy_dt: 0.0, pipboy: None, pipboy_seek: None, check: Some((want, &mut check.0)), sway: SwayPose::NONE, sights: None, motion: (!body_motion.is_none()).then_some((body_motion, m.third_square)) };
+    if frame.sling.is_some() {
+        measure_weapon(&mut body.third, frame.drawn.unwrap_or(frame.prefix), &sighting_nodes, &weapon_bounds);
+    }
     let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents, &script_edited)).map(|(e, _)| e + eye_sink);
     // The third-person body's melee attack clip carries the player by its root's travel
     // (actors.md §8.13), turned by the heading and scaled with the body.

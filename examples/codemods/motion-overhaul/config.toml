@@ -85,7 +85,7 @@ description = "How much the slung weapon swings about its sling with your moves 
 
 [holster_angle]
 type = "float"
-default = 43.0
+default = 50.0
 min = 0.0
 max = 85.0
 description = "Degrees the slung weapon's barrel points down from level (it points back)."
@@ -102,18 +102,18 @@ type = "float"
 default = 11.0
 min = 0.0
 max = 40.0
-description = "How far left of the chest the slung weapon's grip hangs (units)."
+description = "How far left of the chest the slung weapon's middle hangs (units)."
 
 [holster_back]
 type = "float"
 default = -1.0
 min = -20.0
 max = 20.0
-description = "How far behind the chest the slung weapon's grip hangs (units; below 0 in front)."
+description = "How far behind the chest the slung weapon's middle hangs (units; below 0 in front)."
 
 [holster_down]
 type = "float"
 default = 8.0
 min = -20.0
 max = 40.0
-description = "How far below the chest bone the slung weapon's grip hangs (units; below 0 above)."
+description = "How far below the chest bone the slung weapon's middle hangs (units; below 0 above)."

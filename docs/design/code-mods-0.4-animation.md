@@ -986,7 +986,10 @@ what the game built. `read-game-clip`: §25. [design]
   (its holster clip's `prn:` names a `Bip01 Spine` bone [observed: `Bip01 Spine2` for rifles,
   `player_body.rs`]) hangs from the `anchor` bone instead: `hip` is `Bip01 Pelvis`, `chest`
   `Bip01 Spine2` (else `Bip01 Spine1`); weapons the game carries elsewhere (pistols on the
-  hip) stay. `place` is the grip's place from the anchor bone and `barrel` and
+  hip) stay. `place` is where the weapon's middle hangs from the anchor bone (the centre
+  of its model's shown meshes' bounds, measured once its meshes are in, `measure_weapon`;
+  the grip until then) [design: owner 2026-12-11, "the pivot point should be set in the
+  exact middle of all long guns"], and `barrel` and
   `top` the weapon's axes, all in the actor's frame of the bind pose (x right, y forward, z
   up), so the weapon rides the bone's moves; the `Weapon` node's +X is the barrel (the axis
   shots leave along) and its top is the model's up (`WEAPON_UP`, +Y [observed], read from a rifle aimed

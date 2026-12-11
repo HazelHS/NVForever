@@ -481,6 +481,7 @@ expect = [
   { re = "player body: the put-away weapon \\(\\w+\\) hangs in a code mod's sling from Bip01 Spine2", label = "the rifle hangs from the chest bone" },
   { re = "player body: aiming the \\w+, the weapon's up is its local \\(-?0\\.\\d\\d, 0\\.9\\d, ", label = "the weapon model's up is its +Y (WEAPON_UP)" },
   { re = 'player body: the weapon slides from the hand to the sling in \d\.\d\d s \(no put-away clip\)', label = "putting the rifle away slides it to the sling" },
+  { re = 'player body: the 2hr model is \d+ units long, its middle \(-?\d+\.\d, -?\d+\.\d, -?\d+\.\d\) from its grip: the sling.s pivot', label = "the rifle model's middle is measured for the sling's pivot" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
