@@ -448,6 +448,7 @@ impl movement_control::Host for Data {
             barrel: from_vec3(spec.barrel),
             top: from_vec3(spec.top),
             sway: spec.sway,
+            pivot: spec.pivot,
         }
         .clamped();
         state.record_phase4a_command(&owner, Phase4aCommand::SetHolster { token, spec });

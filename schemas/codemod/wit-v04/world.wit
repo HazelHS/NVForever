@@ -276,6 +276,10 @@ interface movement-control {
         // How much the slung weapon swings with the body's moves: 0 none,
         // 1 the most.
         sway: f32,
+        // Where along the weapon it hangs: a share of the weapon model's
+        // length from its middle, toward the muzzle; below 0 toward the
+        // stock (-0.5 its end). Within -0.5 to 0.5.
+        pivot: f32,
     }
 
     set-holster: func(claim: movement-claim, spec: holster-spec) -> result<_, error>;

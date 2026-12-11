@@ -117,3 +117,10 @@ default = 15.0
 min = -20.0
 max = 40.0
 description = "How far below the chest bone the slung weapon's middle hangs (units; below 0 above)."
+
+[holster_pivot]
+type = "float"
+default = 10.0
+min = -50.0
+max = 50.0
+description = "Where along the slung weapon it hangs: percent of its length back from its middle toward the stock (below 0 toward the muzzle)."

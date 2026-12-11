@@ -994,7 +994,10 @@ what the game built. `read-game-clip`: §25. [design]
   first measure read the renderer's bounds and the shapes' inherited visibility, which
   come late for a new model: some weapons were measured minutes late or partway (a 2hl
   24 units long), and hung by the grip or another weapon's middle meanwhile [observed:
-  owner's pictures and log, 2026-12-11]. `barrel` and
+  owner's pictures and log, 2026-12-11]. `pivot` moves that point along the barrel by a
+  share of the model's measured length, -0.5 to 0.5 (below 0 toward the stock), so a mod
+  can hang every weapon a little toward its stock [design: owner 2026-12-11, "10% more
+  towards the stock/handle"]. `barrel` and
   `top` the weapon's axes, all in the actor's frame of the bind pose (x right, y forward, z
   up), so the weapon rides the bone's moves; the `Weapon` node's +X is the barrel (the axis
   shots leave along) and its top is the model's up (`WEAPON_UP`, +Y [observed], read from a rifle aimed
@@ -1025,7 +1028,8 @@ what the game built. `read-game-clip`: §25. [design]
   places in the bind pose the first time a weapon hangs in the sling.
 - **The motion overhaul** hangs it from the chest, the weapon's middle 11 units left of,
   8 in front of and 15 below `Bip01 Spine2`, at the lower ribs: a rough rifle sling (1 in
-  front was a hand's width too far back [observed: owner, 2026-12-11]). The hip, tried first, looked
+  front was a hand's width too far back [observed: owner, 2026-12-11]), each weapon a
+  tenth of its length behind its middle (`holster_pivot` 10). The hip, tried first, looked
   wrong [observed: owner, 2026-12-10, "just bellow the left shoulder on the lower part of
   where the ribs are"]; 8 below was a hand's width too high [observed: owner,
   2026-12-11]. Smoke `codemod-motion-overhaul-sling`.

@@ -465,7 +465,8 @@ rifle: from the chest (`Bip01 Spine2`), the weapon's middle 11 units left of it,
 and 15 below (a hand's width lower than the first 8 and a hand's width further forward
 than the first 1, owner 2026-12-11), at the lower ribs, the barrel 50° down and back and 30° out from the body (measured from the owner's
 front and side views of a rifle slung so, 43°, then 7° more down at their word,
-2026-12-11), the trigger toward the floor, each weapon held at its own middle,
+2026-12-11), the trigger toward the floor, each weapon held a tenth of its length behind
+its own middle, toward the stock (`holster_pivot` 10, owner 2026-12-11),
 swinging freely about that one pivot as a hanging weight with inertia (`holster_sway` 1)
 [design: owner 2026-12-10, from a reference picture; 2026-12-11]. The left hip, tried
 first, looked wrong [observed: owner, 2026-12-10]. Drawing it and putting it away play

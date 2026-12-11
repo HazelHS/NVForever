@@ -1829,7 +1829,7 @@ mod tests {
         let a = owner("mod-a");
         let tok = |t| HandleToken::new(t).unwrap();
         let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
-        let spec = HolsterSpec { sling: true, anchor: fnv_codemod::phase4a::SlingAnchor::Chest, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 3.0 };
+        let spec = HolsterSpec { sling: true, anchor: fnv_codemod::phase4a::SlingAnchor::Chest, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 3.0, pivot: 0.0 };
         let set = |t| Phase4aCommand::SetHolster { token: tok(t), spec };
         bridge.apply_actions(&[cmd(set(1))]);
         assert_eq!(bridge.player_holster(), None, "no claim yet");

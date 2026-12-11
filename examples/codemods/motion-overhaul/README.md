@@ -218,7 +218,8 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   `holster_flare` (30°) the barrel's angle down and out, and
   `holster_out`, `holster_back` and `holster_down` the place of the
   weapon's middle (where it pivots) from the chest (units; 11 left, 8 in
-  front, 15 below). Drawing and putting away play none of the game's
+  front, 15 below); `holster_pivot` (10) how far along the weapon it hangs,
+  in percent of its length back from its middle toward the stock. Drawing and putting away play none of the game's
   clips (their reach to the back): the weapon goes straight between the
   hand and the sling. Pistols stay on the right hip.
 

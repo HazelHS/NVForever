@@ -676,6 +676,9 @@ pub struct HolsterSpec {
     pub top: [f32; 3],
     /// 0 to 1.
     pub sway: f32,
+    /// Where along the weapon it hangs: a share of the model's length from its
+    /// middle toward the muzzle (below 0 toward the stock), -0.5 to 0.5.
+    pub pivot: f32,
 }
 
 /// How far from the pelvis a mod may hang the weapon, units.
@@ -683,7 +686,7 @@ pub const MAX_HOLSTER_REACH: f32 = 60.0;
 
 impl HolsterSpec {
     /// The spec made finite and within its bounds: the place within
-    /// [`MAX_HOLSTER_REACH`], the sway 0 to 1, the barrel and the top unit
+    /// [`MAX_HOLSTER_REACH`], the sway 0 to 1, the pivot -0.5 to 0.5, the barrel and the top unit
     /// and square (Gram-Schmidt; a barrel of no length points back and down,
     /// a top along it faces up or forward).
     pub fn clamped(self) -> HolsterSpec {
@@ -709,7 +712,7 @@ impl HolsterSpec {
             top = square([0.0, 1.0, 0.0]);
         }
         let top = unit(top, [0.0, 0.0, 1.0]);
-        HolsterSpec { sling: self.sling, anchor: self.anchor, place, barrel, top, sway: fin(self.sway).clamp(0.0, 1.0) }
+        HolsterSpec { sling: self.sling, anchor: self.anchor, place, barrel, top, sway: fin(self.sway).clamp(0.0, 1.0), pivot: fin(self.pivot).clamp(-0.5, 0.5) }
     }
 }
 
@@ -1286,10 +1289,12 @@ mod tests {
             barrel: [0.0, -3.0, -4.0],
             top: [0.0, 0.0, 2.0],
             sway: 7.0,
+            pivot: -0.9,
         }
         .clamped();
         assert_eq!(spec.place, [-MAX_HOLSTER_REACH, 0.0, 5.0]);
         assert_eq!(spec.sway, 1.0);
+        assert_eq!(spec.pivot, -0.5, "the pivot within the weapon");
         assert!((dot(spec.barrel, spec.barrel) - 1.0).abs() < 1e-5, "unit barrel");
         assert!((dot(spec.top, spec.top) - 1.0).abs() < 1e-5, "unit top");
         assert!(dot(spec.barrel, spec.top).abs() < 1e-5, "square");

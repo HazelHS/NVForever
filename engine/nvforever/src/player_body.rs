@@ -1129,9 +1129,9 @@ struct Sling {
     /// The weapon's turn in the world and its angular velocity (radians per second).
     turn: Quat,
     spin: Vec3,
-    /// The weapon model measured and its middle, the centre of its meshes' bounds in the
-    /// `Weapon` node's frame: the sling's pivot ([`measure_weapon`]).
-    middle: Option<(Entity, Vec3)>,
+    /// The weapon model measured, its middle (the centre of its meshes' bounds in the
+    /// `Weapon` node's frame) and its length along the barrel (+X) ([`measure_weapon`]).
+    middle: Option<(Entity, Vec3, f32)>,
     /// The weapon model waiting to be measured and the frames it has waited.
     waiting: Option<(Entity, u8)>,
 }
@@ -1156,7 +1156,7 @@ fn measure_weapon(rig: &mut Rig, weapon: &str, meshes: &Assets<Mesh>, bounds: &W
         (rig.sling.middle, rig.sling.waiting) = (None, None);
         return;
     };
-    if rig.sling.middle.is_some_and(|(m, _)| m == model) {
+    if rig.sling.middle.is_some_and(|(m, _, _)| m == model) {
         return;
     }
     rig.sling.middle = None;
@@ -1192,7 +1192,14 @@ fn measure_weapon(rig: &mut Rig, weapon: &str, meshes: &Assets<Mesh>, bounds: &W
         "player body: the {weapon} model is {:.0} units long and {:.0} high, its middle ({:.1}, {:.1}, {:.1}) from its grip: the sling's pivot",
         size.x, size.y, middle.x, middle.y, middle.z
     );
-    (rig.sling.middle, rig.sling.waiting) = (Some((model, middle)), None);
+    (rig.sling.middle, rig.sling.waiting) = (Some((model, middle, size.x)), None);
+}
+
+/// Where on the weapon model it hangs, in the `Weapon` node's frame: its measured middle,
+/// moved along the barrel by the spec's `pivot` share of its length (below 0 toward the
+/// stock); the grip until it is measured, never another model's.
+fn sling_pivot(s: &Sling, model: Option<Entity>, spec: &HolsterSpec) -> Vec3 {
+    s.middle.filter(|(m, _, _)| Some(*m) == model).map_or(Vec3::ZERO, |(_, middle, length)| middle + Vec3::X * (spec.pivot * length))
 }
 
 /// The weapon model's up, the way its top faces (`Weapon` node axes; +X is the barrel,
@@ -1314,7 +1321,7 @@ mod sling_tests {
     use super::*;
 
     fn spec() -> HolsterSpec {
-        HolsterSpec { sling: true, anchor: SlingAnchor::Hip, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 1.0 }
+        HolsterSpec { sling: true, anchor: SlingAnchor::Hip, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 1.0, pivot: 0.0 }
     }
 
     #[test]
@@ -1334,6 +1341,17 @@ mod sling_tests {
         let local = sling_local(&spec(), pelvis, Vec3::ONE, middle);
         let at = (pelvis * affine(local)).transform_point3(middle);
         assert!(at.distance(Vec3::new(-13.0, -1.0, 60.0)) < 1e-3, "{at:?}");
+    }
+
+    #[test]
+    fn the_pivot_moves_along_the_barrel_by_its_share_of_the_length() {
+        let model = Entity::from_raw_u32(7).unwrap();
+        let s = Sling { middle: Some((model, Vec3::new(12.0, 1.0, -2.0), 80.0)), ..default() };
+        let toward_stock = HolsterSpec { pivot: -0.1, ..spec() };
+        assert!(sling_pivot(&s, Some(model), &toward_stock).distance(Vec3::new(4.0, 1.0, -2.0)) < 1e-4, "a tenth of 80 back from the middle");
+        assert_eq!(sling_pivot(&s, Some(model), &spec()), Vec3::new(12.0, 1.0, -2.0), "0: the middle");
+        let other = Entity::from_raw_u32(8).unwrap();
+        assert_eq!(sling_pivot(&s, Some(other), &toward_stock), Vec3::ZERO, "another model's middle is not used: the grip");
     }
 
     /// The weight's place from the pivot.
@@ -4244,7 +4262,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         if let Some((spec, anchor, n)) = slung {
             rig.weapon_parent = Some(anchor);
             let anchor_bind = bind_model(&skel.locals, &skel.parents, anchor);
-            let middle = rig.sling.middle.filter(|(m, _)| Some(*m) == rig.weapon_model).map_or(Vec3::ZERO, |(_, m)| m);
+            let middle = sling_pivot(&rig.sling, rig.weapon_model, &spec);
             let still = sling_local(&spec, anchor_bind, skel.locals[n].scale, middle);
             rig.holstered_weapon = Some(still);
             rig.sling.on = true;
@@ -4783,7 +4801,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         if let (Some(w), Some(p), Some(spec)) = (rig.weapon_node, rig.weapon_parent, f.sling) {
             let a = &rig.animator;
             let anchor_bind = bind_model(&a.skel.locals, &a.skel.parents, p);
-            let middle = rig.sling.middle.filter(|(m, _)| Some(*m) == rig.weapon_model).map_or(Vec3::ZERO, |(_, m)| m);
+            let middle = sling_pivot(&rig.sling, rig.weapon_model, &spec);
             let scale = a.locals[w].scale;
             let still = sling_local(&spec, anchor_bind, scale, middle);
             // The pivot: the weapon's middle, held at the sling's place.

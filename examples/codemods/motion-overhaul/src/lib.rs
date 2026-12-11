@@ -888,6 +888,9 @@ fn holster_spec() -> HolsterSpec {
         // toward the floor [design: owner 2026-12-11].
         top: Vec3 { x: 0.0, y: 0.0, z: 1.0 },
         sway: get("holster_sway", 1.0, 0.0, 1.0),
+        // A tenth of its length behind its middle, toward the stock [design: owner
+        // 2026-12-11, "10% more towards the stock/handle"].
+        pivot: -get("holster_pivot", 10.0, -50.0, 50.0) / 100.0,
     }
 }
 
