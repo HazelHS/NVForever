@@ -106,7 +106,7 @@ description = "How far left of the chest the slung weapon's middle hangs (units)
 
 [holster_back]
 type = "float"
-default = -1.0
+default = -8.0
 min = -20.0
 max = 20.0
 description = "How far behind the chest the slung weapon's middle hangs (units; below 0 in front)."

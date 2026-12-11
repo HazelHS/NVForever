@@ -217,7 +217,7 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   `holster_sway` (1) sets how much of the swing shows, `holster_angle` (50°) and
   `holster_flare` (30°) the barrel's angle down and out, and
   `holster_out`, `holster_back` and `holster_down` the place of the
-  weapon's middle (where it pivots) from the chest (units; 11 left, 1 in
+  weapon's middle (where it pivots) from the chest (units; 11 left, 8 in
   front, 15 below). Drawing and putting away play none of the game's
   clips (their reach to the back): the weapon goes straight between the
   hand and the sling. Pistols stay on the right hip.

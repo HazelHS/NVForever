@@ -880,7 +880,7 @@ fn holster_spec() -> HolsterSpec {
         // side, down at the lower ribs; the weapon's middle hangs here.
         place: Vec3 {
             x: -get("holster_out", 11.0, 0.0, 40.0),
-            y: -get("holster_back", -1.0, -20.0, 20.0),
+            y: -get("holster_back", -8.0, -20.0, 20.0),
             z: -get("holster_down", 15.0, -20.0, 40.0),
         },
         barrel: Vec3 { x: -level * out.sin(), y: -level * out.cos(), z: -down.sin() },

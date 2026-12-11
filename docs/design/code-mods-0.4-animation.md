@@ -987,9 +987,14 @@ what the game built. `read-game-clip`: §25. [design]
   `player_body.rs`]) hangs from the `anchor` bone instead: `hip` is `Bip01 Pelvis`, `chest`
   `Bip01 Spine2` (else `Bip01 Spine1`); weapons the game carries elsewhere (pistols on the
   hip) stay. `place` is where the weapon's middle hangs from the anchor bone (the centre
-  of its model's shown meshes' bounds, measured once its meshes are in, `measure_weapon`;
-  the grip until then) [design: owner 2026-12-11, "the pivot point should be set in the
-  exact middle of all long guns"], and `barrel` and
+  of the bounds of its model's shown shapes on the `Weapon` node, from their meshes'
+  vertices, `measure_weapon`, three frames after the model is put in, so every shape has
+  its place; the grip until then, never another weapon's middle) [design: owner
+  2026-12-11, "the pivot point should be set in the exact middle of all long guns"]. The
+  first measure read the renderer's bounds and the shapes' inherited visibility, which
+  come late for a new model: some weapons were measured minutes late or partway (a 2hl
+  24 units long), and hung by the grip or another weapon's middle meanwhile [observed:
+  owner's pictures and log, 2026-12-11]. `barrel` and
   `top` the weapon's axes, all in the actor's frame of the bind pose (x right, y forward, z
   up), so the weapon rides the bone's moves; the `Weapon` node's +X is the barrel (the axis
   shots leave along) and its top is the model's up (`WEAPON_UP`, +Y [observed], read from a rifle aimed
@@ -1018,8 +1023,9 @@ what the game built. `read-game-clip`: §25. [design]
   repeated draws [observed: owner, 2026-12-11]. Doing it well needs where each weapon
   model is held (sockets), left for later. The log gives the anchor's and the grip's
   places in the bind pose the first time a weapon hangs in the sling.
-- **The motion overhaul** hangs it from the chest, the grip 11 units left of and 15 below
-  `Bip01 Spine2`, at the lower ribs: a rough rifle sling. The hip, tried first, looked
+- **The motion overhaul** hangs it from the chest, the weapon's middle 11 units left of,
+  8 in front of and 15 below `Bip01 Spine2`, at the lower ribs: a rough rifle sling (1 in
+  front was a hand's width too far back [observed: owner, 2026-12-11]). The hip, tried first, looked
   wrong [observed: owner, 2026-12-10, "just bellow the left shoulder on the lower part of
   where the ribs are"]; 8 below was a hand's width too high [observed: owner,
   2026-12-11]. Smoke `codemod-motion-overhaul-sling`.

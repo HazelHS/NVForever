@@ -459,7 +459,7 @@ expect = [
   { text = "codemod[motion-overhaul]: motion-overhaul: the controller's Sprint button toggles a sprint", label = "the mod asks for the controller sprint toggle (movement-control.set-sprint)" },
   { text = "code mods: a mod holding the player's movement makes the controller's Sprint button a toggle", label = "the engine takes the mod's sprint toggle" },
   { re = 'code mods: the third-person camera: shoulder switch on, follow lag 0\.\d\d s, turn lag 0\.\d\d s', label = "the engine takes the mod's camera (movement-control.set-camera)" },
-  { re = 'code mods: back-carried weapons hang in a sling from the chest: grip at \(-11, 1, -15\) from it', label = "the engine takes the mod's sling (movement-control.set-holster)" },
+  { re = 'code mods: back-carried weapons hang in a sling from the chest: grip at \(-11, 8, -15\) from it', label = "the engine takes the mod's sling (movement-control.set-holster)" },
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over \d\.\d\d m, \d\.\d\d m ahead \(at a sprint\): M_Neutral_Traversal_', label = "a sprint at a fence crosses it with no jump" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over after \d\.\d\d s', label = "the crossing ends and matching takes over" },
@@ -482,7 +482,7 @@ expect = [
   { re = "player body: aiming the \\w+, the weapon's up is its local \\(-?0\\.\\d\\d, 0\\.9\\d, ", label = "the weapon model's up is its +Y (WEAPON_UP)" },
   { text = 'player body: the slung weapon is drawn with no clip', label = "drawing the slung rifle plays no draw clip" },
   { text = 'player body: the slung weapon is put away with no clip', label = "putting the rifle away plays no put-away clip" },
-  { re = 'player body: the 2hr model is \d+ units long, its middle \(-?\d+\.\d, -?\d+\.\d, -?\d+\.\d\) from its grip: the sling.s pivot', label = "the rifle model's middle is measured for the sling's pivot" },
+  { re = 'player body: the 2hr model is \d+ units long and \d+ high, its middle \(-?\d+\.\d, -?\d+\.\d, -?\d+\.\d\) from its grip: the sling.s pivot', label = "the rifle model's middle is measured for the sling's pivot" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 

@@ -1132,56 +1132,67 @@ struct Sling {
     /// The weapon model measured and its middle, the centre of its meshes' bounds in the
     /// `Weapon` node's frame: the sling's pivot ([`measure_weapon`]).
     middle: Option<(Entity, Vec3)>,
+    /// The weapon model waiting to be measured and the frames it has waited.
+    waiting: Option<(Entity, u8)>,
 }
 
 /// The meshes' bounds, place and visibility, to measure the weapon model.
-type WeaponBounds<'w, 's> = Query<'w, 's, (Option<&'static bevy::camera::primitives::Aabb>, &'static GlobalTransform, Option<&'static InheritedVisibility>)>;
+type WeaponBounds<'w, 's> = Query<'w, 's, (Option<&'static Mesh3d>, &'static GlobalTransform)>;
 
-/// Measures the rig's weapon model once its meshes are in: its middle, the centre of the
-/// bounds of its shown meshes in the `Weapon` node's frame, where a sling holds it
-/// [design: owner 2026-12-11, "the pivot point should be set in the exact middle of all
-/// long guns"].
-fn measure_weapon(rig: &mut Rig, weapon: &str, tree: &Query<(Option<&Name>, Option<&Children>)>, bounds: &WeaponBounds) {
+/// Frames a new weapon model waits before it is measured: its shapes spawn by command and
+/// get their world places a frame or two later.
+const MEASURE_AFTER: u8 = 3;
+
+/// Measures the rig's weapon model once it has settled: its middle, the centre of the
+/// bounds of its shown shapes on the `Weapon` node (from their meshes' vertices, in that
+/// node's frame), where a sling holds it [design: owner 2026-12-11, "the pivot point
+/// should be set in the exact middle of all long guns"; "the pivot point for the guns
+/// themselves should be in the middle of the entire weapons length"]. Until then the
+/// weapon hangs by its grip, never by another weapon's middle. The mesh data, not the
+/// renderer's bounds or the inherited visibility: those come late or not at all for a new
+/// model (a measure partway, or minutes late, 2026-12-11).
+fn measure_weapon(rig: &mut Rig, weapon: &str, meshes: &Assets<Mesh>, bounds: &WeaponBounds) {
     let (Some(model), Some(node)) = (rig.weapon_model, rig.weapon_node.and_then(|n| rig.animator.nodes.get(n).copied())) else {
-        rig.sling.middle = None;
+        (rig.sling.middle, rig.sling.waiting) = (None, None);
         return;
     };
     if rig.sling.middle.is_some_and(|(m, _)| m == model) {
         return;
     }
-    let Ok((_, at, _)) = bounds.get(node) else { return };
+    rig.sling.middle = None;
+    let waited = match rig.sling.waiting {
+        Some((m, n)) if m == model => n.saturating_add(1),
+        _ => 0,
+    };
+    rig.sling.waiting = Some((model, waited));
+    if waited < MEASURE_AFTER {
+        return;
+    }
+    let Ok((_, at)) = bounds.get(node) else { return };
     let to_node = at.affine().inverse();
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-    let mut stack = vec![model];
-    let mut seen = 0;
-    while let Some(e) = stack.pop() {
-        seen += 1;
-        if seen > 4096 {
-            break;
-        }
-        if let Ok((Some(b), g, shown)) = bounds.get(e) {
-            if shown.is_none_or(|v| v.get()) {
-                let m = to_node * g.affine();
-                for i in 0..8 {
-                    let sign = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
-                    let p = m.transform_point3(Vec3::from(b.center) + Vec3::from(b.half_extents) * sign);
-                    (lo, hi) = (lo.min(p), hi.max(p));
-                }
-            }
-        }
-        if let Ok((_, Some(children))) = tree.get(e) {
-            stack.extend(children.iter());
+    for part in rig.weapon_parts.iter().filter(|p| !p.never && !p.on_bone && p.shown != Some(false)) {
+        let Ok((Some(mesh), g)) = bounds.get(part.entity) else { continue };
+        let Some(aabb) = meshes.get(&mesh.0).and_then(<Mesh as bevy::camera::primitives::MeshAabb>::get_aabb) else {
+            continue;
+        };
+        let m = to_node * g.affine();
+        for i in 0..8 {
+            let sign = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
+            let p = m.transform_point3(Vec3::from(aabb.center) + Vec3::from(aabb.half_extents) * sign);
+            (lo, hi) = (lo.min(p), hi.max(p));
         }
     }
     if lo.x > hi.x {
-        return; // Its meshes are not in yet.
+        return; // No shape measured yet.
     }
     let middle = (lo + hi) * 0.5;
+    let size = hi - lo;
     info!(
-        "player body: the {weapon} model is {:.0} units long, its middle ({:.1}, {:.1}, {:.1}) from its grip: the sling's pivot",
-        hi.x - lo.x, middle.x, middle.y, middle.z
+        "player body: the {weapon} model is {:.0} units long and {:.0} high, its middle ({:.1}, {:.1}, {:.1}) from its grip: the sling's pivot",
+        size.x, size.y, middle.x, middle.y, middle.z
     );
-    rig.sling.middle = Some((model, middle));
+    (rig.sling.middle, rig.sling.waiting) = (Some((model, middle)), None);
 }
 
 /// The weapon model's up, the way its top faces (`Weapon` node axes; +X is the barrel,
@@ -4233,7 +4244,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         if let Some((spec, anchor, n)) = slung {
             rig.weapon_parent = Some(anchor);
             let anchor_bind = bind_model(&skel.locals, &skel.parents, anchor);
-            let middle = rig.sling.middle.map_or(Vec3::ZERO, |(_, m)| m);
+            let middle = rig.sling.middle.filter(|(m, _)| Some(*m) == rig.weapon_model).map_or(Vec3::ZERO, |(_, m)| m);
             let still = sling_local(&spec, anchor_bind, skel.locals[n].scale, middle);
             rig.holstered_weapon = Some(still);
             rig.sling.on = true;
@@ -4772,7 +4783,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         if let (Some(w), Some(p), Some(spec)) = (rig.weapon_node, rig.weapon_parent, f.sling) {
             let a = &rig.animator;
             let anchor_bind = bind_model(&a.skel.locals, &a.skel.parents, p);
-            let middle = rig.sling.middle.map_or(Vec3::ZERO, |(_, m)| m);
+            let middle = rig.sling.middle.filter(|(m, _)| Some(*m) == rig.weapon_model).map_or(Vec3::ZERO, |(_, m)| m);
             let scale = a.locals[w].scale;
             let still = sling_local(&spec, anchor_bind, scale, middle);
             // The pivot: the weapon's middle, held at the sling's place.
@@ -6336,7 +6347,7 @@ fn drive_body(
     let root = Transform { translation: Vec3::from_array(feet) - sink + heading_turn * body_motion.root_offset, rotation: heading_turn * lean * body_motion.root_rotation, scale: Vec3::splat(body.scale * script_scale) };
     let third = Posed { root, look_pitch: player.pitch, special: &idles.third, sequences: &sequences.third, sequence_dt: dt, pipboy_dt: 0.0, pipboy: None, pipboy_seek: None, check: Some((want, &mut check.0)), sway: SwayPose::NONE, sights: None, motion: (!body_motion.is_none()).then_some((body_motion, m.third_square)) };
     if frame.sling.is_some() {
-        measure_weapon(&mut body.third, frame.drawn.unwrap_or(frame.prefix), &sighting_nodes, &weapon_bounds);
+        measure_weapon(&mut body.third, frame.drawn.unwrap_or(frame.prefix), &ctx.models.meshes, &weapon_bounds);
     }
     let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents, &script_edited)).map(|(e, _)| e + eye_sink);
     // The third-person body's melee attack clip carries the player by its root's travel
