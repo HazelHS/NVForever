@@ -318,6 +318,29 @@ impl Phase4aBridge {
     }
 }
 
+/// Code Mods 0.4 `spatial-batch` rays through the queries lent for the call.
+fn raycast_rays(rays: &[Ray]) -> Vec<Option<RayHit>> {
+    // Statics and terrain through the lent queries (they skip actors' hit
+    // volumes); actors' capsules only with the mask's `actors` bit, and
+    // never `ignore_actor`'s own.
+    rays.iter()
+        .map(|ray| {
+            let hit = crate::codemod_p2b::lent_raycast_for(
+                ray.from,
+                ray.to,
+                ray.mask.contains(QueryMask::ACTORS),
+                ray.ignore_actor,
+            )?;
+            Some(RayHit {
+                point: hit.point,
+                normal: hit.normal,
+                distance: hit.distance,
+                actor: hit.hit_ref.filter(|&r| r != ray.ignore_actor),
+            })
+        })
+        .collect()
+}
+
 impl Phase4aHost for Phase4aBridge {
     fn apply_actions(&self, actions: &[Phase4aAction]) {
         let mut inner = self.lock();
@@ -469,25 +492,7 @@ impl Phase4aHost for Phase4aBridge {
     }
 
     fn raycast_batch(&self, rays: &[Ray]) -> Vec<Option<RayHit>> {
-        // Statics and terrain through the lent queries (they skip actors' hit
-        // volumes); actors' capsules only with the mask's `actors` bit, and
-        // never `ignore_actor`'s own.
-        rays.iter()
-            .map(|ray| {
-                let hit = crate::codemod_p2b::lent_raycast_for(
-                    ray.from,
-                    ray.to,
-                    ray.mask.contains(QueryMask::ACTORS),
-                    ray.ignore_actor,
-                )?;
-                Some(RayHit {
-                    point: hit.point,
-                    normal: hit.normal,
-                    distance: hit.distance,
-                    actor: hit.hit_ref.filter(|&r| r != ray.ignore_actor),
-                })
-            })
-            .collect()
+        raycast_rays(rays)
     }
 
     fn rig_info(&self, actor: u32) -> Option<RigInfo> {
@@ -557,6 +562,11 @@ pub struct MotionStats {
     pub frames: u64,
     /// Animation keys taken from this mod since start.
     pub keys: u64,
+    /// Since start: both stages' time (microseconds), the actors sent summed
+    /// over frames, and the most actors sent in one frame (the exit report).
+    pub total_us: f64,
+    pub actor_frames: u64,
+    pub most_actors: usize,
 }
 
 impl MotionStats {
@@ -650,6 +660,11 @@ pub struct MotionFrame {
     /// special idle (a package's or a script's). Sent suspended (`scripted`),
     /// so a mod's locomotion does not take their pose.
     pub npc_busy: std::collections::HashSet<u32>,
+    /// Where each mod-posed NPC looks (game space, its eyes' target): the
+    /// player or another actor near it, as the engine's head tracking chooses
+    /// (`nvforever::head_look`), which leaves that head's bones to the mod.
+    /// Sent as the intent's `look-target`.
+    pub npc_looks: HashMap<u32, [f32; 3]>,
 }
 
 /// The animation prefix of `weapon` (WEAP Animation Type, `fnv_actor::weapon::
@@ -783,6 +798,8 @@ impl MotionFrame {
     pub fn record_prepare(&mut self, mod_id: &str, actors: usize, took: Duration) {
         let s = self.stats.entry(mod_id.to_owned()).or_default();
         s.actors = actors;
+        s.actor_frames += actors as u64;
+        s.most_actors = s.most_actors.max(actors);
         s.prepare = took;
         s.finalize = Duration::ZERO;
     }
@@ -798,7 +815,27 @@ impl MotionFrame {
             s.avg_us * 0.95 + us * 0.05
         };
         s.peak_us = s.peak_us.max(us);
+        s.total_us += f64::from(us);
         s.frames += 1;
+    }
+
+    /// One line per mod for the end of a run: frames, the mean and peak time
+    /// of both stages a frame, the actors sent, and the time per actor.
+    pub fn summary(&self) -> Vec<String> {
+        let mut ids: Vec<&String> = self.stats.keys().collect();
+        ids.sort();
+        ids.into_iter()
+            .map(|id| {
+                let s = &self.stats[id];
+                let mean = if s.frames == 0 { 0.0 } else { s.total_us / s.frames as f64 };
+                let actors = if s.frames == 0 { 0.0 } else { s.actor_frames as f64 / s.frames as f64 };
+                let per_actor = if s.actor_frames == 0 { 0.0 } else { s.total_us / s.actor_frames as f64 };
+                format!(
+                    "codemod[{id}] motion: {} frames, {mean:.0} us a frame on average, peak {:.0} us; {actors:.1} actors a frame on average, up to {}; {per_actor:.0} us per actor and frame",
+                    s.frames, s.peak_us, s.most_actors
+                )
+            })
+            .collect()
     }
 
     /// Forget a mod's per-actor state (claim gone or instance stopped).
@@ -1432,7 +1469,11 @@ pub fn motion_prepare(
                 continue;
             };
             (
-                npc_frame(actor, body, lod, frame.npc_weapons.get(&actor), frame.npc_headings.get(&actor).copied()),
+                {
+                    let mut f = npc_frame(actor, body, lod, frame.npc_weapons.get(&actor), frame.npc_headings.get(&actor).copied());
+                    f.intent.look_target = frame.npc_looks.get(&actor).copied();
+                    f
+                },
                 lod_runs(lod, frame.tick, actor),
             )
         };
@@ -2089,6 +2130,12 @@ mod tests {
         frame.record_finalize("m", Duration::from_micros(100));
         let s = &frame.stats["m"];
         assert_eq!((s.avg_us.round(), s.peak_us.round()), (390.0, 400.0));
+        frame.record_prepare("m", 2, Duration::from_micros(100));
+        frame.record_finalize("m", Duration::from_micros(100));
+        assert_eq!(
+            frame.summary(),
+            ["codemod[m] motion: 3 frames, 267 us a frame on average, peak 400 us; 3.3 actors a frame on average, up to 4; 80 us per actor and frame"]
+        );
     }
 
     #[test]

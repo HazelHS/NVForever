@@ -519,7 +519,24 @@ expect = [
   { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80 is posed by motion matching", label = "Easy Pete, near the player, is claimed for motion matching (npc_count)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: skeleton "[^"]*" of [1-9]\d* bones: [1-9]\d* of [1-9]\d* tracks', label = "Pete's skeleton is retargeted" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80 at \d+ units/s: ', label = "Pete is posed by the mod (its report)" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80: the head turns toward where it looks", label = "Pete's look point (the engine's head tracking choice) reaches the mod, which turns his head" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a hit to the Torso throws the upper body [3-5]\.\d degrees back and -?0\.0 aside', label = "a hit from the front throws the body back (5 degrees at most, Pete not quite straight ahead) with no twist" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+
+[[scenario]]
+name = "codemod-motion-overhaul-crowd"
+source = "[design] Motion overhaul people near the player (anim-overhaul-mod.md §10, milestone D): six Goodsprings people are brought around the player and the mod poses them all (npc_count 6); the run's motion cost is reported at exit (nvf-play codemod_p4a.rs MotionFrame::summary)"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. At the open spot in Goodsprings facing south, third person. motion-crowd.png at 12 s is checked by hand (people on their feet, heads toward the player). The cost line is read, not judged: compare it run to run"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "actors"]
+paths = ["engine/nvf-play/src/codemod_p4a.rs", "engine/nvforever/src/codemod_motion.rs", "engine/nvforever/src/head_look.rs", "engine/nvforever/src/foot_ik.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0,3:moveto:RingoRef:player:250:-250:0,3:moveto:SunnyRef:player:-250:-250:0,3:moveto:GSChetRef:player:350:-450:0,3:moveto:GoodspringsSettler01Ref:player:-350:-450:0,3:moveto:GoodspringsSettler03Ref:player:0:-550:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=400", NVF_PLAY_TEST_SHOTS = "12:{repo}/target/smoke/motion-crowd.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 16
+expect = [
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80 is posed by motion matching", label = "Easy Pete is claimed" },
+  { re = 'codemod\[motion-overhaul\] motion: \d+ frames, \d+ us a frame on average, peak \d+ us; [\d.]+ actors a frame on average, up to [5-7]; \d+ us per actor and frame', label = "the run's motion cost, with the player and at least four people posed in a frame" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 

@@ -772,6 +772,7 @@ impl Watch {
 }
 
 /// A skeleton the bank retargets onto, and the bones each mask writes.
+#[derive(Clone)]
 struct Target {
     rig: Rig,
     all: Vec<u32>,
@@ -795,6 +796,13 @@ struct Motion {
     bank_failed: bool,
     /// By skeleton id (`None`: the skeleton cannot be retargeted).
     targets: HashMap<u32, Option<Target>>,
+    /// Targets by the skeleton's shape (names, parents, rest), so actors of one
+    /// skeleton file share a rig built once ([`shape_key`]).
+    shapes: HashMap<u64, Option<Target>>,
+    /// Skeletons sent and not learned yet: one new rig is built a frame
+    /// (a build took tens of milliseconds [observed: 2026-12-11, smoke
+    /// codemod-motion-overhaul-crowd]); one already built is shared at once.
+    waiting: Vec<(u32, SkeletonInfo)>,
     pending: HashMap<u32, Pending>,
     /// What the last report said, per actor, and how long it has stood.
     last_report: HashMap<u32, (String, f32)>,
@@ -844,6 +852,8 @@ struct Motion {
     shots: u32,
     /// The weapon type each actor's kick was last logged for.
     kick_told: HashMap<u32, String>,
+    /// The actors whose head has turned toward a look point (logged once).
+    look_told: HashMap<u32, ()>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -861,6 +871,21 @@ const NPC_LET_GO: f32 = 2000.0;
 /// Seconds between looks for NPCs to take or let go.
 const NPC_LOOK_EVERY: f32 = 1.0;
 const NPC_COUNT: f32 = 6.0;
+/// At most this many people are newly claimed in one look, the next look
+/// coming sooner (`NPC_LOOK_SOON`) while more wait: each new one costs its
+/// first motion-matching search, and five in one frame took the motion call
+/// past its budget [observed: 2026-12-11, smoke codemod-motion-overhaul-crowd,
+/// a 64 ms frame; the engine stopped the motion tier].
+const NPC_NEW_EACH: usize = 2;
+const NPC_LOOK_SOON: f32 = 0.3;
+/// Motion-matching searches a frame beyond the player's: each walks the
+/// whole database (about 30,000 entries), and six people claimed together
+/// searched in the same frames and took the motion call past its budget
+/// [observed: 2026-12-11, smoke codemod-motion-overhaul-crowd]. A search
+/// only due by its timer waits for a later frame.
+const NPC_SEARCHES: usize = 1;
+/// Search boxes built a frame (`mm::Database::bound_some`): 16 entries each.
+const BOXES_EACH: usize = 128;
 
 /// The gameplay instance's NPC pose claims and the time since it last looked.
 #[derive(Default)]
@@ -875,6 +900,27 @@ static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
 /// Takes the pose of the people (actors with a race: not creatures) near the
 /// player, nearest first, up to `npc_count`, and lets go of those gone far,
 /// dead or over the count. Their movement stays the game's.
+/// A skeleton's shape: its file, bone names and parents, and with no file
+/// (the player's) its rest poses too (to 1/1000). Actors of one skeleton
+/// file were sent rest poses a little apart [observed: 2026-12-11, five
+/// Goodsprings people of `_male\skeleton.nif`].
+fn shape_key(sent: &SkeletonInfo) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sent.skeleton_path.hash(&mut h);
+    sent.names.hash(&mut h);
+    sent.parents.hash(&mut h);
+    if !sent.skeleton_path.is_empty() {
+        return h.finish();
+    }
+    for b in &sent.rest {
+        for v in [b.rot.x, b.rot.y, b.rot.z, b.rot.w, b.pos.x, b.pos.y, b.pos.z] {
+            ((v * 1000.0).round() as i64).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 fn look_for_npcs(dt: f32) {
     let mut guard = NPCS.lock().unwrap();
     let npcs = guard.get_or_insert_with(Npcs::default);
@@ -910,10 +956,16 @@ fn look_for_npcs(dt: f32) {
             info(&format!("motion-overhaul: {actor:08X} goes back to the game's pose"));
         }
     }
+    let mut new = 0;
     for actor in keep {
         if npcs.claims.contains_key(&actor) {
             continue;
         }
+        if new == NPC_NEW_EACH {
+            npcs.since = NPC_LOOK_EVERY - NPC_LOOK_SOON;
+            break;
+        }
+        new += 1;
         let spec = ClaimSpec {
             bones: ClaimBones::All,
             extra: Vec::new(),
@@ -1194,6 +1246,21 @@ impl Motion {
 
     fn learn_skeleton(&mut self, actor: u32, sent: &SkeletonInfo) {
         let Some(bank) = &self.bank else { return };
+        let key = shape_key(sent);
+        if let Some(target) = self.shapes.get(&key).cloned() {
+            if let Some(t) = &target {
+                info(&format!(
+                    "motion-overhaul: {actor:08X}: skeleton {:?} of {} bones: {} of {} tracks, scale {:.1} units/m, the rig of an earlier actor",
+                    sent.skeleton_path,
+                    sent.names.len(),
+                    t.rig.tracks_found,
+                    bank.tracks.len(),
+                    t.rig.scale
+                ));
+            }
+            self.targets.insert(sent.skeleton_id, target);
+            return;
+        }
         let skeleton = Skeleton {
             names: sent.names.clone(),
             parents: sent.parents.clone(),
@@ -1301,6 +1368,7 @@ impl Motion {
                 None
             }
         };
+        self.shapes.insert(key, target.clone());
         self.targets.insert(sent.skeleton_id, target);
     }
 
@@ -1507,12 +1575,37 @@ impl CodeModV04 for MotionOverhaul {
         // Foot IK rays: (out index, foot, ray), and each posed frame's feet height.
         let mut rays: Vec<(usize, usize, Ray)> = Vec::new();
         let mut feet_z: HashMap<usize, f32> = HashMap::new();
+        // The search boxes, a slice a frame until all are built (about a
+        // tenth of a millisecond each).
+        if let Some(db) = motion.db.as_mut() {
+            db.bound_some(BOXES_EACH);
+        }
+        // New skeletons: those of a shape already built at once, at most one
+        // new build a frame.
+        let mut built = false;
+        for (actor, skeleton) in std::mem::take(&mut motion.waiting) {
+            let known = motion.shapes.contains_key(&shape_key(&skeleton));
+            if built && !known {
+                motion.waiting.push((actor, skeleton));
+                continue;
+            }
+            built |= !known;
+            motion.learn_skeleton(actor, &skeleton);
+        }
+        let mut searches = 0;
         for frame in frames {
             // A new skeleton is the frame's whole work (the budget is per
             // frame); posing starts with the next one.
             let learned = frame.skeleton.is_some();
             if let Some(skeleton) = &frame.skeleton {
-                motion.learn_skeleton(frame.actor, skeleton);
+                let known = motion.shapes.contains_key(&shape_key(skeleton));
+                if built && !known {
+                    motion.waiting.retain(|(a, _)| *a != frame.actor);
+                    motion.waiting.push((frame.actor, skeleton.clone()));
+                } else {
+                    built |= !known;
+                    motion.learn_skeleton(frame.actor, skeleton);
+                }
             }
             let wanted = frame.intent.desired_velocity;
             let mut wanted = [wanted.x, wanted.y];
@@ -1791,7 +1884,12 @@ impl CodeModV04 for MotionOverhaul {
                         let body_before = player.body_yaw;
                         player.pace = (!airborne && crossing.is_none())
                             .then(|| sim.speed() / scale.max(1e-3));
+                        // The player searches when due; others share what is
+                        // left of the frame's searches.
+                        player.hold_search = frame.actor != PLAYER && searches >= NPC_SEARCHES;
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
+                        player.hold_search = false;
+                        searches += usize::from(player.searched());
                         if !airborne && sliding.is_none() && crossing.is_none() {
                             // Slow, the clip's own root carries part of the
                             // capsule: a start's first moments, a slow walk, a
@@ -2172,6 +2270,17 @@ impl CodeModV04 for MotionOverhaul {
                 let want = pending.look.and_then(|t| target.rig.look_angles(&local, set, t));
                 let state = motion.looks.entry(post.actor).or_default();
                 let (yaw, pitch) = state.step(want, &motion.look_limits, dt);
+                if let Some((y, p)) = want.filter(|_| !motion.look_told.contains_key(&post.actor)) {
+                    motion.look_told.insert(post.actor, ());
+                    info(&format!(
+                        "motion-overhaul: {:08X}: the head turns toward where it looks, {:.0} degrees to the {} and {:.0} {}",
+                        post.actor,
+                        y.abs().to_degrees(),
+                        if y >= 0.0 { "left" } else { "right" },
+                        p.abs().to_degrees(),
+                        if p >= 0.0 { "up" } else { "down" }
+                    ));
+                }
                 if yaw.abs() > 1e-4 || pitch.abs() > 1e-4 {
                     target.rig.look(&mut local, set, yaw, pitch);
                 }

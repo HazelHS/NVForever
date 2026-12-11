@@ -156,6 +156,18 @@ fn around(loops: &[(f32, usize)], angle: f32) -> Vec<(usize, f32)> {
 }
 
 /// Seconds into `clip` at `phase` of step cycle `cycle`.
+/// `phase` brought back into 0..1, the whole cycles taken off counted on
+/// `cycle`. No loop: a phase grown huge (or not finite) cannot hold the call
+/// (a loop of `phase -= 1.0` never ends once 1 is below the float's step).
+fn wrap_phase(phase: f32, cycle: &mut u32) -> f32 {
+    if !phase.is_finite() || phase < 0.0 {
+        return 0.0;
+    }
+    let whole = phase.floor();
+    *cycle = cycle.wrapping_add(whole.min(u32::MAX as f32) as u32);
+    (phase - whole).clamp(0.0, 1.0 - f32::EPSILON)
+}
+
 fn cycle_time(clip: &Clip, cycle: u32, phase: f32) -> f32 {
     let length = clip.length().max(1e-3);
     let starts: &[f32] = if clip.cycles.is_empty() {
@@ -310,10 +322,7 @@ impl Locomotion {
             let seconds: f32 = gaits.iter().map(|(g, w)| g.seconds * w).sum::<f32>() / total;
             let rate = (s / speed.max(1e-6)).clamp(MIN_RATE, MAX_RATE);
             state.phase += dt * rate / seconds.max(0.05);
-            while state.phase >= 1.0 {
-                state.phase -= 1.0;
-                state.cycle = state.cycle.wrapping_add(1);
-            }
+            state.phase = wrap_phase(state.phase, &mut state.cycle);
         }
         state.idle_time += dt;
 
@@ -549,5 +558,16 @@ mod tests {
         assert!((cycle_time(&c, 0, 0.5) - 0.2).abs() < 1e-5);
         assert!((cycle_time(&c, 1, 0.5) - 0.7).abs() < 1e-5);
         assert!((cycle_time(&c, 2, 0.0) - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_phase_wraps_without_a_loop() {
+        let mut cycle = 3;
+        assert!((wrap_phase(2.25, &mut cycle) - 0.25).abs() < 1e-6);
+        assert_eq!(cycle, 5);
+        assert_eq!(wrap_phase(f32::INFINITY, &mut cycle), 0.0);
+        assert_eq!(wrap_phase(f32::NAN, &mut cycle), 0.0);
+        let huge = wrap_phase(1e30, &mut cycle);
+        assert!((0.0..1.0).contains(&huge));
     }
 }

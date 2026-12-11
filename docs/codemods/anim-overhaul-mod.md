@@ -569,8 +569,9 @@ up to `npc_count` (default 6, 0 none), letting go past 2000 units, at death or p
 count. Only the pose: their movement stays the game's (no movement claim; the mod's
 capsule moves are not used), and the character simulation follows the capsule through
 `actual-displacement`. The same per-actor motion matching, foot IK, weapon aim, recoil
-and flinch as the player's run on them; the head look waits on a look point the engine
-does not send for NPCs yet. The engine sends their real heading as the root yaw (a
+and flinch as the player's run on them, and the head look: the engine's head tracking
+still chooses whom an NPC looks at (the player or another actor near it) but leaves the
+bones to the mod and sends that point as the NPC's `look-target`. The engine sends their real heading as the root yaw (a
 standing NPC was sent 0 before) and suspends, as `scripted`, an NPC on furniture or
 playing a special idle, so sitting, leaning and package idles stay the game's
 (code-mods-0.4-animation.md §23). The engine's LOD thins far ones (every 2nd or 4th
@@ -580,7 +581,26 @@ started inside the NPC's own capsule and hit it, so the foot IK lifted each foot
 24 units and the NPC stood in the air with bent knees [observed: Easy Pete, 2026-12-11];
 the engine's rays now honour `ignore-actor` and the mask's `actors` bit. And the engine's
 own foot placement and head turning leave the bones a mod's pose claim covers alone.
-Not checked yet: many NPCs' cost, and how a crowd looks.
+**A crowd (2026-12-11).** Smoke `codemod-motion-overhaul-crowd` brings six Goodsprings
+people around the player. The first try stopped the motion tier: a motion call that runs
+past the frame's budget (4 ms) is interrupted, and the instance stops (0.4 doc §3, the
+budget table). Three things keep a crowd inside it, all in the mod:
+- at most `NPC_NEW_EACH` (2) people are claimed in one look, the next look 0.3 s later
+  while more wait;
+- one rig is built for each skeleton file and shared (`shape_key`), and at most one new
+  rig is built in a frame (the others wait in `waiting`);
+- beyond the player's, one motion-matching search runs in a frame (`NPC_SEARCHES`): a
+  search walks the whole database (about 30,000 entries), and people claimed together
+  searched in the same frames. A search due by its timer waits (`Player::hold_search`);
+  a forced one (the first, a clip's end) does not.
+- the search skips blocks of 16 entries whose bounds cannot beat the best so far (the
+  same answer as comparing every entry, unit-tested; the bounds are built 128 blocks a
+  frame after start, building them all in `init` ran out of its fuel).
+Measured with six people and the player: before the bounds, about 0.8 ms a frame on
+average and peaks of 2.6 to 3.4 ms (alone on the machine); with them, 0.8 ms and a peak
+of 1.8 ms with three games running [observed: the run's exit line
+`codemod[motion-overhaul] motion: ...`, nvf-play `MotionFrame::summary`].
+The walk cycle's phase wraps without a loop now (`graph.rs` `wrap_phase`).
 
 ## 11. Cover (animation and movement only)
 

@@ -873,6 +873,14 @@ suspended, its `pose-suspended` reason `scripted` (`MotionFrame::npc_busy`,
 `derive_events_scripted`), so a locomotion mod leaves sitting and package idles to the game.
 Unit test `an_npc_busy_with_the_engines_own_animation_is_suspended_as_scripted`. [design]
 
+**NPC look points and the engine's own foot and head work** (2026-12-11). Where a mod's
+pose claim covers an NPC's head, the engine's head tracking (`head_look.rs`) still chooses
+whom it looks at, but writes no bones: it puts that point (the target's eyes, game space)
+in `MotionFrame::npc_looks`, sent as the intent's `look-target`. Where a claim covers the
+legs, the engine's foot placement (`foot_ik.rs`) stays off that actor
+(`codemod_motion::mod_posed`). Smoke `codemod-motion-overhaul-flinch` checks that Easy
+Pete's head turns. [design]
+
 ## 24. Stunned players and impacts (2026-12-09)
 
 - **The player cannot fire while stunned.** While the player's rig has its root body out

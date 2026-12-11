@@ -51,7 +51,7 @@ impl Plugin for CodemodMotionPlugin {
                 PostUpdate,
                 pose_finalize.in_set(BoneOverrideSystems::Visual),
             )
-            .add_systems(Last, write_capture)
+            .add_systems(Last, (write_capture, report))
             .add_systems(
                 Update,
                 npc_combat_events
@@ -175,6 +175,16 @@ fn lend_game_files(
 }
 
 /// Where motion captures go: `<cache>\codemods\motion`.
+/// At exit, each motion mod's cost over the run (`MotionFrame::summary`).
+fn report(mut exit: MessageReader<AppExit>, frame: Option<Res<MotionFrame>>) {
+    if exit.read().next().is_none() {
+        return;
+    }
+    for line in frame.map(|f| f.summary()).unwrap_or_default() {
+        info!("{line}");
+    }
+}
+
 fn capture_folder() -> Option<std::path::PathBuf> {
     fnv_install::EngineHome::user().map(|h| h.cache_root.join("codemods").join("motion"))
 }

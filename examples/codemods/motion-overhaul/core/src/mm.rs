@@ -262,7 +262,17 @@ pub struct Database {
     scale: [f32; FEATURES],
     /// Per clip: its first entry and how many it has.
     clip_entries: Vec<(usize, usize)>,
+    /// Per block of `BLOCK` entries, each feature's least and greatest value:
+    /// the search skips a block that cannot beat the best so far. Built a
+    /// slice at a time after load ([`Database::bound_some`]), not stored: all
+    /// at once took a mod's start-up past its fuel [observed: 2026-12-11].
+    /// The blocks with no box yet are searched entry by entry.
+    boxes: Vec<[[f32; FEATURES]; 2]>,
 }
+
+/// Entries a search box holds [engineering choice: small enough that a box is
+/// tight around neighbouring frames of a clip, large enough to skip much].
+const BLOCK: usize = 16;
 
 /// What the player state reports about a frame.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -315,6 +325,29 @@ impl Database {
             .flat_map(|e| (0..FEATURES).map(move |d| (e[d] - db.mean[d]) * db.scale[d]))
             .collect();
         db
+    }
+
+    /// Builds the next `blocks` search boxes; whether all are built.
+    pub fn bound_some(&mut self, blocks: usize) -> bool {
+        let done = self.boxes.len();
+        let more: Vec<[[f32; FEATURES]; 2]> = self
+            .data
+            .chunks(BLOCK * FEATURES)
+            .skip(done)
+            .take(blocks)
+            .map(|block| {
+                let mut b = [[f32::INFINITY; FEATURES], [f32::NEG_INFINITY; FEATURES]];
+                for row in block.chunks(FEATURES) {
+                    for (d, &v) in row.iter().enumerate() {
+                        b[0][d] = b[0][d].min(v);
+                        b[1][d] = b[1][d].max(v);
+                    }
+                }
+                b
+            })
+            .collect();
+        self.boxes.extend(more);
+        self.boxes.len() * BLOCK >= self.entries.len()
     }
 
     pub fn len(&self) -> usize {
@@ -413,7 +446,48 @@ impl Database {
 
     /// The cheapest entry for a normalised query, and its cost, comparing the
     /// features from `first` on (15: the trajectory and stance alone).
+    /// Blocks whose box cannot hold a cheaper entry than the best so far are
+    /// skipped: the same entry as [`Database::search_all`], for less work.
     fn search(&self, query: &[f32; FEATURES], first: usize) -> Option<(usize, f32)> {
+        let mut best: Option<(usize, f32)> = None;
+        let blocks = self.entries.len().div_ceil(BLOCK);
+        for block in 0..blocks {
+            if let (Some((_, most)), Some(b)) = (best, self.boxes.get(block)) {
+                let mut least = 0.0;
+                for d in first..FEATURES {
+                    let q = query[d];
+                    let x = (b[0][d] - q).max(q - b[1][d]).max(0.0);
+                    least += x * x;
+                    if least >= most {
+                        break;
+                    }
+                }
+                if least >= most {
+                    continue;
+                }
+            }
+            let end = ((block + 1) * BLOCK).min(self.entries.len());
+            for e in block * BLOCK..end {
+                let row = self.row(e);
+                let mut cost = 0.0;
+                for d in first..FEATURES {
+                    let x = row[d] - query[d];
+                    cost += x * x;
+                    if best.is_some_and(|b| cost >= b.1) {
+                        break;
+                    }
+                }
+                if best.is_none_or(|b| cost < b.1) {
+                    best = Some((e, cost));
+                }
+            }
+        }
+        best
+    }
+
+    /// Every entry compared (what [`Database::search`] must agree with).
+    #[cfg(test)]
+    fn search_all(&self, query: &[f32; FEATURES], first: usize) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         for e in 0..self.entries.len() {
             let row = self.row(e);
@@ -477,6 +551,10 @@ pub struct Player {
     /// forward, source metres) and the play rate it used.
     pub root_step: [f32; 2],
     pub rate: f32,
+    /// Set by the caller for one update: a search that is only due by the
+    /// timer waits (a frame's searches are shared out among actors); a
+    /// forced one (the first, a clip's end) does not.
+    pub hold_search: bool,
 }
 
 fn decay(age: f32, halflife: f32) -> f32 {
@@ -533,6 +611,11 @@ impl Player {
     }
 
     /// Whether a clip played by [`Player::play`] still holds the body.
+    /// Whether the last update searched the database.
+    pub fn searched(&self) -> bool {
+        self.since_search == 0.0
+    }
+
     pub fn is_locked(&self) -> bool {
         self.locked > 0.0
     }
@@ -643,7 +726,7 @@ impl Player {
             || (self.started && crouch_now != ahead.crouch)
             // A held clip's lock just ran out: matching takes over at once.
             || (was_locked && self.locked <= 0.0);
-        if due && self.locked <= 0.0 {
+        if due && self.locked <= 0.0 && (force || !self.hold_search) {
             self.since_search = 0.0;
             let q = self.query(db, ahead, scale, playing);
             // With nothing playing there is no pose to match: the trajectory alone.
@@ -852,6 +935,55 @@ mod tests {
         assert_eq!(searchable(&stop), 45);
         let inplace = clip("inplace", Gait::Walk, Stance::Stand, 0.0, 0.0, true, 31);
         assert_eq!(searchable(&inplace), 0);
+    }
+
+    #[test]
+    fn the_boxed_search_finds_what_comparing_every_entry_finds() {
+        let bank = bank();
+        let mut db = Database::new(&bank);
+        let mut back = Database::from_bytes(&db.to_bytes(), &bank).unwrap();
+        // Part built, then whole: the same answers either way.
+        db.bound_some(1);
+        while !back.bound_some(2) {}
+        // A spread of queries, near the data and far from it.
+        let mut seed = 12345u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 6.0 - 3.0
+        };
+        for _ in 0..300 {
+            let mut q = [0.0; FEATURES];
+            for v in &mut q {
+                *v = next();
+            }
+            for first in [0, 15] {
+                assert_eq!(db.search(&q, first), db.search_all(&q, first));
+                assert_eq!(back.search(&q, first), db.search_all(&q, first));
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_search_waits_until_let_go() {
+        let bank = bank();
+        let db = Database::new(&bank);
+        let mut p = Player::default();
+        let stand = ahead_of(0.0, 0.0, false);
+        // The first search is forced, held or not.
+        p.hold_search = true;
+        p.update(&bank, &db, 1.0 / 30.0, &stand, 0.0, 1.0);
+        assert!(p.searched());
+        // Due by the timer, a held search waits: the wish to run is not seen.
+        let run = ahead_of(4.0, 0.0, false);
+        for _ in 0..10 {
+            p.update(&bank, &db, 1.0 / 30.0, &run, 0.0, 1.0);
+        }
+        assert!(!p.searched());
+        assert_eq!(p.clip, 0, "still the idle");
+        p.hold_search = false;
+        p.update(&bank, &db, 1.0 / 30.0, &run, 0.0, 1.0);
+        assert!(p.searched());
+        assert_ne!(p.clip, 0, "on the move once let go (from the idle's pose a walk first)");
     }
 
     #[test]
