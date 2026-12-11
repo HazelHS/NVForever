@@ -393,7 +393,7 @@ pub struct Corpse {
     /// Per ragdoll body, its bone's index in the skeleton.
     bones: Vec<usize>,
     /// Per skeleton node, the ragdoll body on it.
-    body_of: Vec<Option<usize>>,
+    pub(crate) body_of: Vec<Option<usize>>,
     /// The ragdoll is in the physics world.
     pub live: bool,
     /// It died in sight here and its ragdoll took the pose as it was (`deaths.rs`): a co-op

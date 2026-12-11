@@ -108,7 +108,20 @@ struct Powered {
     last_root_vel: Option<[f32; 3]>,
     /// A co-op guest's copy of the host's physical rig (module notes).
     mirrored: bool,
+    /// Whether skipped motor targets were logged (once an actor).
+    motors_told: bool,
+    /// Per body, the seconds left of its bone's ease back into the pose after
+    /// it turned kinematic, and the bone's local transform as physics last
+    /// drew it (where the ease starts).
+    ease: Vec<(f32, Option<Transform>)>,
 }
+
+/// Seconds over which a body set kinematic again eases from where physics
+/// left its bone to the animated pose, rather than jumping there: the pose
+/// the motors reach can be some way off the one they were sent (joint limits,
+/// a joint's pivot apart from the bone's) [design; observed 10 to 35 degrees
+/// on the forearms, hands and neck, 2026-12-11, motion-flinch smoke].
+const EASE_BACK: f32 = 0.2;
 
 /// A co-op guest's NPCs whose rig the host's motion rounds say is physical,
 /// with the host's bodies, from rounds heard within `HEARD_MOTION_FOR`.
@@ -329,7 +342,7 @@ fn drive_rigs(
             b.set_rig_layout(id, Some(layout));
         }
         let modes = vec![BodyMode::Kinematic; corpse.data.bodies.len()];
-        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, last_root_vel: None, mirrored: false });
+        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() });
         rigs.built += 1;
     }
     // The frame's commands, in order; none for a rig the host drives.
@@ -347,6 +360,10 @@ fn drive_rigs(
                 for (body, mode) in modes {
                     let body = usize::from(body);
                     if body < p.modes.len() && phys.world.set_ragdoll_body_mode(actor, body, phys_mode(mode)) {
+                        if mode == BodyMode::Kinematic && p.modes[body] != BodyMode::Kinematic {
+                            p.ease.resize(p.modes.len(), (0.0, None));
+                            p.ease[body].0 = EASE_BACK;
+                        }
                         p.modes[body] = mode;
                     }
                 }
@@ -362,7 +379,11 @@ fn drive_rigs(
                     .iter()
                     .map(|t| PhysTarget { body: usize::from(t.body), rel: t.rot, stiffness: t.stiffness, damping: t.damping, max_torque: t.max_torque })
                     .collect();
-                phys.world.set_ragdoll_motors(actor, &targets);
+                let set = phys.world.set_ragdoll_motors(actor, &targets);
+                if let Some(p) = rigs.rigs.get_mut(&actor).filter(|p| !p.motors_told && set < targets.len()) {
+                    p.motors_told = true;
+                    info!("codemod rig: actor {actor:08X}: {set} of {} motor targets set (the others' bodies are not powered or their joints have no frames to turn)", targets.len());
+                }
             }
             RigCommand::Impulse { actor, body, point, impulse } => {
                 if let Some(p) = rigs.rigs.get_mut(&actor) {
@@ -472,9 +493,14 @@ fn stand_up(phys: &mut PhysState, player: Option<&mut Player>, actor: u32, root:
     info!("codemod rig: actor {actor:08X} stands up at ({:.0}, {:.0}, {:.0})", spot[0], spot[1], spot[2]);
 }
 
-/// Bones of bodies that are not kinematic, where the bodies are drawn.
-fn pose_rigs(rigs: Res<PoweredRigs>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>) {
-    for (&id, p) in &rigs.rigs {
+/// Bones of bodies that are not kinematic, where the bodies are drawn; bones
+/// of bodies just set kinematic eased from there into the pose ([`EASE_BACK`]).
+fn pose_rigs(mut rigs: ResMut<PoweredRigs>, time: Res<Time>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>) {
+    let dt = time.delta_secs();
+    for (&id, p) in &mut rigs.rigs {
+        if !p.mirrored {
+            ease_back(p, dt, &mut transforms);
+        }
         if !p.mirrored && p.modes.iter().all(|m| *m == BodyMode::Kinematic) {
             continue;
         }
@@ -486,7 +512,43 @@ fn pose_rigs(rigs: Res<PoweredRigs>, phys: Res<PhysState>, globals: Query<&Globa
             }
         }
         write_bones(&p.rig, &p.corpse, &bodies, &globals, &mut transforms);
+        if !p.mirrored {
+            // Where physics drew each bone: an ease back starts there.
+            p.ease.resize(p.modes.len(), (0.0, None));
+            for (bone, body) in p.corpse.body_of.iter().enumerate() {
+                let Some(b) = *body else { continue };
+                if p.modes.get(b).is_some_and(|m| *m != BodyMode::Kinematic) {
+                    p.ease[b].1 = p.rig.nodes.get(bone).and_then(|&n| transforms.get(n).ok()).copied();
+                }
+            }
+        }
     }
+}
+
+/// Blend the bones of bodies easing back from where physics left them toward
+/// the animated pose already in their transforms.
+fn ease_back(p: &mut Powered, dt: f32, transforms: &mut Query<&mut Transform>) {
+    for (bone, body) in p.corpse.body_of.iter().enumerate() {
+        let Some(b) = *body else { continue };
+        let (Some(&(left, Some(from))), Some(BodyMode::Kinematic)) = (p.ease.get(b), p.modes.get(b)) else { continue };
+        if left <= 0.0 {
+            continue;
+        }
+        let Some(mut t) = p.rig.nodes.get(bone).and_then(|&n| transforms.get_mut(n).ok()) else { continue };
+        let w = ease_weight(left);
+        t.rotation = t.rotation.slerp(from.rotation, w).normalize();
+        t.translation = t.translation.lerp(from.translation, w);
+    }
+    for e in &mut p.ease {
+        e.0 = (e.0 - dt).max(0.0);
+    }
+}
+
+/// How much of physics' pose a bone easing back still shows with `left`
+/// seconds to go: 1 at the start, 0 at the end, smoothly.
+fn ease_weight(left: f32) -> f32 {
+    let t = (left / EASE_BACK).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
@@ -525,8 +587,17 @@ mod tests {
     }
 
     #[test]
+    fn a_bone_eases_back_from_physics_smoothly() {
+        assert_eq!(ease_weight(EASE_BACK), 1.0);
+        assert_eq!(ease_weight(0.0), 0.0);
+        let half = ease_weight(EASE_BACK * 0.5);
+        assert!((half - 0.5).abs() < 1e-6, "{half}");
+        assert!(ease_weight(EASE_BACK * 0.9) > ease_weight(EASE_BACK * 0.1));
+    }
+
+    #[test]
     fn stunned_follows_the_root_body() {
-        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, last_root_vel: None, mirrored: false };
+        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() };
         assert!(!p.stunned());
         p.modes[0] = BodyMode::Powered;
         assert!(!p.stunned(), "an arm powered: still on its feet");

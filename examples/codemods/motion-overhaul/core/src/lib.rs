@@ -9,6 +9,7 @@ pub mod kick;
 pub mod look;
 pub mod math;
 pub mod mm;
+pub mod react;
 pub mod retarget;
 pub mod sim;
 pub mod stick;

@@ -554,6 +554,47 @@ falloff by damage taken. [design]
 On `death`, the mod releases the rig and the engine's own death ragdoll takes over from
 the current body positions (T§6.5).
 
+### 9.5 As built: Reacting (first step of milestone E, 2026-12-11)
+
+The player and each claimed NPC get a physical rig (`physical-rig.create-rig`, gameplay
+tier; released with the NPC's claim), every body kinematic, and the engine's own staggers
+turned off on them (`set-hit-reactions(actor, false)`). On a `hit-taken` (core
+`react.rs`):
+
+- **The struck body**: the first of the body part's bones the rig has (`Torso`: Spine2,
+  `Head`: Head, `Right Arm 1`: R UpperArm, `Right Arm 2`: R Forearm, legs alike), else
+  the body nearest the hit's point; with neither (the engine sends zeros for a point it
+  does not know, as the hit test aid's hits on NPCs) the torso.
+- **The region**: the struck body and every body under it, and its joint parent's too
+  when it is that parent's only child (a forearm looses the whole arm, the head the neck;
+  an upper arm not the chest), never a root; a torso hit looses the spine, neck, head and
+  both arms. The whole limb out to its end goes loose: a body left kinematic under a
+  powered one is held where the animation puts it and pins the chain between two places
+  it cannot both reach (the joints were 30 to 170 degrees off their targets that way)
+  [observed: 2026-12-11, smoke `codemod-motion-overhaul-flinch`].
+- **The push**: `impulse-at` on the struck body, at the hit's point when it lies within
+  40 units of the body, else at the body, the way the hit travelled, `hit_push` (6000,
+  0 off: no rig, the game's staggers) mass × units/s.
+- **Motors**: each frame, every loose body's target is its bone's rotation relative to
+  its joint parent's bone in the mod's final pose (after foot IK, aim, recoil and head
+  look). Stiffness 120 for 0.15 s, then a smooth rise to 2500 over 0.35 s, damping
+  0.7·√k (a ratio of 0.35: the region rocks and springs back; near critical took the
+  push's speed away within a few hundredths of a second). Rapier's motors are
+  acceleration-based, so these are natural frequencies of about 11 and 50 radians a
+  second whatever the body's mass; at 30 to 400 the arms fell across the body under the
+  game units' gravity [design; values by eye; observed 2026-12-11].
+- **Back to the pose**: at 0.5 s the bodies turn kinematic again; the engine eases their
+  bones from where physics left them into the pose over 0.2 s (code-mods-0.4-animation.md
+  §16).
+
+Measured in the flinch smoke [observed: 2026-12-11]: a torso hit on the player moves the
+chest 3.4 units (the spine's joint limits hold it; a larger push moves it little more)
+and the joints end up to 35 degrees off the pose as it takes them back, the neck the
+farthest (on Pete, walking off to fight, the head, 48); an arm hit looses the arm alone,
+20 degrees at the forearm. Why the neck and head stay that far off is not known: their
+joint limits against the head look's turn are one guess [hypothesis]. Not built yet:
+stumbling (§9.3), falling, down and getting up; a hit's `force` does not size the push.
+
 ## 10. NPCs
 
 - Claim pose and movement for humanoid actors whose skeleton has a profile, when their 3D
@@ -662,7 +703,7 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body and hits throw it (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game (§10 as built) |
-| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
+| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5) |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
 
 ## 16. Risks

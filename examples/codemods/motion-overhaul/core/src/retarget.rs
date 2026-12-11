@@ -399,6 +399,11 @@ impl Rig {
     }
 
     /// Rest world poses (for reports and tests).
+    /// Model poses of `local` (each bone's rotation and place in the model).
+    pub fn world_pose(&self, local: &[Pose]) -> Vec<Pose> {
+        world(&self.parents, &self.order, local)
+    }
+
     pub fn rest_world(&self) -> &[(Q, V3)] {
         &self.rest_world
     }

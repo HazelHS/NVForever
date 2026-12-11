@@ -61,6 +61,13 @@ min = 0.0
 max = 3.0
 description = "How much a hit throws the upper body the way the hit travels (0 none, 1 the body part's own flinch: the head and torso most, the legs least, up to 3); it settles in about 0.3 s."
 
+[hit_push]
+type = "float"
+default = 6000.0
+min = 0.0
+max = 60000.0
+description = "Where a hit strikes, the body goes loose, is pushed the way the hit went by this much (0 off: the game's staggers play) and stiffens back into the pose within half a second."
+
 [npc_count]
 type = "float"
 default = 6.0

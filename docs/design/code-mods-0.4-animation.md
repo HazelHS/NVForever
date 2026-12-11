@@ -687,6 +687,13 @@ contacts and no `pose-from-bodies` yet: `body-states` gives the bodies' poses. [
   take effect at the next physics step, a frame late. Motors run at every physics step
   (rapier's joint motors; a target's per-axis angle is `2·asin(q_i)` of the joint-frame
   rotation, rapier 0.36.1 measuring `sin(angle/2)` [documented: `motor_angular_generic`]).
+- A body set kinematic again after being powered or limp eases back: for 0.2 s its bone
+  is blended, smoothly, from where physics last drew it to the animated pose, rather than
+  jumping there; the pose motors reach can be some way off the one they are sent (joint
+  limits; 10 to 35 degrees at the forearms, hands and neck in the motion overhaul's
+  hit reactions) [design, 2026-12-11; observed in smoke `codemod-motion-overhaul-flinch`].
+  The first time an actor's motor targets are not all set (a body not powered, a joint
+  with no frames to turn), it is logged once.
 - Bones of bodies that are not kinematic are written where the bodies are drawn, after
   the bone overrides and before propagation: physics wins over a mod's pose for them.
 - **Stunned** while the root body (the pelvis, else the first body without a joint parent)

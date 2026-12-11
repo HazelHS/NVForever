@@ -24,6 +24,7 @@ use motion_core::kick::{self, Kick};
 use motion_core::look::{Look, LookLimits, LookSet};
 use motion_core::math::{Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
+use motion_core::react::{self, Reaction};
 use motion_core::retarget::{Adjust, AimSet, Rig, Skeleton};
 use motion_core::sim::{self, Sim};
 use motion_core::stick::Curve;
@@ -35,7 +36,7 @@ use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
-    anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActionFlags,
+    anim_assets, motion_types, movement_control, physical_rig, pose_control, spatial_batch, ActionFlags, BodyMode, MotorTarget,
     ActorFrameIn, ActorPost, AnimEvent, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
     HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
     TurnMode,
@@ -625,6 +626,8 @@ struct Pending {
     weapon_type: String,
     /// Hits taken since the last frame: the body part, the kick's pitch and yaw.
     flinches: Vec<(String, f32, f32)>,
+    /// The same hits in the world: where they struck and the way they went.
+    hits: Vec<(String, V3, V3)>,
 }
 
 /// A frame's asked and real capsule moves (world x, y) and its seconds.
@@ -775,6 +778,8 @@ impl Watch {
 #[derive(Clone)]
 struct Target {
     rig: Rig,
+    /// The skeleton's bone names (the physical rig's bodies are named by them).
+    names: Vec<String>,
     all: Vec<u32>,
     body: Vec<u32>,
     /// The weapon aim's bones, and the bones written with a weapon drawn:
@@ -854,6 +859,19 @@ struct Motion {
     kick_told: HashMap<u32, String>,
     /// The actors whose head has turned toward a look point (logged once).
     look_told: HashMap<u32, ()>,
+    /// Physical hit reactions (config `hit_push`: the push, mass times game
+    /// units a second; 0 none): each rig's bodies by skeleton bone, and each
+    /// actor's reaction under way.
+    hit_push: f32,
+    rigs: HashMap<u32, RigMap>,
+    reacts: HashMap<u32, Reaction>,
+}
+
+/// A physical rig's bodies: each one's skeleton bone and joint parent body.
+struct RigMap {
+    bones: Vec<Option<usize>>,
+    parents: Vec<i32>,
+    names: Vec<String>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -884,6 +902,9 @@ const NPC_LOOK_SOON: f32 = 0.3;
 /// [observed: 2026-12-11, smoke codemod-motion-overhaul-crowd]. A search
 /// only due by its timer waits for a later frame.
 const NPC_SEARCHES: usize = 1;
+/// A hit's point farther than this from the struck body is not on it (units):
+/// the push goes to the body's middle.
+const PUSH_ON_BODY: f32 = 40.0;
 /// Search boxes built a frame (`mm::Database::bound_some`): 16 entries each.
 const BOXES_EACH: usize = 128;
 
@@ -891,6 +912,9 @@ const BOXES_EACH: usize = 128;
 #[derive(Default)]
 struct Npcs {
     claims: HashMap<u32, pose_control::PoseClaim>,
+    /// Physical rigs, the player's and those of the people posed (`hit_push`
+    /// above 0; at most 16 a mod).
+    rigs: HashMap<u32, physical_rig::Rig>,
     since: f32,
     count: usize,
 }
@@ -900,6 +924,133 @@ static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
 /// Takes the pose of the people (actors with a race: not creatures) near the
 /// player, nearest first, up to `npc_count`, and lets go of those gone far,
 /// dead or over the count. Their movement stays the game's.
+/// A hit's physical reaction (core `react`): the bodies around where it struck
+/// are powered and pushed the way it went, their motors pulling them back to
+/// `world` (this frame's pose, the model's) until they recover and follow the
+/// pose again.
+#[allow(clippy::too_many_arguments)]
+fn react_step(
+    actor: u32,
+    target: &Target,
+    world: &[(Q, V3)],
+    hits: &[(String, V3, V3)],
+    push: f32,
+    dt: f32,
+    rigs: &mut HashMap<u32, RigMap>,
+    reacts: &mut HashMap<u32, Reaction>,
+) {
+    if let std::collections::hash_map::Entry::Vacant(slot) = rigs.entry(actor) {
+        // The rig's layout, once the engine has built it.
+        let Ok(layout) = physical_rig::layout(actor) else { return };
+        let bones = layout.bodies.iter().map(|b| target.names.iter().position(|n| n == b)).collect();
+        info(&format!(
+            "motion-overhaul: {actor:08X}: a physical rig of {} bodies; hits loosen and push them, the game's staggers off",
+            layout.bodies.len()
+        ));
+        let _ = physical_rig::set_hit_reactions(actor, false);
+        slot.insert(RigMap { bones, parents: layout.parents, names: layout.bodies });
+    }
+    let Some(map) = rigs.get(&actor) else { return };
+    if !hits.is_empty() {
+        if let Ok(states) = physical_rig::body_states(actor) {
+            let mut pos = vec![V3 { x: f32::MAX, y: f32::MAX, z: f32::MAX }; map.parents.len()];
+            for b in &states {
+                if let Some(p) = pos.get_mut(usize::from(b.body)) {
+                    *p = V3 { x: b.pos.x, y: b.pos.y, z: b.pos.z };
+                }
+            }
+            for (part, point, way) in hits {
+                let Some(struck) = react::struck(&map.names, &pos, part, *point) else { continue };
+                let bodies = react::region(&map.parents, struck);
+                // The push goes to the struck body (its child when it is the
+                // root, which stays kinematic), at the hit's point when that
+                // lies on it, else at the body (a hit with no point of its own
+                // is sent where the actor stands).
+                let Some(near) = u16::try_from(struck).ok().filter(|b| bodies.contains(b)).or(bodies.first().copied()) else {
+                    continue;
+                };
+                let at = pos[usize::from(near)];
+                let point = if (*point - at).length() <= PUSH_ON_BODY { *point } else { at };
+                let way = way.normalized().unwrap_or(V3 { x: 0.0, y: 0.0, z: 0.0 });
+                let modes: Vec<(u16, BodyMode)> = bodies.iter().map(|&b| (b, BodyMode::Powered)).collect();
+                let _ = physical_rig::set_modes(actor, &modes);
+                let _ = physical_rig::impulse_at(
+                    actor,
+                    near,
+                    Vec3 { x: point.x, y: point.y, z: point.z },
+                    Vec3 { x: way.x * push, y: way.y * push, z: way.z * push },
+                );
+                let r = reacts.entry(actor).or_default();
+                r.hit(&bodies);
+                if let Some(root) = map.parents.iter().position(|&p| p < 0) {
+                    r.watch = Some((near, root as u16, at - pos[root]));
+                    r.most = 0.0;
+                }
+                info(&format!(
+                    "motion-overhaul: {actor:08X}: a hit to the {} loosens {} and pushes {}",
+                    if part.is_empty() { "body" } else { part.as_str() },
+                    bodies.iter().map(|&b| map.names[usize::from(b)].as_str()).collect::<Vec<_>>().join(", "),
+                    map.names[usize::from(near)]
+                ));
+            }
+        }
+    }
+    let Some(r) = reacts.get_mut(&actor) else { return };
+    match r.stiffness() {
+        Some(stiffness) => {
+            let wants: Vec<(u16, u16, Q)> = r
+                .bodies
+                .iter()
+                .filter_map(|&b| {
+                    let bone = map.bones.get(usize::from(b)).copied().flatten()?;
+                    let parent = usize::try_from(*map.parents.get(usize::from(b))?).ok()?;
+                    let up = map.bones.get(parent).copied().flatten()?;
+                    Some((b, u16::try_from(parent).ok()?, react::relative(world.get(up)?.0, world.get(bone)?.0)))
+                })
+                .collect();
+            let targets: Vec<MotorTarget> = wants
+                .iter()
+                .map(|&(body, _, rel)| MotorTarget {
+                    body,
+                    rot: quat(rel),
+                    stiffness,
+                    damping: react::damping(stiffness),
+                    max_torque: 1.0e9,
+                })
+                .collect();
+            let _ = physical_rig::set_targets(actor, &targets);
+            if let (Some((body, root, from)), Ok(states)) = (r.watch, physical_rig::body_states(actor)) {
+                let at = |i: u16| states.iter().find(|s| s.body == i).map(|s| V3 { x: s.pos.x, y: s.pos.y, z: s.pos.z });
+                if let (Some(b), Some(o)) = (at(body), at(root)) {
+                    r.most = r.most.max((b - o - from).length());
+                }
+                let turn = |i: u16| states.iter().find(|s| s.body == i).map(|s| Q::new(s.rot.x, s.rot.y, s.rot.z, s.rot.w));
+                // How far each joint is from the pose it is sent (bodies'
+                // states are their bones' poses).
+                r.off = wants
+                    .iter()
+                    .filter_map(|&(b, up, want)| Some((b, (want.conj() * react::relative(turn(up)?, turn(b)?)).angle())))
+                    .fold((0, 0.0), |worst, (b, off)| if off > worst.1 { (b, off) } else { worst });
+            }
+            r.step(dt);
+        }
+        None => {
+            if let Some((body, _, _)) = r.watch {
+                info(&format!(
+                    "motion-overhaul: {actor:08X}: the push moved {} {:.1} units at most; the pose holds it again, its joints {:.0} degrees off the pose at most as it takes them back ({})",
+                    map.names[usize::from(body)],
+                    r.most,
+                    r.off.1.to_degrees(),
+                    map.names.get(usize::from(r.off.0)).map_or("", String::as_str)
+                ));
+            }
+            let modes: Vec<(u16, BodyMode)> = r.bodies.iter().map(|&b| (b, BodyMode::Kinematic)).collect();
+            let _ = physical_rig::set_modes(actor, &modes);
+            reacts.remove(&actor);
+        }
+    }
+}
+
 /// A skeleton's shape: its file, bone names and parents, and with no file
 /// (the player's) its rest poses too (to 1/1000). Actors of one skeleton
 /// file were sent rest poses a little apart [observed: 2026-12-11, five
@@ -919,6 +1070,19 @@ fn shape_key(sent: &SkeletonInfo) -> u64 {
         }
     }
     h.finish()
+}
+
+/// A physical rig for `actor`, for hit reactions (none with `hit_push` 0).
+fn make_rig(npcs: &mut Npcs, actor: u32) {
+    if config::get_float("hit_push").unwrap_or(6000.0) <= 0.0 || npcs.rigs.contains_key(&actor) {
+        return;
+    }
+    match physical_rig::create_rig(actor) {
+        Ok(rig) => {
+            npcs.rigs.insert(actor, rig);
+        }
+        Err(e) => warn(&format!("motion-overhaul: {actor:08X}: no physical rig: {}", e.message)),
+    }
 }
 
 fn look_for_npcs(dt: f32) {
@@ -953,6 +1117,9 @@ fn look_for_npcs(dt: f32) {
     for actor in gone {
         if let Some(claim) = npcs.claims.remove(&actor) {
             let _ = pose_control::release_pose(claim);
+            if let Some(rig) = npcs.rigs.remove(&actor) {
+                let _ = physical_rig::destroy_rig(rig);
+            }
             info(&format!("motion-overhaul: {actor:08X} goes back to the game's pose"));
         }
     }
@@ -977,6 +1144,7 @@ fn look_for_npcs(dt: f32) {
             Ok(claim) => {
                 info(&format!("motion-overhaul: {actor:08X} is posed by motion matching"));
                 npcs.claims.insert(actor, claim);
+                make_rig(npcs, actor);
             }
             Err(e) => warn(&format!("motion-overhaul: {actor:08X} not claimed: {}", e.message)),
         }
@@ -1162,6 +1330,18 @@ impl Motion {
             info(&format!("motion-overhaul: a hit throws the upper body the way it travels, {flinch:.2} of the body part's flinch"));
         }
         self.flinch = flinch;
+        let hit_push = get("hit_push", 6000.0).clamp(0.0, 60000.0);
+        if self.curve_age.is_none() || hit_push != self.hit_push {
+            info(&format!(
+                "motion-overhaul: a hit {}",
+                if hit_push > 0.0 {
+                    format!("looses the bodies where it struck and pushes them ({hit_push:.0})")
+                } else {
+                    "moves no physical bodies".into()
+                }
+            ));
+        }
+        self.hit_push = hit_push;
         self.look_on = look_on;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
@@ -1353,6 +1533,7 @@ impl Motion {
                 );
                 Some(Target {
                     rig,
+                    names: skeleton.names.clone(),
                     all,
                     body,
                     aim,
@@ -1542,6 +1723,7 @@ impl CodeModV04 for MotionOverhaul {
         // settings change in the menu (`on_config_changed`).
         send_movement_settings(movement);
         *MOVEMENT.lock().unwrap() = Some(movement);
+        make_rig(NPCS.lock().unwrap().get_or_insert_with(Npcs::default), PLAYER);
         // People near the player: looked for each second.
         if let Err(e) = events::subscribe(events::Filter {
             kind: events::Kind::Tick,
@@ -2031,6 +2213,18 @@ impl CodeModV04 for MotionOverhaul {
                                     (hit.body_part.clone(), pitch, yaw)
                                 })
                                 .collect(),
+                            hits: frame
+                                .events
+                                .iter()
+                                .filter_map(|e| match e {
+                                    AnimEvent::HitTaken(hit) => Some((
+                                        hit.body_part.clone(),
+                                        V3 { x: hit.point.x, y: hit.point.y, z: hit.point.z },
+                                        V3 { x: hit.direction.x, y: hit.direction.y, z: hit.direction.z },
+                                    )),
+                                    _ => None,
+                                })
+                                .collect(),
                         },
                     );
                     let crouch_note = if motion.db.is_some() {
@@ -2284,6 +2478,18 @@ impl CodeModV04 for MotionOverhaul {
                 if yaw.abs() > 1e-4 || pitch.abs() > 1e-4 {
                     target.rig.look(&mut local, set, yaw, pitch);
                 }
+            }
+            if motion.hit_push > 0.0 && (!pending.hits.is_empty() || motion.reacts.contains_key(&post.actor)) {
+                react_step(
+                    post.actor,
+                    target,
+                    &target.rig.world_pose(&local),
+                    &pending.hits,
+                    motion.hit_push,
+                    dt,
+                    &mut motion.rigs,
+                    &mut motion.reacts,
+                );
             }
             let pose = local
                 .into_iter()
