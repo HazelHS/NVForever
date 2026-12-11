@@ -134,7 +134,8 @@ pub fn topological(parents: &[i32]) -> Vec<usize> {
     order
 }
 
-fn world(parents: &[i32], order: &[usize], local: &[(Q, V3)]) -> Vec<(Q, V3)> {
+/// World (model) poses from local ones, parents first in `order`.
+pub fn world(parents: &[i32], order: &[usize], local: &[(Q, V3)]) -> Vec<(Q, V3)> {
     let mut out = vec![(Q::IDENTITY, V3::ZERO); local.len()];
     for &b in order {
         let (r, p) = local[b];
@@ -430,6 +431,17 @@ impl Rig {
         follow: Q,
     ) -> Option<Vec<f32>> {
         aim(&self.parents, &self.order, local, game, set, spine, ahead, follow)
+    }
+
+    /// Where `target` (model space) lies from the head of `local`, in the
+    /// chest's frame ([`crate::look::look_angles`]).
+    pub fn look_angles(&self, local: &[Pose], set: &crate::look::LookSet, target: V3) -> Option<(f32, f32)> {
+        crate::look::look_angles(&self.parents, &self.order, local, &self.rest_world, set, target)
+    }
+
+    /// Turns the neck and head of `local` ([`crate::look::look`]).
+    pub fn look(&self, local: &mut [Pose], set: &crate::look::LookSet, yaw: f32, pitch: f32) -> bool {
+        crate::look::look(&self.parents, &self.order, local, &self.rest_world, set, yaw, pitch)
     }
 
 }

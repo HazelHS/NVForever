@@ -208,6 +208,10 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   view's turns. `camera_shoulder_switch` turns the switch off. The aiming
   camera's zoom is the engine's own: Gameplay › Camera › Closer camera
   while aiming, and its Aiming camera zoom.
+- **Head look.** The neck and head turn toward where the camera looks,
+  up to `look_yaw` (70°) either way, `look_up` (35°) and `look_down`
+  (40°); with the camera looking back at you the head eases back ahead.
+  `look_at` turns it off.
 - **The holster** (`movement-control.set-holster`). In third person a
   weapon the game carries on the back hangs in a sling at the left side
   instead, from just below the shoulder at the lower ribs, angled down and

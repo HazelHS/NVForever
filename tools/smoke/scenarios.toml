@@ -368,6 +368,8 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: bank of [1-9]\d* clips, [1-9]\d* tracks, locomotion graph ready, crouched ready', label = "the motion instance reads the clip bank from its package" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: motion matching: [1-9]\d* frames from [1-9]\d* clips', label = "a bank with root motion is motion matched (README.md: clips-matching.toml)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: skeleton "[^"]*" of [1-9]\d* bones: [1-9]\d* of [1-9]\d* tracks, scale \d+\.\d units/m', label = "the bank is retargeted onto the skeleton the engine sends" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: the head looks by Bip01 Neck\S* 0\.\d\d, .*Bip01 Head 0\.\d\d', label = "the head look finds the neck and head (look_at)" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: head look on: up to 70 degrees either way, 35 up and 40 down", label = "the head look is on with its default limits" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at 0 units/s: \S+ 1\.00', label = "standing still plays the idle alone" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: foot IK: ground under [1-9]\d* of [1-9]\d* feet', label = "foot IK finds the ground under the feet" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at [1-9]\d* units/s: \S+ \d\.\d\d(, \S+ \d\.\d\d)*$', label = "moving blends the locomotion loops" },

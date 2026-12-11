@@ -47,6 +47,32 @@ min = 0.0
 max = 30.0
 description = "With a weapon drawn: how much further (game units) the hands are moved out ahead while turning, all of it in a sharp turn, so the weapon stays in front of the shoulder."
 
+[look_at]
+type = "bool"
+default = true
+description = "The head turns toward where the camera looks (for the player in third person), the neck taking part of the turn; past what a neck turns it eases back ahead."
+
+[look_yaw]
+type = "float"
+default = 70.0
+min = 0.0
+max = 90.0
+description = "Head look: how far the head turns either way (degrees from the chest)."
+
+[look_up]
+type = "float"
+default = 35.0
+min = 0.0
+max = 60.0
+description = "Head look: how far the head tips up (degrees)."
+
+[look_down]
+type = "float"
+default = 40.0
+min = 0.0
+max = 60.0
+description = "Head look: how far the head tips down (degrees)."
+
 [pad_sprint_toggle]
 type = "bool"
 default = true

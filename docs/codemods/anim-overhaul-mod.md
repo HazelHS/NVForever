@@ -422,6 +422,19 @@ right at a run took the gun hand behind the shoulder [observed: owner, 2026-12-1
 The engine's lean into starts, stops and turns is off under `free-aim`; the owner found
 the movement more natural without it [observed, 2026-12-10].
 
+**Head look** (as built, 2026-12-11; core `look`, config `look_*`). The fifth layer's
+look-at: the neck and head turn toward the intent's `look-target`, which for the player
+is where the camera looks, as the Game Animation Sample and the Advanced Locomotion
+System turn the head with the camera [design: owner 2026-12-11, "as close as possible to
+Unreal's GASP/GASPALS"; the references described only by what a player sees]. The turn
+is a yaw and a pitch in the chest's frame (`Bip01 Spine2`), laid on top of the pose after
+the weapon aim and shared up the chain: `Bip01 Neck` 0.2, `Neck1` 0.3, `Head` 0.5. It is
+held within 70° either way, 35° up and 40° down (`look_yaw`, `look_up`, `look_down`);
+a point past 115° (behind the body, as when the camera looks back at the player) lets go,
+the head easing back ahead rather than swinging across. It eases over about 0.15 s,
+alike at any frame rate. NPCs look where the engine's intent says, when it says (none
+yet). `look_at` turns it off. Unit tests in `core/src/look.rs`.
+
 **Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
@@ -588,7 +601,7 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 |---|---|---|
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
-| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim (§8 as built) |
+| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |

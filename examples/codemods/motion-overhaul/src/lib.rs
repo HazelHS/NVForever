@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use motion_core::air;
 use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
+use motion_core::look::{Look, LookLimits, LookSet};
 use motion_core::math::{Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
 use motion_core::retarget::{Adjust, AimSet, Rig, Skeleton};
@@ -104,6 +105,10 @@ const AIM_AHEAD: f32 = 8.0;
 /// radians [design: owner 2026-12-10, the gun hand went behind the shoulder
 /// turning right at a run].
 const AIM_TURN_AHEAD: f32 = 6.0;
+/// The head look's bones from the neck up and the share of the turn each takes
+/// (made to sum to 1 over those found), measured in the chest's frame.
+const LOOK_CHAIN: [(&str, f32); 3] = [("Bip01 Neck", 0.2), ("Bip01 Neck1", 0.3), ("Bip01 Head", 0.5)];
+const LOOK_CHEST: [&str; 2] = ["Bip01 Spine2", "Bip01 Spine1"];
 const TURN_FULL: f32 = 0.5;
 const AHEAD_FROM: f32 = 150.0;
 const AHEAD_FULL: f32 = 550.0;
@@ -606,6 +611,8 @@ struct Pending {
     speed: f32,
     /// Aiming (the intent's aim point).
     aiming: bool,
+    /// Where the head looks, in the model (the intent's look point).
+    look: Option<V3>,
 }
 
 /// A frame's asked and real capsule moves (world x, y) and its seconds.
@@ -761,6 +768,8 @@ struct Target {
     /// all but those under the hands (the fingers' grip and the weapon stay
     /// the game's).
     aim: Option<(AimSet, Vec<u32>)>,
+    /// The head look's bones ([`LOOK_CHAIN`]).
+    look: Option<LookSet>,
 }
 
 /// Motion-instance memory.
@@ -807,6 +816,11 @@ struct Motion {
     aim: HashMap<u32, f32>,
     /// Seconds since the aim's reach was reported, per actor.
     aim_said: HashMap<u32, f32>,
+    /// The head look as it eases, per actor; whether it is on (config
+    /// `look_at`) and its limits (`look_yaw`, `look_up`, `look_down`).
+    looks: HashMap<u32, Look>,
+    look_on: bool,
+    look_limits: LookLimits,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -966,6 +980,26 @@ impl Motion {
                 "motion-overhaul: with a weapon drawn the hands reach for the game's grip, the spine taking {aim_spine:.2} of the aim's bend ({aim_spine_aiming:.2} aiming), the hands {aim_ahead:.1} units out at a sprint and {aim_turn_ahead:.1} more in a turn"
             ));
         }
+        let d = LookLimits::default();
+        let deg = |key: &str, default: f32, most: f32| get(key, default.to_degrees()).clamp(0.0, most).to_radians();
+        let look_limits = LookLimits {
+            yaw: deg("look_yaw", d.yaw, 90.0),
+            up: deg("look_up", d.up, 60.0),
+            down: deg("look_down", d.down, 60.0),
+            ..d
+        };
+        let look_on = config::get_bool("look_at").unwrap_or(true);
+        if self.curve_age.is_none() || (look_on, look_limits) != (self.look_on, self.look_limits) {
+            info(&format!(
+                "motion-overhaul: head look {}: up to {:.0} degrees either way, {:.0} up and {:.0} down",
+                if look_on { "on" } else { "off" },
+                look_limits.yaw.to_degrees(),
+                look_limits.up.to_degrees(),
+                look_limits.down.to_degrees()
+            ));
+        }
+        self.look_on = look_on;
+        self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
         self.aim_spine = aim_spine;
         self.aim_spine_aiming = aim_spine_aiming;
@@ -1117,11 +1151,26 @@ impl Motion {
                         None
                     }
                 };
+                let look = LookSet::new(
+                    &skeleton.parents,
+                    LOOK_CHEST.iter().find_map(|n| find(n)),
+                    &LOOK_CHAIN.map(|(n, share)| (find(n), share)),
+                    forward,
+                    rig.frame.rotate(V3 { x: 0.0, y: 0.0, z: 1.0 }),
+                );
+                match &look {
+                    Some(set) => info(&format!(
+                        "motion-overhaul: {actor:08X}: the head looks by {}",
+                        set.chain.iter().map(|&(b, s)| format!("{} {s:.2}", skeleton.names[b])).collect::<Vec<_>>().join(", ")
+                    )),
+                    None => warn(&format!("motion-overhaul: {actor:08X}: no chest, neck or head bones: no head look")),
+                }
                 Some(Target {
                     rig,
                     all,
                     body,
                     aim,
+                    look,
                 })
             }
             Err(e) => {
@@ -1721,6 +1770,12 @@ impl CodeModV04 for MotionOverhaul {
                             planned: moved,
                             speed: sim.speed(),
                             aiming: frame.intent.aim_target.is_some(),
+                            look: frame.intent.look_target.filter(|_| motion.look_on).map(|t| {
+                                // The model's +X is the actor's right, +Y its heading.
+                                let (s, c) = frame.root.yaw.sin_cos();
+                                let (dx, dy) = (t.x - frame.root.pos.x, t.y - frame.root.pos.y);
+                                V3 { x: dx * c - dy * s, y: dx * s + dy * c, z: t.z - frame.root.pos.z }
+                            }),
                         },
                     );
                     let crouch_note = if motion.db.is_some() {
@@ -1918,6 +1973,16 @@ impl CodeModV04 for MotionOverhaul {
                             ahead.length()
                         ));
                     }
+                }
+            }
+            // The head turns toward where the actor looks (for the player, where
+            // the camera looks), on top of the pose.
+            if let Some(set) = &target.look {
+                let want = pending.look.and_then(|t| target.rig.look_angles(&local, set, t));
+                let state = motion.looks.entry(post.actor).or_default();
+                let (yaw, pitch) = state.step(want, &motion.look_limits, dt);
+                if yaw.abs() > 1e-4 || pitch.abs() > 1e-4 {
+                    target.rig.look(&mut local, set, yaw, pitch);
                 }
             }
             let pose = local
