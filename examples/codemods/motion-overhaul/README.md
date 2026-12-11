@@ -229,12 +229,16 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **Stumble.** Running, a hit shoves your step the way it went, a leg hit
   most, and you take a step to catch yourself; `stumble` (1) scales it, 0
   turns it off.
+- **Gait transitions.** Speeding up or slowing down between a walk, a
+  run and a sprint steps through a transition on the right foot instead
+  of blending loops.
 - **Idle breaks.** Stand still a while with no weapon out and you shift
   your weight, look around or stretch (one of six idle breaks), until you
   move.
 - **Relaxed style.** People standing at ease, no weapon out and not in a
   fight, walk, run, turn and stand in a looser relaxed style; with a
-  weapon drawn, in combat or crouched they move ready. `relaxed` (on)
+  weapon drawn, in combat or crouched they move ready, and their idle
+  breaks are relaxed ones too. `relaxed` (on)
   turns it off for everyone; `relaxed_player` (off) gives it to you too.
 - **Head look.** The neck and head turn toward where the camera looks,
   up to `look_yaw` (70°) either way, `look_up` (35°) and `look_down`

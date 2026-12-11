@@ -401,19 +401,33 @@ fn hit_weight(part: &str, crippled: bool) -> usize {
 /// searched), matching taking over at their end.
 #[derive(Default)]
 struct IdleBreaks {
+    /// The Neutral breaks and the Relaxed ones (for people at ease).
     clips: Vec<u32>,
+    relaxed: Vec<u32>,
 }
 
 impl IdleBreaks {
     fn new(bank: &Bank) -> IdleBreaks {
-        IdleBreaks {
-            clips: bank
-                .clips
+        let of = |style: Style| {
+            bank.clips
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.gait == Gait::Air && c.name.contains("Stand_Idle_Break"))
+                .filter(|(_, c)| c.gait == Gait::Air && c.name.contains("Stand_Idle_Break") && Style::of(c) == style)
                 .map(|(i, _)| i as u32)
-                .collect(),
+                .collect()
+        };
+        IdleBreaks {
+            clips: of(Style::Neutral),
+            relaxed: of(Style::Relaxed),
+        }
+    }
+
+    /// The breaks for a style (the Neutral ones when it has none).
+    fn of(&self, style: Style) -> &[u32] {
+        if style == Style::Relaxed && !self.relaxed.is_empty() {
+            &self.relaxed
+        } else {
+            &self.clips
         }
     }
 }
@@ -455,10 +469,11 @@ fn idle_step(idle: &mut Idle, player: &mut Player, bank: &Bank, breaks: &IdleBre
         return None;
     }
     let after = IDLE_BREAK_AFTER + (actor % 97) as f32 / 96.0 * IDLE_SPREAD;
-    if idle.still < after || player.is_locked() || breaks.clips.is_empty() {
+    let clips = breaks.of(player.style);
+    if idle.still < after || player.is_locked() || clips.is_empty() {
         return None;
     }
-    let clip = breaks.clips[(idle.next + actor as usize) % breaks.clips.len()];
+    let clip = clips[(idle.next + actor as usize) % clips.len()];
     idle.next += 1;
     let length = bank.clips[clip as usize].length();
     player.play(bank, clip, 0.0, (length - IDLE_BREAK_TAIL).max(0.0));
@@ -1603,8 +1618,9 @@ impl Motion {
                             }
                             if !self.idle_breaks.clips.is_empty() {
                                 info(&format!(
-                                    "motion-overhaul: idle breaks: {} clips",
-                                    self.idle_breaks.clips.len()
+                                    "motion-overhaul: idle breaks: {} clips, {} relaxed",
+                                    self.idle_breaks.clips.len(),
+                                    self.idle_breaks.relaxed.len()
                                 ));
                             }
                             if self.cross_clips.count() > 0 {
@@ -2366,6 +2382,20 @@ impl CodeModV04 for MotionOverhaul {
                         let body_before = player.body_yaw;
                         player.pace = (!airborne && crossing.is_none())
                             .then(|| sim.speed() / scale.max(1e-3));
+                        // At ease (standing, no weapon out, out of combat): the
+                        // Relaxed set; otherwise the Neutral one.
+                        let at_ease = !sneaking
+                            && !frame.intent.weapon_drawn
+                            && !frame.flags.contains(FrameFlags::IN_COMBAT);
+                        let style_on = if frame.actor == PLAYER { motion.relaxed && motion.relaxed_player } else { motion.relaxed };
+                        player.style = if style_on && at_ease { Style::Relaxed } else { Style::Neutral };
+                        if db.has_style(Style::Relaxed) && motion.style_told.insert(frame.actor, player.style) != Some(player.style) {
+                            info(&format!(
+                                "motion-overhaul: {:08X}: moves {}",
+                                frame.actor,
+                                if player.style == Style::Relaxed { "relaxed" } else { "ready (the Neutral style)" }
+                            ));
+                        }
                         // The player searches when due; others share what is
                         // left of the frame's searches.
                         // Standing still a while: an idle break.
@@ -2408,20 +2438,6 @@ impl CodeModV04 for MotionOverhaul {
                                 player.play(bank, player.clip, player.time, 1e-3);
                                 motion.hit_playing.remove(&frame.actor);
                             }
-                        }
-                        // At ease (standing, no weapon out, out of combat): the
-                        // Relaxed set; otherwise the Neutral one.
-                        let at_ease = !sneaking
-                            && !frame.intent.weapon_drawn
-                            && !frame.flags.contains(FrameFlags::IN_COMBAT);
-                        let style_on = if frame.actor == PLAYER { motion.relaxed && motion.relaxed_player } else { motion.relaxed };
-                        player.style = if style_on && at_ease { Style::Relaxed } else { Style::Neutral };
-                        if db.has_style(Style::Relaxed) && motion.style_told.insert(frame.actor, player.style) != Some(player.style) {
-                            info(&format!(
-                                "motion-overhaul: {:08X}: moves {}",
-                                frame.actor,
-                                if player.style == Style::Relaxed { "relaxed" } else { "ready (the Neutral style)" }
-                            ));
                         }
                         player.hold_search = frame.actor != PLAYER && searches >= NPC_SEARCHES;
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);

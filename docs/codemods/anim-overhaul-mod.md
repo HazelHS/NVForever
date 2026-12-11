@@ -299,13 +299,19 @@ for a person standing (not crouched) with no weapon drawn and not in combat
 (`frame.flags` `IN_COMBAT`), Neutral otherwise; the player stays Neutral unless
 `relaxed_player` is set (config `relaxed`, default on, turns the style off for everyone).
 When the wanted style changes, the playing clip no longer counts as the one to beat and the
-next search is due at once, so the switch is inertialized like any other. The Relaxed set
-has no crouch clips and no diagonal starts or stops, which is why a crouch is Neutral. The
-fallback graph keeps Neutral: the Relaxed moves are gait "other" and the first idle in the
-bank is the Neutral one. Idle breaks are Neutral clips; matching takes the body back to the
-Relaxed idle at a break's end. Logged once per change: "{actor}: moves relaxed" or "moves
-ready (the Neutral style)". The bank grew to 467 clips (40,908 matching frames, 29 MB).
-[design; by eye]
+next search is due at once, so the switch is inertialized like any other. GASP has Relaxed
+crouch clips too, but the bank leaves them out: a crouch in the game is sneaking, which
+reads as ready, so a crouch is Neutral. The fallback graph keeps Neutral: the Relaxed moves
+are gait "other" and the first idle in the bank is the Neutral one. A person at ease gets
+the Relaxed idle breaks (12; §8), anyone else the Neutral ones. Logged once per change:
+"{actor}: moves relaxed" or "moves ready (the Neutral style)". [design; by eye]
+
+**Gait transitions (2026-12-11).** GASP's walk-to-run, run-to-sprint and back clips, off
+either foot, in both styles (24), are matched like starts and stops: when the wish changes
+pace, a transition's trajectory fits better than the loop's, and the step changes pace on
+the foot it should [observed: inertia smoke run, `M_Neutral_Transition_Walk_to_Run_Lfoot`
+chosen as the walk speeds up]. The crouch and stand transitions (no root motion) are not
+in the bank. The bank is now 503 clips (43,166 matching frames, 31 MB).
 
 ### 7.3 Searching
 
@@ -487,7 +493,11 @@ reduced detail (§10) do not break. Smoke `codemod-motion-overhaul-idle` [design
 by eye]. Six 5 to 8 s clips made the bank too big to load inside the motion tier's
 start-up fuel (200 million instructions; it had been close): a loaded bank now keeps
 each clip's rotations as their stored bytes and decodes the two keys a sample needs
-(`Clip::rot_at`), so loading is a copy a clip (§5).
+(`Clip::rot_at`), so loading is a copy a clip (§5). A person at ease (§7.2, Relaxed style) plays the twelve
+Relaxed breaks instead (`M_Relaxed_Stand_Idle_Break_v01`-`v12`, `IdleBreaks::of`); the
+smoke run's player is Neutral, and the Goodsprings people moved beside it walk off on their
+errands before 8 s still, so no run shows a Relaxed break yet [hypothesis: they play as the
+Neutral ones do].
 
 **Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the

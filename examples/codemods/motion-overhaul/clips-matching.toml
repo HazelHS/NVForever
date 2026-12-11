@@ -2857,3 +2857,224 @@ file = "M_Relaxed_Walk_Turn_180_R_Rfoot"
 gait = "other"
 angle = 0
 loop = false
+
+# Gait transitions, both styles (walk to run, run to sprint and back, off
+# either foot): matched like starts and stops when the wish changes pace.
+
+[[clip]]
+file = "M_Neutral_Transition_Run_to_Sprint_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Run_to_Sprint_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Run_to_Walk_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Run_to_Walk_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Sprint_to_Run_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Sprint_to_Run_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Sprint_to_Walk_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Sprint_to_Walk_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Walk_to_Run_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Walk_to_Run_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Walk_to_Sprint_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Transition_Walk_to_Sprint_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Run_to_Sprint_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Run_to_Sprint_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Run_to_Walk_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Run_to_Walk_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Sprint_to_Run_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Sprint_to_Run_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Sprint_to_Walk_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Sprint_to_Walk_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Walk_to_Run_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Walk_to_Run_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Walk_to_Sprint_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Transition_Walk_to_Sprint_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+# Relaxed idle breaks (played for people at ease; held, never searched).
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v02"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v03"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v04"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v05"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v06"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v07"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v08"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v09"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v10"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v11"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Break_v12"
+gait = "air"
+angle = 0
+loop = false
