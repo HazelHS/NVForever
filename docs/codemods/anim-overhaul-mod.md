@@ -288,6 +288,25 @@ One database per situation, picked by a table (the "chooser" idea): stance × we
 drawn/holstered × in-cover × injured. Switching database forces a search. A database holds
 only clips tagged for it, mirrored ones included. [design]
 
+**As built: styles (2026-12-11).** One database, its entries tagged by style instead of
+split: the Neutral set (every clip so far) and GASP's Relaxed set (106 clips, `M_Relaxed_`:
+the idle, turns on the spot, and walk, run and sprint loops, starts, stops, pivots and
+turns; `clips-matching.toml`). The style comes from the clip's name (`core/src/mm.rs`
+`Style::of`); each search block notes the styles it holds, so a search for one style skips
+whole blocks of the other and checks entries only in a block that holds both. The caller
+sets `Player.style`; a bank without the wanted style matches Neutral. The mod wants Relaxed
+for a person standing (not crouched) with no weapon drawn and not in combat
+(`frame.flags` `IN_COMBAT`), Neutral otherwise; the player stays Neutral unless
+`relaxed_player` is set (config `relaxed`, default on, turns the style off for everyone).
+When the wanted style changes, the playing clip no longer counts as the one to beat and the
+next search is due at once, so the switch is inertialized like any other. The Relaxed set
+has no crouch clips and no diagonal starts or stops, which is why a crouch is Neutral. The
+fallback graph keeps Neutral: the Relaxed moves are gait "other" and the first idle in the
+bank is the Neutral one. Idle breaks are Neutral clips; matching takes the body back to the
+Relaxed idle at a break's end. Logged once per change: "{actor}: moves relaxed" or "moves
+ready (the Neutral style)". The bank grew to 467 clips (40,908 matching frames, 29 MB).
+[design; by eye]
+
 ### 7.3 Searching
 
 - **When**: every 0.1 s, plus immediately when the wanted velocity or facing changes faster
@@ -742,6 +761,8 @@ own reach, 1500 units, does that).
 engine reports the stick's push and the walk's and a full push's speeds (`intent.analog`);
 the mod turns them into a pace: the walk grows with the push to `stick_walk_at`, then eases
 to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
+`relaxed` (bool, default true) and `relaxed_player` (bool, default false) choose who moves
+in the Relaxed style at ease (§7.2). [design]
 
 ## 14. Tools
 

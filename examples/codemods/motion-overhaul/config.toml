@@ -75,6 +75,16 @@ min = 0.0
 max = 3.0
 description = "How hard a hit shoves your step the way it went (0 none, 1 a leg hit most, up to 3): you take a step to catch yourself."
 
+[relaxed]
+type = "bool"
+default = true
+description = "People standing at ease (no weapon out, not in combat, not crouched) move in a looser, relaxed style; with a weapon out or in a fight they move ready."
+
+[relaxed_player]
+type = "bool"
+default = false
+description = "You move in the relaxed style too while at ease (with the weapon holstered, out of combat); off, you always move ready."
+
 [npc_count]
 type = "float"
 default = 6.0

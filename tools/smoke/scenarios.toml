@@ -548,7 +548,7 @@ forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be 
 
 [[scenario]]
 name = "codemod-motion-overhaul-crowd"
-source = "[design] Motion overhaul people near the player (anim-overhaul-mod.md §10, milestone D): six Goodsprings people are brought around the player and the mod poses them all (npc_count 6); the run's motion cost is reported at exit (nvf-play codemod_p4a.rs MotionFrame::summary)"
+source = "[design] Motion overhaul people near the player (anim-overhaul-mod.md §10, milestone D): six Goodsprings people are brought around the player and the mod poses them all (npc_count 6), those at ease in the Relaxed style (§7.2); the run's motion cost is reported at exit (nvf-play codemod_p4a.rs MotionFrame::summary)"
 note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. At the open spot in Goodsprings facing south, third person. motion-crowd.png at 12 s is checked by hand (people on their feet, heads toward the player). The cost line is read, not judged: compare it run to run"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "actors"]
@@ -561,6 +561,8 @@ expect = [
   { re = 'codemod\[motion-overhaul\] motion: \d+ frames, \d+ us a frame on average, peak \d+ us; [\d.]+ actors a frame on average, up to [5-7]; \d+ us per actor and frame', label = "the run's motion cost, with the player and at least four people posed in a frame" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: full detail \(motion matching, foot IK\) at \d+ units', label = "the nearest people get full detail" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: reduced detail \(the clip graph, no foot IK\) at \d+ units', label = "past the nearest three, people get the clip graph (levels of detail)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: relaxed style: [1-9]\d* clips', label = "the bank's Relaxed set is found" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80: moves relaxed", label = "Easy Pete, at ease, moves in the Relaxed style" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 

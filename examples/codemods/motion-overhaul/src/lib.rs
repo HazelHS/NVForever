@@ -24,7 +24,7 @@ use motion_core::kick::{self, Kick};
 use motion_core::lod;
 use motion_core::look::{Look, LookLimits, LookSet};
 use motion_core::math::{Q, V3};
-use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
+use motion_core::mm::{self, Ahead, Database, Player, Style, AHEAD_SECONDS};
 use motion_core::react::{self, Reaction};
 use motion_core::retarget::{Adjust, AimSet, Rig, Skeleton};
 use motion_core::sim::{self, Sim};
@@ -1014,6 +1014,11 @@ struct Motion {
     hit_push: f32,
     /// How far a hit shoves the player's step (config `stumble`, 0 none).
     stumble: f32,
+    /// Whether people at ease move in the Relaxed style (config `relaxed`),
+    /// and the player too (`relaxed_player`); each actor's style last told.
+    relaxed: bool,
+    relaxed_player: bool,
+    style_told: HashMap<u32, Style>,
     rigs: HashMap<u32, RigMap>,
     reacts: HashMap<u32, Reaction>,
     /// The people posed with full detail (motion matching, foot IK); the
@@ -1518,6 +1523,20 @@ impl Motion {
             ));
         }
         self.stumble = stumble;
+        let relaxed = config::get_bool("relaxed").unwrap_or(true);
+        let relaxed_player = config::get_bool("relaxed_player").unwrap_or(false);
+        if self.curve_age.is_none() || (relaxed, relaxed_player) != (self.relaxed, self.relaxed_player) {
+            info(&format!(
+                "motion-overhaul: people at ease move {}",
+                match (relaxed, relaxed_player) {
+                    (false, _) => "as in combat (the Neutral style)",
+                    (true, false) => "relaxed, the player as in combat",
+                    (true, true) => "relaxed, the player too",
+                }
+            ));
+        }
+        self.relaxed = relaxed;
+        self.relaxed_player = relaxed_player;
         self.look_on = look_on;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
@@ -1564,6 +1583,12 @@ impl Motion {
                                 db.len(),
                                 db.clips()
                             ));
+                            if db.has_style(Style::Relaxed) {
+                                let n = (0..bank.clips.len() as u32)
+                                    .filter(|&c| db.style_of(c) == Style::Relaxed)
+                                    .count();
+                                info(&format!("motion-overhaul: relaxed style: {n} clips"));
+                            }
                             self.db = Some(db);
                             self.air_clips = AirClips::new(&bank);
                             self.slide_clips = SlideClips::new(&bank);
@@ -2383,6 +2408,20 @@ impl CodeModV04 for MotionOverhaul {
                                 player.play(bank, player.clip, player.time, 1e-3);
                                 motion.hit_playing.remove(&frame.actor);
                             }
+                        }
+                        // At ease (standing, no weapon out, out of combat): the
+                        // Relaxed set; otherwise the Neutral one.
+                        let at_ease = !sneaking
+                            && !frame.intent.weapon_drawn
+                            && !frame.flags.contains(FrameFlags::IN_COMBAT);
+                        let style_on = if frame.actor == PLAYER { motion.relaxed && motion.relaxed_player } else { motion.relaxed };
+                        player.style = if style_on && at_ease { Style::Relaxed } else { Style::Neutral };
+                        if db.has_style(Style::Relaxed) && motion.style_told.insert(frame.actor, player.style) != Some(player.style) {
+                            info(&format!(
+                                "motion-overhaul: {:08X}: moves {}",
+                                frame.actor,
+                                if player.style == Style::Relaxed { "relaxed" } else { "ready (the Neutral style)" }
+                            ));
                         }
                         player.hold_search = frame.actor != PLAYER && searches >= NPC_SEARCHES;
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);

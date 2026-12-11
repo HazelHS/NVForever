@@ -268,6 +268,37 @@ pub struct Database {
     /// at once took a mod's start-up past its fuel [observed: 2026-12-11].
     /// The blocks with no box yet are searched entry by entry.
     boxes: Vec<[[f32; FEATURES]; 2]>,
+    /// Per clip its style, and per block the styles of its entries (bits).
+    clip_style: Vec<Style>,
+    block_styles: Vec<u8>,
+}
+
+/// A clip's style of moving: GASP's Neutral set (the default, the one with
+/// crouch, weapons and every direction) or its Relaxed set (people at ease:
+/// looser arms, a slower sway) [design: docs/codemods/anim-overhaul-mod.md §7.2].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    #[default]
+    Neutral,
+    Relaxed,
+}
+
+impl Style {
+    /// A clip's style, from its name (`M_Relaxed_…`; anything else Neutral).
+    pub fn of(clip: &Clip) -> Style {
+        if clip.name.contains("_Relaxed_") || clip.name.starts_with("Relaxed_") {
+            Style::Relaxed
+        } else {
+            Style::Neutral
+        }
+    }
+
+    fn bit(self) -> u8 {
+        match self {
+            Style::Neutral => 1,
+            Style::Relaxed => 2,
+        }
+    }
 }
 
 /// Entries a search box holds [engineering choice: small enough that a box is
@@ -324,7 +355,28 @@ impl Database {
             .chunks(FEATURES)
             .flat_map(|e| (0..FEATURES).map(move |d| (e[d] - db.mean[d]) * db.scale[d]))
             .collect();
+        db.set_styles(bank);
         db
+    }
+
+    /// Notes each clip's style and the styles in each search block.
+    fn set_styles(&mut self, bank: &Bank) {
+        self.clip_style = bank.clips.iter().map(Style::of).collect();
+        self.block_styles = self
+            .entries
+            .chunks(BLOCK)
+            .map(|b| b.iter().fold(0, |m, &(c, _)| m | self.clip_style[c as usize].bit()))
+            .collect();
+    }
+
+    /// Whether any entry is of `style`.
+    pub fn has_style(&self, style: Style) -> bool {
+        self.block_styles.iter().any(|&m| m & style.bit() != 0)
+    }
+
+    /// A clip's style (Neutral for one the database does not know).
+    pub fn style_of(&self, clip: u32) -> Style {
+        self.clip_style.get(clip as usize).copied().unwrap_or_default()
     }
 
     /// Builds the next `blocks` search boxes; whether all are built.
@@ -423,6 +475,7 @@ impl Database {
         if at != bytes.len() {
             return Err("bytes after the matching database".into());
         }
+        db.set_styles(bank);
         Ok(db)
     }
 
@@ -448,10 +501,15 @@ impl Database {
     /// features from `first` on (15: the trajectory and stance alone).
     /// Blocks whose box cannot hold a cheaper entry than the best so far are
     /// skipped: the same entry as [`Database::search_all`], for less work.
-    fn search(&self, query: &[f32; FEATURES], first: usize) -> Option<(usize, f32)> {
+    fn search(&self, query: &[f32; FEATURES], first: usize, style: Style) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         let blocks = self.entries.len().div_ceil(BLOCK);
         for block in 0..blocks {
+            let styles = self.block_styles.get(block).copied().unwrap_or(0xff);
+            if styles & style.bit() == 0 {
+                continue;
+            }
+            let mixed = styles != style.bit();
             if let (Some((_, most)), Some(b)) = (best, self.boxes.get(block)) {
                 let mut least = 0.0;
                 for d in first..FEATURES {
@@ -468,6 +526,9 @@ impl Database {
             }
             let end = ((block + 1) * BLOCK).min(self.entries.len());
             for e in block * BLOCK..end {
+                if mixed && self.style_of(self.entries[e].0) != style {
+                    continue;
+                }
                 let row = self.row(e);
                 let mut cost = 0.0;
                 for d in first..FEATURES {
@@ -487,9 +548,12 @@ impl Database {
 
     /// Every entry compared (what [`Database::search`] must agree with).
     #[cfg(test)]
-    fn search_all(&self, query: &[f32; FEATURES], first: usize) -> Option<(usize, f32)> {
+    fn search_all(&self, query: &[f32; FEATURES], first: usize, style: Style) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         for e in 0..self.entries.len() {
+            if self.style_of(self.entries[e].0) != style {
+                continue;
+            }
             let row = self.row(e);
             let mut cost = 0.0;
             for d in first..FEATURES {
@@ -555,6 +619,8 @@ pub struct Player {
     /// timer waits (a frame's searches are shared out among actors); a
     /// forced one (the first, a clip's end) does not.
     pub hold_search: bool,
+    /// The style the caller wants matched; a bank without it matches Neutral.
+    pub style: Style,
 }
 
 fn decay(age: f32, halflife: f32) -> f32 {
@@ -721,9 +787,20 @@ impl Player {
             None
         };
         let crouch_now = bank.clips[self.clip as usize].stance == Stance::Crouch;
+        let style = if db.has_style(self.style) {
+            self.style
+        } else {
+            Style::Neutral
+        };
+        // The playing clip is of another style (a held clip, idle break or
+        // hit, counts as no style): matching moves off it at the next search.
+        let off_style = self.started
+            && db.entry_of(self.clip, 0).is_some()
+            && db.style_of(self.clip) != style;
         let due = self.since_search >= SEARCH_EVERY
             || force
             || (self.started && crouch_now != ahead.crouch)
+            || off_style
             // A held clip's lock just ran out: matching takes over at once.
             || (was_locked && self.locked <= 0.0);
         if due && self.locked <= 0.0 && (force || !self.hold_search) {
@@ -731,9 +808,10 @@ impl Player {
             let q = self.query(db, ahead, scale, playing);
             // With nothing playing there is no pose to match: the trajectory alone.
             let first = if playing.is_some() { 0 } else { 15 };
-            if let Some((best, cost)) = db.search(&q, first) {
+            let found = db.search(&q, first, style).or_else(|| db.search(&q, first, Style::Neutral));
+            if let Some((best, cost)) = found {
                 let (clip, f) = db.entries[best];
-                let current = playing.map(|e| db.cost(e, &q));
+                let current = playing.filter(|_| !off_style).map(|e| db.cost(e, &q));
                 let same_place = self.started
                     && clip == self.clip
                     && (f as i64 - frame as i64).abs() <= SAME_PLACE;
@@ -888,6 +966,37 @@ mod tests {
     }
 
     #[test]
+    fn the_wanted_style_is_matched_and_a_bank_without_it_matches_neutral() {
+        let mut bank = bank();
+        bank.clips.push(clip("M_Relaxed_Walk_Loop", Gait::Other, Stance::Stand, 1.4, 0.0, true, 31));
+        let relaxed = bank.clips.len() as u32 - 1;
+        let db = Database::new(&bank);
+        assert!(db.has_style(Style::Relaxed) && db.style_of(relaxed) == Style::Relaxed);
+        let walk = ahead_of(1.5, 0.0, false);
+        let mut p = Player {
+            style: Style::Relaxed,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            p.update(&bank, &db, 1.0 / 30.0, &walk, 0.0, 1.0);
+        }
+        assert_eq!(p.clip, relaxed);
+        // Wanted Neutral again: the next search leaves the Relaxed walk.
+        p.style = Style::Neutral;
+        p.update(&bank, &db, 1.0 / 30.0, &walk, 0.0, 1.0);
+        assert_eq!(bank.clips[p.clip as usize].name, "walk");
+        // A bank with no Relaxed clips matches Neutral for a Relaxed wish.
+        let plain = self::bank();
+        let db = Database::new(&plain);
+        let mut p = Player {
+            style: Style::Relaxed,
+            ..Default::default()
+        };
+        p.update(&plain, &db, 1.0 / 30.0, &walk, 0.0, 1.0);
+        assert_eq!(plain.clips[p.clip as usize].name, "walk");
+    }
+
+    #[test]
     fn places_compose_and_loops_go_on_round() {
         let a = Place {
             x: 1.0,
@@ -958,8 +1067,8 @@ mod tests {
                 *v = next();
             }
             for first in [0, 15] {
-                assert_eq!(db.search(&q, first), db.search_all(&q, first));
-                assert_eq!(back.search(&q, first), db.search_all(&q, first));
+                assert_eq!(db.search(&q, first, Style::Neutral), db.search_all(&q, first, Style::Neutral));
+                assert_eq!(back.search(&q, first, Style::Neutral), db.search_all(&q, first, Style::Neutral));
             }
         }
     }

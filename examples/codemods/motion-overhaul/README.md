@@ -232,6 +232,10 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **Idle breaks.** Stand still a while with no weapon out and you shift
   your weight, look around or stretch (one of six idle breaks), until you
   move.
+- **Relaxed style.** People standing at ease, no weapon out and not in a
+  fight, walk, run, turn and stand in a looser relaxed style; with a
+  weapon drawn, in combat or crouched they move ready. `relaxed` (on)
+  turns it off for everyone; `relaxed_player` (off) gives it to you too.
 - **Head look.** The neck and head turn toward where the camera looks,
   up to `look_yaw` (70°) either way, `look_up` (35°) and `look_down`
   (40°); with the camera looking back at you the head eases back ahead.

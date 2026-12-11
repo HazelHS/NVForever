@@ -2238,3 +2238,622 @@ file = "MM_HitReact_Right_Med_01"
 gait = "air"
 angle = 0
 loop = false
+
+# Relaxed style (matched for people standing with no weapon out; src/lib.rs
+# Style): idle, turns on the spot, walk, run and sprint loops, starts, stops,
+# pivots and turns. Gait "other" so the fallback graph stays Neutral, but the
+# idle (no root motion, matched only as gait "idle").
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_B"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_BL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_BR"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_F"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_FL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_FR"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_LL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_LR_offset"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_RL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Loop_RR_offset"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_B_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_B_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_F_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_F_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_LL_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_LL_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_RL_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Pivot_RL_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Start_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Stop_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_L_090_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_L_090_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_L_180_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_L_180_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_R_090_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_R_090_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_R_180_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Run_Turn_R_180_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Loop_F"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Sprint_Start_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Start_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Stop_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Stop_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_090_L_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_090_L_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_090_R_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_090_R_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_180_L_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_180_L_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_180_R_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Sprint_Turn_180_R_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Idle_Loop"
+gait = "idle"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_045_L"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_045_R"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_090_L"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_090_R"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_135_L"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_135_R"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_180_L"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Stand_Turn_180_R"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_B"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_BL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_BR"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_F"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_FL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_FR"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_LL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_LR_offset"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_RL"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Loop_RR_offset"
+gait = "other"
+angle = 0
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_B_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_B_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_F_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_F_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_LL_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_LL_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_RL_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Pivot_RL_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Start_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Stop_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_090_L_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_090_L_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_090_R_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_090_R_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_180_L_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_180_L_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_180_R_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Relaxed_Walk_Turn_180_R_Rfoot"
+gait = "other"
+angle = 0
+loop = false
