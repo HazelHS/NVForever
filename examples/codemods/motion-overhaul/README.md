@@ -209,13 +209,14 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   camera's zoom is the engine's own: Gameplay › Camera › Closer camera
   while aiming, and its Aiming camera distance.
 - **The holster** (`movement-control.set-holster`). In third person a
-  weapon the game carries on the back hangs at the left hip instead,
-  angled down and back as in Metal Gear Solid V, and swings a little as
-  you move. `holster_hip_sling` turns it off (Settings › Code Mods);
+  weapon the game carries on the back hangs in a sling at the left side
+  instead, from just below the shoulder at the lower ribs, angled down and
+  back as in Metal Gear Solid V, and swings a little as you move.
+  `holster_sling` turns it off (Settings › Code Mods);
   `holster_sway` (0.5) sets the swing, `holster_angle` (50°) and
   `holster_flare` (12°) the barrel's angle down and out, and
   `holster_out`, `holster_back` and `holster_down` the grip's place from
-  the hips (units). Pistols stay on the right hip.
+  the chest (units). Pistols stay on the right hip.
 
 ## Bake a bank
 

@@ -71,49 +71,49 @@ min = 0.0
 max = 1.0
 description = "Third person: seconds the camera takes to catch up with the view's turns (0 for none; none while aiming)."
 
-[holster_hip_sling]
+[holster_sling]
 type = "bool"
 default = true
-description = "Third person: a weapon carried on the back hangs at the left hip instead, angled down and back, and swings a little as you move."
+description = "Third person: a weapon carried on the back hangs in a sling at your left side instead, from just below the shoulder, angled down and back, and swings a little as you move."
 
 [holster_sway]
 type = "float"
 default = 0.5
 min = 0.0
 max = 1.0
-description = "How much the weapon at the hip swings with your moves (0 none, 1 the most)."
+description = "How much the slung weapon swings with your moves (0 none, 1 the most)."
 
 [holster_angle]
 type = "float"
 default = 50.0
 min = 0.0
 max = 85.0
-description = "Degrees the barrel of the weapon at the hip points down from level (it points back)."
+description = "Degrees the slung weapon's barrel points down from level (it points back)."
 
 [holster_flare]
 type = "float"
 default = 12.0
 min = 0.0
 max = 45.0
-description = "Degrees the barrel of the weapon at the hip is turned out from the leg."
+description = "Degrees the slung weapon's barrel is turned out from the body."
 
 [holster_out]
 type = "float"
-default = 14.0
+default = 11.0
 min = 0.0
 max = 40.0
-description = "How far left of the hips the weapon's grip hangs (units)."
+description = "How far left of the chest the slung weapon's grip hangs (units)."
 
 [holster_back]
 type = "float"
-default = 3.0
+default = 0.0
 min = -20.0
 max = 20.0
-description = "How far behind the hips the weapon's grip hangs (units; below 0 in front)."
+description = "How far behind the chest the slung weapon's grip hangs (units; below 0 in front)."
 
 [holster_down]
 type = "float"
-default = 6.0
+default = 8.0
 min = -20.0
-max = 30.0
-description = "How far below the hips the weapon's grip hangs (units; below 0 above)."
+max = 40.0
+description = "How far below the chest bone the slung weapon's grip hangs (units; below 0 above)."

@@ -653,11 +653,22 @@ impl CameraSpec {
     }
 }
 
-/// WIT `holster-spec`: a back-carried weapon slung from the hip instead.
+/// WIT `sling-anchor`: the bone a slung weapon hangs from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SlingAnchor {
+    /// `Bip01 Pelvis`.
+    Hip,
+    /// `Bip01 Spine2`.
+    #[default]
+    Chest,
+}
+
+/// WIT `holster-spec`: a back-carried weapon slung from the hip or the chest instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HolsterSpec {
-    pub hip_sling: bool,
-    /// The grip's place from the pelvis in the actor's frame (x right, y
+    pub sling: bool,
+    pub anchor: SlingAnchor,
+    /// The grip's place from the anchor bone in the actor's frame (x right, y
     /// forward, z up), units, each within [`MAX_HOLSTER_REACH`].
     pub place: [f32; 3],
     /// The barrel's way and the weapon's top, unit and square to each other.
@@ -698,7 +709,7 @@ impl HolsterSpec {
             top = square([0.0, 1.0, 0.0]);
         }
         let top = unit(top, [0.0, 0.0, 1.0]);
-        HolsterSpec { hip_sling: self.hip_sling, place, barrel, top, sway: fin(self.sway).clamp(0.0, 1.0) }
+        HolsterSpec { sling: self.sling, anchor: self.anchor, place, barrel, top, sway: fin(self.sway).clamp(0.0, 1.0) }
     }
 }
 
@@ -1269,7 +1280,8 @@ mod tests {
     fn a_holster_spec_is_kept_within_bounds_and_its_axes_made_square() {
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let spec = HolsterSpec {
-            hip_sling: true,
+            sling: true,
+            anchor: SlingAnchor::Chest,
             place: [-200.0, f32::NAN, 5.0],
             barrel: [0.0, -3.0, -4.0],
             top: [0.0, 0.0, 2.0],

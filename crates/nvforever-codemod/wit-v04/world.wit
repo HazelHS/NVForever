@@ -249,16 +249,25 @@ interface movement-control {
 
     set-camera: func(claim: movement-claim, spec: camera-spec) -> result<_, error>;
 
+    // The bone a slung weapon hangs from: the pelvis (`Bip01 Pelvis`) or
+    // the chest (`Bip01 Spine2`, the bone the game carries rifles on).
+    enum sling-anchor {
+        hip,
+        chest,
+    }
+
     // Where the player's put-away weapon hangs while the claim is held, in
     // third person. Only the player's claim does anything.
     record holster-spec {
         // A weapon the game carries on the back (its holster clip hangs it
-        // from a spine bone) hangs from the hip instead (`Bip01 Pelvis`);
-        // off: the game's own places. Weapons the game carries elsewhere
-        // (pistols on the hip) stay where they are.
-        hip-sling: bool,
-        // Where the weapon's grip hangs, from the pelvis, in the actor's
-        // frame (units: x right, y forward, z up); each within 60 units.
+        // from a spine bone) hangs as a sling from `anchor` at `place`
+        // instead; off: the game's own places. Weapons the game carries
+        // elsewhere (pistols on the hip) stay where they are.
+        sling: bool,
+        anchor: sling-anchor,
+        // Where the weapon's grip hangs, from the anchor bone, in the
+        // actor's frame (units: x right, y forward, z up); each within 60
+        // units.
         place: vec3,
         // The way the barrel points and the weapon's top faces, in the
         // actor's frame (made unit and square to each other).

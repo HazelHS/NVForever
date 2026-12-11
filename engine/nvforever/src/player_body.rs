@@ -1028,7 +1028,7 @@ struct Rig {
     /// The furniture clip [`pose_furniture`] last logged the weapon's place for.
     furniture_logged: Option<u32>,
     attached: Option<usize>,
-    /// A code mod's hip sling for a back-carried weapon (`movement-control.set-holster`).
+    /// A code mod's sling for a back-carried weapon (`movement-control.set-holster`).
     sling: Sling,
     weapon_model: Option<Entity>,
     /// The weapon model's particle systems, when it has any: the holder carrying their
@@ -1111,14 +1111,14 @@ struct Rig {
     carry: Option<Vec2>,
 }
 
-/// A code mod's hip sling (`movement-control.set-holster`, design §30): a weapon the game
-/// carries on the back hangs from `Bip01 Pelvis` instead, and swings a little with the
-/// body's moves.
+/// A code mod's sling (`movement-control.set-holster`, design §30): a weapon the game
+/// carries on the back hangs from `Bip01 Pelvis` or `Bip01 Spine2` at the mod's place
+/// instead, and swings a little with the body's moves.
 #[derive(Default)]
 struct Sling {
-    /// The weapon hangs from the hip this frame.
+    /// The weapon hangs in the sling this frame.
     on: bool,
-    /// The weapon it was last said to hang from the hip for (the log line).
+    /// The weapon it was last said to hang in the sling for (the log line).
     told: Option<String>,
     /// The grip's place in the world last frame and its smoothed velocity.
     last: Option<(Vec3, Vec3)>,
@@ -1143,7 +1143,7 @@ const SLING_FORE_AFT: f32 = 0.45;
 const SLING_OUT: f32 = 0.4;
 const SLING_IN: f32 = 0.12;
 
-type HolsterSpec = nvf_play::codemod_p4a::fnv_codemod::phase4a::HolsterSpec;
+use nvf_play::codemod_p4a::fnv_codemod::phase4a::{HolsterSpec, SlingAnchor};
 
 /// Node `i`'s place relative to the actor's root in the skeleton's bind pose.
 fn bind_model(locals: &[Transform], parents: &[Option<usize>], i: usize) -> Affine3A {
@@ -1161,16 +1161,16 @@ fn bind_model(locals: &[Transform], parents: &[Option<usize>], i: usize) -> Affi
     m
 }
 
-/// The `Weapon` node's place under the pelvis for a hip sling: its grip at `place` from the
-/// pelvis, its barrel (the node's +X, the axis shots leave along) and its top (+Z
+/// The `Weapon` node's place under the anchor bone for a sling: its grip at `place` from
+/// the bone, its barrel (the node's +X, the axis shots leave along) and its top (+Z
 /// [hypothesis]) along the spec's, in the actor's frame of the bind pose, turned by
 /// `swing` about the grip.
-fn sling_local(spec: &HolsterSpec, pelvis_bind: Affine3A, swing: Quat, scale: Vec3) -> Transform {
+fn sling_local(spec: &HolsterSpec, anchor_bind: Affine3A, swing: Quat, scale: Vec3) -> Transform {
     let x = Vec3::from(spec.barrel);
     let z = Vec3::from(spec.top);
     let y = z.cross(x);
     let turn = (swing * Quat::from_mat3(&Mat3::from_cols(x, y, z))).normalize();
-    let (ps, pr, _) = pelvis_bind.to_scale_rotation_translation();
+    let (ps, pr, _) = anchor_bind.to_scale_rotation_translation();
     let inv = pr.inverse();
     Transform { translation: (inv * Vec3::from(spec.place)) / ps.max(Vec3::splat(1e-4)), rotation: (inv * turn).normalize(), scale }
 }
@@ -1216,7 +1216,7 @@ mod sling_tests {
     use super::*;
 
     fn spec() -> HolsterSpec {
-        HolsterSpec { hip_sling: true, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 1.0 }
+        HolsterSpec { sling: true, anchor: SlingAnchor::Hip, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 1.0 }
     }
 
     #[test]
@@ -3839,7 +3839,7 @@ struct Frame {
     /// may play the clips of the way to the right mirrored ([`ClipKey::MoveMirrored`]: with no
     /// weapon drawn, where the set's own left clip is no mirror image of its right one).
     mirror_left: bool,
-    /// A code mod's hip sling for back-carried weapons (`movement-control.set-holster`).
+    /// A code mod's sling for back-carried weapons (`movement-control.set-holster`).
     sling: Option<HolsterSpec>,
     fast: bool,
     female: bool,
@@ -4101,20 +4101,33 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         // pistols, `Bip01 Spine2` for rifles, `Bip01 Translate` in first person]; the
         // unequip clip's says the same.
         let from_keys = holster.as_ref().and_then(|c| c.keys.prn.as_ref()).or_else(|| put_away.as_ref().and_then(|c| c.keys.prn.as_ref()));
-        // A code mod's hip sling (`movement-control.set-holster`): a weapon the game
-        // carries on the back (its holster bone a spine bone) hangs from the pelvis.
+        // A code mod's sling (`movement-control.set-holster`): a weapon the game carries
+        // on the back (its holster bone a spine bone) hangs from the pelvis or the chest.
         let sling = f
             .sling
             .filter(|_| rig.view == View::Third && from_keys.is_some_and(|(_, b)| b.starts_with("Bip01 Spine")))
-            .and_then(|spec| Some((spec, bone("Bip01 Pelvis")?, rig.weapon_node?)));
-        if let Some((spec, pelvis, n)) = sling {
-            rig.weapon_parent = Some(pelvis);
-            let pelvis_bind = bind_model(&skel.locals, &skel.parents, pelvis);
-            rig.holstered_weapon = Some(sling_local(&spec, pelvis_bind, Quat::IDENTITY, skel.locals[n].scale));
+            .and_then(|spec| {
+                let anchor = match spec.anchor {
+                    SlingAnchor::Hip => bone("Bip01 Pelvis"),
+                    SlingAnchor::Chest => bone("Bip01 Spine2").or_else(|| bone("Bip01 Spine1")),
+                };
+                Some((spec, anchor?, rig.weapon_node?))
+            });
+        if let Some((spec, anchor, n)) = sling {
+            rig.weapon_parent = Some(anchor);
+            let anchor_bind = bind_model(&skel.locals, &skel.parents, anchor);
+            let still = sling_local(&spec, anchor_bind, Quat::IDENTITY, skel.locals[n].scale);
+            rig.holstered_weapon = Some(still);
             rig.sling.on = true;
             let weapon = f.drawn.unwrap_or(f.prefix).to_string();
             if rig.sling.told.as_deref() != Some(weapon.as_str()) {
-                info!("player body: the put-away weapon ({weapon}) hangs from the hip (a code mod's sling, sway {:.2})", spec.sway);
+                // Where it hangs in the bind pose, from the feet (x right, y forward, z up).
+                let grip = (anchor_bind * affine(still)).translation;
+                let name = skel.names.get(anchor).cloned().flatten().unwrap_or_default();
+                info!(
+                    "player body: the put-away weapon ({weapon}) hangs in a code mod's sling from {name} (at {:.0}, {:.0}, {:.0} in the bind pose), its grip at {:.0}, {:.0}, {:.0}, sway {:.2}",
+                    anchor_bind.translation.x, anchor_bind.translation.y, anchor_bind.translation.z, grip.x, grip.y, grip.z, spec.sway
+                );
                 rig.sling.told = Some(weapon);
             }
         } else {
@@ -4634,7 +4647,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         }
     }
     a.pose();
-    // A code mod's hip sling: the weapon hangs at its place from the pelvis, swinging.
+    // A code mod's sling: the weapon hangs at its place from its anchor bone, swinging.
     if rig.sling.on && !f.hands.in_hand {
         if let (Some(w), Some(p), Some(spec)) = (rig.weapon_node, rig.weapon_parent, f.sling) {
             let a = &rig.animator;

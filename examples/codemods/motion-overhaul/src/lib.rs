@@ -33,7 +33,7 @@ use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
     anim_assets, motion_types, movement_control, pose_control, spatial_batch, ActionFlags,
     ActorFrameIn, ActorPost, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
-    HolsterSpec, MovementClaim, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
+    HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
     TurnMode,
 };
 
@@ -847,8 +847,8 @@ fn send_movement_settings(movement: MovementClaim) {
     }
     let holster = holster_spec();
     match movement_control::set_holster(movement, holster) {
-        Ok(()) if holster.hip_sling => info(&format!(
-            "motion-overhaul: weapons carried on the back hang from the left hip, sway {:.2}",
+        Ok(()) if holster.sling => info(&format!(
+            "motion-overhaul: weapons carried on the back hang in a sling at the left ribs, sway {:.2}",
             holster.sway
         )),
         Ok(()) => info("motion-overhaul: weapons carried on the back stay on the back"),
@@ -856,9 +856,11 @@ fn send_movement_settings(movement: MovementClaim) {
     }
 }
 
-/// The hip sling (config `holster_*`), as Metal Gear Solid V carries a rifle [design: the
-/// owner's reference picture, 2026-12-10]: the grip at the left hip, the barrel down and
-/// back past the thigh, turned a little out from the leg.
+/// The sling (config `holster_*`), as Metal Gear Solid V carries a rifle [design: the
+/// owner's reference picture, 2026-12-10]: hung from the chest, the grip just below the
+/// left shoulder at the lower ribs, the barrel down and back past the hip, turned a little
+/// out from the body. The hip first tried looked wrong; a rough rifle sling from the ribs
+/// was asked for [observed: owner, 2026-12-10].
 fn holster_spec() -> HolsterSpec {
     let get = |key: &str, default: f32, least: f32, most: f32| {
         config::get_float(key).map_or(default, |v| v as f32).clamp(least, most)
@@ -867,12 +869,14 @@ fn holster_spec() -> HolsterSpec {
     let out = get("holster_flare", 12.0, 0.0, 45.0).to_radians();
     let level = down.cos();
     HolsterSpec {
-        hip_sling: config::get_bool("holster_hip_sling").unwrap_or(true),
-        // x right, y forward, z up, units from the pelvis: the left side.
+        sling: config::get_bool("holster_sling").unwrap_or(true),
+        anchor: SlingAnchor::Chest,
+        // x right, y forward, z up, units from the chest bone (`Bip01 Spine2`): the left
+        // side, down at the lower ribs.
         place: Vec3 {
-            x: -get("holster_out", 14.0, 0.0, 40.0),
-            y: -get("holster_back", 3.0, -20.0, 20.0),
-            z: -get("holster_down", 6.0, -20.0, 30.0),
+            x: -get("holster_out", 11.0, 0.0, 40.0),
+            y: -get("holster_back", 0.0, -20.0, 20.0),
+            z: -get("holster_down", 8.0, -20.0, 40.0),
         },
         barrel: Vec3 { x: -level * out.sin(), y: -level * out.cos(), z: -down.sin() },
         // The top as near up as the barrel lets it (the engine squares it).

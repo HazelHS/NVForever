@@ -460,10 +460,12 @@ spring arm found in UE5"].
 
 **Holster** (as built, 2026-12-10; config `holster_*`, on by default). Through
 `movement-control.set-holster` (code-mods-0.4-animation.md §30): a weapon the game carries
-on the back hangs at the left hip instead, as Metal Gear Solid V carries a rifle, the
-barrel 50° down and back and 12° out from the leg, and swings a little with the body's
-moves (`holster_sway` 0.5) [design: owner 2026-12-10, from a reference picture]. The place
-and the angles are first guesses, to be checked in play.
+on the back hangs in a sling at the left side instead, as Metal Gear Solid V carries a
+rifle: from the chest (`Bip01 Spine2`), the grip just below the left shoulder at the lower
+ribs, the barrel 50° down and back and 12° out from the body, swinging a little with the
+body's moves (`holster_sway` 0.5) [design: owner 2026-12-10, from a reference picture]. The
+left hip, tried first, looked wrong [observed: owner, 2026-12-10]. The place and the angles
+are first guesses, to be checked in play.
 
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon
 right, but the owner found the spine too rigid in play [observed, 2026-12-10].

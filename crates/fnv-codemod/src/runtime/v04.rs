@@ -12,7 +12,7 @@ use crate::owned_handles::{HandleError, HandleKind, HandleToken, OwnedResource};
 use crate::phase4a::{
     self, ActionFlags, ActorFrameIn, ActorPost, BonePose, CapsuleSweep, ClaimBones, ClaimSpec,
     FrameFlags, GroundSample, Intent, MotionOut, Phase4aCommand, QueryMask, Ray, RootMotionMode,
-    RootTransform, SkeletonInfo, SpeedClass, SprintMode, Stance, TurnMode, CameraSpec, HolsterSpec,
+    RootTransform, SkeletonInfo, SpeedClass, SprintMode, Stance, TurnMode, CameraSpec, HolsterSpec, SlingAnchor,
 };
 
 mod wit_v04 {
@@ -439,7 +439,11 @@ impl movement_control::Host for Data {
             )));
         }
         let spec = HolsterSpec {
-            hip_sling: spec.hip_sling,
+            sling: spec.sling,
+            anchor: match spec.anchor {
+                movement_control::SlingAnchor::Hip => SlingAnchor::Hip,
+                movement_control::SlingAnchor::Chest => SlingAnchor::Chest,
+            },
             place: from_vec3(spec.place),
             barrel: from_vec3(spec.barrel),
             top: from_vec3(spec.top),

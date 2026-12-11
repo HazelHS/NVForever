@@ -979,15 +979,16 @@ what the game built. `read-game-clip`: §25. [design]
   `the_shoulder_switch_taps_the_dpad_and_holds_the_old_controls` and
   `the_camera_mirrors_its_shoulder_and_lags_as_a_mod_asks`. Not yet played.
 
-## 30. The holster: a hip sling (2026-12-10)
+## 30. The holster: a sling (2026-12-10)
 
 - **`movement-control.set-holster`.** A mod holding the player's movement claim gives a
-  `holster-spec`. With `hip-sling` on, a weapon the game carries on the back in third person
+  `holster-spec`. With `sling` on, a weapon the game carries on the back in third person
   (its holster clip's `prn:` names a `Bip01 Spine` bone [observed: `Bip01 Spine2` for rifles,
-  `player_body.rs`]) hangs from `Bip01 Pelvis` instead; weapons the game carries elsewhere
-  (pistols on the hip) stay. `place` is the grip's place from the pelvis and `barrel` and
+  `player_body.rs`]) hangs from the `anchor` bone instead: `hip` is `Bip01 Pelvis`, `chest`
+  `Bip01 Spine2` (else `Bip01 Spine1`); weapons the game carries elsewhere (pistols on the
+  hip) stay. `place` is the grip's place from the anchor bone and `barrel` and
   `top` the weapon's axes, all in the actor's frame of the bind pose (x right, y forward, z
-  up), so the weapon rides the pelvis's moves; the `Weapon` node's +X is the barrel (the axis
+  up), so the weapon rides the bone's moves; the `Weapon` node's +X is the barrel (the axis
   shots leave along) and its +Z is taken for the top [hypothesis]. The host keeps the place
   within 60 units and makes the axes unit and square (`HolsterSpec::clamped`).
 - **The swing.** `sway` (0 to 1) scales a damped pendulum about the grip, pushed by the
@@ -997,7 +998,12 @@ what the game built. `read-game-clip`: §25. [design]
   again after a jump of 60 units in a frame (`player_body::swing_sling`) [design: a rough
   stand-in for a strap's physics; owner 2026-12-10: "giggle partially with the characters
   movement"]. The draw and the put-away clips still reach over the shoulder; the weapon
-  moves between the hand and the hip at their keys.
+  moves between the hand and the sling at their keys. The log gives the anchor's and the
+  grip's places in the bind pose the first time a weapon hangs in the sling.
+- **The motion overhaul** hangs it from the chest, the grip 11 units left of and 8 below
+  `Bip01 Spine2`, at the lower ribs: a rough rifle sling. The hip, tried first, looked
+  wrong [observed: owner, 2026-12-10, "just bellow the left shoulder on the lower part of
+  where the ribs are"]. Smoke `codemod-motion-overhaul-sling`.
 - **Checked.** Unit tests `a_holster_spec_is_kept_within_bounds_and_its_axes_made_square`,
   `a_holster_spec_holds_only_on_a_held_player_movement_claim`,
   `the_slung_weapon_hangs_at_its_place_with_its_barrel_along_the_spec` and

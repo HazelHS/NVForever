@@ -1653,17 +1653,18 @@ fn publish_camera(
 
 /// Where the player's put-away weapon hangs, as a mod holding the player's movement
 /// asked (`movement-control.set-holster`): `Some` while it slings back-carried weapons
-/// from the hip. The player's body reads it (`nvforever::player_body`).
+/// from the hip or the chest. The player's body reads it (`nvforever::player_body`).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct HolsterByMod(pub Option<HolsterSpec>);
 
 /// Publishes the holster a mod asked for ([`HolsterByMod`]).
 fn publish_holster(bridge: Option<Res<Phase4aBridge>>, mut by_mod: ResMut<HolsterByMod>) {
-    let now = HolsterByMod(bridge.and_then(|b| b.player_holster()).filter(|h| h.hip_sling));
+    let now = HolsterByMod(bridge.and_then(|b| b.player_holster()).filter(|h| h.sling));
     if *by_mod != now {
         match now.0 {
             Some(h) => info!(
-                "code mods: back-carried weapons hang from the hip: grip at ({:.0}, {:.0}, {:.0}) from the pelvis, barrel ({:.2}, {:.2}, {:.2}), sway {:.2}",
+                "code mods: back-carried weapons hang in a sling from the {}: grip at ({:.0}, {:.0}, {:.0}) from it, barrel ({:.2}, {:.2}, {:.2}), sway {:.2}",
+                if h.anchor == fnv_codemod::phase4a::SlingAnchor::Hip { "hip" } else { "chest" },
                 h.place[0], h.place[1], h.place[2], h.barrel[0], h.barrel[1], h.barrel[2], h.sway
             ),
             None if by_mod.0.is_some() => info!("code mods: back-carried weapons hang where the game puts them again"),
@@ -1828,7 +1829,7 @@ mod tests {
         let a = owner("mod-a");
         let tok = |t| HandleToken::new(t).unwrap();
         let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
-        let spec = HolsterSpec { hip_sling: true, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 3.0 };
+        let spec = HolsterSpec { sling: true, anchor: fnv_codemod::phase4a::SlingAnchor::Chest, place: [-14.0, -3.0, -6.0], barrel: [0.0, -0.6, -0.8], top: [0.0, -0.8, 0.6], sway: 3.0 };
         let set = |t| Phase4aCommand::SetHolster { token: tok(t), spec };
         bridge.apply_actions(&[cmd(set(1))]);
         assert_eq!(bridge.player_holster(), None, "no claim yet");

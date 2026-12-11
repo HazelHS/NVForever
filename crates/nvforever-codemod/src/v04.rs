@@ -86,7 +86,7 @@ pub use motion_types::{
     HitInfo, Intent, MotionOut, PoseOut, RootTransform, SkeletonInfo, SpeedClass, Stance,
     SuspendReason,
 };
-pub use movement_control::{CameraSpec, HolsterSpec, MovementClaim, RootMotionMode, SprintMode, TurnMode};
+pub use movement_control::{CameraSpec, HolsterSpec, MovementClaim, SlingAnchor, RootMotionMode, SprintMode, TurnMode};
 pub use physical_rig::{BodyMode, BodyState, MotorTarget, Rig, RigLayout};
 pub use pose_control::{ClaimBones, ClaimSpec, PoseClaim};
 pub use spatial_batch::{CapsuleSweep, QueryMask, Ray, RayHit, SweepHit};
