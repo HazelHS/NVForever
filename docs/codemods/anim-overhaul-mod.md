@@ -654,6 +654,24 @@ of 1.8 ms with three games running [observed: the run's exit line
 `codemod[motion-overhaul] motion: ...`, nvf-play `MotionFrame::summary`].
 The walk cycle's phase wraps without a loop now (`graph.rs` `wrap_phase`).
 
+**Levels of detail (2026-12-11; core `lod.rs`).** Of the people posed, the 3 nearest the
+player within 1000 units get full detail: motion matching and foot IK. One who has it
+keeps it out to 1250 units and is ranked as if 250 units nearer, so two at about the same
+distance do not trade it. The others get the clip graph of milestone A (no search) and no
+foot IK rays; head look, aim, recoil, flinch and hit reactions stay on all of them. A
+change of level fades from the last pose over 0.3 s. Each change is logged once
+("full detail (motion matching, foot IK) at N units", "reduced detail (the clip graph,
+no foot IK) at N units"). An actor is not sent in every motion call, so the levels'
+memory of one is dropped only after 5 s unsent [observed: dropping it when a call left
+one out re-logged it every frame, 2026-12-11]. Measured in the crowd smoke with five
+people posed [observed: 2026-12-11]: 0.68 to 0.74 ms a frame on average and peaks of 1.7
+to 1.8 ms, against 0.73 ms and 2.6 ms before; the search was already one a frame, so
+most of the 135 to 155 µs per actor and frame is elsewhere (the pose's retargeting and
+the finalize stage) [hypothesis: not yet split by stage]. Goodsprings put no more than
+five people near the player, so `npc_count` stays 6 until a busier place measures more.
+Not built: the third level (the game's own animation past a distance; today the claim's
+own reach, 1500 units, does that).
+
 ## 11. Cover (animation and movement only)
 
 - **Player**: a registered action (`input-camera.register-action`) checks for a cover
@@ -713,7 +731,7 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body and hits throw it (§8 as built) |
-| D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game (§10 as built) |
+| D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5) |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
 

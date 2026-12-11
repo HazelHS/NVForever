@@ -542,6 +542,8 @@ run_seconds = 16
 expect = [
   { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80 is posed by motion matching", label = "Easy Pete is claimed" },
   { re = 'codemod\[motion-overhaul\] motion: \d+ frames, \d+ us a frame on average, peak \d+ us; [\d.]+ actors a frame on average, up to [5-7]; \d+ us per actor and frame', label = "the run's motion cost, with the player and at least four people posed in a frame" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: full detail \(motion matching, foot IK\) at \d+ units', label = "the nearest people get full detail" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: reduced detail \(the clip graph, no foot IK\) at \d+ units', label = "past the nearest three, people get the clip graph (levels of detail)" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 

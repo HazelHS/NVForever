@@ -14,13 +14,14 @@
 //! hold them, the arms reaching by IK from the matched shoulders and the spine
 //! bending part way into the aim.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use motion_core::air;
 use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::kick::{self, Kick};
+use motion_core::lod;
 use motion_core::look::{Look, LookLimits, LookSet};
 use motion_core::math::{Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, AHEAD_SECONDS};
@@ -867,6 +868,17 @@ struct Motion {
     stumble: f32,
     rigs: HashMap<u32, RigMap>,
     reacts: HashMap<u32, Reaction>,
+    /// The people posed with full detail (motion matching, foot IK); the
+    /// others get the clip graph ([`lod`]). Each actor's level last frame,
+    /// its last pose, and the fade from that pose after a change of level.
+    full: HashSet<u32>,
+    reduced: HashMap<u32, bool>,
+    /// Each person's level as last logged, and the seconds since each was
+    /// last sent (the levels' memory of one gone [`LOD_FORGET`] is dropped).
+    level_told: HashMap<u32, bool>,
+    unseen: HashMap<u32, f32>,
+    last_blend: HashMap<u32, Blend>,
+    fades: HashMap<u32, (Blend, f32)>,
 }
 
 /// A physical rig's bodies: each one's skeleton bone and joint parent body.
@@ -909,6 +921,8 @@ const NPC_SEARCHES: usize = 1;
 const PUSH_ON_BODY: f32 = 40.0;
 /// Search boxes built a frame (`mm::Database::bound_some`): 16 entries each.
 const BOXES_EACH: usize = 128;
+/// Seconds an actor goes unsent before its levels' memory is dropped.
+const LOD_FORGET: f32 = 5.0;
 
 /// The gameplay instance's NPC pose claims and the time since it last looked.
 #[derive(Default)]
@@ -1366,9 +1380,10 @@ impl Motion {
         self.curve_age = Some(0.0);
     }
 
-    fn load_bank(&mut self) {
+    /// Load the clip bank once; true in the call that loaded it.
+    fn load_bank(&mut self) -> bool {
         if self.bank.is_some() || self.bank_failed {
-            return;
+            return false;
         }
         let loaded = anim_assets::read_package_file(BANK)
             .map_err(|e| e.message)
@@ -1436,6 +1451,7 @@ impl Motion {
                 ));
             }
         }
+        true
     }
 
     fn learn_skeleton(&mut self, actor: u32, sent: &SkeletonInfo) {
@@ -1765,7 +1781,12 @@ impl CodeModV04 for MotionOverhaul {
     fn on_motion_prepare(dt: f32, frames: Vec<ActorFrameIn>) -> Vec<MotionOut> {
         let mut guard = MOTION.lock().unwrap();
         let motion = guard.get_or_insert_with(Motion::default);
-        motion.load_bank();
+        // Loading the bank is the call's whole work: with the posing on top,
+        // the first call ran past the budget on a busy machine (three games
+        // at once) and the tier was stopped [observed: 2026-12-11, smoke].
+        if motion.load_bank() {
+            return Vec::new();
+        }
         motion.read_settings(dt);
         let mut out = Vec::with_capacity(frames.len());
         // Foot IK rays: (out index, foot, ray), and each posed frame's feet height.
@@ -1788,8 +1809,42 @@ impl CodeModV04 for MotionOverhaul {
             built |= !known;
             motion.learn_skeleton(actor, &skeleton);
         }
+        // Levels of detail: the nearest few people get full detail.
+        if let Some(p) = frames.iter().find(|f| f.actor == PLAYER).map(|f| f.root.pos) {
+            let people: Vec<(u32, f32)> = frames
+                .iter()
+                .filter(|f| f.actor != PLAYER)
+                .map(|f| (f.actor, (f.root.pos.x - p.x).hypot(f.root.pos.y - p.y)))
+                .collect();
+            let full = lod::full_detail(&people, &motion.full, lod::FULL);
+            for &(actor, d) in &people {
+                let reduced = !full.contains(&actor);
+                if motion.level_told.insert(actor, reduced) != Some(reduced) {
+                    info(&format!(
+                        "motion-overhaul: {actor:08X}: {} at {d:.0} units",
+                        if reduced { "reduced detail (the clip graph, no foot IK)" } else { "full detail (motion matching, foot IK)" }
+                    ));
+                }
+            }
+            motion.full = full;
+        }
+        // Those not sent for a while (let go) leave the levels' memory; an
+        // actor is not sent in every call.
+        for t in motion.unseen.values_mut() {
+            *t += dt;
+        }
+        for f in &frames {
+            motion.unseen.insert(f.actor, 0.0);
+        }
+        motion.unseen.retain(|_, t| *t < LOD_FORGET);
+        let kept: HashSet<u32> = motion.unseen.keys().copied().collect();
+        motion.reduced.retain(|a, _| kept.contains(a));
+        motion.level_told.retain(|a, _| kept.contains(a));
+        motion.last_blend.retain(|a, _| kept.contains(a));
+        motion.fades.retain(|a, _| kept.contains(a));
         let mut searches = 0;
         for frame in frames {
+            let reduced = frame.actor != PLAYER && !motion.full.contains(&frame.actor);
             // A new skeleton is the frame's whole work (the budget is per
             // frame); posing starts with the next one.
             let learned = frame.skeleton.is_some();
@@ -2075,7 +2130,7 @@ impl CodeModV04 for MotionOverhaul {
                     let scale = target.rig.scale;
                     let mut body_yaw = sim.yaw;
                     let mut lean_share = 1.0;
-                    let blend = if let Some(db) = &motion.db {
+                    let blend = if let Some(db) = motion.db.as_ref().filter(|_| !reduced) {
                         // Motion matching: the wish ahead, from the simulation.
                         let mut ahead = Ahead {
                             crouch: sneaking,
@@ -2172,6 +2227,24 @@ impl CodeModV04 for MotionOverhaul {
                         };
                         stand.mix(crouched, crouch)
                     };
+                    // A change of level fades from the pose before it.
+                    if motion.reduced.insert(frame.actor, reduced).is_some_and(|was| was != reduced) {
+                        if let Some(last) = motion.last_blend.get(&frame.actor) {
+                            motion.fades.insert(frame.actor, (last.clone(), lod::FADE));
+                        }
+                    }
+                    let blend = match motion.fades.get_mut(&frame.actor) {
+                        Some((from, left)) => {
+                            let faded = blend.mix(from, lod::fade_weight(*left));
+                            *left -= dt;
+                            if *left <= 0.0 {
+                                motion.fades.remove(&frame.actor);
+                            }
+                            faded
+                        }
+                        None => blend,
+                    };
+                    motion.last_blend.insert(frame.actor, blend.clone());
                     let adjust = Adjust {
                         // The body's yaw against the capsule's, counter-clockwise.
                         yaw: -sim::wrap(body_yaw - frame.root.yaw),
@@ -2180,7 +2253,7 @@ impl CodeModV04 for MotionOverhaul {
                     // Where the clip puts the ankles in the world: the model's +X
                     // is the actor's right, +Y its heading (clockwise from north).
                     let (s, c) = frame.root.yaw.sin_cos();
-                    if frame.ground.grounded && crossing.is_none() {
+                    if frame.ground.grounded && crossing.is_none() && !reduced {
                         let (_, world) =
                             target.rig.pose_adjusted(&blend.rot, blend.pelvis, &adjust);
                         let z = frame.root.pos.z;

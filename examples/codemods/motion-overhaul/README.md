@@ -211,7 +211,8 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **People near you.** Up to `npc_count` (6) people within about 1500
   units are animated by the same motion matching (their movement stays
   the game's); creatures, and anyone sitting or playing a special idle,
-  stay the game's. 0 turns it off.
+  stay the game's. 0 turns it off. The 3 nearest get the full work
+  (motion matching, foot placement); the others a lighter clip blend.
 - **Recoil.** Each shot kicks the upper body back and a little aside,
   a spring that settles in about 0.3 s, by weapon type (a rifle more
   than a pistol); `recoil` (1) scales it, 0 turns it off.
