@@ -858,15 +858,18 @@ fn send_movement_settings(movement: MovementClaim) {
 
 /// The sling (config `holster_*`), as Metal Gear Solid V carries a rifle [design: the
 /// owner's reference picture, 2026-12-10]: hung from the chest, the grip just below the
-/// left shoulder at the lower ribs, the barrel down and back past the hip, turned a little
-/// out from the body. The hip first tried looked wrong; a rough rifle sling from the ribs
-/// was asked for [observed: owner, 2026-12-10].
+/// left shoulder at the lower ribs, the barrel down and back past the hip and out from the
+/// body. The hip first tried looked wrong; a rough rifle sling from the ribs was asked for
+/// [observed: owner, 2026-12-10]. The angles and the pivot are measured from the owner's
+/// front and side views of a rifle slung so (2026-12-11): from the pivot, the muzzle 200
+/// down, 185 back and 105 out (43° below level, 30° out), the pivot about 11.5 units left
+/// of the body's middle, 1 forward of it and 8 below `Bip01 Spine2`.
 fn holster_spec() -> HolsterSpec {
     let get = |key: &str, default: f32, least: f32, most: f32| {
         config::get_float(key).map_or(default, |v| v as f32).clamp(least, most)
     };
-    let down = get("holster_angle", 50.0, 0.0, 85.0).to_radians();
-    let out = get("holster_flare", 12.0, 0.0, 45.0).to_radians();
+    let down = get("holster_angle", 43.0, 0.0, 85.0).to_radians();
+    let out = get("holster_flare", 30.0, 0.0, 60.0).to_radians();
     let level = down.cos();
     HolsterSpec {
         sling: config::get_bool("holster_sling").unwrap_or(true),
@@ -875,13 +878,14 @@ fn holster_spec() -> HolsterSpec {
         // side, down at the lower ribs.
         place: Vec3 {
             x: -get("holster_out", 11.0, 0.0, 40.0),
-            y: -get("holster_back", 0.0, -20.0, 20.0),
+            y: -get("holster_back", -1.0, -20.0, 20.0),
             z: -get("holster_down", 8.0, -20.0, 40.0),
         },
         barrel: Vec3 { x: -level * out.sin(), y: -level * out.cos(), z: -down.sin() },
-        // The top as near up as the barrel lets it (the engine squares it).
+        // The top as near up as the barrel lets it (the engine squares it): the trigger
+        // toward the floor [design: owner 2026-12-11].
         top: Vec3 { x: 0.0, y: 0.0, z: 1.0 },
-        sway: get("holster_sway", 0.5, 0.0, 1.0),
+        sway: get("holster_sway", 1.0, 0.0, 1.0),
     }
 }
 

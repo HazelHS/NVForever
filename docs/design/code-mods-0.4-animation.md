@@ -989,16 +989,27 @@ what the game built. `read-game-clip`: §25. [design]
   hip) stay. `place` is the grip's place from the anchor bone and `barrel` and
   `top` the weapon's axes, all in the actor's frame of the bind pose (x right, y forward, z
   up), so the weapon rides the bone's moves; the `Weapon` node's +X is the barrel (the axis
-  shots leave along) and its +Z is taken for the top [hypothesis]. The host keeps the place
+  shots leave along) and its top is the model's up (`WEAPON_UP`, +Y [observed], read from a rifle aimed
+  in third person: the log line `the weapon's up is its local`), so a `top` of straight
+  up turns the trigger to the floor [design: owner 2026-12-11]. The host keeps the place
   within 60 units and makes the axes unit and square (`HolsterSpec::clamped`).
-- **The swing.** `sway` (0 to 1) scales a damped pendulum about the grip, pushed by the
-  grip's acceleration in the actor's frame: the barrel's tip lags back as the body speeds
-  forward, out as it moves sideways, and toward hanging straight on a bounce up; bounded
-  (fore and aft 0.45 rad, out 0.4, in toward the leg 0.12), stepped at 120 Hz, and still
-  again after a jump of 60 units in a frame (`player_body::swing_sling`) [design: a rough
-  stand-in for a strap's physics; owner 2026-12-10: "giggle partially with the characters
-  movement"]. The draw and the put-away clips still reach over the shoulder; the weapon
-  moves between the hand and the sling at their keys. The log gives the anchor's and the
+- **The swing.** The slung weapon is a body hanging from one pivot, its place (the grip),
+  free to turn any way about it: its weight, 18 units along the barrel, lags the pivot's
+  acceleration (a torque of the reach crossed with it), and its turn keeps its spin as
+  the body turns under it; a pendulum's pull back to its resting turn (gravity over the
+  reach) and a seventh of critical damping settle it after a few swings. It turns at most
+  0.8 rad from rest any way, and 0.25 rad toward the body; stepped at 240 Hz, still again
+  after a jump of 60 units in a frame (`player_body::swing_sling`) [design: owner
+  2026-12-10, "giggle partially with the characters movement"; 2026-12-11, "completely
+  free in all directions (within some limits) and move as a physics object that has
+  intertia", about "a single pivot point where it is attached"]. `sway` (0 to 1) is how
+  much of that swing is shown.
+- **Putting it away.** The unequip clip, which reaches over the shoulder to the back,
+  does not play for a slung weapon: from the start of the put-away the weapon hangs from
+  the sling's bone and slides from where the hand held it to its swinging place, eased,
+  in the clip's time at the equip rate (`Sling::stow`) [design: owner 2026-12-11, "a
+  simple lerp ... taking the same amount of frames as the animation"]. The draw clip still
+  reaches over the shoulder; the weapon moves to the hand at its key. The log gives the anchor's and the
   grip's places in the bind pose the first time a weapon hangs in the sling.
 - **The motion overhaul** hangs it from the chest, the grip 11 units left of and 8 below
   `Bip01 Spine2`, at the lower ribs: a rough rifle sling. The hip, tried first, looked

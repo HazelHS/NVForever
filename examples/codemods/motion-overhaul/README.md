@@ -211,10 +211,11 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **The holster** (`movement-control.set-holster`). In third person a
   weapon the game carries on the back hangs in a sling at the left side
   instead, from just below the shoulder at the lower ribs, angled down and
-  back as in Metal Gear Solid V, and swings a little as you move.
+  back as in Metal Gear Solid V, the trigger toward the floor, and swings
+  freely about where it hangs, as a weight with inertia, as you move.
   `holster_sling` turns it off (Settings › Code Mods);
-  `holster_sway` (0.5) sets the swing, `holster_angle` (50°) and
-  `holster_flare` (12°) the barrel's angle down and out, and
+  `holster_sway` (1) sets how much of the swing shows, `holster_angle` (43°) and
+  `holster_flare` (30°) the barrel's angle down and out, and
   `holster_out`, `holster_back` and `holster_down` the grip's place from
   the chest (units). Pistols stay on the right hip.
 

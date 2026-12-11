@@ -78,23 +78,23 @@ description = "Third person: a weapon carried on the back hangs in a sling at yo
 
 [holster_sway]
 type = "float"
-default = 0.5
+default = 1.0
 min = 0.0
 max = 1.0
-description = "How much the slung weapon swings with your moves (0 none, 1 the most)."
+description = "How much the slung weapon swings about its sling with your moves (0 none, 1 free as a hanging weight)."
 
 [holster_angle]
 type = "float"
-default = 50.0
+default = 43.0
 min = 0.0
 max = 85.0
 description = "Degrees the slung weapon's barrel points down from level (it points back)."
 
 [holster_flare]
 type = "float"
-default = 12.0
+default = 30.0
 min = 0.0
-max = 45.0
+max = 60.0
 description = "Degrees the slung weapon's barrel is turned out from the body."
 
 [holster_out]
@@ -106,7 +106,7 @@ description = "How far left of the chest the slung weapon's grip hangs (units)."
 
 [holster_back]
 type = "float"
-default = 0.0
+default = -1.0
 min = -20.0
 max = 20.0
 description = "How far behind the chest the slung weapon's grip hangs (units; below 0 in front)."
