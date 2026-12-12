@@ -322,7 +322,7 @@ them the bank held strafe loops, starts, stops and pivots, but no step that plan
 redirects a strafe. The bank is now 878 clips (68,684 matching frames, 52 MB of the 64 MiB
 a package file may be). Six people and the player: 0.70 ms a frame on average, peak 2.5 ms
 [observed: crowd smoke, three games running]. Loading it ran past the 4 ms budget on a
-busy machine, so an instance's first motion call now has 250 ms (API design §5.2).
+busy machine, so an instance's first motion call now has 1 s (API design §5.2).
 [design]
 
 ### 7.3 Searching
@@ -1019,6 +1019,11 @@ one, 1% low 25.9 against 40.9 ms [observed: one run each, alone on the machine,
 people without one; it is 24 now. With three games running at once the motion tier took
 1.55 ms on average and peaked at 3.7 ms, near the budget, so the defaults stay 6 people
 and 3 at full detail: a slower machine has not been measured. [observed; design]
+Instead of trusting the setting, the mod reads `motion-types.motion-load()` (the share of
+the budget its calls took the last frame, new in the engine) and sheds full detail past
+75%, one person a frame, giving one back after each second under 50%, never past
+`npc_full_detail` (core `lod::Shed`). Logged, at most every 2 s: "the motion budget N%
+used: full detail for at most K people (setting S)". [design; values by eye]
 
 ## 11. Cover (animation and movement only)
 

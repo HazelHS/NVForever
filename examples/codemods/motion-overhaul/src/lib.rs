@@ -96,6 +96,8 @@ const AIM_ARMS: [[&str; 3]; 2] = [
     ["Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand"],
     ["Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand"],
 ];
+/// Seconds between two lines on full detail shed under the motion budget.
+const SHED_TELL_EVERY: f32 = 2.0;
 /// The settings' lines logged in one motion call, at most (the call's whole
 /// budget is 16 lines).
 const SAID_EACH: usize = 6;
@@ -1185,6 +1187,10 @@ struct Motion {
     full: HashSet<u32>,
     /// How many of them get full detail (config `npc_full_detail`).
     full_count: usize,
+    /// Full detail shed while the motion budget runs short ([`lod::Shed`]),
+    /// and when that was last logged.
+    shed: lod::Shed,
+    shed_told: Option<(usize, f32)>,
     reduced: HashMap<u32, bool>,
     /// Each person's level as last logged, and the seconds since each was
     /// last sent (the levels' memory of one gone [`LOD_FORGET`] is dropped).
@@ -2936,7 +2942,21 @@ impl CodeModV04 for MotionOverhaul {
                 .filter(|f| f.actor != PLAYER)
                 .map(|f| (f.actor, (f.root.pos.x - p.x).hypot(f.root.pos.y - p.y)))
                 .collect();
-            let full = lod::full_detail(&people, &motion.full, motion.full_count);
+            // Fewer at full detail while the calls take too much of the
+            // budget (an interrupted call stops the instance).
+            let load = motion_types::motion_load();
+            let allowed = motion.shed.step(load, motion.full_count, dt);
+            let told = motion.shed_told.map(|(n, age)| (n, age + dt));
+            motion.shed_told = told;
+            if told.map_or(allowed < motion.full_count, |(n, age)| n != allowed && age >= SHED_TELL_EVERY) {
+                motion.shed_told = Some((allowed, 0.0));
+                info(&format!(
+                    "motion-overhaul: the motion budget {:.0}% used: full detail for at most {allowed} people (setting {})",
+                    load * 100.0,
+                    motion.full_count
+                ));
+            }
+            let full = lod::full_detail(&people, &motion.full, allowed);
             for &(actor, d) in &people {
                 let reduced = !full.contains(&actor);
                 if motion.level_told.insert(actor, reduced) != Some(reduced) {

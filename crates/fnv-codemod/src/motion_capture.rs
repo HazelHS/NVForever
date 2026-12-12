@@ -39,6 +39,7 @@ pub enum Answer {
     RigInfo(Option<RigInfo>),
     RigStates(Option<Vec<RigBodyState>>),
     RigBalance(Option<RigBalance>),
+    MotionLoad(Option<f32>),
 }
 
 /// What a captured call sent.
@@ -278,6 +279,18 @@ impl Phase4aHost for TapeHost {
             Answer::RigBalance,
             |a| match a {
                 Answer::RigBalance(v) => Some(v),
+                _ => None,
+            },
+            || None,
+        )
+    }
+
+    fn motion_load(&self, mod_id: &str) -> Option<f32> {
+        self.answer(
+            || self.inner.motion_load(mod_id),
+            Answer::MotionLoad,
+            |a| match a {
+                Answer::MotionLoad(v) => Some(v),
                 _ => None,
             },
             || None,

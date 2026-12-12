@@ -242,6 +242,17 @@ impl motion_types::Host for Data {
     fn in_motion_tier(&mut self) -> bool {
         self.motion
     }
+
+    fn motion_load(&mut self) -> f32 {
+        if !self.motion {
+            return 0.0;
+        }
+        self.phase4a_host()
+            .ok()
+            .and_then(|host| host.motion_load(&self.id))
+            .filter(|load| load.is_finite())
+            .map_or(0.0, |load| load.max(0.0))
+    }
 }
 
 impl pose_control::Host for Data {

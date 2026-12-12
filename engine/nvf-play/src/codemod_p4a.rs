@@ -86,6 +86,8 @@ struct Inner {
     layouts: HashMap<u32, RigInfo>,
     body_states: HashMap<u32, Vec<RigBodyState>>,
     balances: HashMap<u32, RigBalance>,
+    /// Each mod's share of the motion budget the last frame (`motion-load`).
+    loads: HashMap<String, f32>,
 }
 
 /// Thread-safe engine bridge for API 0.4 (`pose-control`, `movement-control`,
@@ -211,6 +213,11 @@ impl Phase4aBridge {
     /// Publish an actor's rig's centre of mass and contacts after a physics step.
     pub fn set_rig_balance(&self, actor: u32, balance: RigBalance) {
         self.lock().balances.insert(actor, balance);
+    }
+
+    /// Publish the share of the motion budget a mod's calls took this frame.
+    pub fn set_motion_load(&self, mod_id: &str, load: f32) {
+        self.lock().loads.insert(mod_id.to_owned(), load);
     }
 
     /// The motion budget per frame, from `[CodeMods] MotionBudgetMs`.
@@ -512,6 +519,10 @@ impl Phase4aHost for Phase4aBridge {
 
     fn rig_balance(&self, actor: u32) -> Option<RigBalance> {
         self.lock().balances.get(&actor).cloned()
+    }
+
+    fn motion_load(&self, mod_id: &str) -> Option<f32> {
+        self.lock().loads.get(mod_id).copied()
     }
 
     fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
@@ -872,6 +883,17 @@ impl MotionFrame {
         s.prepare_us += s.prepare.as_secs_f64() * 1e6;
         s.finalize_us += took.as_secs_f64() * 1e6;
         s.frames += 1;
+    }
+
+    /// The share of the frame's budget `mod_id`'s two calls took this frame
+    /// (after its finalize).
+    pub fn load(&self, mod_id: &str) -> f32 {
+        let Some(s) = self.stats.get(mod_id) else { return 0.0 };
+        let budget = self.budget.as_secs_f32();
+        if budget <= 0.0 {
+            return 0.0;
+        }
+        (s.prepare + s.finalize).as_secs_f32() / budget
     }
 
     /// One line per mod for the end of a run: frames, the mean and peak time
@@ -2291,6 +2313,23 @@ mod tests {
         root.carried.insert(7, [1.0, 0.0]);
         hold_still(&HashSet::from([7]), &mut root);
         assert!(root.carried.is_empty(), "a stunned NPC is not carried");
+    }
+
+    #[test]
+    fn a_mod_reads_the_share_of_the_budget_its_calls_took() {
+        let mut frame = MotionFrame {
+            budget: Duration::from_millis(4),
+            ..Default::default()
+        };
+        assert_eq!(frame.load("m"), 0.0, "none before a frame is measured");
+        frame.record_prepare("m", 4, Duration::from_micros(2000));
+        frame.record_finalize("m", Duration::from_micros(1000));
+        assert!((frame.load("m") - 0.75).abs() < 1e-6);
+        let bridge = Phase4aBridge::default();
+        assert_eq!(bridge.motion_load("m"), None);
+        bridge.set_motion_load("m", frame.load("m"));
+        assert_eq!(bridge.motion_load("m"), Some(0.75));
+        assert_eq!(bridge.motion_load("other"), None);
     }
 
     #[test]

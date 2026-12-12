@@ -160,6 +160,13 @@ interface motion-types {
     // on-pose-finalize). Claims are made from the gameplay instance, so an
     // on-init that claims should return early when this is true.
     in-motion-tier: func() -> bool;
+
+    // How much of the frame's motion budget this mod's calls took the last
+    // frame (its prepare and finalize together over the budget; 0 before a
+    // frame is measured, and outside the motion tier). Read on the motion
+    // tier, a mod sheds work as it nears 1: past the budget a call is
+    // interrupted and the instance stopped.
+    motion-load: func() -> f32;
 }
 
 // Gated by `anim.pose` (api = "0.4"). Gameplay tier.
