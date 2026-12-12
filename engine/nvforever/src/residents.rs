@@ -1538,6 +1538,10 @@ struct Core {
     /// How far their attack clips carry actors this frame (`attack_anims::AttackTravel`,
     /// game x, y): their characters move them ([`Core::carry`]).
     travel: HashMap<u32, [f32; 2]>,
+    /// Of those, the ones a code mod's root motion carries (its log's words),
+    /// and those of the last update.
+    mod_carried: HashSet<u32>,
+    mod_carried_last: HashSet<u32>,
     /// The actors carried in the last update: their characters are kept for it. Each
     /// with where its feet were when the carry began and the travel asked of it since.
     carried: HashMap<u32, ([f32; 3], f32)>,
@@ -2056,6 +2060,8 @@ impl Residents {
             carried_off: HashSet::new(),
             breaking: HashSet::new(),
             travel: HashMap::new(),
+            mod_carried: HashSet::new(),
+            mod_carried_last: HashSet::new(),
             carried: HashMap::new(),
             falling: HashMap::new(),
             fall_check: 0.0,
@@ -3217,6 +3223,7 @@ impl Core {
             return;
         };
         let last = std::mem::take(&mut self.carried);
+        let last_mod = std::mem::replace(&mut self.mod_carried_last, self.mod_carried.clone());
         for (&id, &(from, asked)) in &last {
             let Some(feet) = phys.npcs.get(&id).map(|b| b.ch.feet) else { continue };
             if let Some(a) = self.ai.agents.get_mut(&FormId(id)).filter(|a| a.activity != Activity::Travelling) {
@@ -3229,9 +3236,10 @@ impl Core {
             if !travel.contains_key(&id) {
                 let _ = stop_body(Some(&mut *phys), id);
                 info!(
-                    "ai [{}] {} {id:08X}: its attack clip carried it {:.0} units of {asked:.0}, from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0})",
+                    "ai [{}] {} {id:08X}: {} carried it {:.0} units of {asked:.0}, from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0})",
                     self.clock_text,
                     game.data.name(FormId(id)),
+                    if last_mod.contains(&id) { "a code mod's root motion" } else { "its attack clip" },
                     (feet[0] - from[0]).hypot(feet[1] - from[1]),
                     from[0],
                     from[1],
@@ -4398,6 +4406,7 @@ type Moves<'w, 's> = (
     ResMut<'w, crate::door_fade::DoorFades>,
     MessageWriter<'w, nvf_play::world_sounds::DoorPassed>,
     Option<ResMut<'w, crate::attack_anims::AttackTravel>>,
+    Option<Res<'w, nvf_play::codemod_p4a::RootMotionOverride>>,
     Option<MessageReader<'w, 's, nvf_play::combat::Knockback>>,
     Option<MessageReader<'w, 's, nvf_play::Travel>>,
     Option<ResMut<'w, nvf_play::loading::Loading>>,
@@ -4462,7 +4471,7 @@ pub fn drive(
     mut doors: ResMut<nvf_play::doors::Doors>,
     (script, mut sim, mut phys, mut blocks): PlayState,
     (seated, hours, flinches, fighters, idle_holds, mut refusals, stances): Held,
-    (mut door_fades, mut door_sounds, mut travel, mut knocks, trips, mut screen, asked): Moves,
+    (mut door_fades, mut door_sounds, mut travel, mod_root, mut knocks, trips, mut screen, asked): Moves,
 ) {
     // Hours passed in the Wait menu since the last frame (`--play` only: without it
     // there is no menu and no such message).
@@ -4540,6 +4549,15 @@ pub fn drive(
     // How far attack clips carry actors (`attack_anims.rs`), from the frame before.
     if let Some(t) = travel.as_deref_mut() {
         res.core.travel = t.take();
+    }
+    // And how far a code mod's root motion carries those standing without a walk
+    // (`codemod_p4a::RootMotionOverride::carried`): carried the same way.
+    res.core.mod_carried.clear();
+    for (&id, d) in mod_root.as_deref().map(|r| &r.carried).into_iter().flatten() {
+        let t = res.core.travel.entry(id).or_default();
+        t[0] += d[0];
+        t[1] += d[1];
+        res.core.mod_carried.insert(id);
     }
     // Melee blows' knockbacks on actors (`nvf_play::combat`).
     for k in knocks.iter_mut().flat_map(|k| k.read()).filter(|k| k.form_id != FormId::PLAYER_REF.0) {

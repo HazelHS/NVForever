@@ -1325,6 +1325,10 @@ const LOD_FORGET: f32 = 5.0;
 #[derive(Default)]
 struct Npcs {
     claims: HashMap<u32, pose_control::PoseClaim>,
+    /// Their movement (config `npc_root_motion`): the mod's displacement moves
+    /// them, so a get-up or a stumble carries them (one standing is given a
+    /// character for it by the engine).
+    moves: HashMap<u32, MovementClaim>,
     /// Physical rigs, the player's and those of the people posed (`hit_push`
     /// above 0; at most 16 a mod).
     rigs: HashMap<u32, physical_rig::Rig>,
@@ -1701,6 +1705,9 @@ fn look_for_npcs(dt: f32) {
     for actor in gone {
         if let Some(claim) = npcs.claims.remove(&actor) {
             let _ = pose_control::release_pose(claim);
+            if let Some(m) = npcs.moves.remove(&actor) {
+                let _ = movement_control::release_movement(m);
+            }
             if let Some(rig) = npcs.rigs.remove(&actor) {
                 let _ = physical_rig::destroy_rig(rig);
             }
@@ -1728,6 +1735,14 @@ fn look_for_npcs(dt: f32) {
             Ok(claim) => {
                 info(&format!("motion-overhaul: {actor:08X} is posed by motion matching"));
                 npcs.claims.insert(actor, claim);
+                if config::get_bool("npc_root_motion").unwrap_or(true) {
+                    match movement_control::claim_movement(actor, RootMotionMode::ModDisplacement) {
+                        Ok(m) => {
+                            npcs.moves.insert(actor, m);
+                        }
+                        Err(e) => warn(&format!("motion-overhaul: {actor:08X}: its movement stays the game's: {}", e.message)),
+                    }
+                }
                 make_rig(npcs, actor);
             }
             Err(e) => warn(&format!("motion-overhaul: {actor:08X} not claimed: {}", e.message)),

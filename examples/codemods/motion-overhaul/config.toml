@@ -102,6 +102,11 @@ min = 0.0
 max = 12.0
 description = "How many people near the player (within about 1500 units, nearest first) the overhaul animates by motion matching; 0 leaves every NPC to the game. Creatures stay the game's."
 
+[npc_root_motion]
+type = "bool"
+default = true
+description = "People animated by the overhaul move by their animation's own motion, as you do: a stumble or a get-up carries them. Off, their movement stays the game's."
+
 [look_at]
 type = "bool"
 default = true

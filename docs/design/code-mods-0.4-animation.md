@@ -886,8 +886,20 @@ NPCs with one: a claimed NPC that stopped (to shoot, to face the player) left th
 without a word, the game's pose showing, a mod's state for it (a get-up under way) stranded
 [observed: smoke codemod-motion-overhaul-fall, 2026-12-12]. Such an NPC is now sent standing
 where it is drawn (its transform's feet, `MotionFrame::npc_feet`, collected with the
-headings): grounded, `stand`, `idle`, wishing no move (`npc_standing_frame`). Its root
-motion has no body to move and is dropped. A claimed actor that is still not sent (no body
+headings): grounded, `stand`, `idle`, wishing no move (`npc_standing_frame`). When a mod's
+root motion moves such an NPC (10 units/s or more: a get-up, a stumble), the residents give
+it a character for it and move it there, as an attack clip's travel carries an actor
+(`RootMotionOverride::carried`, merged into `residents` `Core::carry`): walls, the player and
+others stop it, its walker and its place in the game follow, and its walk waits; it stays
+carried while the motion moves it and 0.3 s after it last did (`MotionFrame::mod_carried`,
+`carry_step`: its new character is not taken for a walk's, and a carry that slows for a frame,
+the new character held back on its first step, is not ended and begun again each frame), and
+its character goes when the motion stops, as a standing actor's does. The mod must hold a
+`mod-displacement` movement claim on the NPC, as for any root motion: the overhaul takes one
+on each person it poses (config `npc_root_motion`, default on), so their walks too move by
+its displacement. Logs "a mod's root motion carries actor X, standing: it gets a character" and the
+residents' "a code mod's root motion carried it N units of M". A stunned NPC is not
+carried. Unit test `a_mods_root_motion_carries_only_an_npc_the_residents_do_not_walk`. [design] A claimed actor that is still not sent (no body
 and not drawn, or out of the motion range) is logged when the reason changes ("codemod
 motion: claimed actor X is not sent: …", "… is sent again"), and so is a claim's end
 ("actor X is no longer claimed"). Unit test

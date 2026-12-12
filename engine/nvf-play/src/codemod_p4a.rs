@@ -545,7 +545,24 @@ pub struct RootMotionOverride {
     /// Walked actors' horizontal velocity by reference, replacing the one
     /// their walking system asked for (`NpcBody::velocity`).
     pub npcs: HashMap<u32, [f32; 2]>,
+    /// Claimed NPCs a mod's root motion carries while the residents walk them
+    /// not (a get-up, a stumble): this frame's displacement (game x, y). The
+    /// residents give each a character for it and move it there, as an
+    /// attack clip's travel does (`nvforever::residents` `Core::carry`); one
+    /// stays listed while the motion carries it, its character the mod's.
+    pub carried: HashMap<u32, [f32; 2]>,
 }
+
+/// The least speed (units/s) of a mod's root motion that carries an NPC
+/// standing without a walking body ([`RootMotionOverride::carried`])
+/// [design: below a standing NPC's settling drift].
+pub const CARRY_FROM: f32 = 10.0;
+
+/// Seconds a carried NPC stays carried after its root motion last reached
+/// [`CARRY_FROM`], so a carry that slows for a frame (its new character held
+/// back on its first step) is not ended and begun again every frame
+/// [observed: smoke codemod-motion-overhaul-stumble, 2026-12-12].
+pub const CARRY_HOLD: f32 = 0.3;
 
 /// One motion mod's cost, for the F9 profiler (design §11 M2).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -591,6 +608,10 @@ pub struct MotionFrame {
     unsent: HashMap<u32, &'static str>,
     /// Actors claimed last frame (a claim's end is logged).
     claimed: HashSet<u32>,
+    /// NPCs a mod's root motion carried last frame ([`RootMotionOverride::carried`]),
+    /// each with the seconds since it last moved at [`CARRY_FROM`]: the character
+    /// they have is the carry's, not a walk's.
+    mod_carried: HashMap<u32, f32>,
     /// Per (mod, actor) state blob the mod returned last frame.
     states: HashMap<(String, u32), Vec<u8>>,
     /// Skeleton id last sent per (mod, actor).
@@ -1374,6 +1395,21 @@ fn npc_standing_frame(
     }
 }
 
+/// Whether a mod's root motion of velocity `v` carries an NPC this frame:
+/// one the residents do not walk (`walked` false), moving at [`CARRY_FROM`]
+/// or more, or carried already (`was`, the seconds since it last did) and
+/// slow for less than [`CARRY_HOLD`]. The seconds since it last moved at
+/// [`CARRY_FROM`], or none when it is not carried.
+pub fn carry_step(walked: bool, v: [f32; 2], was: Option<f32>, dt: f32) -> Option<f32> {
+    if walked {
+        return None;
+    }
+    if v[0].hypot(v[1]) >= CARRY_FROM {
+        return Some(0.0);
+    }
+    was.map(|slow| slow + dt).filter(|&slow| slow < CARRY_HOLD)
+}
+
 /// The root motion to use for `actor`: from its best pose owner that also
 /// holds a `mod-displacement` movement claim on it and returned an output.
 fn pick_root_motion(
@@ -1431,6 +1467,7 @@ pub fn motion_prepare(
     root.player = None;
     root.player_pass = None;
     root.npcs.clear();
+    root.carried.clear();
     let hits: Vec<_> = hits.read().copied().collect();
     let pushes: Vec<_> = pushes.read().copied().collect();
     let mut hit_events = hit_events(&hits, &pushes);
@@ -1709,6 +1746,7 @@ pub fn motion_prepare(
                 .iter()
                 .any(|((_, a), (at, _))| *a == actor && now - at <= HEARD_MOTION_FOR)
     };
+    let mut carried: HashMap<u32, f32> = HashMap::new();
     for &actor in inputs.keys() {
         if hosts_moves(&frame, actor) {
             // The host's game moves it (`nvf_coop::net::Msg::Actors`).
@@ -1729,8 +1767,20 @@ pub fn motion_prepare(
             root.player_pass = pass.then_some(d);
         } else {
             root.npcs.insert(actor, v);
+            // Standing without a walking body (or carried already): the
+            // residents carry it while the motion moves it.
+            let was = frame.mod_carried.get(&actor).copied();
+            let walked = phys.npcs.contains_key(&actor) && was.is_none();
+            if let Some(slow) = carry_step(walked, v, was, dt) {
+                root.carried.insert(actor, [d[0], d[1]]);
+                carried.insert(actor, slow);
+            }
         }
     }
+    for actor in carried.keys().filter(|a| !frame.mod_carried.contains_key(a)) {
+        info!("codemod motion: a mod's root motion carries actor {actor:08X}, standing: it gets a character");
+    }
+    frame.mod_carried = carried;
 }
 
 /// Start an asked-for motion capture, count its time down, and finish it
@@ -1786,6 +1836,7 @@ fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
             root.player_pass = None;
         } else {
             root.npcs.insert(actor, [0.0, 0.0]);
+            root.carried.remove(&actor);
         }
     }
 }
@@ -2197,6 +2248,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_root_motion_carries_only_an_npc_the_residents_do_not_walk() {
+        assert_eq!(carry_step(false, [30.0, 0.0], None, 0.1), Some(0.0));
+        assert_eq!(carry_step(true, [30.0, 0.0], None, 0.1), None, "a walked NPC's body is its walk's");
+        assert_eq!(carry_step(false, [3.0, 4.0], None, 0.1), None, "a standing NPC's drift carries nothing");
+        // Carried, slow a moment: still carried, until it has been slow a while.
+        assert_eq!(carry_step(false, [3.0, 4.0], Some(0.0), 0.1), Some(0.1));
+        assert_eq!(carry_step(false, [3.0, 4.0], Some(0.25), 0.1), None);
+        let mut root = RootMotionOverride::default();
+        root.carried.insert(7, [1.0, 0.0]);
+        hold_still(&HashSet::from([7]), &mut root);
+        assert!(root.carried.is_empty(), "a stunned NPC is not carried");
+    }
+
+    #[test]
     fn stats_average_both_stages_per_actor() {
         let mut frame = MotionFrame::default();
         frame.record_prepare("m", 4, Duration::from_micros(300));
@@ -2529,6 +2594,7 @@ mod tests {
             player: Some([50.0, 0.0]),
             player_pass: Some([1.0, 0.0, 2.0]),
             npcs: HashMap::from([(7, [10.0, 0.0]), (8, [3.0, 3.0])]),
+            ..Default::default()
         };
         hold_still(&HashSet::from([PLAYER, 7]), &mut root);
         assert_eq!(root.player, Some([0.0, 0.0]));

@@ -784,11 +784,10 @@ get-up's does; then matching takes over. The physical reaction (§9.5) still pow
 limb. You keep the in-place reaction: a stumble takes a second of control. Logs: "hit
 reactions: N clips; stumbles from 4 sides", "a heavy hit from the front (Left Arm 1) stumbles it
 (CLIP)", "the stumble is over; matching takes over". Smoke `codemod-motion-overhaul-stumble`
-(the hit aid cripples Easy Pete's left arm, location 3) [observed, 2026-12-12]. **Open:** an
-NPC standing without a walking body (code-mods-0.4-animation.md) has no capsule for root
-motion to move, so its stumble and get-ups play where it stands, the steps on the spot
-("the capsule was held back"); moving it would need the engine to give it a body while a
-mod's root motion carries it. [design; values by eye]
+(the hit aid cripples Easy Pete's left arm, location 3) [observed, 2026-12-12]. An NPC
+standing without a walking body is given a character while the clip's root carries it
+(code-mods-0.4-animation.md, NPCs standing without a walking body), so its stumble and
+get-ups move it rather than stepping on the spot. [design; values by eye]
 
 ## 10. NPCs
 
@@ -802,9 +801,12 @@ mod's root motion carries it. [design; values by eye]
 second for people near the player (`spatial_query::actors-in-radius`; an actor with a
 race, so creatures stay the game's) and claims the pose of the nearest within 1500 units,
 up to `npc_count` (default 6, 0 none), letting go past 2000 units, at death or past the
-count. Only the pose: their movement stays the game's (no movement claim; the mod's
-capsule moves are not used), and the character simulation follows the capsule through
-`actual-displacement`. The same per-actor motion matching, foot IK, weapon aim, recoil
+count. With the pose it takes their movement (`mod-displacement`; config `npc_root_motion`,
+default on; before 2026-12-12 only the pose, the mod's capsule moves unused): the game's AI
+still says where they go (its walk is the `desired-velocity` the simulation follows), the
+mod's displacement moves them there, and a get-up or a stumble carries them, one standing
+without a walk given a character for it by the engine (§9.7); the character simulation
+follows the capsule through `actual-displacement`. The same per-actor motion matching, foot IK, weapon aim, recoil
 and flinch as the player's run on them, and the head look: the engine's head tracking
 still chooses whom an NPC looks at (the player or another actor near it) but leaves the
 bones to the mod and sends that point as the NPC's `look-target`. The engine sends their real heading as the root yaw (a
@@ -921,7 +923,7 @@ default false): a hit crippling a leg fells people, and you (§9.6). [design]
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
-| D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
+| D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, moved by its displacement where the game's AI sends them; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
 
