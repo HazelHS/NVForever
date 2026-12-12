@@ -410,6 +410,7 @@ impl movement_control::Host for Data {
             shoulder_switch: spec.shoulder_switch,
             follow_lag: spec.follow_lag,
             turn_lag: spec.turn_lag,
+            aim_zoom: spec.aim_zoom,
         }
         .clamped();
         state.record_phase4a_command(&owner, Phase4aCommand::SetCamera { token, spec });

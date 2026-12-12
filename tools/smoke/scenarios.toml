@@ -460,7 +460,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: traversal: (\d+) hurdle, vault and mantle clips', range = [3, 9], label = "the bank's traversal clips are found" },
   { text = "codemod[motion-overhaul]: motion-overhaul: the controller's Sprint button toggles a sprint", label = "the mod asks for the controller sprint toggle (movement-control.set-sprint)" },
   { text = "code mods: a mod holding the player's movement makes the controller's Sprint button a toggle", label = "the engine takes the mod's sprint toggle" },
-  { re = 'code mods: the third-person camera: shoulder switch on, follow lag 0\.\d\d s, turn lag 0\.\d\d s', label = "the engine takes the mod's camera (movement-control.set-camera)" },
+  { re = 'code mods: the third-person camera: shoulder switch on, follow lag 0\.\d\d s, turn lag 0\.\d\d s, aim zoom 50', label = "the engine takes the mod's camera and its aiming zoom (movement-control.set-camera)" },
   { re = 'code mods: back-carried weapons hang in a sling from the chest: grip at \(-11, 8, -15\) from it', label = "the engine takes the mod's sling (movement-control.set-holster)" },
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over \d\.\d\d m, \d\.\d\d m ahead \(at a sprint\): M_Neutral_Traversal_', label = "a sprint at a fence crosses it with no jump" },

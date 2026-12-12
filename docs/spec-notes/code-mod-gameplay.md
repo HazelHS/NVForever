@@ -42,7 +42,7 @@ The same fuel and canonical transfer limits apply as for other gameplay calls.
 [design] A permitted package may supply config.toml of up to 64 KiB with up to
 128 setting tables. Each key is at most 64 bytes. The tables declare float,
 int, bool or text defaults, optional numeric min and max, and an optional
-description. Text and descriptions are at most 4,096 UTF-8 bytes each. The
+description, label and category (a label or category at most 128 bytes, not blank). Text and descriptions are at most 4,096 UTF-8 bytes each. The
 player's codemods.ini is opened without following links from an anchored game
 home directory and read up to 256 KiB. Type or range errors in a mod's
 section use that key's default. Config reload reports effective changes in

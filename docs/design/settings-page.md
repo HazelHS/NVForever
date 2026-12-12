@@ -29,6 +29,8 @@ one is broken. Read §1–§4 for how the page works.
    [design, M3b] The game adds Code Mods after Debug when packages are discovered.
    Its package-driven rows use `config.toml` and `codemods.ini` (§5 and §8.9 of
    [code-mods.md](code-mods.md)), outside the game-wide settings registry and export.
+   Each mod's row is followed by its keys, shown by their `label` and grouped under their
+   `category` headings, which open and close like this page's categories (2026-12-12).
    Display holds the screen, the frame rate, upscaling, anti-aliasing, frame generation and
    latency; Graphics holds what the picture shows (shadows, lighting and effects, water,
    detail and distance). No Graphics row or preset touches a Display row.

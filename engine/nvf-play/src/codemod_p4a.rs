@@ -1865,20 +1865,23 @@ fn publish_camera(
     mut by_mod: ResMut<crate::control::CameraByMod>,
     bindings: Option<ResMut<crate::bindings::Bindings>>,
 ) {
-    let spec = bridge.and_then(|b| b.player_camera()).unwrap_or_default();
+    let asked = bridge.and_then(|b| b.player_camera());
+    let spec = asked.unwrap_or_default();
     let now = crate::control::CameraByMod {
         shoulder_switch: spec.shoulder_switch,
         follow_lag: spec.follow_lag,
         turn_lag: spec.turn_lag,
         left: by_mod.left && spec.shoulder_switch,
+        aim_zoom: asked.map(|s| s.aim_zoom),
     };
     if *by_mod != now {
-        if (by_mod.shoulder_switch, by_mod.follow_lag, by_mod.turn_lag) != (now.shoulder_switch, now.follow_lag, now.turn_lag) {
+        if (by_mod.shoulder_switch, by_mod.follow_lag, by_mod.turn_lag, by_mod.aim_zoom) != (now.shoulder_switch, now.follow_lag, now.turn_lag, now.aim_zoom) {
             info!(
-                "code mods: the third-person camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s",
+                "code mods: the third-person camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s, aim zoom {}",
                 if now.shoulder_switch { "on" } else { "off" },
                 now.follow_lag,
-                now.turn_lag
+                now.turn_lag,
+                now.aim_zoom.map_or_else(|| "the player's".to_owned(), |z| format!("{z:.0}"))
             );
         }
         *by_mod = now;
@@ -2049,7 +2052,7 @@ mod tests {
         let a = owner("mod-a");
         let tok = |t| HandleToken::new(t).unwrap();
         let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
-        let spec = CameraSpec { shoulder_switch: true, follow_lag: 0.1, turn_lag: 9.0 };
+        let spec = CameraSpec { shoulder_switch: true, follow_lag: 0.1, turn_lag: 9.0, aim_zoom: 80.0 };
         let set = |t| Phase4aCommand::SetCamera { token: tok(t), spec };
         bridge.apply_actions(&[cmd(set(1))]);
         assert_eq!(bridge.player_camera(), None, "no claim yet");
@@ -2057,7 +2060,7 @@ mod tests {
             cmd(Phase4aCommand::ClaimMovement { token: tok(1), actor: PLAYER, mode: RootMotionMode::ModDisplacement }),
             cmd(set(1)),
         ]);
-        assert_eq!(bridge.player_camera(), Some(CameraSpec { turn_lag: 1.0, ..spec }), "the lag kept within a second");
+        assert_eq!(bridge.player_camera(), Some(CameraSpec { turn_lag: 1.0, aim_zoom: 50.0, ..spec }), "the lag kept within a second, the zoom within 50");
         bridge.apply_actions(&[cmd(Phase4aCommand::ReleaseMovement { token: tok(1) })]);
         assert_eq!(bridge.player_camera(), None, "released");
     }

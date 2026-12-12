@@ -578,15 +578,12 @@ pub const HOLSTERED_SHOULDER: [f32; 2] = [0.0, -10.0];
 /// Goodsprings, among 35-50 across, 0-10 up and 60-100 behind: 40/5/60 cut the rifle off at
 /// the bottom, 45/10 pushed the head into the corner, 80 or more left the shoulder small].
 pub const AIM_SHOULDER: [f32; 2] = [35.0, 5.0];
-/// How much closer than the wheel's distance it comes, game units: 0 no zoom, at most 50
-/// [design: owner 2026-12-11, "the camera zoom when aiming option slider should start at
-/// 0 and go up to 50", 0 being no zoom; it was a distance behind, 70 of 40 to 170].
-pub const AIM_ZOOM: f32 = 50.0;
+pub const AIM_DISTANCE: f32 = 70.0;
 /// The spots' sliders: sideways, up, and the aiming spot's distance, from the first to the
 /// second, game units in whole steps of [`SPOT_SLIDER_STEP`] [design].
 pub const SPOT_X: (f32, f32) = (-60.0, 60.0);
 pub const SPOT_Z: (f32, f32) = (-40.0, 40.0);
-pub const AIM_ZOOMS: (f32, f32) = (0.0, 50.0);
+pub const AIM_DISTANCES: (f32, f32) = (40.0, 170.0);
 pub const SPOT_SLIDER_STEP: f32 = 5.0;
 /// The third-person camera's spot (its shoulder offset and distance) glides to another spot,
 /// starting and stopping softly, in about this many seconds at any frame rate (a
@@ -659,8 +656,8 @@ impl Default for HolsteredCamera {
 }
 
 /// The aiming camera spot (the settings page's Gameplay › Camera rows): on, in third person
-/// with a gun drawn and the aim (Block) held, the camera comes in to `spot`, `zoom` closer
-/// than the wheel's distance, close behind the right shoulder, and goes back as
+/// with a gun drawn and the aim (Block) held, the camera comes in to `spot`, `distance` behind
+/// (no farther than the wheel's distance), close behind the right shoulder, and goes back as
 /// the aim is let go ([`ease_spot`]) [design: owner 2026-12-08, #6536, off by
 /// default until the owner settles it; not in the original].
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
@@ -668,13 +665,13 @@ pub struct AimCamera {
     pub on: bool,
     /// Right and up of the pivot, game units, as [`ControlSettings::shoulder`].
     pub spot: [f32; 2],
-    /// How much closer than the wheel's distance, game units.
-    pub zoom: f32,
+    /// How far behind, game units.
+    pub distance: f32,
 }
 
 impl Default for AimCamera {
     fn default() -> Self {
-        AimCamera { on: false, spot: AIM_SHOULDER, zoom: AIM_ZOOM }
+        AimCamera { on: false, spot: AIM_SHOULDER, distance: AIM_DISTANCE }
     }
 }
 
@@ -699,10 +696,15 @@ impl CameraSpot {
 /// The spot the third-person camera goes to: its shoulder offset (right, up) and its
 /// distance behind. The aiming spot while that is on and a gun is aimed (`gun_aimed`), never
 /// farther than the wheel's `zoom`; else the holstered spot while that is on and the weapon
-/// is away; else the `drawn` shoulder; both of those at the wheel's distance.
-pub fn wanted_spot(drawn: [f32; 2], zoom: f32, holstered: Option<&HolsteredCamera>, aiming: Option<&AimCamera>, weapon_out: bool, gun_aimed: bool) -> (CameraSpot, [f32; 3]) {
+/// is away; else the `drawn` shoulder; both of those at the wheel's distance. A code mod's
+/// aim zoom (`mod_zoom`, [`CameraByMod::aim_zoom`]) takes the aiming distance's place: that
+/// many units nearer than the wheel's distance, never past the shoulder.
+pub fn wanted_spot(drawn: [f32; 2], zoom: f32, holstered: Option<&HolsteredCamera>, aiming: Option<&AimCamera>, weapon_out: bool, gun_aimed: bool, mod_zoom: Option<f32>) -> (CameraSpot, [f32; 3]) {
     match (aiming.filter(|a| a.on && gun_aimed), holstered.filter(|h| h.on && !weapon_out)) {
-        (Some(a), _) => (CameraSpot::Aiming, [a.spot[0], a.spot[1], (zoom - a.zoom).max(0.0)]),
+        (Some(a), _) => {
+            let behind = mod_zoom.map_or(zoom.min(a.distance), |near| (zoom - near).max(0.0));
+            (CameraSpot::Aiming, [a.spot[0], a.spot[1], behind])
+        }
         (None, Some(h)) => (CameraSpot::Holstered, [h.spot[0], h.spot[1], zoom]),
         (None, None) => (CameraSpot::Drawn, [drawn[0], drawn[1], zoom]),
     }
@@ -829,6 +831,7 @@ pub struct SprintByMod {
 /// by `crate::codemod_p4a`) [design: owner 2026-12-10, the motion overhaul's camera]:
 /// - `shoulder_switch`: the Camera Left Shoulder and Camera Right Shoulder controls put the
 ///   camera behind that shoulder (`left`), its spots mirrored ([`shoulder_side`]);
+/// - `aim_zoom`: the aiming spot's distance, as nearer than the wheel's;
 /// - `follow_lag`, `turn_lag`: a spring arm's lag, seconds the camera takes to follow most
 ///   of the player's moves and the view's turns ([`lag_share`]); the turn's lag stands
 ///   aside while a gun is aimed, so the crosshair stays where the shots go.
@@ -839,6 +842,10 @@ pub struct CameraByMod {
     pub turn_lag: f32,
     /// The camera is behind the left shoulder.
     pub left: bool,
+    /// While a mod sets the camera: how much nearer than the wheel's distance the aiming
+    /// spot comes, game units ([`wanted_spot`]); the settings page's Aiming camera
+    /// distance then shows as set by a code mod.
+    pub aim_zoom: Option<f32>,
 }
 
 /// The camera's spot (right, up, behind) behind the shoulder the switch picked: the left
@@ -1678,6 +1685,11 @@ pub(crate) fn add_detached_camera(app: &mut App) {
     crate::settings::set_disabled_status(app, "detached-camera", |w| by_mod(w).then_some("On (set by a code mod)"));
     crate::settings::set_disabled_status(app, "detached-camera-weapon-out", |w| by_mod(w).then_some("On (set by a code mod)"));
     crate::settings::set_disabled_status(app, "detached-camera-sneak", |w| by_mod(w).then_some("Full (set by a code mod)"));
+    // A mod setting the camera (`movement-control.set-camera`) sets the aiming spot's
+    // distance by its own aim zoom ([`CameraByMod::aim_zoom`]).
+    crate::settings::set_disabled_status(app, "aim-shoulder-camera-distance", |w| {
+        w.get_resource::<CameraByMod>().is_some_and(|m| m.aim_zoom.is_some()).then_some("Set by a code mod")
+    });
 }
 
 /// The camera: at the eye in first person; behind the shoulder in third person (turned by
@@ -1734,7 +1746,8 @@ pub fn place_camera(
     let drawn = settings.map_or(DEFAULT_SHOULDER, |s| s.shoulder);
     let zoom = crate::vanity::camera_distance(control.distance, vanity.as_deref());
     let gun_aimed = control.aiming && control.weapon_out && !combat.as_deref().is_some_and(crate::combat::Combat::player_weapon_blocks);
-    let (spot, wanted) = wanted_spot(drawn, zoom, holstered.as_deref(), aiming.as_deref(), control.weapon_out, gun_aimed);
+    let mod_zoom = by_mod.as_deref().and_then(|m| m.aim_zoom);
+    let (spot, wanted) = wanted_spot(drawn, zoom, holstered.as_deref(), aiming.as_deref(), control.weapon_out, gun_aimed, mod_zoom);
     let wanted = shoulder_side(wanted, by_mod.as_deref());
     let (at, arrived, speed) = &mut *eased;
     let glide = if spot == CameraSpot::Aiming || *arrived == Some(CameraSpot::Aiming) { AIM_GLIDE } else { SPOT_GLIDE };
@@ -2306,13 +2319,16 @@ mod tests {
         let (drawn, zoom) = (DEFAULT_SHOULDER, 170.0);
         let holstered = HolsteredCamera { on: true, ..default() };
         let aiming = AimCamera { on: true, ..default() };
-        let at = |h: Option<&HolsteredCamera>, a: Option<&AimCamera>, out: bool, aimed: bool, zoom: f32| wanted_spot(drawn, zoom, h, a, out, aimed);
+        let at = |h: Option<&HolsteredCamera>, a: Option<&AimCamera>, out: bool, aimed: bool, zoom: f32| wanted_spot(drawn, zoom, h, a, out, aimed, None);
         // A gun aimed: the aiming spot, close behind the shoulder.
-        assert_eq!(at(Some(&holstered), Some(&aiming), true, true, zoom), (CameraSpot::Aiming, [AIM_SHOULDER[0], AIM_SHOULDER[1], zoom - AIM_ZOOM]));
-        // The zoom is from the wheel's distance, never past the shoulder; none leaves it.
-        assert_eq!(at(None, Some(&aiming), true, true, MIN_DISTANCE).1[2], MIN_DISTANCE - AIM_ZOOM);
-        assert_eq!(at(None, Some(&AimCamera { zoom: 200.0, ..aiming }), true, true, zoom).1[2], 0.0);
-        assert_eq!(at(None, Some(&AimCamera { zoom: 0.0, ..aiming }), true, true, zoom).1[2], zoom);
+        assert_eq!(at(Some(&holstered), Some(&aiming), true, true, zoom), (CameraSpot::Aiming, [AIM_SHOULDER[0], AIM_SHOULDER[1], AIM_DISTANCE]));
+        // Zoomed in closer than the aiming distance, the camera does not go back out.
+        assert_eq!(at(None, Some(&aiming), true, true, MIN_DISTANCE).1[2], MIN_DISTANCE);
+        // A mod's aim zoom: nearer than the wheel's distance, never past the shoulder; 0 none.
+        let by_mod = |near: f32, zoom: f32| wanted_spot(drawn, zoom, None, Some(&aiming), true, true, Some(near)).1[2];
+        assert_eq!(by_mod(50.0, zoom), zoom - 50.0);
+        assert_eq!(by_mod(50.0, MIN_DISTANCE), (MIN_DISTANCE - 50.0).max(0.0));
+        assert_eq!(by_mod(0.0, zoom), zoom);
         // Drawn and not aimed (or blocking with a melee weapon: not `gun_aimed`), the drawn
         // shoulder at the wheel's distance; away, the holstered spot.
         assert_eq!(at(Some(&holstered), Some(&aiming), true, false, zoom), (CameraSpot::Drawn, [drawn[0], drawn[1], zoom]));
@@ -2328,7 +2344,7 @@ mod tests {
         let ranges = [
             (SPOT_X, vec![-60.0, HOLSTERED_SHOULDER[0], DEFAULT_SHOULDER[0], AIM_SHOULDER[0], 60.0]),
             (SPOT_Z, vec![-40.0, HOLSTERED_SHOULDER[1], AIM_SHOULDER[1], 40.0]),
-            (AIM_ZOOMS, vec![0.0, AIM_ZOOM]),
+            (AIM_DISTANCES, vec![40.0, AIM_DISTANCE, DEFAULT_DISTANCE]),
         ];
         for (range, stops) in ranges {
             let slider = crate::settings::Slider::choice(spot_stops(range), |_| 0.0, |_, _| {}, |_| String::new());

@@ -288,9 +288,9 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
 - On the page: On: in third person, aiming a gun brings the camera in close behind your right
   shoulder, set below; letting go takes it back. Off: it stays where it is.
 - In full: On: in third person, holding Block (aim) with a gun drawn brings the camera in
-  closer behind your right shoulder, looking past it: 35 to the right, 5 up and 50 nearer
-  than the mouse wheel's distance by default (not aiming: 40, −10 and the wheel's
-  distance, 170 at the start, so 120 behind). Letting go takes it back. It glides there and back
+  close behind your right shoulder, looking past it: 35 to the right, 5 up and 70 behind by
+  default (not aiming: 40, −10 and the mouse wheel's distance, 170 at the start), never
+  farther than the wheel has it. Letting go takes it back. It glides there and back
   quicker than between the holstered and drawn spots, the same at any frame rate. The crosshair is the camera's line
   there too, so shots still go where it shows. Blocking with fists or a melee weapon leaves
   the camera where it is. Off: the camera stays put while you aim. Not in the original.
@@ -313,13 +313,14 @@ Android-specific rows and HUD compatibility are documented in [the Android setti
   off.
 - Registered in `engine/nvf-play/src/player.rs`
 
-### `aim-shoulder-camera-distance`: Aiming camera zoom
+### `aim-shoulder-camera-distance`: Aiming camera distance
 
-- On the page: How much closer the camera comes while you aim, in game units: 0 no zoom, up
-  to 50 nearer than the mouse wheel has it.
-- A slider: 0 to 50 in steps of 5; 50 by default (owner 2026-12-11; it was the distance
-  behind, 40 to 170). Greyed while Closer camera while aiming is
-  off.
+- On the page: How far behind you the camera sits while you aim, in game units, never farther
+  than the mouse wheel has it (170 at the start).
+- A slider: 40 to 170 in steps of 5; 70 by default. Greyed while Closer camera while aiming is
+  off. While a code mod sets the camera (`movement-control.set-camera`), it shows "Set by a
+  code mod": the mod's own aiming zoom places the camera (the motion overhaul's Code Mods ›
+  Camera › Aiming zoom).
 - Registered in `engine/nvf-play/src/player.rs`
 
 ### `vanity-camera-key`: Vanity camera on a key

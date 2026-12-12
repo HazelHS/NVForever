@@ -585,6 +585,14 @@ Defaults come from the mod's `config.toml`. The player's values are in
 mod's keys with their types and descriptions from `config.toml`. Changes are delivered as
 an `on-config-changed` export call.
 
+A key's table may also give a `label`, the name the page shows (the key without one), and
+a `category`, a heading to group it under (each at most 128 bytes). The page lists a mod's
+keys in the order `config.toml` writes them: those with no category first, then each
+category under a heading that opens and closes as the page's own categories do, the
+categories in the order their first key appears. The note under a chosen key names the key
+`codemods.ini` stores (`ConfigSchema::groups`, `pause::codemod_settings`). [design:
+owner 2026-12-12]
+
 ### 8.10 `ui` (`ui`)
 
 ```wit

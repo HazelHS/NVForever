@@ -573,7 +573,7 @@ impl Plugin for PlayerPlugin {
         // 2026-12-08, #6536].
         type Holstered = crate::control::HolsteredCamera;
         type Aiming = crate::control::AimCamera;
-        use crate::control::{spot_part, spot_stops, spot_units, AIM_ZOOMS, SPOT_X, SPOT_Z};
+        use crate::control::{spot_part, spot_stops, spot_units, AIM_DISTANCES, SPOT_X, SPOT_Z};
         for s in [
             crate::settings::Setting {
                 key: "holstered-camera",
@@ -646,13 +646,13 @@ impl Plugin for PlayerPlugin {
             crate::settings::Setting::slider(
                 "aim-shoulder-camera-distance",
                 crate::pause::GROUP_MENUS,
-                "Aiming camera zoom",
-                "How much closer the camera comes while you aim, in game units: 0 no zoom, up to 50 nearer than the mouse wheel has it.",
+                "Aiming camera distance",
+                "How far behind you the camera sits while you aim, in game units, never farther than the mouse wheel has it (170 at the start).",
                 crate::settings::Slider::choice(
-                    spot_stops(AIM_ZOOMS),
-                    |w| spot_part(w.resource::<Aiming>().zoom, AIM_ZOOMS),
-                    |w, v| w.resource_mut::<Aiming>().zoom = spot_units(v, AIM_ZOOMS),
-                    |v| format!("{:.0}", spot_units(v, AIM_ZOOMS)),
+                    spot_stops(AIM_DISTANCES),
+                    |w| spot_part(w.resource::<Aiming>().distance, AIM_DISTANCES),
+                    |w, v| w.resource_mut::<Aiming>().distance = spot_units(v, AIM_DISTANCES),
+                    |v| format!("{:.0}", spot_units(v, AIM_DISTANCES)),
                 ),
             ),
         ] {

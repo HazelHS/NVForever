@@ -901,6 +901,18 @@ to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
 in the Relaxed style at ease (§7.2). `fall` (bool, default true) and `fall_player` (bool,
 default false): a hit crippling a leg fells people, and you (§9.6). [design]
 
+**On the settings page** (as built, 2026-12-12): every key has a `label` and a `category`,
+so the pause menu's Settings › Code Mods tab lists the overhaul's settings under the
+headings Camera, Weapon sling, Aiming, Hits and falls, Style, Head look, People and
+Controller, in that order (`code-mods.md` §8.9). The mod's options live there, not in
+the game's own tabs: the holster sling, the camera's shoulder switch and lags, and the
+aiming zoom (`camera_aim_zoom`, 0 to 50 nearer than the wheel's distance, 50 by default,
+sent in `movement-control.set-camera`'s `aim-zoom`). The game's Aiming camera distance row is
+its own again (70 behind, 40 to 170) and shows "Set by a code mod" while the mod sets the
+camera. The few game rows the mod overrides stay where they are and say so (Detached
+third-person camera and its sneak and weapon-out rows, Lean, the shoulder controls). New
+options go in `config.toml` with a label and a category. [design: owner 2026-12-12]
+
 ## 14. Tools
 
 - `motion-bake import --profile P --clips C --source DIR --out BANK`: bake the

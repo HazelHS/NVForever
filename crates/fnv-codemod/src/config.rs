@@ -8,6 +8,8 @@ pub const MAX_INI_BYTES: usize = 256 * 1024;
 pub const MAX_CONFIG_KEYS: usize = 128;
 pub const MAX_CONFIG_KEY_BYTES: usize = 64;
 pub const MAX_CONFIG_TEXT_BYTES: usize = 4096;
+/// A setting's shown name and its category heading.
+pub const MAX_CONFIG_LABEL_BYTES: usize = 128;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConfigValue {
@@ -23,12 +25,21 @@ pub struct ConfigKey {
     pub min: Option<ConfigValue>,
     pub max: Option<ConfigValue>,
     pub description: Option<String>,
+    /// The name the settings page shows; the key when absent.
+    pub label: Option<String>,
+    /// The heading the settings page groups the setting under; none puts it first.
+    pub category: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ConfigSchema {
     pub keys: BTreeMap<String, ConfigKey>,
+    /// The keys in the order config.toml writes them.
+    pub order: Vec<String>,
 }
+
+/// One heading of a mod's settings and its keys, in config.toml order.
+pub type ConfigGroup<'a> = (Option<&'a str>, Vec<(&'a str, &'a ConfigKey)>);
 
 fn valid_value(value: &ConfigValue) -> bool {
     match value {
@@ -75,10 +86,16 @@ impl ConfigSchema {
             text.len() <= MAX_CONFIG_BYTES,
             "config.toml exceeds its byte limit"
         );
-        let raw: toml::Table = toml::from_str(text)?;
+        let raw: BTreeMap<String, toml::Spanned<toml::Value>> = toml::from_str(text)?;
         ensure!(raw.len() <= MAX_CONFIG_KEYS, "too many settings");
+        let mut order: Vec<(usize, String)> = raw
+            .iter()
+            .map(|(key, row)| (row.span().start, key.clone()))
+            .collect();
+        order.sort();
         let mut keys = BTreeMap::new();
         for (key, row) in raw {
+            let row = row.into_inner();
             ensure!(
                 !key.is_empty()
                     && key.len() <= MAX_CONFIG_KEY_BYTES
@@ -113,20 +130,26 @@ impl ConfigSchema {
                     .map(|value| typed(value).with_context(|| format!("{key}: invalid {name}")))
                     .transpose()
             };
-            let description = row
-                .get("description")
-                .map(|v| {
-                    v.as_str()
-                        .filter(|s| s.len() <= MAX_CONFIG_TEXT_BYTES)
-                        .map(str::to_owned)
-                        .with_context(|| format!("{key}: invalid description"))
-                })
-                .transpose()?;
+            let words = |name: &str, most: usize| {
+                row.get(name)
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| s.len() <= most && !s.trim().is_empty())
+                            .map(|s| s.trim().to_owned())
+                            .with_context(|| format!("{key}: invalid {name}"))
+                    })
+                    .transpose()
+            };
+            let description = words("description", MAX_CONFIG_TEXT_BYTES)?;
+            let label = words("label", MAX_CONFIG_LABEL_BYTES)?;
+            let category = words("category", MAX_CONFIG_LABEL_BYTES)?;
             let setting = ConfigKey {
                 default: field("default")?.with_context(|| format!("{key}: missing default"))?,
                 min: field("min")?,
                 max: field("max")?,
                 description,
+                label,
+                category,
             };
             ensure!(
                 setting.contains(&setting.default),
@@ -134,7 +157,37 @@ impl ConfigSchema {
             );
             keys.insert(key, setting);
         }
-        Ok(Self { keys })
+        Ok(Self {
+            keys,
+            order: order.into_iter().map(|(_, key)| key).collect(),
+        })
+    }
+
+    /// The settings grouped by category for the settings page: the uncategorised
+    /// first, then each category where its first key stands, keys in file order.
+    pub fn groups(&self) -> Vec<ConfigGroup<'_>> {
+        let mut groups: Vec<ConfigGroup<'_>> = Vec::new();
+        let ordered = self
+            .order
+            .iter()
+            .filter_map(|key| self.keys.get_key_value(key))
+            .chain(self.keys.iter().filter(|(key, _)| !self.order.contains(key)));
+        for (key, setting) in ordered {
+            let category = setting.category.as_deref();
+            let at = match groups.iter().position(|(c, _)| *c == category) {
+                Some(at) => at,
+                None if category.is_none() => {
+                    groups.insert(0, (None, Vec::new()));
+                    0
+                }
+                None => {
+                    groups.push((category, Vec::new()));
+                    groups.len() - 1
+                }
+            };
+            groups[at].1.push((key, setting));
+        }
+        groups
     }
 
     pub(crate) fn read(anchor: &AnchoredDir) -> Result<Self> {
@@ -199,6 +252,60 @@ pub(crate) fn overrides(home: &Path) -> String {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn labels_and_categories_group_settings_in_the_order_config_toml_writes_them() {
+        let schema = ConfigSchema::parse(
+            r#"
+beta = { type = "text", default = "x", label = " Beta ", category = "Look" }
+
+[zeta]
+type = "bool"
+default = true
+label = "Zeta on"
+category = "Look"
+
+[alpha]
+type = "float"
+default = 0.5
+min = 0
+max = 1
+
+[mid]
+type = "int"
+default = 3
+category = "Camera"
+"#,
+        )
+        .unwrap();
+        assert_eq!(schema.order, ["beta", "zeta", "alpha", "mid"]);
+        assert_eq!(schema.keys["beta"].label.as_deref(), Some("Beta"));
+        assert_eq!(schema.keys["alpha"].label, None);
+        let groups: Vec<(Option<&str>, Vec<&str>)> = schema
+            .groups()
+            .into_iter()
+            .map(|(c, keys)| (c, keys.into_iter().map(|(k, _)| k).collect()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                (None, vec!["alpha"]),
+                (Some("Look"), vec!["beta", "zeta"]),
+                (Some("Camera"), vec!["mid"]),
+            ]
+        );
+        for bad in [
+            "[a]\ntype = \"bool\"\ndefault = true\nlabel = 3\n",
+            "[a]\ntype = \"bool\"\ndefault = true\ncategory = \"  \"\n",
+        ] {
+            assert!(ConfigSchema::parse(bad).is_err(), "{bad}");
+        }
+        let long = format!(
+            "[a]\ntype = \"bool\"\ndefault = true\nlabel = \"{}\"\n",
+            "x".repeat(MAX_CONFIG_LABEL_BYTES + 1)
+        );
+        assert!(ConfigSchema::parse(&long).is_err());
+    }
 
     #[test]
     fn overrides_reject_linked_paths_and_enforce_the_handle_limit() {

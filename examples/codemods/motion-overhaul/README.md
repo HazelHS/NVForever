@@ -205,9 +205,11 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   Ammo Swap then act on a hold of those buttons), and the camera follows a
   little late, as a spring arm lags: `camera_follow_lag` (0.12 s) behind
   your moves, `camera_turn_lag` (0.06 s, none while aiming) behind the
-  view's turns. `camera_shoulder_switch` turns the switch off. The aiming
-  camera's zoom is the engine's own: Gameplay › Camera › Closer camera
-  while aiming, and its Aiming camera zoom.
+  view's turns. `camera_shoulder_switch` turns the switch off. With the
+  game's Gameplay › Camera › Closer camera while aiming on, the camera
+  comes `camera_aim_zoom` (50) units nearer than the wheel's distance while
+  you aim a gun; the game's Aiming camera distance row then shows as set
+  by a code mod.
 - **People near you.** Up to `npc_count` (6) people within about 1500
   units are animated by the same motion matching, and move by it where
   the game's AI sends them, so a stumble or a get-up carries them

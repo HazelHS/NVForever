@@ -6186,7 +6186,7 @@ fn drawn_now(world: &mut World) -> Drawn {
     let code_mods = (matches!(page, Page::Settings { .. }) && view.scope == codemod_settings::SCOPE)
         .then(|| world.get_resource::<crate::codemods::Launch>())
         .flatten()
-        .map(|launch| (view.code_mods.clone(), codemod_settings::rows(launch)));
+        .map(|launch| (view.code_mods.clone(), codemod_settings::rows(launch, &view.code_mods)));
     Drawn {
         page,
         code_mods,

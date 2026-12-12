@@ -1750,7 +1750,7 @@ fn look_for_npcs(dt: f32) {
     }
 }
 
-/// Sends the camera (config `camera_*`), the controller's sprint (`pad_sprint_toggle`)
+/// Sends the camera (config `camera_*`, the aiming zoom too), the controller's sprint (`pad_sprint_toggle`)
 /// and the holster (`holster_*`) on the player's movement claim.
 fn send_movement_settings(movement: MovementClaim) {
     // The third-person camera: the shoulder switch (a tap of the D-pad's sides) and a
@@ -1762,13 +1762,15 @@ fn send_movement_settings(movement: MovementClaim) {
         shoulder_switch: config::get_bool("camera_shoulder_switch").unwrap_or(true),
         follow_lag: lag("camera_follow_lag", 0.12),
         turn_lag: lag("camera_turn_lag", 0.06),
+        aim_zoom: config::get_float("camera_aim_zoom").map_or(50.0, |v| v as f32).clamp(0.0, 50.0),
     };
     match movement_control::set_camera(movement, camera) {
         Ok(()) => info(&format!(
-            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s",
+            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s, aim zoom {:.0}",
             if camera.shoulder_switch { "on" } else { "off" },
             camera.follow_lag,
-            camera.turn_lag
+            camera.turn_lag,
+            camera.aim_zoom
         )),
         Err(e) => warn(&format!("motion-overhaul: the camera stays the engine's: {}", e.message)),
     }

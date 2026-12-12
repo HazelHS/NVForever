@@ -245,6 +245,10 @@ interface movement-control {
         // most 1. The turn's lag stands aside while aiming.
         follow-lag: f32,
         turn-lag: f32,
+        // Game units the camera comes nearer than the mouse wheel's distance
+        // while a gun is aimed with the aiming camera on, 0 to 50 (0: no
+        // nearer); it takes the place of the player's Aiming camera distance.
+        aim-zoom: f32,
     }
 
     set-camera: func(claim: movement-claim, spec: camera-spec) -> result<_, error>;

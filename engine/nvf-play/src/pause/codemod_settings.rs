@@ -1,4 +1,11 @@
 //! The Settings rail's package-driven tab. Its rows belong to codemods.ini.
+//!
+//! Each mod is a row (on or off), then while it is on its settings in config.toml's
+//! order: the ones with no `category` first, then each category under a heading the keys
+//! can choose, open by default, that Enter or a click opens and closes and Left and Right
+//! close and open, as the page's own tabs do (`crate::settings_view`). A setting shows its
+//! `label`, or its key without one; the note names the key that codemods.ini stores
+//! [design: config.toml labels and categories, 2026-12-12].
 
 use super::*;
 use crate::codemods::{self, config_value_text, Launch};
@@ -13,6 +20,8 @@ pub(super) struct Panel {
     first: usize,
     modal: Option<Modal>,
     status: Option<&'static str>,
+    /// The headings closed, by mod and category; every heading starts open.
+    closed: std::collections::BTreeSet<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +34,7 @@ enum Modal {
     Edit {
         id: String,
         key: String,
+        title: String,
         value: String,
         confirm: bool,
     },
@@ -44,6 +54,8 @@ pub(super) struct Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Package { enabled: bool },
+    /// A category's heading: how many settings it holds, and whether they are listed.
+    Heading { count: usize, open: bool },
     Bool,
     Text,
     Int,
@@ -59,7 +71,7 @@ fn row_kind(key: &ConfigKey) -> (Kind, &'static str) {
     }
 }
 
-pub(super) fn rows(launch: &Launch) -> Vec<Row> {
+pub(super) fn rows(launch: &Launch, panel: &Panel) -> Vec<Row> {
     let mut rows = Vec::new();
     for (id, package) in launch.packages() {
         let enabled = launch.enabled(id);
@@ -86,14 +98,33 @@ pub(super) fn rows(launch: &Launch) -> Vec<Row> {
             kind: Kind::Package { enabled },
             available: launch.can_toggle(id),
         });
-        if enabled {
-            for (key, setting) in launch
-                .schema(id)
-                .into_iter()
-                .flat_map(|schema| &schema.keys)
-            {
+        let Some(schema) = launch.schema(id).filter(|_| enabled) else {
+            continue;
+        };
+        for (category, keys) in schema.groups() {
+            if let Some(category) = category {
+                let open = !panel.closed.contains(&(id.to_owned(), category.to_owned()));
+                rows.push(Row {
+                    id: id.into(),
+                    key: None,
+                    label: category.to_owned(),
+                    detail: tr(HEADING_NOTE).to_owned(),
+                    value: String::new(),
+                    kind: Kind::Heading {
+                        count: keys.len(),
+                        open,
+                    },
+                    available: true,
+                });
+                if !open {
+                    continue;
+                }
+            }
+            for (key, setting) in keys {
                 let (kind, name) = row_kind(setting);
-                let mut detail = tr(name).to_owned();
+                let mut detail = fnv_util::words::trf("Key: {key}.", &[("key", &key)]);
+                detail.push(' ');
+                detail.push_str(tr(name));
                 if let Some(min) = &setting.min {
                     detail.push_str(&format!("  {} {}", tr("Minimum"), config_value_text(min)));
                 }
@@ -106,8 +137,8 @@ pub(super) fn rows(launch: &Launch) -> Vec<Row> {
                 }
                 rows.push(Row {
                     id: id.into(),
-                    key: Some(key.clone()),
-                    label: key.clone(),
+                    key: Some(key.to_owned()),
+                    label: setting.label.clone().unwrap_or_else(|| key.to_owned()),
                     detail,
                     value: launch.configurable_value(id, key, setting),
                     kind,
@@ -148,6 +179,25 @@ impl Panel {
         if focus != SettingsFocus::Rows {
             return false;
         }
+        if clicked.is_none() {
+            let fold = if pressed.just(KeyCode::ArrowLeft) {
+                Some(false)
+            } else if pressed.just(KeyCode::ArrowRight) {
+                Some(true)
+            } else {
+                None
+            };
+            if let Some(open) = fold {
+                let rows = rows(launch, self);
+                if let Some(row) = rows
+                    .get(self.selected)
+                    .filter(|row| matches!(row.kind, Kind::Heading { .. }))
+                {
+                    self.fold(row, open);
+                    return true;
+                }
+            }
+        }
         let step = match clicked {
             Some(PauseButton::CodeModsMove(step)) => step * lines as i32,
             _ if pressed.just(KeyCode::PageUp) => -(lines as i32),
@@ -164,7 +214,7 @@ impl Panel {
         if clicked_row.is_none() && step == 0 && (!take || clicked.is_some()) {
             return false;
         }
-        let rows = rows(launch);
+        let rows = rows(launch, self);
         let index =
             clicked_row.unwrap_or_else(|| self.selected.saturating_add_signed(step as isize));
         self.select(index, rows.len(), lines);
@@ -178,9 +228,19 @@ impl Panel {
         true
     }
 
+    fn fold(&mut self, row: &Row, open: bool) {
+        let place = (row.id.clone(), row.label.clone());
+        if open {
+            self.closed.remove(&place);
+        } else {
+            self.closed.insert(place);
+        }
+    }
+
     fn activate(&mut self, launch: &Launch, row: &Row, commands: &mut Commands) {
         let id = row.id.clone();
         match row.kind {
+            Kind::Heading { open, .. } => self.fold(row, !open),
             Kind::Package { enabled: false } => {
                 let permissions = launch
                     .packages()
@@ -205,6 +265,7 @@ impl Panel {
                 self.modal = Some(Modal::Edit {
                     id,
                     key: row.key.clone().unwrap(),
+                    title: row.label.clone(),
                     value: row.value.clone(),
                     confirm: true,
                 });
@@ -312,6 +373,20 @@ pub(super) fn draw(
     let mut note_top = OPTIONS_TOP;
     for (i, row) in rows.iter().enumerate().skip(first).take(lines) {
         let selected = d.focus == SettingsFocus::Rows && panel.selected == i;
+        if let Kind::Heading { count, open } = row.kind {
+            title_line(
+                root,
+                look,
+                &row.label,
+                count,
+                open,
+                Some((PauseButton::CodeModsRow(i), selected)),
+                lb,
+                note_top,
+            );
+            note_top += OPTION_ROW;
+            continue;
+        }
         let value = match row.kind {
             Kind::Bool => tr(if row.value == "true" { "On" } else { "Off" }),
             _ => &row.value,
@@ -390,11 +465,11 @@ fn draw_modal(root: &mut ChildSpawnerCommands, f: &Faces, lb: ListBox, modal: &M
             *confirm,
         ),
         Modal::Edit {
-            key,
+            title,
             value,
             confirm,
             ..
-        } => (key.clone(), format!("{value}|"), tr("Save"), *confirm),
+        } => (title.clone(), format!("{value}|"), tr("Save"), *confirm),
     };
     let width = lb.width.min(640.0);
     let left = lb.left + (lb.width - width) / 2.0;
@@ -519,6 +594,71 @@ mod tests {
 
         click(&mut world, PauseButton::CodeModsRow(0));
         assert!(!world.resource::<Launch>().enabled("new-mod"));
+    }
+
+    #[test]
+    fn a_mods_settings_show_their_labels_under_category_headings_that_fold() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = fnv_install::EngineHome::new(tmp.path());
+        let folder = installed(&home, "grouped", &["config"], &[]);
+        std::fs::write(
+            folder.join("config.toml"),
+            r#"
+[zoom]
+type = "float"
+label = "Aiming zoom"
+category = "Camera"
+default = 50.0
+min = 0.0
+max = 50.0
+
+[plain]
+type = "bool"
+default = true
+
+[sling]
+type = "bool"
+label = "Sling at your side"
+category = "Weapon sling"
+default = true
+
+[lag]
+type = "float"
+label = "Follow lag"
+category = "Camera"
+default = 0.1
+"#,
+        )
+        .unwrap();
+        discover(&home).set_enabled("grouped", Some("config")).unwrap();
+        let launch = discover(&home);
+        let shown = |panel: &Panel| {
+            rows(&launch, panel)
+                .into_iter()
+                .map(|row| match row.kind {
+                    Kind::Heading { count, open } => format!("[{}] {count} {open}", row.label),
+                    _ => row.label,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut panel = Panel::default();
+        assert_eq!(
+            shown(&panel)[1..],
+            ["plain", "[Camera] 2 true", "Aiming zoom", "Follow lag", "[Weapon sling] 1 true", "Sling at your side"]
+        );
+        let all = rows(&launch, &panel);
+        assert!(all[3].detail.starts_with("Key: zoom."), "{}", all[3].detail);
+        panel.fold(&all[2], false);
+        assert_eq!(
+            shown(&panel)[1..],
+            ["plain", "[Camera] 2 false", "[Weapon sling] 1 true", "Sling at your side"]
+        );
+        let commands_world = World::new();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &commands_world);
+        let closed = rows(&launch, &panel);
+        panel.activate(&launch, &closed[2], &mut commands);
+        assert_eq!(shown(&panel)[3], "Aiming zoom", "Enter opens it again");
     }
 
     #[test]

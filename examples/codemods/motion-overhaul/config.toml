@@ -1,162 +1,14 @@
-[stick_walk_at]
-type = "float"
-default = 0.45
-min = 0.05
-max = 0.95
-description = "Controller: how far the stick is pushed (0 to 1) when the walk reaches its full pace."
-
-[stick_run_at]
-type = "float"
-default = 0.95
-min = 0.1
-max = 1.0
-description = "Controller: how far the stick is pushed (0 to 1) from which the body runs; between the two the pace eases from walk to run."
-
-[stick_least]
-type = "float"
-default = 0.35
-min = 0.0
-max = 1.0
-description = "Controller: the slowest pace a small push asks for, as a share of the walk's."
-
-[aim_spine]
-type = "float"
-default = 0.5
-min = 0.0
-max = 1.0
-description = "With a weapon drawn: how much of the game's aim bend the spine takes (0 keeps the walk's spine, 1 turns the chest fully into the aim); the arms reach the rest of the way."
-
-[aim_spine_aiming]
-type = "float"
-default = 0.85
-min = 0.0
-max = 1.0
-description = "While aiming: how much of the aim's bend the spine takes, the chest turning into the camera's way (0 to 1)."
-
-[aim_ahead]
-type = "float"
-default = 8.0
-min = 0.0
-max = 30.0
-description = "With a weapon drawn: how far (game units) the hands are moved out ahead of the body at a sprint, so a body leaning into the run does not swallow the weapon; less at slower paces, none at a walk."
-
-[aim_turn_ahead]
-type = "float"
-default = 6.0
-min = 0.0
-max = 30.0
-description = "With a weapon drawn: how much further (game units) the hands are moved out ahead while turning, all of it in a sharp turn, so the weapon stays in front of the shoulder."
-
-[recoil]
-type = "float"
-default = 1.0
-min = 0.0
-max = 3.0
-description = "How much a shot kicks the upper body back and a little aside (0 none, 1 the weapon type's own kick, up to 3); the arms and weapon ride it and the spring settles in about 0.3 s."
-
-[flinch]
-type = "float"
-default = 1.0
-min = 0.0
-max = 3.0
-description = "How much a hit throws the upper body the way the hit travels (0 none, 1 the body part's own flinch: the head and torso most, the legs least, up to 3); it settles in about 0.3 s."
-
-[hit_push]
-type = "float"
-default = 6000.0
-min = 0.0
-max = 60000.0
-description = "Where a hit strikes, the body goes loose, is pushed the way the hit went by this much (0 off: the game's staggers play) and stiffens back into the pose within half a second."
-
-[stumble]
-type = "float"
-default = 1.0
-min = 0.0
-max = 3.0
-description = "How hard a hit shoves your step the way it went (0 none, 1 a leg hit most, up to 3): you take a step to catch yourself."
-
-[relaxed]
-type = "bool"
-default = true
-description = "People standing at ease (no weapon out, not in combat, not crouched) move in a looser, relaxed style; with a weapon out or in a fight they move ready."
-
-[relaxed_player]
-type = "bool"
-default = false
-description = "You move in the relaxed style too while at ease (with the weapon holstered, out of combat); off, you always move ready."
-
-[fall]
-type = "bool"
-default = true
-description = "A hit that cripples a person's leg fells them: the body falls limp, and once it lies still they get up the way they lie (face up or face down). Needs hit_push above 0."
-
-[fall_player]
-type = "bool"
-default = false
-description = "A hit that cripples your leg fells you too: you fall and get up as people do, a few seconds without control."
-
-[npc_count]
-type = "float"
-default = 6.0
-min = 0.0
-max = 12.0
-description = "How many people near the player (within about 1500 units, nearest first) the overhaul animates by motion matching; 0 leaves every NPC to the game. Creatures stay the game's."
-
-[npc_root_motion]
-type = "bool"
-default = true
-description = "People animated by the overhaul move by their animation's own motion, as you do: a stumble or a get-up carries them. Off, their movement stays the game's."
-
-[look_at]
-type = "bool"
-default = true
-description = "The head turns toward where the camera looks (for the player in third person), the neck taking part of the turn; past what a neck turns it eases back ahead."
-
-[look_poses]
-type = "bool"
-default = true
-description = "The head look follows the authored look poses: the chest and spine turn with the neck and head (not while a weapon is drawn). Off, the neck and head turn alone."
-
-[breathing]
-type = "float"
-default = 1.0
-min = 0.0
-max = 2.0
-description = "How strongly the chest, shoulders and head breathe while standing (0 none, up to 2): shallow and slow at rest, deep and fast after running or a sprint, easing back over half a minute."
-
-[look_yaw]
-type = "float"
-default = 70.0
-min = 0.0
-max = 90.0
-description = "Head look: how far the head turns either way (degrees from the chest)."
-
-[look_up]
-type = "float"
-default = 35.0
-min = 0.0
-max = 60.0
-description = "Head look: how far the head tips up (degrees)."
-
-[look_down]
-type = "float"
-default = 40.0
-min = 0.0
-max = 60.0
-description = "Head look: how far the head tips down (degrees)."
-
-[pad_sprint_toggle]
-type = "bool"
-default = true
-description = "Controller: a press of the Sprint button starts a sprint that lasts until you press it again or anything interrupts it (an action, aiming, crouching, no AP, a jump or fall, walking); then press it again to sprint (off: hold it)."
-
 [camera_shoulder_switch]
 type = "bool"
+label = "Shoulder switch"
+category = "Camera"
 default = true
 description = "Third person: the Camera Left Shoulder and Camera Right Shoulder controls (a tap of D-pad left or right on the controller; Hotkey 4 and Ammo Swap move to a hold) put the camera behind that shoulder."
 
 [camera_follow_lag]
 type = "float"
+label = "Follow lag"
+category = "Camera"
 default = 0.12
 min = 0.0
 max = 1.0
@@ -164,18 +16,33 @@ description = "Third person: seconds the camera takes to catch up with your move
 
 [camera_turn_lag]
 type = "float"
+label = "Turn lag"
+category = "Camera"
 default = 0.06
 min = 0.0
 max = 1.0
 description = "Third person: seconds the camera takes to catch up with the view's turns (0 for none; none while aiming)."
 
+[camera_aim_zoom]
+type = "float"
+label = "Aiming zoom"
+category = "Camera"
+default = 50.0
+min = 0.0
+max = 50.0
+description = "Third person, with the game's Closer camera while aiming on: how much nearer (game units) than the mouse wheel's distance the camera comes while you aim a gun (0 none, up to 50). It takes the place of the game's Aiming camera distance row."
+
 [holster_sling]
 type = "bool"
+label = "Sling at your side"
+category = "Weapon sling"
 default = true
 description = "Third person: a weapon carried on the back hangs in a sling at your left side instead, from just below the shoulder, angled down and back, and swings a little as you move."
 
 [holster_sway]
 type = "float"
+label = "Sway"
+category = "Weapon sling"
 default = 1.0
 min = 0.0
 max = 1.0
@@ -183,6 +50,8 @@ description = "How much the slung weapon swings about its sling with your moves 
 
 [holster_angle]
 type = "float"
+label = "Barrel down"
+category = "Weapon sling"
 default = 50.0
 min = 0.0
 max = 85.0
@@ -190,6 +59,8 @@ description = "Degrees the slung weapon's barrel points down from level (it poin
 
 [holster_flare]
 type = "float"
+label = "Barrel out"
+category = "Weapon sling"
 default = 30.0
 min = 0.0
 max = 60.0
@@ -197,6 +68,8 @@ description = "Degrees the slung weapon's barrel is turned out from the body."
 
 [holster_out]
 type = "float"
+label = "Out from the chest"
+category = "Weapon sling"
 default = 11.0
 min = 0.0
 max = 40.0
@@ -204,6 +77,8 @@ description = "How far left of the chest the slung weapon's middle hangs (units)
 
 [holster_back]
 type = "float"
+label = "Behind the chest"
+category = "Weapon sling"
 default = -8.0
 min = -20.0
 max = 20.0
@@ -211,6 +86,8 @@ description = "How far behind the chest the slung weapon's middle hangs (units; 
 
 [holster_down]
 type = "float"
+label = "Below the chest"
+category = "Weapon sling"
 default = 15.0
 min = -20.0
 max = 40.0
@@ -218,7 +95,209 @@ description = "How far below the chest bone the slung weapon's middle hangs (uni
 
 [holster_pivot]
 type = "float"
+label = "Hanging point"
+category = "Weapon sling"
 default = 10.0
 min = -50.0
 max = 50.0
 description = "Where along the slung weapon it hangs: percent of its length back from its middle toward the stock (below 0 toward the muzzle)."
+
+[aim_spine]
+type = "float"
+label = "Spine in the aim"
+category = "Aiming"
+default = 0.5
+min = 0.0
+max = 1.0
+description = "With a weapon drawn: how much of the game's aim bend the spine takes (0 keeps the walk's spine, 1 turns the chest fully into the aim); the arms reach the rest of the way."
+
+[aim_spine_aiming]
+type = "float"
+label = "Spine in the aim, aiming"
+category = "Aiming"
+default = 0.85
+min = 0.0
+max = 1.0
+description = "While aiming: how much of the aim's bend the spine takes, the chest turning into the camera's way (0 to 1)."
+
+[aim_ahead]
+type = "float"
+label = "Hands ahead at a sprint"
+category = "Aiming"
+default = 8.0
+min = 0.0
+max = 30.0
+description = "With a weapon drawn: how far (game units) the hands are moved out ahead of the body at a sprint, so a body leaning into the run does not swallow the weapon; less at slower paces, none at a walk."
+
+[aim_turn_ahead]
+type = "float"
+label = "Hands ahead in a turn"
+category = "Aiming"
+default = 6.0
+min = 0.0
+max = 30.0
+description = "With a weapon drawn: how much further (game units) the hands are moved out ahead while turning, all of it in a sharp turn, so the weapon stays in front of the shoulder."
+
+[recoil]
+type = "float"
+label = "Recoil"
+category = "Hits and falls"
+default = 1.0
+min = 0.0
+max = 3.0
+description = "How much a shot kicks the upper body back and a little aside (0 none, 1 the weapon type's own kick, up to 3); the arms and weapon ride it and the spring settles in about 0.3 s."
+
+[flinch]
+type = "float"
+label = "Flinch"
+category = "Hits and falls"
+default = 1.0
+min = 0.0
+max = 3.0
+description = "How much a hit throws the upper body the way the hit travels (0 none, 1 the body part's own flinch: the head and torso most, the legs least, up to 3); it settles in about 0.3 s."
+
+[hit_push]
+type = "float"
+label = "Hit push"
+category = "Hits and falls"
+default = 6000.0
+min = 0.0
+max = 60000.0
+description = "Where a hit strikes, the body goes loose, is pushed the way the hit went by this much (0 off: the game's staggers play) and stiffens back into the pose within half a second."
+
+[stumble]
+type = "float"
+label = "Your stumble"
+category = "Hits and falls"
+default = 1.0
+min = 0.0
+max = 3.0
+description = "How hard a hit shoves your step the way it went (0 none, 1 a leg hit most, up to 3): you take a step to catch yourself."
+
+[fall]
+type = "bool"
+label = "People fall from leg hits"
+category = "Hits and falls"
+default = true
+description = "A hit that cripples a person's leg fells them: the body falls limp, and once it lies still they get up the way they lie (face up or face down). Needs hit_push above 0."
+
+[fall_player]
+type = "bool"
+label = "You fall from leg hits"
+category = "Hits and falls"
+default = false
+description = "A hit that cripples your leg fells you too: you fall and get up as people do, a few seconds without control."
+
+[relaxed]
+type = "bool"
+label = "Relaxed style"
+category = "Style"
+default = true
+description = "People standing at ease (no weapon out, not in combat, not crouched) move in a looser, relaxed style; with a weapon out or in a fight they move ready."
+
+[relaxed_player]
+type = "bool"
+label = "Relaxed style for you"
+category = "Style"
+default = false
+description = "You move in the relaxed style too while at ease (with the weapon holstered, out of combat); off, you always move ready."
+
+[breathing]
+type = "float"
+label = "Breathing"
+category = "Style"
+default = 1.0
+min = 0.0
+max = 2.0
+description = "How strongly the chest, shoulders and head breathe while standing (0 none, up to 2): shallow and slow at rest, deep and fast after running or a sprint, easing back over half a minute."
+
+[look_at]
+type = "bool"
+label = "Head look"
+category = "Head look"
+default = true
+description = "The head turns toward where the camera looks (for the player in third person), the neck taking part of the turn; past what a neck turns it eases back ahead."
+
+[look_poses]
+type = "bool"
+label = "Follow the look poses"
+category = "Head look"
+default = true
+description = "The head look follows the authored look poses: the chest and spine turn with the neck and head (not while a weapon is drawn). Off, the neck and head turn alone."
+
+[look_yaw]
+type = "float"
+label = "Turn either way"
+category = "Head look"
+default = 70.0
+min = 0.0
+max = 90.0
+description = "how far the head turns either way (degrees from the chest)."
+
+[look_up]
+type = "float"
+label = "Tip up"
+category = "Head look"
+default = 35.0
+min = 0.0
+max = 60.0
+description = "how far the head tips up (degrees)."
+
+[look_down]
+type = "float"
+label = "Tip down"
+category = "Head look"
+default = 40.0
+min = 0.0
+max = 60.0
+description = "how far the head tips down (degrees)."
+
+[npc_count]
+type = "float"
+label = "People animated"
+category = "People"
+default = 6.0
+min = 0.0
+max = 12.0
+description = "How many people near the player (within about 1500 units, nearest first) the overhaul animates by motion matching; 0 leaves every NPC to the game. Creatures stay the game's."
+
+[npc_root_motion]
+type = "bool"
+label = "People move by their animation"
+category = "People"
+default = true
+description = "People animated by the overhaul move by their animation's own motion, as you do: a stumble or a get-up carries them. Off, their movement stays the game's."
+
+[stick_walk_at]
+type = "float"
+label = "Full walk at stick push"
+category = "Controller"
+default = 0.45
+min = 0.05
+max = 0.95
+description = "how far the stick is pushed (0 to 1) when the walk reaches its full pace."
+
+[stick_run_at]
+type = "float"
+label = "Run from stick push"
+category = "Controller"
+default = 0.95
+min = 0.1
+max = 1.0
+description = "how far the stick is pushed (0 to 1) from which the body runs; between the two the pace eases from walk to run."
+
+[stick_least]
+type = "float"
+label = "Slowest pace"
+category = "Controller"
+default = 0.35
+min = 0.0
+max = 1.0
+description = "the slowest pace a small push asks for, as a share of the walk's."
+
+[pad_sprint_toggle]
+type = "bool"
+label = "Sprint button toggles"
+category = "Controller"
+default = true
+description = "a press of the Sprint button starts a sprint that lasts until you press it again or anything interrupts it (an action, aiming, crouching, no AP, a jump or fall, walking); then press it again to sprint (off: hold it)."

@@ -640,16 +640,22 @@ pub struct CameraSpec {
     /// Seconds, 0 to [`MAX_CAMERA_LAG`].
     pub follow_lag: f32,
     pub turn_lag: f32,
+    /// Game units nearer than the wheel's distance while aiming, 0 to [`MAX_AIM_ZOOM`].
+    pub aim_zoom: f32,
 }
 
 /// The longest camera lag a mod may ask for, seconds.
 pub const MAX_CAMERA_LAG: f32 = 1.0;
+/// The most a mod may bring the aiming camera nearer, game units [design: owner
+/// 2026-12-11, "start at 0 and go up to 50"].
+pub const MAX_AIM_ZOOM: f32 = 50.0;
 
 impl CameraSpec {
     /// The spec with its lags made finite and kept within 0 to [`MAX_CAMERA_LAG`].
     pub fn clamped(self) -> CameraSpec {
         let lag = |v: f32| if v.is_finite() { v.clamp(0.0, MAX_CAMERA_LAG) } else { 0.0 };
-        CameraSpec { follow_lag: lag(self.follow_lag), turn_lag: lag(self.turn_lag), ..self }
+        let near = if self.aim_zoom.is_finite() { self.aim_zoom.clamp(0.0, MAX_AIM_ZOOM) } else { 0.0 };
+        CameraSpec { follow_lag: lag(self.follow_lag), turn_lag: lag(self.turn_lag), aim_zoom: near, ..self }
     }
 }
 
