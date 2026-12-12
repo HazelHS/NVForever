@@ -452,6 +452,12 @@ interface physical-rig {
     // Whether the engine plays its own hit reactions (staggers) on the actor
     // while the rig exists (on at the start): off, the mod reacts.
     set-hit-reactions: func(actor: u32, engine: bool) -> result<_, error>;
+    // Seconds (0 to 3; 0 at the start) a killing hit leaves the actor's rig
+    // the mod's before the corpse's ragdoll takes it: a death the mod plays
+    // on the rig. Meanwhile the actor is sent flagged dead, not suspended,
+    // its killing hit as a hit-taken. None in VATS, a kill camera, or when
+    // the hit dismembers it.
+    set-death-hold: func(actor: u32, seconds: f32) -> result<_, error>;
 
     // Motion tier. Not found until the engine has built the rig.
     layout: func(actor: u32) -> result<rig-layout, error>;

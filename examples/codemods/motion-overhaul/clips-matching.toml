@@ -3564,6 +3564,46 @@ gait = "air"
 angle = 0
 loop = false
 
+# Deaths (GASPALS): by the side the killing hit came from (Front, Back,
+# Left, Right); the body's motors follow one while the engine holds the
+# death (`set-death-hold`), then the corpse's ragdoll takes it (src/lib.rs).
+
+[[clip]]
+file = "MM_Death_Front_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_Death_Front_02"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_Death_Front_03"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_Death_Back_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_Death_Left_01"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "MM_Death_Right_01"
+gait = "air"
+angle = 0
+loop = false
+
 
 # Stumbles (GASPALS): the one shoved (_V) from each side, played for a heavy
 # hit on someone standing, its root carrying the capsule (src/lib.rs).

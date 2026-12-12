@@ -698,6 +698,14 @@ pub struct MotionFrame {
     /// (`nvforever::head_look`), which leaves that head's bones to the mod.
     /// Sent as the intent's `look-target`.
     pub npc_looks: HashMap<u32, [f32; 3]>,
+    /// Each rig's death hold (`set-death-hold`, seconds, those above 0), set
+    /// by the engine's rig system: a killing hit leaves the rig the mod's that
+    /// long (`nvforever::deaths`).
+    pub death_holds: HashMap<u32, f32>,
+    /// Actors killed and held (`nvforever::deaths`): sent flagged dead but not
+    /// suspended, so the mod's rig commands for them are kept until the
+    /// corpse's ragdoll takes them.
+    pub death_held: HashSet<u32>,
 }
 
 /// The animation prefix of `weapon` (WEAP Animation Type, `fnv_actor::weapon::
@@ -819,7 +827,8 @@ impl MotionFrame {
                 RigCommand::SetModes { actor, .. }
                 | RigCommand::SetTargets { actor, .. }
                 | RigCommand::Impulse { actor, .. }
-                | RigCommand::HitReactions { actor, .. } => *actor,
+                | RigCommand::HitReactions { actor, .. }
+                | RigCommand::DeathHold { actor, .. } => *actor,
             };
             if !self.suspended.contains(&actor) {
                 self.rig.push((mod_id.to_owned(), c));
@@ -1185,13 +1194,16 @@ pub fn player_hit_events(hits: &[crate::combat::PlayerHitAt]) -> Vec<AnimEvent> 
 /// The events of the hits actors took this frame: `hit-taken` for each, with
 /// the shove of the hit when there is one (its point, direction and speed
 /// change, game units a second), and `limb-crippled` when it crippled one.
-/// The weapon type is not sent (empty).
+/// The weapon type is not sent (empty). A killing hit is the death event's,
+/// except on an actor with a death hold (`held`): its mod plays the death,
+/// so it is told the way the hit went.
 pub fn hit_events(
     hits: &[crate::combat::ActorHit],
     pushes: &[crate::combat::ActorPush],
+    held: &HashMap<u32, f32>,
 ) -> HashMap<u32, Vec<AnimEvent>> {
     let mut out: HashMap<u32, Vec<AnimEvent>> = HashMap::new();
-    for hit in hits.iter().filter(|h| !h.died) {
+    for hit in hits.iter().filter(|h| !h.died || held.contains_key(&h.form_id)) {
         let part = usize::try_from(hit.location)
             .ok()
             .and_then(|l| fnv_combat::data::BODY_LOCATIONS.get(l))
@@ -1470,7 +1482,7 @@ pub fn motion_prepare(
     root.carried.clear();
     let hits: Vec<_> = hits.read().copied().collect();
     let pushes: Vec<_> = pushes.read().copied().collect();
-    let mut hit_events = hit_events(&hits, &pushes);
+    let mut hit_events = hit_events(&hits, &pushes, &frame.death_holds);
     if let Some(f) = feedback.as_deref_mut() {
         let mine = player_hit_events(&std::mem::take(&mut f.player_hits_for_mods));
         if !mine.is_empty() {
@@ -1569,7 +1581,11 @@ pub fn motion_prepare(
             (input, lod_runs(lod, frame.tick, actor))
         };
         let busy = actor != PLAYER && frame.npc_busy.contains(&actor);
-        let suspension = actor_suspension(script.as_deref(), actor) | if busy { FrameFlags::SUSPENDED } else { 0 };
+        let mut suspension = actor_suspension(script.as_deref(), actor) | if busy { FrameFlags::SUSPENDED } else { 0 };
+        // Killed and held: the mod plays its death on the rig (`set-death-hold`).
+        if frame.death_held.contains(&actor) {
+            suspension &= !FrameFlags::SUSPENDED;
+        }
         let scripted = busy && suspension & (FrameFlags::DEAD | FrameFlags::RAGDOLLED) == 0 && !actor_talking(script.as_deref(), actor);
         input.flags.0 |= suspension;
         if frame.stunned.contains(&actor) {
@@ -2542,6 +2558,7 @@ mod tests {
                 hit(9, 0, false, true),
             ],
             &pushes,
+            &HashMap::new(),
         );
         let AnimEvent::HitTaken(info) = &out[&7][0] else {
             panic!("{:?}", out[&7])
@@ -2557,6 +2574,9 @@ mod tests {
         assert_eq!((none.body_part.as_str(), none.force), ("", 0.0));
         assert_eq!(out[&8].len(), 1);
         assert!(!out.contains_key(&9), "a killing hit is the death event's");
+        // Held, its mod plays the death: told the way the killing hit went.
+        let held = hit_events(&[hit(9, 0, false, true)], &[], &HashMap::from([(9, 1.5)]));
+        assert!(matches!(&held[&9][..], [AnimEvent::HitTaken(h)] if h.body_part == "Torso"), "{held:?}");
     }
 
     #[test]

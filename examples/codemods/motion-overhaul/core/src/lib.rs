@@ -5,6 +5,7 @@
 pub mod air;
 pub mod bank;
 pub mod breath;
+pub mod death;
 pub mod fall;
 pub mod graph;
 pub mod kick;

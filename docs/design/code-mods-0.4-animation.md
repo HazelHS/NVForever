@@ -672,7 +672,17 @@ are applied by the engine after the call; `layout` (bone names, joint parents) a
 `body-states` (position, rotation, linear and angular velocity after the last step) are
 read back. `set-hit-reactions(actor, engine)` turns the engine's own staggers on the
 actor off (the mod reacts) or on again: the hit-reaction hook of §6.7, as a switch
-rather than a call per hit, since the 0.1 `hooks` enum is frozen. No profile (limits and masses from the mod), no `center-of-mass`, no
+rather than a call per hit, since the 0.1 `hooks` enum is frozen.
+`set-death-hold(actor, seconds)` (0 to 3, `MAX_DEATH_HOLD`; 0 at the start) asks the
+engine to hold a killed actor's corpse that long, the rig staying the mod's: the death
+event's actor is sent flagged dead but not suspended (its rig commands kept), its killing
+hit sent as a `hit-taken` too (the way it went), and when the hold ends, the mod lets go
+(its hold set to 0, its rig destroyed) or a dismemberment, VATS or a kill camera takes the
+body, the corpse's ragdoll starts from the bones as the rig left them, at the rig bodies'
+mean velocity (`nvforever/src/deaths.rs` `DeathHeld`). None for a body a script throws
+(`PushActorAway`), for one killed in VATS or a kill camera, or killed where its ragdoll
+cannot start (unloaded ground). Log: "death hold: ID: killed, its code mod's rig plays the
+death for S s" and "… the corpse's ragdoll takes it (why)". [design, 2026-12-12] No profile (limits and masses from the mod), no `center-of-mass`, no
 contacts and no `pose-from-bodies` yet: `body-states` gives the bodies' poses. [design]
 
 **Engine** (`engine/nvforever/src/codemod_rig.rs`, `fnv-phys` `ragdoll/motors.rs`):

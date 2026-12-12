@@ -103,6 +103,8 @@ struct Powered {
     root: usize,
     /// The engine plays its hit reactions on the actor (`set-hit-reactions`).
     engine_reactions: bool,
+    /// Seconds a killing hit leaves the rig the mod's (`set-death-hold`; 0 none).
+    death_hold: f32,
     /// The root body's velocity last frame while stunned (none the frame it
     /// went limp or a mod's impulse moved it): impacts are measured from it.
     last_root_vel: Option<[f32; 3]>,
@@ -256,6 +258,7 @@ fn drive_rigs(
     if wanted.is_empty() && rigs.rigs.is_empty() {
         frame.stunned.clear();
         frame.own_reactions.clear();
+        frame.death_holds.clear();
         rigs.failed.clear();
         return;
     }
@@ -346,13 +349,13 @@ fn drive_rigs(
             b.set_rig_layout(id, Some(layout));
         }
         let modes = vec![BodyMode::Kinematic; corpse.data.bodies.len()];
-        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() });
+        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, death_hold: 0.0, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() });
         rigs.built += 1;
     }
     // The frame's commands, in order; none for a rig the host drives.
     for (_, command) in std::mem::take(&mut frame.rig) {
         let target = match &command {
-            RigCommand::SetModes { actor, .. } | RigCommand::SetTargets { actor, .. } | RigCommand::Impulse { actor, .. } | RigCommand::HitReactions { actor, .. } => *actor,
+            RigCommand::SetModes { actor, .. } | RigCommand::SetTargets { actor, .. } | RigCommand::Impulse { actor, .. } | RigCommand::HitReactions { actor, .. } | RigCommand::DeathHold { actor, .. } => *actor,
         };
         if mirror.contains_key(&target) {
             continue;
@@ -400,6 +403,14 @@ fn drive_rigs(
                     p.engine_reactions = engine;
                 }
             }
+            RigCommand::DeathHold { actor, seconds } => {
+                if let Some(p) = rigs.rigs.get_mut(&actor) {
+                    if p.death_hold != seconds {
+                        info!("codemod rig: actor {actor:08X}: a killing hit leaves the rig the mod's for {seconds:.1} s");
+                    }
+                    p.death_hold = seconds;
+                }
+            }
         }
     }
     // A guest's mirrors: the host's bodies held where the host has them, the rest limp;
@@ -427,6 +438,7 @@ fn drive_rigs(
     // Kinematic bodies to their bones; the states for the mods; who is stunned.
     frame.stunned.clear();
     frame.own_reactions = rigs.rigs.iter().filter(|(_, p)| !p.engine_reactions).map(|(&id, _)| id).collect();
+    frame.death_holds = rigs.rigs.iter().filter(|(_, p)| p.death_hold > 0.0 && !p.mirrored).map(|(&id, p)| (id, p.death_hold)).collect();
     let gravity = phys.world.params.gravity;
     for (&id, p) in &mut rigs.rigs {
         if p.mirrored {
@@ -648,7 +660,7 @@ mod tests {
 
     #[test]
     fn stunned_follows_the_root_body() {
-        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() };
+        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, death_hold: 0.0, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() };
         assert!(!p.stunned());
         p.modes[0] = BodyMode::Powered;
         assert!(!p.stunned(), "an arm powered: still on its feet");

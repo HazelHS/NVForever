@@ -218,6 +218,22 @@ category = "Hits and falls"
 default = false
 description = "A hit that cripples your leg fells you too: you fall and get up as people do, a few seconds without control."
 
+[death_animation]
+type = "bool"
+label = "Death animations"
+category = "Hits and falls"
+default = true
+description = "People killed play a death (GASPALS' deaths, for the side the hit came from) on their bodies before they fall as corpses. Not in VATS, kill cameras or dismemberment."
+
+[death_hold]
+type = "float"
+label = "Death length"
+category = "Hits and falls"
+default = 1.5
+min = 0.5
+max = 3.0
+description = "Seconds a death plays, its motors fading, before the corpse's ragdoll takes the body."
+
 [relaxed]
 type = "bool"
 label = "Relaxed style"

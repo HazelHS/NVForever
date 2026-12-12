@@ -638,7 +638,7 @@ falloff by damage taken. [design]
 ### 9.4 Death
 
 On `death`, the mod releases the rig and the engine's own death ragdoll takes over from
-the current body positions (T§6.5).
+the current body positions (T§6.5). As built, a death is first played on the rig (§9.9).
 
 ### 9.5 As built: Reacting (first step of milestone E, 2026-12-11)
 
@@ -842,6 +842,30 @@ What the owner saw playing the build of 2026-12-12, and what changed for it:
   until it gets up. Log: "down after N s: B bodies held softly to M_ragdoll_poses_OnGround"
   (off: "… the body goes limp"). Smoke fall: Easy Pete held so, lies still at 1.5 s, up at
   2.7 s [observed, 2026-12-12]. [design; values by eye]
+
+### 9.9 As built: deaths on the rig (2026-12-12)
+
+§9.4 planned to hand a death straight to the engine's ragdoll. Built instead (owner
+2026-12-12, "yes build the death hold"): the mod plays the death first, on the rig.
+- **The hold** (config `death_animation`, on; `death_hold` 1.5 s, 0.5 to 3): the mod asks
+  `physical-rig.set-death-hold(actor, seconds)` on each person's rig, again every 2 s (a rig
+  built again starts with none). A killing hit then leaves the rig the mod's that long
+  before the corpse (T§16). The player has none.
+- **The death** (`core/src/death.rs`): sent dead and not suspended, the actor's whole rig
+  goes powered, the pelvis free, pushed at the struck body the way the killing hit went
+  (`hit_push`); the motors follow GASPALS' `MM_Death_{Front,Back,Left,Right}_0N` for the
+  side the hit came from (`hit_side`; the front's when the side has none; variants in
+  turn), their stiffness (arms 1200, head 800, spine 900, legs 700) fading as the square of
+  the time left, to nothing at the hold's end. The corpse's ragdoll then starts from the
+  bones as the rig left them, moving at the rig's mean velocity.
+- People are kept claimed while dead for the hold and 1 s more (`DEAD_KEEP`), then let go.
+- Logs: "deaths: 6 clips (3 Front, 1 Back, 1 Left, 1 Right)", "killed by a hit to the P
+  from the S, it dies by CLIP over H s", "its corpse falls T s into its death"; the
+  engine's "death hold: …". Smoke `codemod-motion-overhaul-death`: Chet, killed by a hit to
+  the torso from the front, dies by `MM_Death_Front_01`, down on his knees at 1 s; the hold
+  ends at 1.5 s and his corpse is at rest 2.5 s later [observed, 2026-12-12]. The mod's search
+  for people near the player finds no dead, so a dead person is kept where people are let go.
+  [design; values by eye]
 
 ## 10. NPCs
 

@@ -839,6 +839,10 @@ impl physical_rig::Host for Data {
         self.rig_command(phase4a::RigCommand::HitReactions { actor, engine })
     }
 
+    fn set_death_hold(&mut self, actor: u32, seconds: f32) -> Result<(), types::Error> {
+        self.rig_command(phase4a::RigCommand::DeathHold { actor, seconds })
+    }
+
     fn layout(&mut self, actor: u32) -> Result<physical_rig::RigLayout, types::Error> {
         let info = self
             .rig_read()?

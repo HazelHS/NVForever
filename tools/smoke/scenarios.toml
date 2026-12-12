@@ -590,6 +590,26 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the fall is dropped)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-death"
+source = "[design] Motion overhaul deaths (anim-overhaul-mod.md §9.9; code-mods-0.4 §6.5 set-death-hold; nvforever deaths.rs DeathHeld): the mod asks a death hold on each person's rig; a killing hit leaves the rig the mod's for the hold, the actor sent dead but not suspended, while its powered bodies follow a GASPALS death clip with fading motors; then the corpse's ragdoll takes the body from the bones as the rig left them"
+note = "Needs the clip bank with MM_Death_* (clips-matching.toml) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Chet is moved 300 units in front of the player at 3 s; at 6 s the aid's hit of 500 kills him. motion-death-*.png at 6.4 and 7.0 (dying), 7.8 (falling as a corpse) and 10 s (lying) are checked by hand"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "actors"]
+paths = ["engine/nvforever/src/deaths.rs", "engine/nvforever/src/codemod_rig.rs", "engine/nvf-play/src/codemod_p4a.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:moveto:GSChetRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:GSChetRef:500", NVF_PLAY_TEST_SHOTS = "6.4:{repo}/target/smoke/motion-death-6.png,7:{repo}/target/smoke/motion-death-7.png,7.8:{repo}/target/smoke/motion-death-8.png,10:{repo}/target/smoke/motion-death-10.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 12
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: deaths: 6 clips \(3 Front, 1 Back, 1 Left, 1 Right\)', label = "the bank's death clips are found by side" },
+  { re = 'codemod rig: actor [0-9A-F]{8}: a killing hit leaves the rig the mod.s for 1\.5 s', label = "the mod asks a death hold on the rig" },
+  { re = 'death hold: [0-9A-F]{8}: killed, its code mod.s rig plays the death for 1\.5 s', label = "the kill holds the corpse" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: killed by a hit .*, it dies by MM_Death_(Front|Back|Left|Right)_0\d over 1\.5 s', label = "the mod plays a death clip on the rig" },
+  { re = 'death hold: [0-9A-F]{8}: the corpse.s ragdoll takes it \(its hold ended\)', label = "the hold ends and the corpse's ragdoll takes the body" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: its corpse falls 1\.\d s into its death', label = "the mod sees the corpse take over" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }, { re = 'death hold: .*its mod let it go' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-idle"
 source = "[design] Motion overhaul idle breaks (examples/codemods/motion-overhaul/src/lib.rs idle_step; anim-overhaul-mod.md §8 as built): standing still a while with no weapon drawn plays one of the bank's standing idle breaks (held, never searched), matching taking over at its end or at once on a move"
 note = "Needs the clip bank with the idle breaks (clips-matching.toml, M_Neutral_Stand_Idle_Break_v01-v06) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. At the open spot in Goodsprings facing south, third person from 3 s, the camera circled to the side at 4 s; the player stands still. The player's break comes about 8.8 s after posing starts (8 s and a share of 4 by actor). motion-idle-*.png at 14, 16 and 18 s are checked by hand (a break playing, not the idle loop); motion-idle-look.png at 7 s shows the head and chest turned the way the log's look line says"

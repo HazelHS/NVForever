@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use motion_core::air;
+use motion_core::death;
 use motion_core::fall;
 use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::breath::Breath;
@@ -1091,6 +1092,15 @@ struct Motion {
     /// down is held to it (config `fall_down_pose`) or goes limp.
     down_clip: Option<u32>,
     down_on: bool,
+    /// Deaths played on the rig (§9.9, config `death_animation`,
+    /// `death_hold`): the bank's death clips by [`death::SIDES`], the hold
+    /// asked of the engine (0 off), the hold each rig was last sent, the
+    /// deaths under way and the count played (the next variant).
+    death_clips: [Vec<u32>; 4],
+    death_hold: f32,
+    death_sent: HashMap<u32, (f32, f32)>,
+    deaths: HashMap<u32, Dying>,
+    death_count: usize,
     /// Each actor's reaction clip playing, its age (seconds), and the count of
     /// reactions played (the next variant).
     hit_playing: HashMap<u32, f32>,
@@ -1381,6 +1391,10 @@ struct Npcs {
     rigs: HashMap<u32, physical_rig::Rig>,
     since: f32,
     count: usize,
+    /// Seconds since the mod started, and when each person posed was first
+    /// seen dead: kept through its death's hold (§9.9), then let go.
+    clock: f32,
+    dead_since: HashMap<u32, f32>,
 }
 
 static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
@@ -1670,6 +1684,58 @@ fn fall_rest(actor: u32, bank: &Bank, target: &Target, map: &RigMap, clip: u32) 
     n
 }
 
+/// Seconds after which a rig's death hold is asked again: a rig the engine
+/// built again (the actor let go and posed again) starts with none.
+const DEATH_HOLD_AGAIN: f32 = 2.0;
+
+/// A death under way (§9.9): the clip the rig follows and for how long the
+/// engine holds it.
+struct Dying {
+    age: f32,
+    clip: u32,
+    hold: f32,
+}
+
+/// Starts a death: the whole rig powered, its pelvis free (the root has no
+/// motor), pushed the way the killing hit went at the body it struck.
+fn start_death(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, clip: u32, hold: f32, hit: Option<&HitInfo>, push: f32) -> Option<Dying> {
+    let map = rig_map(actor, target, rigs)?;
+    let bodies = u16::try_from(map.parents.len()).ok()?;
+    set_all(actor, bodies, BodyMode::Powered);
+    if let (Some(h), Ok(states)) = (hit.filter(|h| h.force > 0.0), physical_rig::body_states(actor)) {
+        let mut pos = vec![V3 { x: f32::MAX, y: f32::MAX, z: f32::MAX }; map.parents.len()];
+        for b in &states {
+            if let Some(p) = pos.get_mut(usize::from(b.body)) {
+                *p = v3(b.pos);
+            }
+        }
+        let point = V3 { x: h.point.x, y: h.point.y, z: h.point.z };
+        let way = V3 { x: h.direction.x, y: h.direction.y, z: h.direction.z };
+        if let Some(b) = react::struck(&map.names, &pos, &h.body_part, point).and_then(|b| u16::try_from(b).ok()) {
+            let at = pos[usize::from(b)];
+            let _ = physical_rig::impulse_at(actor, b, Vec3 { x: at.x, y: at.y, z: at.z }, Vec3 { x: way.x * push, y: way.y * push, z: way.z * push });
+        }
+    }
+    Some(Dying { age: 0.0, clip, hold })
+}
+
+/// A dying body's frame: its bodies held to the death clip's pose at its
+/// age, ever more weakly ([`death::stiffness`]).
+fn death_step(d: &Dying, actor: u32, bank: &Bank, target: &Target, map: &RigMap) {
+    let (rot, pelvis) = mm::pose_at(bank, d.clip, d.age);
+    let (_, world) = target.rig.pose(&rot, pelvis);
+    let targets: Vec<MotorTarget> = (0..map.parents.len())
+        .filter_map(|b| {
+            let up = usize::try_from(map.parents[b]).ok()?;
+            let (bone, up_bone) = (map.bones[b]?, map.bones[up]?);
+            let rel = react::relative(world.get(up_bone)?.0, world.get(bone)?.0);
+            let k = death::stiffness(&map.names[b], d.age, d.hold);
+            Some(MotorTarget { body: u16::try_from(b).ok()?, rot: quat(rel), stiffness: k, damping: react::damping(k), max_torque: 1.0e9 })
+        })
+        .collect();
+    let _ = physical_rig::set_targets(actor, &targets);
+}
+
 /// A fallen body's frame: once it lies still, the get-up clip for the way
 /// its chest faces, turned to the way it lies, and the rig back to the
 /// pose. A line to log when it starts to get up.
@@ -1741,10 +1807,25 @@ fn make_rig(npcs: &mut Npcs, actor: u32) {
     }
 }
 
+/// Seconds a person posed is kept after its death's hold [design: a margin
+/// for the corpse to take the body].
+const DEAD_KEEP: f32 = 1.0;
+
+/// Whether a dead person is still kept: claimed, and first seen dead less
+/// than `keep` seconds ago.
+fn dying_kept(npcs: &mut Npcs, actor: u32, keep: f32) -> bool {
+    if keep <= 0.0 || !npcs.claims.contains_key(&actor) {
+        return false;
+    }
+    let since = *npcs.dead_since.entry(actor).or_insert(npcs.clock);
+    npcs.clock - since < keep
+}
+
 fn look_for_npcs(dt: f32) {
     let mut guard = NPCS.lock().unwrap();
     let npcs = guard.get_or_insert_with(Npcs::default);
     npcs.since += dt;
+    npcs.clock += dt;
     if npcs.since < NPC_LOOK_EVERY {
         return;
     }
@@ -1755,12 +1836,21 @@ fn look_for_npcs(dt: f32) {
         npcs.count = count;
     }
     let Ok(at) = refs::position(PLAYER) else { return };
+    // A death played on the rig (§9.9) needs the claim and the rig until the
+    // corpse takes the body: the hold and a look's wait more.
+    let keep_dead = if config::get_bool("death_animation").unwrap_or(true) {
+        config::get_float("death_hold").map_or(death::HOLD, |v| v as f32).clamp(0.5, death::HOLD_MOST) + DEAD_KEEP
+    } else {
+        0.0
+    };
     let mut near: Vec<(f32, u32)> = spatial_query::actors_in_radius(at, NPC_LET_GO, 64)
         .unwrap_or_default()
         .into_iter()
         .filter(|&a| a != PLAYER && !actors::is_dead(a) && actors::race(a).is_ok())
         .filter_map(|a| Some((refs::distance(PLAYER, a).ok()?, a)))
         .collect();
+    let clock = npcs.clock;
+    npcs.dead_since.retain(|a, at| npcs.claims.contains_key(a) && clock - *at < keep_dead + NPC_LOOK_EVERY);
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Kept: those still within reach of letting go, nearest first, to the count.
     let keep: Vec<u32> = near
@@ -1771,6 +1861,10 @@ fn look_for_npcs(dt: f32) {
         .collect();
     let gone: Vec<u32> = npcs.claims.keys().copied().filter(|a| !keep.contains(a)).collect();
     for actor in gone {
+        // Dead (the nearby search finds no dead), kept through its death.
+        if actors::is_dead(actor) && dying_kept(npcs, actor, keep_dead) {
+            continue;
+        }
         if let Some(claim) = npcs.claims.remove(&actor) {
             let _ = pose_control::release_pose(claim);
             if let Some(m) = npcs.moves.remove(&actor) {
@@ -2059,6 +2153,22 @@ impl Motion {
             ));
         }
         self.down_on = down_on;
+        let death_hold = if config::get_bool("death_animation").unwrap_or(true) {
+            get("death_hold", death::HOLD).clamp(0.5, death::HOLD_MOST)
+        } else {
+            0.0
+        };
+        if self.curve_age.is_none() || death_hold != self.death_hold {
+            info(&format!(
+                "motion-overhaul: {}",
+                if death_hold > 0.0 {
+                    format!("people killed play a death on their rigs for {death_hold:.1} s before they fall as corpses")
+                } else {
+                    "people killed fall as the game's corpses at once".into()
+                }
+            ));
+        }
+        self.death_hold = death_hold;
         let fall_on = config::get_bool("fall").unwrap_or(true);
         let fall_player = config::get_bool("fall_player").unwrap_or(false);
         if self.curve_age.is_none() || (fall_on, fall_player) != (self.fall_on, self.fall_player) {
@@ -2226,6 +2336,18 @@ impl Motion {
                                     ends[2],
                                     ends[3],
                                     self.reaches.iter().flatten().count()
+                                ));
+                            }
+                            for (i, c) in bank.clips.iter().enumerate() {
+                                if let Some(s) = death::side_of(&c.name).filter(|_| c.gait == Gait::Air) {
+                                    self.death_clips[s].push(i as u32);
+                                }
+                            }
+                            if self.death_clips.iter().any(|v| !v.is_empty()) {
+                                info(&format!(
+                                    "motion-overhaul: deaths: {} clips ({})",
+                                    self.death_clips.iter().map(Vec::len).sum::<usize>(),
+                                    death::SIDES.iter().zip(&self.death_clips).map(|(s, v)| format!("{} {s}", v.len())).collect::<Vec<_>>().join(", ")
                                 ));
                             }
                             if self.hit_reacts.count() > 0 {
@@ -2706,6 +2828,8 @@ impl CodeModV04 for MotionOverhaul {
         motion.level_told.retain(|a, _| kept.contains(a));
         motion.last_blend.retain(|a, _| kept.contains(a));
         motion.fades.retain(|a, _| kept.contains(a));
+        motion.death_sent.retain(|a, _| kept.contains(a));
+        motion.deaths.retain(|a, _| kept.contains(a));
         let mut searches = 0;
         for frame in frames {
             let reduced = frame.actor != PLAYER && !motion.full.contains(&frame.actor);
@@ -2761,6 +2885,51 @@ impl CodeModV04 for MotionOverhaul {
             // clip, the actor wishing nothing and facing the way it rises.
             if frame.flags.contains(FrameFlags::DEAD) {
                 motion.falls.remove(&frame.actor);
+            }
+            // A death the engine holds for the mod (§9.9): the hold asked on
+            // each rig (again now and then: a rig built again starts with none),
+            // and while the actor is sent dead but not suspended, the rig
+            // following a death clip for the side the killing hit came from.
+            if frame.actor != PLAYER && !frame.flags.contains(FrameFlags::DEAD) && motion.rigs.contains_key(&frame.actor) {
+                let want = if motion.death_clips.iter().any(|v| !v.is_empty()) { motion.death_hold } else { 0.0 };
+                let sent = motion.death_sent.entry(frame.actor).or_insert((-1.0, 0.0));
+                sent.1 += dt;
+                if sent.0 != want || sent.1 >= DEATH_HOLD_AGAIN {
+                    *sent = (want, 0.0);
+                    let _ = physical_rig::set_death_hold(frame.actor, want);
+                }
+            }
+            let dying = frame.flags.contains(FrameFlags::DEAD) && !frame.flags.contains(FrameFlags::SUSPENDED);
+            if !dying {
+                if let Some(d) = motion.deaths.remove(&frame.actor) {
+                    info(&format!("motion-overhaul: {:08X}: its corpse falls {:.1} s into its death", frame.actor, d.age));
+                }
+            } else if let (false, Some(bank), Some(target)) = (motion.deaths.contains_key(&frame.actor), &motion.bank, target) {
+                let hit = frame.events.iter().find_map(|e| match e {
+                    AnimEvent::HitTaken(hit) => Some(hit),
+                    _ => None,
+                });
+                let facing = motion.players.get(&frame.actor).map_or(frame.root.yaw, |p| p.body_yaw);
+                let (s, c) = facing.sin_cos();
+                let side = hit.map_or(0, |h| hit_side([h.direction.x * c - h.direction.y * s, h.direction.x * s + h.direction.y * c]));
+                let hold = motion.death_sent.get(&frame.actor).map_or(motion.death_hold, |s| s.0);
+                if let Some(clip) = death::pick(&motion.death_clips, side, motion.death_count) {
+                    if let Some(d) = start_death(frame.actor, target, &mut motion.rigs, clip, hold, hit, motion.hit_push) {
+                        motion.death_count += 1;
+                        motion.reacts.remove(&frame.actor);
+                        info(&format!(
+                            "motion-overhaul: {:08X}: killed by a hit {}, it dies by {} over {hold:.1} s",
+                            frame.actor,
+                            hit.map_or("from nowhere known".to_string(), |h| format!("to the {} from the {}", if h.body_part.is_empty() { "body" } else { h.body_part.as_str() }, death::SIDES[side].to_ascii_lowercase())),
+                            bank.clips[clip as usize].name
+                        ));
+                        motion.deaths.insert(frame.actor, d);
+                    }
+                }
+            }
+            if let (Some(d), Some(bank), Some(target), Some(map)) = (motion.deaths.get_mut(&frame.actor), &motion.bank, target, motion.rigs.get(&frame.actor)) {
+                d.age += dt;
+                death_step(d, frame.actor, bank, target, map);
             }
             if let (Some(f), Some(bank), Some(target)) = (motion.falls.get_mut(&frame.actor), &motion.bank, target) {
                 f.age += dt;
@@ -3777,7 +3946,7 @@ impl CodeModV04 for MotionOverhaul {
                     }
                 }
             }
-            if motion.hit_push > 0.0 && (!pending.hits.is_empty() || motion.reacts.contains_key(&post.actor)) {
+            if motion.hit_push > 0.0 && !motion.deaths.contains_key(&post.actor) && (!pending.hits.is_empty() || motion.reacts.contains_key(&post.actor)) {
                 react_step(
                     post.actor,
                     target,

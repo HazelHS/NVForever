@@ -42,6 +42,11 @@ pub const MAX_RIG_COMMANDS_PER_CALL: usize = 256;
 pub const MAX_RIG_BODIES: usize = 64;
 /// Largest impulse, game units × mass per second.
 pub const MAX_RIG_IMPULSE: f32 = 1.0e6;
+/// The longest death hold a mod may ask for (`set-death-hold`), seconds: the
+/// engine keeps a killed actor's rig the mod's that long before its corpse's
+/// ragdoll takes it [design: GASP-style deaths are 1 to 2 s; more would hold
+/// a dead body up on screen].
+pub const MAX_DEATH_HOLD: f32 = 3.0;
 
 /// Animation keys one motion call may emit (design §6.7).
 pub const MAX_KEYS_PER_CALL: usize = 256;
@@ -158,6 +163,11 @@ pub enum RigCommand {
     /// Whether the engine plays its own hit reactions (staggers) on the actor
     /// while the rig exists (on at the start).
     HitReactions { actor: u32, engine: bool },
+    /// Seconds a killing hit leaves the actor's rig the mod's before the
+    /// corpse's ragdoll takes it (0, the start: at once). The engine sends the
+    /// killing hit as its `hit-taken` too, and the actor unsuspended, flagged
+    /// dead, until the hold ends.
+    DeathHold { actor: u32, seconds: f32 },
 }
 
 /// A rig's bodies: their bones' names and each one's joint parent body
@@ -266,6 +276,12 @@ impl CallBuffer {
                 *actor
             }
             RigCommand::HitReactions { actor, .. } => *actor,
+            RigCommand::DeathHold { actor, seconds } => {
+                if !seconds.is_finite() || !(0.0..=MAX_DEATH_HOLD).contains(seconds) {
+                    return Err(KeyError::BadRigCommand("a death hold is 0 to 3 seconds"));
+                }
+                *actor
+            }
         };
         if !self.actors.contains(&actor) {
             return Err(KeyError::UnknownActor(actor));
@@ -1133,6 +1149,13 @@ mod tests {
             }),
             Err(KeyError::UnknownActor(8))
         );
+        buf.push_rig(RigCommand::DeathHold { actor: 7, seconds: 1.5 }).unwrap();
+        for seconds in [-0.1, MAX_DEATH_HOLD + 0.1, f32::NAN] {
+            assert!(matches!(
+                buf.push_rig(RigCommand::DeathHold { actor: 7, seconds }),
+                Err(KeyError::BadRigCommand(_))
+            ));
+        }
         let huge = RigCommand::Impulse {
             actor: 7,
             body: 0,
@@ -1143,7 +1166,7 @@ mod tests {
             buf.push_rig(huge),
             Err(KeyError::BadRigCommand(_))
         ));
-        assert_eq!(buf.rig.len(), 1);
+        assert_eq!(buf.rig.len(), 2);
     }
 
     #[test]
