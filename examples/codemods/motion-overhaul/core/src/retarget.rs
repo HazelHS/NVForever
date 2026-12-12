@@ -426,6 +426,32 @@ impl Rig {
         }
     }
 
+    /// Turns each of `bones` in `local` with `anchor` instead of its parent:
+    /// its world rotation in `before` (a world pose of the same skeleton)
+    /// turned by the anchor's turn from `before` to `local`. The clavicles of
+    /// a biped skeleton hang from the neck; a look turns the neck, and the
+    /// shoulders must go round with the chest, not rock with the neck. The
+    /// bones must not lie under one another.
+    pub fn turn_with(&self, local: &mut [Pose], before: &[Pose], bones: &[usize], anchor: usize) {
+        let after = self.world_pose(local);
+        let (Some(now), Some(was)) = (after.get(anchor), before.get(anchor)) else {
+            return;
+        };
+        let turn = (now.0 * was.0.conj()).normalized();
+        for &b in bones {
+            let Some(parent) = self.parent(b) else { continue };
+            let (Some(was), Some(up)) = (before.get(b), after.get(parent)) else {
+                continue;
+            };
+            local[b].0 = (up.0.conj() * (turn * was.0)).normalized();
+        }
+    }
+
+    /// The parent of bone `b`, if it has one.
+    pub fn parent(&self, b: usize) -> Option<usize> {
+        self.parents.get(b).and_then(|&p| usize::try_from(p).ok())
+    }
+
     pub fn rest_world(&self) -> &[(Q, V3)] {
         &self.rest_world
     }
@@ -845,6 +871,23 @@ mod tests {
         rig.keep_world(&mut half, &before, &[1], 0.5);
         let angle = |l: &[Pose]| rig.world_pose(l)[1].0.dot(before[1].0).abs();
         assert!(angle(&half) > angle(&local) && angle(&half) < angle(&kept));
+    }
+
+    #[test]
+    fn a_bone_turned_with_another_ignores_its_parent() {
+        // Root ("chest"), thigh ("neck") under it, calf ("clavicle") under
+        // the thigh: the calf goes round with the root, not the thigh.
+        let rig = Rig::new(&leg_skeleton(), &leg_bank(v3(0.0, 0.0, -1.0))).unwrap();
+        let (mut local, before) = rig.pose(&[Q::IDENTITY; 2], V3::ZERO);
+        let chest = Q::from_axis_angle(v3(0.0, 0.0, 1.0), 0.3);
+        local[0].0 = chest * local[0].0;
+        local[1].0 = (local[1].0 * Q::from_axis_angle(v3(1.0, 0.0, 0.0), 0.5)).normalized();
+        let mut turned = local.clone();
+        rig.turn_with(&mut turned, &before, &[2], 0);
+        let after = rig.world_pose(&turned);
+        assert!(after[2].0.dot((chest * before[2].0).normalized()).abs() > 0.9999);
+        // The thigh keeps its own turn.
+        assert!(after[1].0.dot(rig.world_pose(&local)[1].0).abs() > 0.9999);
     }
 
     #[test]

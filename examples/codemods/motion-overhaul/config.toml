@@ -330,6 +330,20 @@ category = "People"
 default = true
 description = "People animated by the overhaul move by their animation's own motion, as you do: a stumble or a get-up carries them. Off, their movement stays the game's."
 
+[slide]
+type = "bool"
+label = "Slide"
+category = "Movement"
+default = true
+description = "Crouch while sprinting to slide: the speed carries you on, worn down over the ground, the stick steering a little; you come up in a crouch, or stand and run on if you stand. Off: a crouch stops you as in the game."
+
+[slide_first_person]
+type = "bool"
+label = "Slide in first person"
+category = "Movement"
+default = true
+description = "First person: the same slide as above (the game's crouch lowers the view; the body you see is the game's). Off: in first person a crouch stops you as in the game. Needs Slide on."
+
 [stick_walk_at]
 type = "float"
 label = "Full walk at stick push"

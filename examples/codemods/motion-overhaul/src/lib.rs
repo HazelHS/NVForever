@@ -130,6 +130,12 @@ const LOOK_CHEST: [&str; 2] = ["Bip01 Spine2", "Bip01 Spine1"];
 /// with the chest as people turned to look; by eye].
 const LOOK_ARMS_KEEP: f32 = 0.85;
 const LOOK_ARMS: [&str; 2] = ["Bip01 L UpperArm", "Bip01 R UpperArm"];
+/// The clavicles, which hang from the neck in the game's skeleton
+/// [observed: "Bip01 L Clavicle"'s parent is "Bip01 Neck", crowd smoke
+/// 2026-12-12]: a look turns them with the chest, not the neck (the neck's
+/// turn rocked one shoulder down by up to 4 units in a 30 degree look; the
+/// owner's play 2026-12-12, the shoulders tilted up and down).
+const LOOK_CLAVICLES: [&str; 2] = ["Bip01 L Clavicle", "Bip01 R Clavicle"];
 /// The bones GASP's look offsets turn: the spine's, then the neck and head.
 const OFFSET_SPINE: [&str; 3] = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"];
 const OFFSET_HEAD: [&str; 3] = ["Bip01 Neck", "Bip01 Neck1", "Bip01 Head"];
@@ -221,6 +227,10 @@ const SLIDE_INTO_FOR: f32 = 0.4;
 /// to a crouch moving, to a stand still, to a run (the hips are up by then)
 /// [observed: as above].
 const SLIDE_OUT_HOLD: [f32; 4] = [0.6, 0.45, 1.0, 0.65];
+/// How long a slide may be off the ground (a bump, a dip at speed) before the
+/// air takes it, seconds [design; observed: a first-person slide downhill in
+/// Goodsprings left the ground for a frame at 220 units/s, smoke 2026-12-12].
+const SLIDE_AIR_GRACE: f32 = 0.2;
 /// A push below this (units/s) gets up still.
 const SLIDE_OUT_MOVING: f32 = 40.0;
 
@@ -269,21 +279,28 @@ enum SlidePhase {
 #[derive(Default)]
 struct Slide {
     phase: SlidePhase,
+    /// Begun in first person (no clips: the game's view shows it); a change
+    /// of view ends it.
+    first_person: bool,
     time: f32,
     /// Units/s, and the world direction (x, y) it goes.
     speed: f32,
     dir: [f32; 2],
     /// Crouched last frame (a slide starts on the crouch).
     was_sneak: bool,
+    /// Seconds off the ground so far.
+    air: f32,
 }
 
 /// A frame of the slide (`sneaking` the game's crouch, `vel` the body's
 /// velocity, `wanted` the push): the velocity the capsule slides at while it
-/// slides, and the lines to log. Each part is a clip `player` holds.
+/// slides, and the lines to log. In third person each part is a clip
+/// `player` holds (`shown`); in first person (`shown` None) the slide only
+/// carries the capsule, the game's view showing it.
 #[allow(clippy::too_many_arguments)]
 fn slide_step(
     slide: &mut Slide,
-    player: &mut Player,
+    shown: Option<&mut Player>,
     bank: &Bank,
     clips: &SlideClips,
     sneaking: bool,
@@ -294,30 +311,47 @@ fn slide_step(
 ) -> (Option<[f32; 2]>, Option<String>) {
     let crouched = sneaking && !slide.was_sneak;
     slide.was_sneak = sneaking;
+    let first_person = shown.is_none();
     let name = |c: u32| bank.clips[c as usize].name.clone();
+    let mut player = shown;
+    if slide.phase != SlidePhase::None && slide.first_person != first_person {
+        // The view changed: the slide's clips are not (or no longer) shown.
+        slide.phase = SlidePhase::None;
+        return (None, Some("slide: over, the view changed".into()));
+    }
     match slide.phase {
         SlidePhase::None => {
             let speed = length(vel);
-            let (Some(into), true) = (clips.into, clips.ready()) else {
-                return (None, None);
+            let into = match (clips.into, clips.ready()) {
+                (Some(into), true) => Some(into),
+                _ if first_person => None,
+                _ => return (None, None),
             };
             if !(crouched && grounded && speed >= SLIDE_FROM) {
                 return (None, None);
             }
             *slide = Slide {
                 phase: SlidePhase::Into,
+                first_person,
                 time: 0.0,
                 speed,
                 dir: [vel[0] / speed, vel[1] / speed],
                 was_sneak: true,
+                air: 0.0,
             };
-            player.play(bank, into, SLIDE_INTO_FROM, f32::MAX);
-            let line = format!("slide at {speed:.0} units/s: {}", name(into));
+            let line = match (player.as_deref_mut(), into) {
+                (Some(p), Some(into)) => {
+                    p.play(bank, into, SLIDE_INTO_FROM, f32::MAX);
+                    format!("slide at {speed:.0} units/s: {}", name(into))
+                }
+                _ => format!("slide at {speed:.0} units/s (first person)"),
+            };
             (Some(vel), Some(line))
         }
         SlidePhase::Into | SlidePhase::Loop => {
             slide.time += dt;
-            if !grounded {
+            slide.air = if grounded { 0.0 } else { slide.air + dt };
+            if slide.air > SLIDE_AIR_GRACE {
                 // Off an edge: the air takes it from here.
                 slide.phase = SlidePhase::None;
                 return (None, Some("slide: off the ground".into()));
@@ -333,24 +367,26 @@ fn slide_step(
                 slide.dir = [a.cos(), a.sin()];
             }
             if slide.phase == SlidePhase::Into && slide.time >= SLIDE_INTO_FOR {
-                if let Some(l) = clips.looped {
-                    player.play(bank, l, 0.0, f32::MAX);
+                if let (Some(p), Some(l)) = (player.as_deref_mut(), clips.looped) {
+                    p.play(bank, l, 0.0, f32::MAX);
                 }
                 slide.phase = SlidePhase::Loop;
             }
-            let stood = !sneaking;
+            // In the air the game's stance is not a crouch: only a stand on
+            // the ground ends it.
+            let stood = !sneaking && grounded;
             if slide.speed <= SLIDE_UNTIL || slide.time >= SLIDE_MOST || stood {
                 let way = usize::from(push > SLIDE_OUT_MOVING) + 2 * usize::from(stood);
                 slide.phase = SlidePhase::None;
-                let line = clips.out[way].map(|c| {
-                    player.play(bank, c, 0.0, SLIDE_OUT_HOLD[way]);
-                    format!(
-                        "slide over after {:.2} s at {:.0} units/s: {}",
-                        slide.time,
-                        slide.speed,
-                        name(c)
-                    )
-                });
+                let over = format!("slide over after {:.2} s at {:.0} units/s", slide.time, slide.speed);
+                let line = match (player, clips.out[way]) {
+                    (Some(p), Some(c)) => {
+                        p.play(bank, c, 0.0, SLIDE_OUT_HOLD[way]);
+                        Some(format!("{over}: {}", name(c)))
+                    }
+                    (Some(_), None) => None,
+                    (None, _) => Some(format!("{over} (first person)")),
+                };
                 return (None, line);
             }
             (Some([slide.dir[0] * slide.speed, slide.dir[1] * slide.speed]), None)
@@ -1219,6 +1255,10 @@ struct Motion {
     /// (the setting on and the game in development mode), read with the
     /// settings each second.
     debug_overlay: bool,
+    /// Slides on, and in first person too (config `slide`,
+    /// `slide_first_person`).
+    slide_on: bool,
+    slide_first_person: bool,
     debug_shown: bool,
     /// Co-op ([`follow`]): the playback written for each actor last, the
     /// host's followed last, and the actors whose following was logged.
@@ -1227,6 +1267,12 @@ struct Motion {
     follow_told: HashSet<u32>,
     /// Actors whose arms' keeping under a look was logged.
     arms_told: HashSet<u32>,
+    /// Co-op: the look each actor turned last (written in its state), and on a
+    /// guest the host's for the actors it sends.
+    last_look: HashMap<u32, [f32; 2]>,
+    host_look: HashMap<u32, [f32; 2]>,
+    /// Guests' actors told following a host's look past 10 degrees (once).
+    host_look_told: HashSet<u32>,
 }
 
 /// The debug overlay's colours: the path ahead, its headings, the body's
@@ -2367,6 +2413,20 @@ impl Motion {
         }
         self.debug_overlay = debug_overlay;
         self.debug_shown = debug_shown;
+        let slide_on = config::get_bool("slide").unwrap_or(true);
+        let slide_first_person = slide_on && config::get_bool("slide_first_person").unwrap_or(true);
+        if self.curve_age.is_none() || (slide_on, slide_first_person) != (self.slide_on, self.slide_first_person) {
+            say(&format!(
+                "motion-overhaul: {}",
+                match (slide_on, slide_first_person) {
+                    (false, _) => "no slides: a crouch at a sprint stops as in the game",
+                    (true, false) => "a crouch at a sprint slides, in third person",
+                    (true, true) => "a crouch at a sprint slides, in third and first person",
+                }
+            ));
+        }
+        self.slide_on = slide_on;
+        self.slide_first_person = slide_first_person;
         let down_on = config::get_bool("fall_down_pose").unwrap_or(true);
         if self.curve_age.is_none() || down_on != self.down_on {
             say(&format!(
@@ -3265,14 +3325,21 @@ impl CodeModV04 for MotionOverhaul {
             let mut sliding = None;
             let mut rise_shift: Option<[f32; 2]> = None;
             let was_crossing = motion.crossings.contains_key(&frame.actor);
-            if let (true, false, Some(bank), Some(_)) =
-                (posing, was_crossing, &motion.bank, &motion.db)
-            {
+            // First person: the player's capsule slides, the game's view
+            // showing it (nothing the engine holds, not swimming).
+            let first_person_slide = frame.actor == PLAYER
+                && motion.slide_first_person
+                && frame.flags.contains(FrameFlags::FIRST_PERSON)
+                && !frame.flags.intersects(FrameFlags::SUSPENDED | FrameFlags::RAGDOLLED | FrameFlags::DEAD)
+                && frame.intent.stance != GameStance::Swim;
+            if !motion.slide_on || !(posing || first_person_slide) {
+                motion.slides.remove(&frame.actor);
+            } else if let (false, Some(bank), Some(_)) = (was_crossing, &motion.bank, &motion.db) {
                 let player = motion.players.entry(frame.actor).or_default();
                 let slide = motion.slides.entry(frame.actor).or_default();
                 let (v, line) = slide_step(
                     slide,
-                    player,
+                    posing.then_some(player),
                     bank,
                     &motion.slide_clips,
                     sneaking,
@@ -3565,6 +3632,10 @@ impl CodeModV04 for MotionOverhaul {
                 } else {
                     sim.step(dt, wanted, heading, sneaking, scale)
                 }
+            } else if let Some(v) = sliding {
+                // First person: the capsule slides, at the game's crouch.
+                sim.hold(v, heading, sneaking);
+                [v[0] * dt, v[1] * dt]
             } else {
                 sim.hold(wanted, heading, sneaking);
                 [wanted[0] * dt, wanted[1] * dt]
@@ -3782,6 +3853,23 @@ impl CodeModV04 for MotionOverhaul {
                         // Co-op: a guest plays the host's clip (§10).
                         if frame.actor != PLAYER {
                             let sent = read_play(&frame.state);
+                            // The host's state (not what this copy wrote): its look too.
+                            match sent.filter(|s| Some(*s) != motion.wrote.get(&frame.actor).copied()) {
+                                Some(s) => {
+                                    if s.look[0].abs() > 0.17 && motion.host_look_told.insert(frame.actor) {
+                                        info(&format!(
+                                            "motion-overhaul: {:08X}: looks where the host's looks (co-op): {:.0} degrees to the {}",
+                                            frame.actor,
+                                            s.look[0].abs().to_degrees(),
+                                            if s.look[0] >= 0.0 { "left" } else { "right" }
+                                        ));
+                                    }
+                                    motion.host_look.insert(frame.actor, s.look);
+                                }
+                                None => {
+                                    motion.host_look.remove(&frame.actor);
+                                }
+                            }
                             match follow::follow(
                                 sent,
                                 motion.wrote.get(&frame.actor).copied(),
@@ -4113,10 +4201,12 @@ impl CodeModV04 for MotionOverhaul {
                 y: moved[1],
                 z: crossing.map_or(0.0, |m| m[2]),
             };
+            let look = motion.last_look.get(&frame.actor).copied().unwrap_or([0.0; 2]);
             let play = motion.players.get(&frame.actor).map(|p| Playback {
                 clip: p.clip,
                 time: p.time,
                 body_yaw: p.body_yaw,
+                look,
             });
             match play {
                 Some(p) => {
@@ -4323,7 +4413,18 @@ impl CodeModV04 for MotionOverhaul {
             if let Some(set) = &target.look {
                 let want = pending.look.and_then(|t| target.rig.look_angles(&local, set, t));
                 let state = motion.looks.entry(post.actor).or_default();
-                let (yaw, pitch) = state.step(want, &motion.look_limits, dt);
+                let (yaw, pitch) = match motion.host_look.get(&post.actor) {
+                    // Co-op, a guest: where the host's AI has it look, eased.
+                    Some(&[hy, hp]) => {
+                        let k = (dt * 10.0).min(1.0);
+                        state.yaw += (hy - state.yaw) * k;
+                        state.pitch += (hp - state.pitch) * k;
+                        state.weight = 1.0;
+                        (state.yaw, state.pitch)
+                    }
+                    None => state.step(want, &motion.look_limits, dt),
+                };
+                motion.last_look.insert(post.actor, [yaw, pitch]);
                 if let Some((y, p)) = want.filter(|_| !motion.look_told.contains_key(&post.actor)) {
                     motion.look_told.insert(post.actor, ());
                     info(&format!(
@@ -4347,7 +4448,9 @@ impl CodeModV04 for MotionOverhaul {
                     } else {
                         LOOK_ARMS.iter().filter_map(|n| target.names.iter().position(|b| b == n)).collect()
                     };
-                    let arms_before = (!arms.is_empty()).then(|| target.rig.world_pose(&local));
+                    let clavicles: Vec<usize> = LOOK_CLAVICLES.iter().filter_map(|n| target.names.iter().position(|b| b == n)).collect();
+                    let chest = LOOK_CHEST.iter().find_map(|n| target.names.iter().position(|b| b == n));
+                    let arms_before = (!arms.is_empty() || (chest.is_some() && !clavicles.is_empty())).then(|| target.rig.world_pose(&local));
                     let authored = motion.look_poses
                         && target.offsets.as_ref().is_some_and(|o| {
                             look_mod::apply_offsets(&mut local, o, pending.crouched, yaw, pitch, !pending.arms_to_game)
@@ -4383,6 +4486,9 @@ impl CodeModV04 for MotionOverhaul {
                     }
                     if let Some(world) = &arms_before {
                         let swung = (yaw.abs() > 0.35 && !motion.arms_told.contains(&post.actor)).then(|| local.clone());
+                        if let Some(chest) = chest {
+                            target.rig.turn_with(&mut local, world, &clavicles, chest);
+                        }
                         target.rig.keep_world(&mut local, world, &arms, LOOK_ARMS_KEEP);
                         // Once an actor, a look well to the side: how far the
                         // hands stay from where the chest would swing them.
@@ -4394,8 +4500,24 @@ impl CodeModV04 for MotionOverhaul {
                                 .collect();
                             let (a, b) = (target.rig.world_pose(&swung), target.rig.world_pose(&local));
                             let moved: Vec<String> = hands.iter().map(|&h| format!("{:.1}", (a[h].1 - b[h].1).length())).collect();
+                            // The shoulders' heights apart (the model's z up)
+                            // before the look, after it, and had the
+                            // clavicles rocked with the neck.
+                            let find = |n: &str| target.names.iter().position(|b| b == n);
+                            let level = match (find(LOOK_ARMS[0]), find(LOOK_ARMS[1])) {
+                                (Some(l), Some(r)) => {
+                                    let apart = |w: &[(Q, V3)]| w[l].1.z - w[r].1.z;
+                                    format!(
+                                        "; the shoulders' heights apart {:.1} before the look and {:.1} after ({:.1} had they rocked with the neck)",
+                                        apart(world),
+                                        apart(&b),
+                                        apart(&a)
+                                    )
+                                }
+                                _ => String::new(),
+                            };
                             info(&format!(
-                                "motion-overhaul: {:08X}: a look {:.0} degrees to the side: the arms keep {:.0}% of their swing from the hips, the hands {} units from where the chest would swing them",
+                                "motion-overhaul: {:08X}: a look {:.0} degrees to the side: the arms keep {:.0}% of their swing from the hips, the hands {} units from where the chest would swing them{level}",
                                 post.actor,
                                 yaw.abs().to_degrees(),
                                 LOOK_ARMS_KEEP * 100.0,

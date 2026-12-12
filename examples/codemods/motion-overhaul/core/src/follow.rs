@@ -20,6 +20,9 @@ pub struct Playback {
     pub time: f32,
     /// The visible body's yaw (game heading, radians, clockwise).
     pub body_yaw: f32,
+    /// The head look's yaw and pitch last turned (radians, weighted): where the
+    /// host's AI has the actor look, which a guest's game does not know.
+    pub look: [f32; 2],
 }
 
 /// Seconds apart within the same clip that are close enough: the guest keeps
@@ -31,13 +34,15 @@ pub const NEAR: f32 = 0.3;
 pub const HOLD: f32 = 0.3;
 
 impl Playback {
-    pub const BYTES: usize = 12;
+    pub const BYTES: usize = 20;
 
     pub fn to_bytes(self) -> [u8; Self::BYTES] {
         let mut b = [0; Self::BYTES];
         b[0..4].copy_from_slice(&self.clip.to_le_bytes());
         b[4..8].copy_from_slice(&self.time.to_le_bytes());
         b[8..12].copy_from_slice(&self.body_yaw.to_le_bytes());
+        b[12..16].copy_from_slice(&self.look[0].to_le_bytes());
+        b[16..20].copy_from_slice(&self.look[1].to_le_bytes());
         b
     }
 
@@ -48,8 +53,10 @@ impl Playback {
             clip: u32::from_le_bytes(word(0)?),
             time: f32::from_le_bytes(word(4)?),
             body_yaw: f32::from_le_bytes(word(8)?),
+            look: [f32::from_le_bytes(word(12)?), f32::from_le_bytes(word(16)?)],
         };
-        (p.time.is_finite() && p.body_yaw.is_finite() && p.time >= 0.0).then_some(p)
+        let finite = p.time.is_finite() && p.body_yaw.is_finite() && p.look.iter().all(|v| v.is_finite());
+        (finite && p.time >= 0.0).then_some(p)
     }
 }
 
@@ -91,14 +98,14 @@ mod tests {
     use super::*;
 
     fn p(clip: u32, time: f32) -> Playback {
-        Playback { clip, time, body_yaw: 0.5 }
+        Playback { clip, time, body_yaw: 0.5, look: [0.2, -0.1] }
     }
 
     #[test]
     fn playback_round_trips_and_rejects_short_or_bad_bytes() {
         let a = p(7, 1.25);
         assert_eq!(Playback::from_bytes(&a.to_bytes()), Some(a));
-        assert_eq!(Playback::from_bytes(&a.to_bytes()[..11]), None);
+        assert_eq!(Playback::from_bytes(&a.to_bytes()[..19]), None);
         assert_eq!(Playback::from_bytes(&p(1, f32::NAN).to_bytes()), None);
         assert_eq!(Playback::from_bytes(&[]), None);
     }

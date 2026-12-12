@@ -1475,6 +1475,8 @@ fn collect_loaded_candidates(
     ids.extend(phys.npcs.keys().copied());
     ids.extend(phys.created.keys().copied());
     ids.extend(phys.ref_cell.keys().copied());
+    // A co-op guest's NPCs the host's game moves: no body here, drawn all the same.
+    ids.extend(phys.host_drawn.iter().copied());
 
     let mut out = Vec::with_capacity(ids.len());
     for raw in ids {

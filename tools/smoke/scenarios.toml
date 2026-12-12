@@ -465,6 +465,24 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-slide-first-person"
+source = "[design] Motion overhaul slides in first person (examples/codemods/motion-overhaul/src/lib.rs slide_step, config slide_first_person): crouching while moving at a sprint's pace in first person slides the capsule on, the speed worn down by friction, with no clips (the game's view shows it) [design: owner 2026-12-12, the slide optional and in first person too]"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The slide scenario's sprint and crouch in first person (the game starts there), the view turned to 90 degrees (facing 180, the first-person run slid off a ledge at 1.2 s, ending off the ground; smoke 2026-12-12): Sprint bound to G at 3 s, the player runs ahead from 6 s, G held from 6.3 s sprints, the crouch at 8.5 s slides; still crouched and pushing ahead, it ends at the friction's floor; stop at 13 s"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "player-body"]
+paths = ["examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_LOOK = "2:90:0", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "3:bind:Sprint=G", NVF_PLAY_TEST_CONTROL = "8.5:sneak", NVF_PLAY_TEST_MOVE = "6:1:0,13:0:0", NVF_PLAY_TEST_KEYS = "6.3:g:2.4" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--sprint", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 15
+expect = [
+  { text = "codemod[motion-overhaul]: motion-overhaul: a crouch at a sprint slides, in third and first person", label = "slides are on in both views" },
+  { re = 'sprint: started', label = "G held sprints" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide at (\d+) units/s \(first person\)', range = [400, 600], label = "crouching at a sprint in first person slides" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide over after (\d\.\d\d) s at \d+ units/s \(first person\)', range = [0.3, 1.7], label = "the slide wears down and ends" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|view changed)' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-traverse"
 source = "[design] Motion overhaul traversal (examples/codemods/motion-overhaul/src/lib.rs probe, Cross; core/src/traverse.rs; engine motion-out.pass-through, engine/nvf-play/src/player.rs): a sprint at a chest-high obstacle with room beyond hurdles or vaults it with no jump, the capsule passing through while the clip crosses [design: owner 2026-12-10]"
 note = "Needs the clip bank (clips-matching.toml with the Traversal clips, baked from exports that keep root motion) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Sprint is bound to G at 3 s. From the open spot facing south the player sprints from 6 s to 12 s toward Goodsprings' fences (the air scenario's stick run ends among them) [hypothesis: that a fence lies on that line within the sprint]. The pictures (motion-traverse-*.png) are checked by hand"

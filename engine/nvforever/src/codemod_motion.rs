@@ -377,14 +377,21 @@ struct Posed {
     post: ActorPost,
 }
 
-fn actor_state(actor: u32, player: &Player, phys: &PhysState, headings: &HashMap<u32, f32>) -> Option<([f32; 3], f32, bool)> {
+/// Where an actor stands for the pose stage: its walking body, else where it is drawn
+/// (as the prepare stage sends it, `npc_standing_frame`): an NPC the residents stopped
+/// walking, and on a co-op guest every NPC the host's game moves, which has no body here
+/// (before 2026-12-12 those were left out of the pose stage, so a guest showed the game's
+/// own animation on them while the mod followed the host's clips unseen).
+fn actor_state(actor: u32, player: &Player, phys: &PhysState, frame: &MotionFrame) -> Option<([f32; 3], f32, bool)> {
     if actor == PLAYER {
         let grounded = phys.player.as_ref().is_none_or(|c| c.grounded);
         return Some((player.feet, player.heading, grounded));
     }
-    let body = phys.npcs.get(&actor)?;
-    let yaw = nvf_play::codemod_p4a::npc_yaw(body, headings.get(&actor).copied());
-    Some((body.ch.feet, yaw, body.ch.grounded))
+    let heading = frame.npc_headings.get(&actor).copied();
+    match phys.npcs.get(&actor) {
+        Some(body) => Some((body.ch.feet, nvf_play::codemod_p4a::npc_yaw(body, heading), body.ch.grounded)),
+        None => frame.npc_feet.get(&actor).map(|&f| (f, heading.unwrap_or(0.0), true)),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -419,7 +426,7 @@ fn pose_finalize(
         let Some(&from) = frame.prepared_root.get(&actor) else {
             continue;
         };
-        let Some((feet, yaw, grounded)) = actor_state(actor, &player, &phys, &frame.npc_headings) else {
+        let Some((feet, yaw, grounded)) = actor_state(actor, &player, &phys, &frame) else {
             continue;
         };
         let Ok(skeleton) = skeletons.get(root) else {

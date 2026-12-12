@@ -520,6 +520,22 @@ keep 85% of their swing from the hips, the hands A and B units from where the ch
 swing them". In the co-op run's looks of 20 to 63° the hands moved 0.2 to 6.7 units
 [observed 2026-12-12]. [design; the share by eye]
 
+**The shoulders under a look** (2026-12-12). The owner then saw the shoulders tilt up and
+down as people looked to the side, where they should go round. In the game's skeleton the
+clavicles hang from the neck, not the chest [observed: "Bip01 L Clavicle"'s parent is
+"Bip01 Neck", logged in the crowd smoke], and the neck leans forward: the look's turn of
+the neck rocked one shoulder down and the other up, the shoulders' heights apart moving by
+up to 3.7 units in a 31° look. The look poses themselves turn the chest about the vertical
+(measured in the same run: within about 20° of it, the rest the look's pitch). Now, after
+the look, the clavicles (`LOOK_CLAVICLES`) are turned with the chest (`LOOK_CHEST`) instead
+of the neck (core `Rig::turn_with`), always, weapon or not; the arms' 85% keep follows.
+In the crowd smoke's looks of 20 to 25° the shoulders' heights apart moved 0.1 to 1.0
+units, against up to 2.3 had they rocked with the neck (logged with the arms' line:
+"the shoulders' heights apart A before the look and B after (C had they rocked with the
+neck)") [observed 2026-12-12]. Laying GASP's look poses on in the model's frame instead of
+each bone's own was tried and dropped: it turned the head's pitch against the look on
+combined looks (the crowd smoke's "opposite ways" check). [design]
+
 **Breathing** (as built, 2026-12-12; core `breath`, config `breathing`). Layer 4's
 breathing additive from GASP's `M_Additive_Stand_Breath` (a 1.57 s loop; through it the
 upper arms move up to 8°, the clavicles 6°, the spine 5° and the neck 4° [observed: the
@@ -578,6 +594,20 @@ Neutral ones do].
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
 steered at most 0.8 rad/s, until 170 units/s, 1.6 s, or standing up.
+
+**Slides: a setting, and first person** (2026-12-12, the owner: the slide optional in the
+mod's menu, and usable in first person). The settings `slide` and `slide_first_person`
+(Movement, both on) turn it off altogether or in first person only. In first person the
+same slide carries the capsule (the mod moves the player in both views), with no clips:
+the first-person body is the game's, and the game's crouch lowers the view. A change of
+view ends a slide ("slide: over, the view changed"). Two fixes found on the way, for both
+views: a slide off the ground for less than 0.2 s (`SLIDE_AIR_GRACE`, a bump at speed) goes
+on, and the game's stance in the air (not a crouch) no longer reads as standing up; before,
+a first-person slide downhill ended after 1.07 s at 220 units/s. Smoke
+`codemod-motion-overhaul-slide-first-person`: 497 units/s in, over after 1.27 s at 167,
+as in third person [observed 2026-12-12]. Not built: a first-person camera of its own for
+the slide (a dip or a tilt); the code-mod API has no first-person camera control yet.
+[design]
 
 **Traversal** (as built, 2026-12-10; core `traverse`). On a jump, or at a sprint, the mod
 casts rays ahead: face rays at six heights (0.25 to 1.5 m), in the middle and 0.2 m either
@@ -1042,7 +1072,7 @@ channel (T§20, T§26) sends each NPC's state from the host and hands it to a gu
 of the mod in place of the guest's own. The state carried the simulation but not which
 clip played, so a guest's copy matched clips of its own choosing and its people stepped
 differently from the host's. Now the state ends with the motion-matching playback: the
-clip, the time in it and the body's facing (12 bytes; 88 in all, under the channel's 512).
+clip, the time in it and the body's facing (12 bytes then, 20 with the look below; 96 in all, under the channel's 512).
 On a guest the engine sends the same round's state every frame for half a second, so a
 playback that is neither the one the mod wrote nor one it already followed is a new
 round: the guest plays the host's clip from the host's time (an inertialized switch,
@@ -1071,6 +1101,28 @@ the guest standing by the fight (Sunny against Easy Pete, essential) [observed 2
   loaded on the same machine; it came back within 2 s. Two games on one machine share its
   cores; a guest on its own machine would not load on the host's. [observed; hypothesis
   for two machines]
+
+**The guest's pose stage, and looks** (2026-12-12). The owner watched the two games and
+saw the guest's people not posed as the host's: looks not copied, and Sunny running ahead
+while she moved sideways. Three causes, each fixed:
+
+- The guest's copy of the mod never found NPCs the host moves: they have no walking body
+  on a guest, so its search for people near the player (`actors_in_radius`) skipped them;
+  Sunny played the game's own clips. The engine now lists them for code mods' spatial
+  queries (`PhysState::host_drawn`, filled by the residents from the host's poses in the
+  player's space; T§20).
+- The pose stage (finalize) skipped every actor with no walking body, so on a guest the
+  copy followed the host's clips in the prepare stage but its pose was never shown. The
+  stage now takes such an actor where it is drawn, as the prepare stage does
+  (`codemod_motion::actor_state`); this also poses an NPC the residents stopped walking.
+- The look came from each game's own AI, which a guest does not run for the host's NPCs.
+  The state now carries the look's angles after the playback (`Playback.look`, 20 bytes);
+  a guest eases its look toward the host's (10 a second). Logged once an actor: "looks
+  where the host's looks (co-op): N degrees to the left/right".
+
+In the run after the fixes the guest's copy posed Pete and Sunny, followed 109 clip
+switches and turned their heads to the host's looks (40° right, 33° left) [observed
+2026-12-12].
 
 Not checked: the poses frame by frame side by side (the two games' pictures are taken at
 their own times). [hypothesis]
@@ -1132,6 +1184,8 @@ its order, the order the Code Mods tab shows them):
 | `npc_count` | People | People animated | float 0 to 20 | 6 |
 | `npc_full_detail` | People | People in full detail | float 0 to 20 | 3 |
 | `npc_root_motion` | People | People move by their animation | bool | true |
+| `slide` | Movement | Slide | bool | true |
+| `slide_first_person` | Movement | Slide in first person | bool | true |
 | `stick_walk_at` | Controller | Full walk at stick push | float 0.05 to 0.95 | 0.45 |
 | `stick_run_at` | Controller | Run from stick push | float 0.1 to 1 | 0.95 |
 | `stick_least` | Controller | Slowest pace | float 0 to 1 | 0.35 |

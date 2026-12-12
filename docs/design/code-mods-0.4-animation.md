@@ -859,6 +859,14 @@ what the game built. `read-game-clip`: §25. [design]
   took the host's state and followed its clips, and mirrored the host's fallen rig 35 ms
   after the fall, back to the animation with the host's (log `codemod rig: actor X mirrors
   the host's physical rig`; anim-overhaul-mod.md §10). [observed]
+- **NPCs with no body on a guest** (2026-12-12). The host's NPCs have no walking body on a
+  guest. Two engine paths needed one: code mods' spatial queries (`actors_in_radius`) now
+  also list `PhysState::host_drawn` (the NPCs the host's poses place in the player's space,
+  refilled by the residents each frame), and the pose stage takes an actor with no body
+  where it is drawn (`MotionFrame::npc_feet`, as the prepare stage does). Before, a guest's
+  copy never claimed such an NPC found only by search, and the pose of one it did claim was
+  never shown (the game's own clips played). [observed: anim-overhaul-mod.md §10, two-game
+  runs]
 
 ## 21. M6 creatures as built (2026-12-09)
 

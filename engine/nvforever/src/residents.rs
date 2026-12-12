@@ -1843,6 +1843,20 @@ impl Residents {
     }
 }
 
+/// The host's NPCs in this player's space (`PhysState::host_drawn`): a guest's code
+/// mods find them by distance; one in another interior is not near whatever its
+/// coordinates [observed 2026-12-12: a guest's copy of a motion mod never found an NPC
+/// the host drove beside the guest's player].
+fn host_drawn(phys: &mut PhysState, remote: &HashMap<u32, RemotePose>) {
+    let here = |space: u32| match phys.space {
+        nvf_play::phys::cells::Space::Exterior => space == 0 || space == phys.worldspace,
+        nvf_play::phys::cells::Space::Interior(cell) => space == 0 || space == cell,
+    };
+    let ids: Vec<u32> = remote.iter().filter(|(_, p)| here(p.space)).map(|(&id, _)| id).collect();
+    phys.host_drawn.clear();
+    phys.host_drawn.extend(ids);
+}
+
 /// Where the host of a co-op game draws one of its actors ([`Residents::remote`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RemotePose {
@@ -4651,8 +4665,18 @@ pub fn drive(
                 // A co-op guest: the host thinks for every actor (`Residents::remote`, None
                 // outside co-op).
                 match remote {
-                    Some(remote) => core.follow(&mut rt.game, remote, phys.as_deref_mut(), blocks, now),
-                    None => core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys.as_deref_mut(), blocks, dt, now, waited, picture),
+                    Some(remote) => {
+                        if let Some(p) = phys.as_deref_mut() {
+                            host_drawn(p, remote);
+                        }
+                        core.follow(&mut rt.game, remote, phys.as_deref_mut(), blocks, now);
+                    }
+                    None => {
+                        if let Some(p) = phys.as_deref_mut().filter(|p| !p.host_drawn.is_empty()) {
+                            p.host_drawn.clear();
+                        }
+                        core.think(&mut rt.game, false, restored, &nav, &world, &mut doors, phys.as_deref_mut(), blocks, dt, now, waited, picture);
+                    }
                 }
                 core.place_scripted(phys);
                 drop(span);

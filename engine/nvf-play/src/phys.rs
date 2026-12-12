@@ -117,6 +117,10 @@ pub struct PhysState {
     /// the host's pose; their collision is built again where the host puts them. Always
     /// empty outside co-op.
     pub follow_only: BTreeSet<u32>,
+    /// NPCs a co-op guest draws where the host's game has them, in this player's
+    /// space (`nvforever::residents`, `Core::follow`): they have no body here, so the
+    /// code mods' spatial queries take them from this list. Always empty outside co-op.
+    pub host_drawn: BTreeSet<u32>,
     /// Poses of `follow_only` references put in place without building their collision
     /// again ([`PhysState::repose_ref`]), for the counts.
     pub followed: u64,
@@ -272,6 +276,7 @@ impl PhysState {
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
+            host_drawn: BTreeSet::new(),
             followed: 0,
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
