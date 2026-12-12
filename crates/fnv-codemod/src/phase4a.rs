@@ -39,8 +39,11 @@ pub const DEFAULT_MOTION_BUDGET_MS: u64 = 4;
 /// busy machine and the instance was stopped [observed 2026-12-12, smoke]).
 /// Once an instance, so a restart's load gets it too (design §5.2).
 pub const FIRST_MOTION_CALL_BUDGET_MS: u64 = 250;
-/// Physical rigs one mod may hold (design §6.5).
-pub const MAX_RIGS_PER_MOD: usize = 16;
+/// Physical rigs one mod may hold (design §6.5): 20 people and the player,
+/// and room to spare. Twenty-one kinematic rigs of 18 bodies left the frame
+/// time where it was without them [observed 2026-12-12: smoke
+/// `codemod-motion-overhaul-crowd-20`, 15.0 against 15.8 ms a frame].
+pub const MAX_RIGS_PER_MOD: usize = 24;
 /// `physical-rig` commands one motion call may queue.
 pub const MAX_RIG_COMMANDS_PER_CALL: usize = 256;
 /// Bodies one command may name.

@@ -1007,6 +1007,19 @@ five people near the player, so `npc_count` stays 6 until a busier place measure
 Not built: the third level (the game's own animation past a distance; today the claim's
 own reach, 1500 units, does that).
 
+**Twenty at full detail (2026-12-12).** Smoke `codemod-motion-overhaul-crowd-20` adds 14
+settlers (`PlaceAtMe`) behind the crowd's six and sets `npc_count` and `npc_full_detail`
+(new: how many of the nearest get full detail, default 3, 0 to 20) to 20 by the test aid
+`NVF_PLAY_TEST_CODEMOD_INI`. With 19 people and the player posed, 19 at full detail: the
+motion tier 1.1 to 1.2 ms a frame on average, peak 2.3 ms, 84 µs per actor and frame
+(the bounds of the search and the engine's own thinning of far actors keep it far under
+the 4 ms budget); the whole frame 15.0 ms on average against 15.8 with the mod posing no
+one, 1% low 25.9 against 40.9 ms [observed: one run each, alone on the machine,
+`NVF_PLAY_TEST_SAMPLE`'s `stress frames` line]. The engine's 16 rigs a mod (§9) left four
+people without one; it is 24 now. With three games running at once the motion tier took
+1.55 ms on average and peaked at 3.7 ms, near the budget, so the defaults stay 6 people
+and 3 at full detail: a slower machine has not been measured. [observed; design]
+
 ## 11. Cover (animation and movement only)
 
 - **Player**: a registered action (`input-camera.register-action`) checks for a cover
@@ -1070,15 +1083,16 @@ its order, the order the Code Mods tab shows them):
 | `look_yaw` | Head look | Turn either way | float 0 to 90 | 70 |
 | `look_up` | Head look | Tip up | float 0 to 60 | 35 |
 | `look_down` | Head look | Tip down | float 0 to 60 | 40 |
-| `npc_count` | People | People animated | float 0 to 12 | 6 |
+| `npc_count` | People | People animated | float 0 to 20 | 6 |
+| `npc_full_detail` | People | People in full detail | float 0 to 20 | 3 |
 | `npc_root_motion` | People | People move by their animation | bool | true |
 | `stick_walk_at` | Controller | Full walk at stick push | float 0.05 to 0.95 | 0.45 |
 | `stick_run_at` | Controller | Run from stick push | float 0.1 to 1 | 0.95 |
 | `stick_least` | Controller | Slowest pace | float 0 to 1 | 0.35 |
 | `pad_sprint_toggle` | Controller | Sprint button toggles | bool | true |
 
-The plan's keys, where they went: `npcs` and `max-npcs-full` 20 are `npc_count` (0 to 12
-so far; 20 at full detail is still to do, §10); `physical-reactions` and
+The plan's keys, where they went: `npcs` and `max-npcs-full` 20 are `npc_count` (0 to 20) and
+`npc_full_detail` (0 to 20, §10); `physical-reactions` and
 `reaction-strength` split into `flinch`, `hit_push`, `stumble`, `fall`, `balance` and
 `death_animation`; `player-root-motion` has no switch (the player's root motion is mixed
 with the capsule's speed, §7.4); foot IK has no switch (always on at full detail);

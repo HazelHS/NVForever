@@ -593,6 +593,11 @@ categories in the order their first key appears. The note under a chosen key nam
 `codemods.ini` stores (`ConfigSchema::groups`, `pause::codemod_settings`). [design:
 owner 2026-12-12]
 
+A test aid lays settings over `codemods.ini` for one run without writing it (the home is
+the player's): `NVF_PLAY_TEST_CODEMOD_INI`, the file's text with `|` for a line break,
+read after the file so its lines win (`[motion-overhaul]|npc_count = 20`), logged as "code-mod
+settings: the test aid lays …" (`config::overrides`). [design, 2026-12-12]
+
 ### 8.10 `ui` (`ui`)
 
 ```wit

@@ -11,6 +11,11 @@ use std::collections::HashSet;
 /// back and forth [design; values by eye, the motion budget measured in
 /// smoke `codemod-motion-overhaul-crowd`].
 pub const FULL: usize = 3;
+/// The most people posed, and the most at full detail (config `npc_count`
+/// and `npc_full_detail`): the plan's 20 (anim-overhaul-mod.md §10). Twenty
+/// at full detail cost the motion tier 1.2 ms a frame and nothing measurable
+/// on the frame [observed 2026-12-12: smoke `codemod-motion-overhaul-crowd-20`].
+pub const MOST: usize = 20;
 pub const NEAR: f32 = 1000.0;
 pub const KEEP: f32 = 1250.0;
 

@@ -311,8 +311,17 @@ label = "People animated"
 category = "People"
 default = 6.0
 min = 0.0
-max = 12.0
-description = "How many people near the player (within about 1500 units, nearest first) the overhaul animates by motion matching; 0 leaves every NPC to the game. Creatures stay the game's."
+max = 20.0
+description = "How many people near the player (within about 1500 units, nearest first) the overhaul animates; 0 leaves every NPC to the game. Creatures stay the game's."
+
+[npc_full_detail]
+type = "float"
+label = "People in full detail"
+category = "People"
+default = 3.0
+min = 0.0
+max = 20.0
+description = "Of the people animated, how many of the nearest (within about 1000 units) get motion matching and foot IK; the others get the simpler clip blend."
 
 [npc_root_motion]
 type = "bool"

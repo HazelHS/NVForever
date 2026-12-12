@@ -238,14 +238,30 @@ pub(crate) fn overrides(home: &Path) -> String {
     let bytes = AnchoredDir::open(home)
         .and_then(|dir| dir.open_file(OsStr::new("codemods.ini"), true))
         .and_then(|(file, meta)| read_bounded_handle(file, meta, MAX_INI_BYTES));
-    match bytes {
+    let mut ini = match bytes {
         Ok(bytes) => String::from_utf8(bytes).unwrap_or_default(),
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
         Err(e) => {
             tracing::warn!("code-mod settings unavailable: {e}");
             String::new()
         }
+    };
+    if let Ok(test) = std::env::var(TEST_INI) {
+        ini.push_str(&test_ini(&test));
     }
+    ini
+}
+
+/// A test aid: settings laid over `codemods.ini` for one run, so a smoke
+/// scenario sets a mod's settings without writing the player's file (the
+/// home is the player's). `|` stands for a line break:
+/// `[motion-overhaul]|npc_count = 20`. Later lines win.
+pub(crate) const TEST_INI: &str = "NVF_PLAY_TEST_CODEMOD_INI";
+
+fn test_ini(text: &str) -> String {
+    let lines = text.replace('|', "\n");
+    tracing::info!("code-mod settings: the test aid lays {lines:?} over codemods.ini");
+    format!("\n{lines}\n")
 }
 
 #[cfg(test)]
@@ -305,6 +321,16 @@ category = "Camera"
             "x".repeat(MAX_CONFIG_LABEL_BYTES + 1)
         );
         assert!(ConfigSchema::parse(&long).is_err());
+    }
+
+    #[test]
+    fn the_test_aid_s_settings_win_over_the_file_s() {
+        let config = ConfigSchema::parse(
+            "[npc_count]\ntype = \"float\"\ndefault = 6.0\nmin = 0.0\nmax = 20.0\n",
+        )
+        .unwrap();
+        let ini = format!("[m]\nnpc_count = 4\n{}", test_ini("[m]|npc_count = 20"));
+        assert_eq!(config.values("m", &ini)["npc_count"], ConfigValue::Float(20.0));
     }
 
     #[test]

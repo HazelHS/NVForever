@@ -665,7 +665,7 @@ far less [hypothesis].
 
 **Interface** (`physical-rig`, capability `physics.rig`, label "Drive physical bodies on
 living characters"). `create-rig(actor)` and `destroy-rig` run in the gameplay tier and
-make an owned handle (`physical-rig`; at most 16 per mod), released with the mod's other
+make an owned handle (`physical-rig`; at most 24 per mod: 16 until 2026-12-12, raised so 20 people and the player each hold one), released with the mod's other
 handles. From the motion tier, for an actor sent in the current call: `set-modes`,
 `set-targets` (a body's bone rotation relative to its joint parent's bone, with
 stiffness, damping and a torque cap) and `impulse-at` travel with the call's keys and

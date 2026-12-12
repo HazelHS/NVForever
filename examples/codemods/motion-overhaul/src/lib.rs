@@ -1183,6 +1183,8 @@ struct Motion {
     /// others get the clip graph ([`lod`]). Each actor's level last frame,
     /// its last pose, and the fade from that pose after a change of level.
     full: HashSet<u32>,
+    /// How many of them get full detail (config `npc_full_detail`).
+    full_count: usize,
     reduced: HashMap<u32, bool>,
     /// Each person's level as last logged, and the seconds since each was
     /// last sent (the levels' memory of one gone [`LOD_FORGET`] is dropped).
@@ -1930,7 +1932,7 @@ fn look_for_npcs(dt: f32) {
         return;
     }
     npcs.since = 0.0;
-    let count = config::get_float("npc_count").map_or(NPC_COUNT, |v| v as f32).clamp(0.0, 12.0) as usize;
+    let count = config::get_float("npc_count").map_or(NPC_COUNT, |v| v as f32).clamp(0.0, lod::MOST as f32) as usize;
     if count != npcs.count {
         info(&format!("motion-overhaul: up to {count} people near the player are posed by motion matching"));
         npcs.count = count;
@@ -2190,6 +2192,14 @@ impl Motion {
             down: deg("look_down", d.down, 60.0),
             ..d
         };
+        let full_count = get("npc_full_detail", lod::FULL as f32).clamp(0.0, lod::MOST as f32).round() as usize;
+        if self.curve_age.is_none() || full_count != self.full_count {
+            say(&format!(
+                "motion-overhaul: the nearest {full_count} people within {:.0} units get full detail (motion matching, foot IK)",
+                lod::NEAR
+            ));
+        }
+        self.full_count = full_count;
         let look_on = config::get_bool("look_at").unwrap_or(true);
         if self.curve_age.is_none() || (look_on, look_limits) != (self.look_on, self.look_limits) {
             say(&format!(
@@ -2926,7 +2936,7 @@ impl CodeModV04 for MotionOverhaul {
                 .filter(|f| f.actor != PLAYER)
                 .map(|f| (f.actor, (f.root.pos.x - p.x).hypot(f.root.pos.y - p.y)))
                 .collect();
-            let full = lod::full_detail(&people, &motion.full, lod::FULL);
+            let full = lod::full_detail(&people, &motion.full, motion.full_count);
             for &(actor, d) in &people {
                 let reduced = !full.contains(&actor);
                 if motion.level_told.insert(actor, reduced) != Some(reduced) {

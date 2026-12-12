@@ -451,7 +451,7 @@ interface physical-rig {
     // as physics has it (the same units as center-of-mass's).
     record rig-layout { bodies: list<string>, parents: list<s32>, masses: list<f32> }
 
-    // Gameplay tier. At most 16 rigs per mod, one per actor.
+    // Gameplay tier. At most 24 rigs per mod, one per actor.
     create-rig: func(actor: u32) -> result<rig, error>;
     destroy-rig: func(rig: rig) -> result<_, error>;
 
