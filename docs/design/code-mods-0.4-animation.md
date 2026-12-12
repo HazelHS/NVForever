@@ -854,8 +854,10 @@ what the game built. `read-game-clip`: §25. [design]
   host's rig is physical; its root motion is not used, as the host's actor stream
   (`Msg::Actors`) moves the NPC. The pose stage runs as before on the guest's own copy.
   [design]
-- **Limits.** Guests' rigs from the bodies sent and thinning by distance: §26. Not run
-  in a two-game co-op session yet. [hypothesis]
+- **Limits.** Guests' rigs from the bodies sent and thinning by distance: §26. Run once
+  in a two-game session on one machine (2026-12-12, the motion overhaul): the guest's copy
+  took the host's state and followed its clip (anim-overhaul-mod.md §10). Physical rigs
+  mirrored to a guest are not run yet. [observed; hypothesis for the rigs]
 
 ## 21. M6 creatures as built (2026-12-09)
 

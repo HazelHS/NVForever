@@ -8,6 +8,7 @@ pub mod bank;
 pub mod breath;
 pub mod death;
 pub mod fall;
+pub mod follow;
 pub mod graph;
 pub mod kick;
 pub mod lod;

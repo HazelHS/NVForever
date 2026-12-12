@@ -21,6 +21,7 @@ use motion_core::air;
 use motion_core::balance;
 use motion_core::death;
 use motion_core::fall;
+use motion_core::follow::{self, Follow, Playback};
 use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::breath::Breath;
 use motion_core::graph::{Blend, LocoState, Locomotion};
@@ -897,6 +898,13 @@ fn read_sim(state: &[u8]) -> Sim {
     Sim::from_bytes(state.get(SIM_AT..).unwrap_or(&[]))
 }
 
+/// The motion-matching playback after the simulation (co-op, [`follow`]).
+const PLAY_AT: usize = SIM_AT + Sim::BYTES;
+
+fn read_play(state: &[u8]) -> Option<Playback> {
+    Playback::from_bytes(state.get(PLAY_AT..)?)
+}
+
 fn read_feet(state: &[u8]) -> [f32; 2] {
     let f = |i: usize| {
         state
@@ -913,12 +921,15 @@ fn read_feet(state: &[u8]) -> [f32; 2] {
 }
 
 /// The actor's state blob from its parts.
-fn write_state(state: &LocoState, feet: [f32; 2], sim: &Sim) -> Vec<u8> {
+fn write_state(state: &LocoState, feet: [f32; 2], sim: &Sim, play: Option<Playback>) -> Vec<u8> {
     let mut blob = state.to_bytes();
     for v in feet {
         blob.extend_from_slice(&v.to_le_bytes());
     }
     blob.extend_from_slice(&sim.to_bytes());
+    if let Some(p) = play {
+        blob.extend_from_slice(&p.to_bytes());
+    }
     blob
 }
 
@@ -1203,6 +1214,11 @@ struct Motion {
     /// settings each second.
     debug_overlay: bool,
     debug_shown: bool,
+    /// Co-op ([`follow`]): the playback written for each actor last, the
+    /// host's followed last, and the actors whose following was logged.
+    wrote: HashMap<u32, Playback>,
+    followed: HashMap<u32, Playback>,
+    follow_told: HashSet<u32>,
 }
 
 /// The debug overlay's colours: the path ahead, its headings, the body's
@@ -3755,6 +3771,33 @@ impl CodeModV04 for MotionOverhaul {
                                 }
                             }
                         }
+                        // Co-op: a guest plays the host's clip (§10).
+                        if frame.actor != PLAYER {
+                            let sent = read_play(&frame.state);
+                            match follow::follow(
+                                sent,
+                                motion.wrote.get(&frame.actor).copied(),
+                                motion.followed.get(&frame.actor).copied(),
+                                Some((player.clip, player.time)),
+                            ) {
+                                Follow::Own => {}
+                                Follow::Near => {
+                                    motion.followed.extend(sent.map(|s| (frame.actor, s)));
+                                }
+                                Follow::Adopt(host) if (host.clip as usize) < bank.clips.len() => {
+                                    motion.followed.insert(frame.actor, host);
+                                    player.play(bank, host.clip, host.time, follow::HOLD);
+                                    player.body_yaw = host.body_yaw;
+                                    if motion.follow_told.insert(frame.actor) {
+                                        info(&format!(
+                                            "motion-overhaul: {:08X}: plays the host's clips (co-op): {} at {:.2} s",
+                                            frame.actor, bank.clips[host.clip as usize].name, host.time
+                                        ));
+                                    }
+                                }
+                                Follow::Adopt(_) => {}
+                            }
+                        }
                         player.hold_search = frame.actor != PLAYER && searches >= NPC_SEARCHES;
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
                         player.hold_search = false;
@@ -4053,9 +4096,23 @@ impl CodeModV04 for MotionOverhaul {
                 y: moved[1],
                 z: crossing.map_or(0.0, |m| m[2]),
             };
+            let play = motion.players.get(&frame.actor).map(|p| Playback {
+                clip: p.clip,
+                time: p.time,
+                body_yaw: p.body_yaw,
+            });
+            match play {
+                Some(p) => {
+                    motion.wrote.insert(frame.actor, p);
+                }
+                None => {
+                    motion.wrote.remove(&frame.actor);
+                    motion.followed.remove(&frame.actor);
+                }
+            }
             out.push(MotionOut {
                 actor: frame.actor,
-                state: write_state(&state, feet, &sim),
+                state: write_state(&state, feet, &sim, play),
                 displacement,
                 facing: None,
                 pass_through: crossing.is_some(),
@@ -4091,7 +4148,8 @@ impl CodeModV04 for MotionOverhaul {
                 }
                 let state = LocoState::from_bytes(&item.state);
                 let sim = read_sim(&item.state);
-                item.state = write_state(&state, feet, &sim);
+                let play = read_play(&item.state);
+                item.state = write_state(&state, feet, &sim, play);
                 if let Some(p) = motion.pending.get_mut(&item.actor) {
                     p.ground = feet;
                 }

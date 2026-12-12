@@ -1025,6 +1025,26 @@ the budget its calls took the last frame, new in the engine) and sheds full deta
 `npc_full_detail` (core `lod::Shed`). Logged, at most every 2 s: "the motion budget N%
 used: full detail for at most K people (setting S)". [design; values by eye]
 
+**As built: co-op, a guest plays the host's clips** (2026-12-12). The engine's motion
+channel (T§20, T§26) sends each NPC's state from the host and hands it to a guest's copy
+of the mod in place of the guest's own. The state carried the simulation but not which
+clip played, so a guest's copy matched clips of its own choosing and its people stepped
+differently from the host's. Now the state ends with the motion-matching playback: the
+clip, the time in it and the body's facing (12 bytes; 88 in all, under the channel's 512).
+On a guest the engine sends the same round's state every frame for half a second, so a
+playback that is neither the one the mod wrote nor one it already followed is a new
+round: the guest plays the host's clip from the host's time (an inertialized switch,
+§7.4) and holds it 0.3 s with no search of its own, past the slowest round (0.27 s). The
+same clip within 0.3 s of the host's time is left alone. On the host the state is always
+its own, so nothing changes there (core `follow`). Logged once an actor: "plays the host's
+clips (co-op): CLIP at T s". [design]
+
+Run on one machine, a host and a guest joined by `--host`/`--join` with the mod in both:
+the guest's copy posed Easy Pete and followed the host's clip (`M_Relaxed_Walk_Stop_F_Rfoot`
+at 1.30 s), with no errors in either game [observed 2026-12-12]. Not checked: how close
+the two poses look side by side, and the host's other two people (the guest's player stood
+too far from them for its copy to pose them). [hypothesis]
+
 ## 11. Living alongside the game
 
 - **Suspension** (T§6.2): scripted idles, dialogue, furniture, VATS and kill-cams, death →
@@ -1161,7 +1181,7 @@ built while it is off; with it on, about 10 lines and a label a person. [design]
 | C. Weapons and aim | M3 events | The game's own weapon clips (owner 2026-12-12), aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, moved by its displacement where the game's AI sends them; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
-| F. Co-op | M5 | Co-op peers agree |
+| F. Co-op | M5 | Co-op peers agree. **First step built**: a guest's copy plays the host's clips (§10 as built) |
 
 ## 15. Risks
 
