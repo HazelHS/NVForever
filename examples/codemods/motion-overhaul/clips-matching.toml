@@ -3544,3 +3544,30 @@ gait = "air"
 angle = 0
 loop = false
 
+
+# Stumbles (GASPALS): the one shoved (_V) from each side, played for a heavy
+# hit on someone standing, its root carrying the capsule (src/lib.rs).
+[[clip]]
+file = "M_relaxed_ragdoll_shove_stand_F_V"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_relaxed_ragdoll_shove_stand_B_V"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_relaxed_ragdoll_shove_stand_L_V"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_relaxed_ragdoll_shove_stand_R_V"
+gait = "air"
+angle = 0
+loop = false
+

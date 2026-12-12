@@ -532,6 +532,23 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-stumble"
+source = "[design] Motion overhaul stumbling (anim-overhaul-mod.md §9.7, milestone E): a heavy hit (one that cripples, not a leg) on a person standing plays GASPALS' stumble for the side it comes from (M_relaxed_ragdoll_shove_stand_*_V), the clip's root carrying the capsule a step or two, matching taking over at its end"
+note = "Needs the clip bank with the shove clips (clips-matching.toml) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Easy Pete is moved 300 units in front of the player at 3 s; at 6 s the aid's hit cripples his left arm (location 3). motion-stumble-*.png at 6.3 and 6.8 s (stumbling) and 8 s (after) are checked by hand"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "actors"]
+paths = ["engine/nvf-play/src/knockouts.rs", "engine/nvf-play/src/codemod_p4a.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:EasyPeteRef:5:limb=LeftAttackCondition:at=3", NVF_PLAY_TEST_SHOTS = "6.3:{repo}/target/smoke/motion-stumble-a.png,6.8:{repo}/target/smoke/motion-stumble-b.png,8:{repo}/target/smoke/motion-stumble-after.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 10
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: hit reactions: \d+ clips; stumbles from 4 sides', label = "the bank's stumbles are found for the four sides" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a heavy hit from the (front|back|left|right) \(.*Arm.*\) stumbles it \(M_relaxed_ragdoll_shove_stand_[FBLR]_V\)', label = "the crippling arm hit stumbles Easy Pete by the clip for its side" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80: the stumble is over; matching takes over", label = "matching takes over when the stumble ends" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }, { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a hit crippling .* fells it' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-fall"
 source = "[design] Motion overhaul falling and getting up (anim-overhaul-mod.md §9.6, milestone E; core/src/fall.rs): a hit crippling a person's leg powers the whole physical rig softly toward GASP's reaching poses for the way the body tips (the arms out to break the fall, the head held), limp after 0.9 s; once it lies still the rig goes back to the pose and a get-up clip for the way the chest faces, turned the way the body lies, stands it up, matching taking over at its end"
 note = "Needs the clip bank with M_Neutral_GetUp_Back and _Front (clips-matching.toml) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Easy Pete is moved 300 units in front of the player at 3 s; at 6 s the aid's hit cripples his left leg (location 7). motion-fall-*.png at 6.2 and 6.4 (reaching), 6.6 (falling), 8.5 (down), 9.5 (getting up) and 12 s (up) are checked by hand"

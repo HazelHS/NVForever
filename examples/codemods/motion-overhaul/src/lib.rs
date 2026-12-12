@@ -352,7 +352,14 @@ const KINDS: [Kind; 3] = [Kind::Hurdle, Kind::Vault, Kind::Mantle];
 #[derive(Default)]
 struct HitReacts {
     clips: [[Vec<u32>; 3]; 4],
+    /// The stumbles by the side the hit comes from (GASPALS'
+    /// `M_relaxed_ragdoll_shove_stand_{F,B,L,R}_V`, the one shoved): a heavy
+    /// hit on someone standing staggers them a step or two.
+    stumbles: [Option<u32>; 4],
 }
+
+/// The stumble clips' side letters, in [`HIT_SIDES`]' order.
+const STUMBLE_SIDES: [&str; 4] = ["F", "B", "L", "R"];
 
 const HIT_SIDES: [&str; 4] = ["Front", "Back", "Left", "Right"];
 const HIT_WEIGHTS: [&str; 3] = ["Lgt", "Med", "Hvy"];
@@ -367,6 +374,12 @@ impl HitReacts {
     fn new(bank: &Bank) -> HitReacts {
         let mut r = HitReacts::default();
         for (i, c) in bank.clips.iter().enumerate() {
+            if c.gait == Gait::Air && c.name.contains("shove_stand_") {
+                if let Some(s) = STUMBLE_SIDES.iter().position(|s| c.name.ends_with(&format!("_{s}_V"))) {
+                    r.stumbles[s] = Some(i as u32);
+                }
+                continue;
+            }
             if c.gait != Gait::Air || !c.name.contains("HitReact_") {
                 continue;
             }
@@ -1039,6 +1052,8 @@ struct Motion {
     /// Each actor's reaction clip playing, its age (seconds), and the count of
     /// reactions played (the next variant).
     hit_playing: HashMap<u32, f32>,
+    /// People stumbling from a heavy hit (the clip's root carries them).
+    stumbling: HashSet<u32>,
     hit_count: usize,
     crossings: HashMap<u32, Cross>,
     /// Seconds left before a sprint crosses again, per actor.
@@ -2107,8 +2122,9 @@ impl Motion {
                             }
                             if self.hit_reacts.count() > 0 {
                                 info(&format!(
-                                    "motion-overhaul: hit reactions: {} clips",
-                                    self.hit_reacts.count()
+                                    "motion-overhaul: hit reactions: {} clips; stumbles from {} sides",
+                                    self.hit_reacts.count(),
+                                    self.hit_reacts.stumbles.iter().flatten().count()
                                 ));
                             }
                             if !self.idle_breaks.clips.is_empty() {
@@ -2985,7 +3001,8 @@ impl CodeModV04 for MotionOverhaul {
                         let body_before = player.body_yaw;
                         // A get-up plays at its own rate, its root carrying
                         // the capsule.
-                        player.pace = (!airborne && crossing.is_none() && rising.is_none())
+                        let stumbling = motion.stumbling.contains(&frame.actor);
+                        player.pace = (!airborne && crossing.is_none() && rising.is_none() && !stumbling)
                             .then(|| sim.speed() / scale.max(1e-3));
                         // At ease (standing, no weapon out, out of combat): the
                         // Relaxed set; otherwise the Neutral one.
@@ -3042,7 +3059,23 @@ impl CodeModV04 for MotionOverhaul {
                             let hit = hits[0];
                             let travel = sim.to_body([hit.direction.x, hit.direction.y]);
                             let (side, weight) = (hit_side(travel), hit_weight(&hit.body_part, hit.crippled));
-                            if let Some(c) = motion.hit_reacts.pick(side, weight, motion.hit_count) {
+                            let stumble = motion.hit_reacts.stumbles[side].filter(|_| weight == 2 && frame.actor != PLAYER);
+                            if let Some(c) = stumble {
+                                // A heavy hit on someone standing: a stumble,
+                                // played out, its root carrying the capsule.
+                                let clip = &bank.clips[c as usize];
+                                player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
+                                player.pace = None;
+                                motion.stumbling.insert(frame.actor);
+                                motion.hit_playing.remove(&frame.actor);
+                                info(&format!(
+                                    "motion-overhaul: {:08X}: a heavy hit from the {} ({}) stumbles it ({})",
+                                    frame.actor,
+                                    HIT_SIDES[side].to_ascii_lowercase(),
+                                    if hit.body_part.is_empty() { "body" } else { hit.body_part.as_str() },
+                                    clip.name
+                                ));
+                            } else if let Some(c) = motion.hit_reacts.pick(side, weight, motion.hit_count) {
                                 motion.hit_count += 1;
                                 let clip = &bank.clips[c as usize];
                                 player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
@@ -3055,6 +3088,9 @@ impl CodeModV04 for MotionOverhaul {
                                     clip.name
                                 ));
                             }
+                        } else if stumbling && !player.is_locked() {
+                            motion.stumbling.remove(&frame.actor);
+                            info(&format!("motion-overhaul: {:08X}: the stumble is over; matching takes over", frame.actor));
                         } else if let Some(age) = motion.hit_playing.get_mut(&frame.actor) {
                             *age += dt;
                             if !player.is_locked() {
@@ -3068,7 +3104,7 @@ impl CodeModV04 for MotionOverhaul {
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
                         player.hold_search = false;
                         searches += usize::from(player.searched());
-                        if rising.is_some() && motion.falls.contains_key(&frame.actor) {
+                        if (rising.is_some() && motion.falls.contains_key(&frame.actor)) || motion.stumbling.contains(&frame.actor) {
                             // Getting up: the clip's root carries the capsule
                             // (a get-up that ends walking walks it off), and
                             // the simulation keeps that pace for matching.
@@ -3301,6 +3337,7 @@ impl CodeModV04 for MotionOverhaul {
                     motion.players.remove(&frame.actor);
                     motion.air.remove(&frame.actor);
                     motion.crossings.remove(&frame.actor);
+                    motion.stumbling.remove(&frame.actor);
                 }
             }
             if let Some([x, y]) = rise_shift {

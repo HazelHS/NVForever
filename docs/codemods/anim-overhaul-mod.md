@@ -772,6 +772,24 @@ while the mod read the rig (and turned the engine's reactions off) only on that 
 now reads it as soon as the engine has built it, and no engine stagger shows in the fall
 or flinch smoke [observed: 2026-12-12]. [design; values by eye]
 
+### 9.7 As built: stumbling (milestone E, 2026-12-12)
+
+`src/lib.rs` `HitReacts::stumbles`. A heavy hit (one that cripples, not a leg: a crippled leg
+fells, §9.6) on a person standing (under 150 units/s, not crouched, crossing or sliding)
+plays GASPALS' stumble for the side the hit comes from, the one shoved
+(`M_relaxed_ragdoll_shove_stand_F_V`, `_B_V`, `_L_V`, `_R_V`: 1.4 s, a step or two of 1.1 to
+1.6 m away from the hit), instead of the in-place heavy reaction clip. It is played out (to its
+end less 0.3 s, no move cutting it short) at its own rate, its root carrying the capsule as a
+get-up's does; then matching takes over. The physical reaction (§9.5) still powers the struck
+limb. You keep the in-place reaction: a stumble takes a second of control. Logs: "hit
+reactions: N clips; stumbles from 4 sides", "a heavy hit from the front (Left Arm 1) stumbles it
+(CLIP)", "the stumble is over; matching takes over". Smoke `codemod-motion-overhaul-stumble`
+(the hit aid cripples Easy Pete's left arm, location 3) [observed, 2026-12-12]. **Open:** an
+NPC standing without a walking body (code-mods-0.4-animation.md) has no capsule for root
+motion to move, so its stumble and get-ups play where it stands, the steps on the spot
+("the capsule was held back"); moving it would need the engine to give it a body while a
+mod's root motion carries it. [design; values by eye]
+
 ## 10. NPCs
 
 - Claim pose and movement for humanoid actors whose skeleton has a profile, when their 3D
@@ -904,7 +922,7 @@ default false): a hit crippling a leg fells people, and you (§9.6). [design]
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
-| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by GASP's get-up clips (§9.6) |
+| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |
 
 ## 16. Risks
