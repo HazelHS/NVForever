@@ -830,6 +830,11 @@ What the owner saw playing the build of 2026-12-12, and what changed for it:
   hard after T s falling at V units/s, carried at C: it stumbles (CLIP)". Smoke
   `codemod-motion-overhaul-hard-landing` (a run lifted 690 units: landed at 961 units/s, 39
   damage, the stumble, then matching) [observed, 2026-12-12]. [design; values by eye]
+- **A long fall flails**: 0.9 s in the air and falling faster than 700 units/s (past any
+  jump's: a sprint jump lands within 0.9 s) the fall loop gives way to GASPALS'
+  `M_Neutral_Flail` (a 0.73 s loop) until the landing. Log: "a long fall (T s, V units/s
+  down): it flails (M_Neutral_Flail)". The hard-landing smoke flails before it lands; the air
+  smoke's jumps never do [observed, 2026-12-12]. [design; values by eye]
 
 ## 10. NPCs
 

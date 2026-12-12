@@ -426,7 +426,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: jump at (\d+) units/s: M_Neutral_Jump_F_Start_Sprint', range = [400, 600], label = "a jump while sprinting plays the sprint's take-off" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed after \d+\.\d\d s falling at \d+ units/s, carried at (\d+): M_Neutral_Jump_F_Land_Sprint_', range = [400, 600], label = "the sprint jump lands with the sprint's landing, by the speed carried through the air" },
 ]
-forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }, { re = 'it flails', label = "a jump is no long fall: no flailing" }]
 
 [[scenario]]
 name = "codemod-motion-overhaul-hard-landing"
@@ -442,6 +442,7 @@ expect = [
   { text = "codemod[motion-overhaul]: motion-overhaul: a hard landing on the move stumbles forward", label = "the mod reads landing_stumble (on by default)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed hard after \d+\.\d\d s falling at (\d+) units/s, carried at \d+: it stumbles \(M_Neutral_Jump_F_Land_Stumble_[LR]foot\)', range = [851, 3000], label = "the long drop on the run lands in a stumble forward" },
   { text = "codemod[motion-overhaul]: motion-overhaul: 00000014: the stumble is over; matching takes over", label = "after its hold, matching takes over" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a long fall \(\d\.\d s, \d+ units/s down\): it flails \(M_Neutral_Flail\)', label = "the long drop flails before it lands" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 

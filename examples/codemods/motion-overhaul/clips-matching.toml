@@ -1968,6 +1968,12 @@ file = "M_Neutral_Jump_Loop_Fall"
 gait = "air"
 angle = 0
 
+# A long fall: the arms and legs flail (a loop, after the fall loop).
+[[clip]]
+file = "M_Neutral_Flail"
+gait = "air"
+angle = 0
+
 [[clip]]
 file = "M_Neutral_Jump_F_Land_Stand_Light_Lfoot"
 gait = "air"

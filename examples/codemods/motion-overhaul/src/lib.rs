@@ -164,6 +164,11 @@ const HARD_LANDING: f32 = 850.0;
 /// Seconds of a landing stumble held before matching takes over: GASPALS'
 /// run on 3.3 s and 14 m; the first steps catch the fall [design: by eye].
 const LAND_STUMBLE_HOLD: f32 = 1.4;
+/// A fall this long (seconds in the air) and this fast downwards (units/s)
+/// flails (GASPALS' `M_Neutral_Flail`): past any jump's [design: by eye; a
+/// sprint jump lands within 0.9 s, observed smoke air].
+const FLAIL_AFTER: f32 = 0.9;
+const FLAIL_FROM: f32 = 700.0;
 /// Seconds a landing holds the body after it touches down, before motion
 /// matching goes on (standing, moving): a standing one plays its whole
 /// settling, a moving one hands back to the stride.
@@ -747,6 +752,8 @@ struct AirClips {
     land: [[AirClip; 4]; 2],
     /// A hard landing's stumble forward, from the left foot and the right.
     stumble: [AirClip; 2],
+    /// A long fall's flailing loop.
+    flail: AirClip,
 }
 
 impl AirClips {
@@ -765,6 +772,7 @@ impl AirClips {
                 })
             }),
             fall: find("Jump_Loop_Fall", |_| 0.0),
+            flail: find("Neutral_Flail", |_| 0.0),
             stumble: ["Lfoot", "Rfoot"].map(|f| {
                 find(&format!("Jump_F_Land_Stumble_{f}"), |c| {
                     (air::touchdown(c) - TOUCHDOWN_LEAD).max(0.0)
@@ -826,6 +834,8 @@ struct Air {
     carried: f32,
     /// Hard landings stumbled so far (the foot it starts from takes turns).
     stumbles: usize,
+    /// Flailing in a long fall.
+    flailing: bool,
 }
 
 /// What a frame decided for the pose step.
@@ -2474,8 +2484,21 @@ fn air_step(
             air.time += dt;
             air.fall_speed = air.fall_speed.max(-rise);
             air.carried = ground_speed;
+            if let (false, Some((c, from))) = (air.flailing, clips.flail) {
+                if air.time >= FLAIL_AFTER && -rise > FLAIL_FROM {
+                    air.flailing = true;
+                    player.play(bank, c, from, f32::MAX);
+                    lines.push(format!(
+                        "a long fall ({:.1} s, {:.0} units/s down): it flails ({})",
+                        air.time,
+                        -rise,
+                        name(c)
+                    ));
+                }
+            }
         }
         (AirPhase::Rising | AirPhase::Falling, false) => {
+            air.flailing = false;
             let heavy = usize::from(air.fall_speed > HEAVY_LANDING);
             let gait = air_gait(air.carried);
             // A hard landing on the move: a stumble forward, the feet taking
