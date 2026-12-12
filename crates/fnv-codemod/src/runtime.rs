@@ -1637,6 +1637,7 @@ impl Host {
             eval_repl,
             on_motion_prepare,
             on_pose_finalize,
+            motion_calls: 0,
         })
     }
 
@@ -2909,6 +2910,9 @@ struct Tier {
     eval_repl: Option<EvalReplFunc>,
     on_motion_prepare: Option<v04::MotionPrepareFunc>,
     on_pose_finalize: Option<v04::PoseFinalizeFunc>,
+    /// Motion calls made on this instance (the first gets
+    /// [`crate::phase4a::FIRST_MOTION_CALL_BUDGET_MS`]).
+    motion_calls: u64,
 }
 
 impl Tier {

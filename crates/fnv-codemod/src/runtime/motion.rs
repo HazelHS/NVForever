@@ -580,6 +580,14 @@ fn run_on_tier<T>(
     }
     tier.store.data().scope.begin();
     tier.store.data_mut().keys = Some(CallBuffer::for_call(actors));
+    // An instance's first call loads what it needs: it may run past the frame's budget.
+    let epochs = if tier.motion_calls == 0 {
+        let first = crate::phase4a::FIRST_MOTION_CALL_BUDGET_MS * 1000;
+        epochs.max(first / EPOCH_PERIOD.as_micros() as u64)
+    } else {
+        epochs
+    };
+    tier.motion_calls += 1;
     let result = contain_host_panic(|| {
         tier.store.set_fuel(u64::MAX)?;
         tier.store.set_epoch_deadline(epochs);

@@ -3631,3 +3631,1826 @@ gait = "air"
 angle = 0
 loop = false
 
+
+# GASP's strafe direction changes (2026-12-12): the Box, Diamond and Hourglass
+# sets, a strafe that turns a corner off either foot, walking, running and
+# crouched. Unarmed base motion, the legs and root under the weapon's overlay
+# (the arms the game's, the aim's spine bend on top); the mod strafes in the
+# Neutral style, so only the Neutral sets.
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_LL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_LL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_LR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_LR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_RL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_RL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_RR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_B_RR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_LL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_LL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_LR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_LR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_RL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_RL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_RR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_F_RR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LL_B_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LL_B_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LL_F_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LL_F_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LR_B_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LR_B_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LR_F_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_LR_F_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RL_B_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RL_B_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RL_F_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RL_F_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RR_B_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RR_B_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RR_F_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Box_RR_F_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BL_BR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BL_BR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BL_FL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BL_FL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BL_F_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BL_F_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BR_BL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BR_BL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BR_FR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BR_FR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BR_F_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_BR_F_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_B_FL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_B_FL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_B_FR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_B_FR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FL_BL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FL_BL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FL_B_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FL_B_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FL_FR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FL_FR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FR_BR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FR_BR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FR_B_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FR_B_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FR_FL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_FR_FL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_F_BL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_F_BL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_F_BR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Diamond_F_BR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_BL_RL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_BL_RL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_BL_RR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_BL_RR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_BR_LL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_BR_LL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_BR_LR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FL_RL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FL_RL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FL_RR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FL_RR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FR_LL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FR_LL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FR_LR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_FR_LR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LL_BR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LL_BR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LL_FR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LL_FR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LR_BR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LR_BR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LR_FR_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_LR_FR_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RL_BL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RL_BL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RL_FL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RL_FL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RR_BL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RR_BL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RR_FL_Lfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Crouch_Hourglass_RR_FL_Rfoot"
+gait = "other"
+angle = 0
+stance = "crouch"
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_B_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_F_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LL_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LL_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LL_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LL_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LR_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LR_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LR_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_LR_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RL_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RL_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RL_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RL_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RR_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RR_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RR_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Box_RR_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BL_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BL_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BL_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BL_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BL_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BL_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BR_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BR_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BR_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BR_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BR_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_BR_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_B_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_B_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_B_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_B_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FL_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FL_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FL_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FL_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FL_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FL_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FR_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FR_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FR_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FR_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FR_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_FR_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_F_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_F_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_F_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Diamond_F_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BL_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BL_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BL_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BL_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BR_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BR_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BR_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_BR_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FL_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FL_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FL_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FL_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FR_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FR_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FR_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_FR_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LL_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LL_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LL_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LL_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LR_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LR_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LR_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_LR_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RL_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RL_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RL_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RL_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RR_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RR_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RR_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Run_Hourglass_RR_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_B_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_F_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LL_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LL_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LL_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LL_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LR_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LR_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LR_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_LR_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RL_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RL_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RL_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RL_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RR_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RR_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RR_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Box_RR_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BL_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BL_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BL_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BL_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BL_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BL_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BR_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BR_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BR_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BR_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BR_F_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_BR_F_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_B_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_B_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_B_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_B_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FL_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FL_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FL_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FL_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FL_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FL_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FR_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FR_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FR_B_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FR_B_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FR_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_FR_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_F_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_F_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_F_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Diamond_F_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BL_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BL_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BL_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BL_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BR_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BR_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BR_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_BR_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FL_RL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FL_RL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FL_RR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FL_RR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FR_LL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FR_LL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FR_LR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_FR_LR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LL_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LL_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LL_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LL_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LR_BR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LR_BR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LR_FR_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_LR_FR_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RL_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RL_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RL_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RL_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RR_BL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RR_BL_Rfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RR_FL_Lfoot"
+gait = "other"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Walk_Hourglass_RR_FL_Rfoot"
+gait = "other"
+angle = 0
+loop = false

@@ -343,6 +343,22 @@ fn an_overrun_stops_only_the_motion_instance_and_it_restarts() {
 }
 
 #[test]
+fn an_instance_s_first_call_may_run_past_the_budget_to_load() {
+    let tmp = tempdir().unwrap();
+    let pkg = write_m1_package(tmp.path(), "m1-load", "0.4", ALL_PERMS);
+    let (mut host, _rec, _fixture) = load(tmp.path(), &pkg);
+    // The first call spins: it is stopped only once the loading allowance,
+    // not the 2 ms asked, has passed.
+    let started = std::time::Instant::now();
+    let err = host
+        .motion_prepare("m1-load", -1.0, vec![frame(0x14, [0.0; 3])], Duration::from_millis(2))
+        .unwrap_err();
+    assert!(matches!(err, MotionCallError::Stopped(_)), "{err}");
+    let first = Duration::from_millis(crate::phase4a::FIRST_MOTION_CALL_BUDGET_MS);
+    assert!(started.elapsed() >= first / 2, "{:?}", started.elapsed());
+}
+
+#[test]
 fn tiny_budgets_skip_the_call() {
     let tmp = tempdir().unwrap();
     let pkg = write_m1_package(tmp.path(), "m1-budget", "0.4", ALL_PERMS);

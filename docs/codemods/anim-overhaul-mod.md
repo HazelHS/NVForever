@@ -313,6 +313,18 @@ the foot it should [observed: inertia smoke run, `M_Neutral_Transition_Walk_to_R
 chosen as the walk speeds up]. The crouch and stand transitions (no root motion) are not
 in the bank. The bank is now 503 clips (43,166 matching frames, 31 MB).
 
+**Strafe direction changes (2026-12-12).** GASP's Box, Diamond and Hourglass sets, a
+strafe that turns a corner planted off either foot, walking, running and crouched (287
+clips, Neutral only: the mod strafes in the Neutral style). They are unarmed base motion,
+the legs and root under the weapon's layers (§8), not weapon clips: GASPALS has none,
+its weapon poses are overlays [observed: the source folder; owner 2026-12-12]. Before
+them the bank held strafe loops, starts, stops and pivots, but no step that plants and
+redirects a strafe. The bank is now 878 clips (68,684 matching frames, 52 MB of the 64 MiB
+a package file may be). Six people and the player: 0.70 ms a frame on average, peak 2.5 ms
+[observed: crowd smoke, three games running]. Loading it ran past the 4 ms budget on a
+busy machine, so an instance's first motion call now has 250 ms (API design §5.2).
+[design]
+
 ### 7.3 Searching
 
 - **When**: every 0.1 s, plus immediately when the wanted velocity or facing changes faster

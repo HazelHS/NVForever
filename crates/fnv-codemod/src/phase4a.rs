@@ -34,6 +34,11 @@ pub const MAX_POSE_BONES: usize = 512;
 pub const MAX_FRAME_DISPLACEMENT: f32 = 2048.0;
 /// Default motion tier budget per frame for all mods (design §5.2).
 pub const DEFAULT_MOTION_BUDGET_MS: u64 = 4;
+/// A motion instance's first call may run this long whatever the frame's
+/// budget: a mod loads its clip bank there (a 52 MB bank ran past 4 ms on a
+/// busy machine and the instance was stopped [observed 2026-12-12, smoke]).
+/// Once an instance, so a restart's load gets it too (design §5.2).
+pub const FIRST_MOTION_CALL_BUDGET_MS: u64 = 250;
 /// Physical rigs one mod may hold (design §6.5).
 pub const MAX_RIGS_PER_MOD: usize = 16;
 /// `physical-rig` commands one motion call may queue.
