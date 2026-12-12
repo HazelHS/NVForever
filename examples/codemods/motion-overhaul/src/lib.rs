@@ -23,7 +23,7 @@ use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::kick::{self, Kick};
 use motion_core::lod;
-use motion_core::look::{Look, LookLimits, LookSet};
+use motion_core::look::{self as look_mod, Look, LookLimits, LookSet, Offsets};
 use motion_core::math::{Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, Style, AHEAD_SECONDS};
 use motion_core::react::{self, Reaction};
@@ -115,6 +115,11 @@ const AIM_TURN_AHEAD: f32 = 6.0;
 /// (made to sum to 1 over those found), measured in the chest's frame.
 const LOOK_CHAIN: [(&str, f32); 3] = [("Bip01 Neck", 0.2), ("Bip01 Neck1", 0.3), ("Bip01 Head", 0.5)];
 const LOOK_CHEST: [&str; 2] = ["Bip01 Spine2", "Bip01 Spine1"];
+/// The bones GASP's look offsets turn: the spine's, then the neck and head.
+const OFFSET_SPINE: [&str; 3] = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"];
+const OFFSET_HEAD: [&str; 3] = ["Bip01 Neck", "Bip01 Neck1", "Bip01 Head"];
+/// Where in each held look-offset clip its pose is read (seconds).
+const OFFSET_AT: f32 = 0.2;
 /// The spine bones a shot's kick tips back, lowest first, with their shares.
 const KICK_SPINE: [(&str, f32); 3] = [("Bip01 Spine", 0.2), ("Bip01 Spine1", 0.3), ("Bip01 Spine2", 0.5)];
 /// A shot's sideways kick against its upward one, at most (either way).
@@ -771,6 +776,8 @@ struct Pending {
     pelvis: V3,
     /// Leave the arms to the game (a weapon is drawn).
     arms_to_game: bool,
+    /// Crouched (the look's crouched poses).
+    crouched: bool,
     /// Foot IK: the ground under each foot against the body's (left, right).
     ground: [f32; 2],
     /// The simulation's yaw lag and lean.
@@ -948,8 +955,12 @@ struct Target {
     /// all but those under the hands (the fingers' grip and the weapon stay
     /// the game's).
     aim: Option<(AimSet, Vec<u32>)>,
-    /// The head look's bones ([`LOOK_CHAIN`]).
+    /// The head look's bones ([`LOOK_CHAIN`]), and GASP's authored look
+    /// poses for this skeleton when the bank has them ([`look_offsets`]).
     look: Option<LookSet>,
+    offsets: Option<Offsets>,
+    /// The look offsets' stance to build next (2: done, or none to build).
+    offsets_next: u8,
     /// The spine a shot's kick tips ([`KICK_SPINE`]).
     kick: Option<LookSet>,
 }
@@ -1024,6 +1035,10 @@ struct Motion {
     /// `look_at`) and its limits (`look_yaw`, `look_up`, `look_down`).
     looks: HashMap<u32, Look>,
     look_on: bool,
+    /// The look by GASP's authored poses (config `look_poses`).
+    look_poses: bool,
+    /// The actors whose authored look was measured (logged once).
+    offsets_told: HashSet<u32>,
     look_limits: LookLimits,
     /// Each actor's shot kick, the share of the kick shown (config `recoil`)
     /// and the shots so far (each shot's sideways kick from it).
@@ -1060,6 +1075,42 @@ struct Motion {
     unseen: HashMap<u32, f32>,
     last_blend: HashMap<u32, Blend>,
     fades: HashMap<u32, (Blend, f32)>,
+}
+
+/// One stance of GASP's look offsets for a skeleton (0 standing, 1
+/// crouched): each `M_Neutral_AO_*` cell's pose retargeted, and each offset
+/// bone's turn in its own frame from the straight-ahead cell (`X0_Y0`) to
+/// it; with the bones (the spine's first, and how many). `None` without the
+/// clips or the bones. 21 poses: built a stance a frame after the skeleton's
+/// own frame, which is full already ([`Motion::step_offsets`]).
+fn look_offsets(bank: &Bank, rig: &Rig, names: &[String], stance: usize) -> Option<(Vec<usize>, usize, Vec<Vec<Q>>)> {
+    let find = |n: &str| names.iter().position(|b| b == n);
+    let spine: Vec<usize> = OFFSET_SPINE.iter().filter_map(|n| find(n)).collect();
+    let head: Vec<usize> = OFFSET_HEAD.iter().filter_map(|n| find(n)).collect();
+    if head.is_empty() {
+        return None;
+    }
+    let bones: Vec<usize> = spine.iter().chain(&head).copied().collect();
+    let stance = ["Stand", "Crouch"][stance.min(1)];
+    let clip = |x: f32, y: f32| {
+        let sign = |v: f32| if v == 0.0 { "0".to_string() } else { format!("{v:+}") };
+        let name = format!("M_Neutral_AO_{stance}_X{}_Y{}", sign(x), sign(y));
+        bank.clips.iter().position(|c| c.name == name).map(|i| i as u32)
+    };
+    let pose = |c: u32| {
+        let (rot, pel) = mm::pose_at(bank, c, OFFSET_AT);
+        rig.pose(&rot, pel).0
+    };
+    let base = pose(clip(0.0, 0.0)?);
+    let mut grid = Vec::new();
+    for y in look_mod::OFFSET_PITCHES {
+        for x in look_mod::OFFSET_YAWS {
+            let p = pose(clip(x, y)?);
+            grid.push(bones.iter().map(|&b| (base[b].0.conj() * p[b].0).normalized()).collect());
+        }
+    }
+    let n = spine.len();
+    Some((bones, n, grid))
 }
 
 /// A physical rig's bodies: each one's skeleton bone and joint parent body.
@@ -1752,6 +1803,14 @@ impl Motion {
         self.fall_on = fall_on;
         self.fall_player = fall_player;
         self.look_on = look_on;
+        let look_poses = config::get_bool("look_poses").unwrap_or(true);
+        if self.curve_age.is_none() || look_poses != self.look_poses {
+            info(&format!(
+                "motion-overhaul: the head look {}",
+                if look_poses { "follows GASP's look poses, the spine joining in" } else { "turns the neck and head alone" }
+            ));
+        }
+        self.look_poses = look_poses;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
         self.aim_spine = aim_spine;
@@ -1759,6 +1818,34 @@ impl Motion {
         self.aim_ahead = aim_ahead;
         self.curve = curve;
         self.curve_age = Some(0.0);
+    }
+
+    /// Builds one stance of one skeleton's look offsets (a frame's share of
+    /// the work), logging when a skeleton's are whole.
+    fn step_offsets(&mut self) {
+        let Some(bank) = &self.bank else { return };
+        let Some((id, target)) = self.targets.iter_mut().find_map(|(id, t)| t.as_mut().filter(|t| t.offsets_next < 2).map(|t| (*id, t))) else {
+            return;
+        };
+        let stance = usize::from(target.offsets_next);
+        match look_offsets(bank, &target.rig, &target.names, stance) {
+            Some((bones, spine, grid)) => {
+                let o = target.offsets.get_or_insert_with(|| Offsets { bones, spine, grid: [Vec::new(), Vec::new()] });
+                o.grid[stance] = grid;
+                target.offsets_next += 1;
+                if target.offsets_next == 2 {
+                    info(&format!(
+                        "motion-overhaul: skeleton {id}: the look follows GASP's look poses ({} cells, standing and crouched) over {}",
+                        o.grid[0].len(),
+                        o.bones.iter().map(|&b| target.names[b].as_str()).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+            }
+            None => {
+                target.offsets = None;
+                target.offsets_next = 2;
+            }
+        }
     }
 
     /// Load the clip bank once; true in the call that loaded it.
@@ -1984,6 +2071,8 @@ impl Motion {
                     body,
                     aim,
                     look,
+                    offsets: None,
+                    offsets_next: 0,
                     kick,
                 })
             }
@@ -2224,6 +2313,11 @@ impl CodeModV04 for MotionOverhaul {
             }
             built |= !known;
             motion.learn_skeleton(actor, &skeleton);
+        }
+        // The look offsets, a stance a frame, not in a frame with a new
+        // skeleton's own work.
+        if !built && frames.iter().all(|f| f.skeleton.is_none()) {
+            motion.step_offsets();
         }
         // Levels of detail: the nearest few people get full detail.
         if let Some(p) = frames.iter().find(|f| f.actor == PLAYER).map(|f| f.root.pos) {
@@ -2871,6 +2965,7 @@ impl CodeModV04 for MotionOverhaul {
                             rot: blend.rot,
                             pelvis: blend.pelvis,
                             arms_to_game,
+                            crouched: sneaking,
                             ground: feet,
                             adjust,
                             planned: moved,
@@ -3172,7 +3267,43 @@ impl CodeModV04 for MotionOverhaul {
                     ));
                 }
                 if yaw.abs() > 1e-4 || pitch.abs() > 1e-4 {
-                    target.rig.look(&mut local, set, yaw, pitch);
+                    // GASP's authored look poses (the spine joining in, but
+                    // not while the hands hold a weapon), else the neck and
+                    // head turned by shares.
+                    let before = (!motion.offsets_told.contains(&post.actor)).then(|| local.clone());
+                    let authored = motion.look_poses
+                        && target.offsets.as_ref().is_some_and(|o| {
+                            look_mod::apply_offsets(&mut local, o, pending.crouched, yaw, pitch, !pending.arms_to_game)
+                        });
+                    // Once an actor: the authored turn against the
+                    // neck-and-head one for the same look (the two must turn
+                    // the head the same way).
+                    if let (true, Some(mut by_shares)) = (authored && yaw.abs() > 0.2 && pitch.abs() > 0.1, before) {
+                        let r = &target.rig;
+                        let base = (r.head_yaw(&by_shares, set), r.head_pitch(&by_shares, set));
+                        r.look(&mut by_shares, set, yaw, pitch);
+                        let shares = (r.head_yaw(&by_shares, set), r.head_pitch(&by_shares, set));
+                        let poses = (r.head_yaw(&local, set), r.head_pitch(&local, set));
+                        if let ((Some(by), Some(bp)), (Some(sy), Some(sp)), (Some(py), Some(pp))) = (base, shares, poses) {
+                            motion.offsets_told.insert(post.actor);
+                            let d = |a: f32, b: f32| sim::wrap(a - b).to_degrees();
+                            let (sy, py, sp, pp) = (d(sy, by), d(py, by), d(sp, bp), d(pp, bp));
+                            let agree = |a: f32, b: f32| if a * b > 0.0 { "the same way" } else { "opposite ways" };
+                            info(&format!(
+                                "motion-overhaul: {:08X}: a look {:.0} degrees {} and {:.0} {}: the look poses turn the head {py:.0} and {pp:.0}, the neck and head alone {sy:.0} and {sp:.0} (across {}, up and down {})",
+                                post.actor,
+                                yaw.abs().to_degrees(),
+                                if yaw > 0.0 { "left" } else { "right" },
+                                pitch.abs().to_degrees(),
+                                if pitch > 0.0 { "up" } else { "down" },
+                                agree(sy, py),
+                                agree(sp, pp)
+                            ));
+                        }
+                    }
+                    if !authored {
+                        target.rig.look(&mut local, set, yaw, pitch);
+                    }
                 }
             }
             if motion.hit_push > 0.0 && (!pending.hits.is_empty() || motion.reacts.contains_key(&post.actor)) {

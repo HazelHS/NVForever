@@ -449,6 +449,16 @@ impl Rig {
         crate::look::look(&self.parents, &self.order, local, &self.rest_world, set, yaw, pitch)
     }
 
+    /// [`crate::look::head_pitch`] on this rig.
+    pub fn head_pitch(&self, local: &[Pose], set: &crate::look::LookSet) -> Option<f32> {
+        crate::look::head_pitch(&self.parents, &self.order, local, &self.rest_world, set)
+    }
+
+    /// [`crate::look::head_yaw`] on this rig.
+    pub fn head_yaw(&self, local: &[Pose], set: &crate::look::LookSet) -> Option<f32> {
+        crate::look::head_yaw(&self.parents, &self.order, local, &self.rest_world, set)
+    }
+
 }
 
 /// The bones the weapon aim works on: the spine bones that share the aim's

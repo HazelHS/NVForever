@@ -463,6 +463,29 @@ the head easing back ahead rather than swinging across. It eases over about 0.15
 alike at any frame rate. NPCs look where the engine's intent says, when it says (none
 yet). `look_at` turns it off. Unit tests in `core/src/look.rs`.
 
+**Authored look poses** (as built, 2026-12-12; core `look::Offsets`, config `look_poses`,
+on by default). Layer 3, the aim offset, from GASP's own grid: the 42 `M_Neutral_AO_*`
+clips (yaw −135° to +135° by 45°, pitch −90°, 0 and +90°, standing and crouched; each a
+held pose, read at 0.2 s). For each skeleton the mod retargets every cell and keeps each
+bone's turn in its own frame from the straight-ahead cell (`X0_Y0`) to it, for `Bip01
+Spine`, `Spine1`, `Spine2`, `Neck`, `Neck1` and `Head`. The look's yaw and pitch (the same
+eased, limited angles as above) then pick the four cells around them, mixed, and each
+bone's turn is laid on top of its pose: the chest and spine join the neck and head the way
+GASP's poses have them, instead of the neck and head turning alone by shares. While a
+weapon is drawn only the neck and head take it (the hands hold the game's grip, placed
+before the look). The crouched grid is used while crouched. The 42 retargeted poses are
+built after a skeleton's own frame, one stance a frame (`Motion::step_offsets`), the
+neck-and-head look standing in until they are: built in the skeleton's frame they took
+it past the motion budget [observed: the tier interrupted in smoke
+`codemod-motion-overhaul-idle`, 2026-12-12]. The axes' signs come from the clips' names
+(`X+` right, `Y+` up) and are checked in game: once per actor the mod measures the head's
+turn by the poses against the neck-and-head turn for the same look, and logs it; in the
+crowd smoke they agree in both directions and within a few degrees across (pitch a little
+less, the spine taking part) [observed: 2026-12-12; the crowd scenario expects the line
+and forbids "opposite ways"]. The bake needed one fix for these clips: Blender writes the
+buffer's file name percent-encoded (`X%2B135`), now decoded (glTF 2.0 §2.8, URIs are
+RFC 3986 references; `bake/src/gltf.rs`).
+
 **Recoil** (as built, 2026-12-11; core `kick`, config `recoil`). Layer 4's first additive:
 each `fire` event kicks a damped spring (28 rad/s, damping 0.55: the peak about 0.05 s
 after the shot, settled within about 0.3 s, stepped by its exact solution so any frame

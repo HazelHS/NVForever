@@ -553,15 +553,16 @@ forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be 
 [[scenario]]
 name = "codemod-motion-overhaul-idle"
 source = "[design] Motion overhaul idle breaks (examples/codemods/motion-overhaul/src/lib.rs idle_step; anim-overhaul-mod.md §8 as built): standing still a while with no weapon drawn plays one of the bank's standing idle breaks (held, never searched), matching taking over at its end or at once on a move"
-note = "Needs the clip bank with the idle breaks (clips-matching.toml, M_Neutral_Stand_Idle_Break_v01-v06) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. At the open spot in Goodsprings facing south, third person from 3 s, the camera circled to the side at 4 s; the player stands still. The player's break comes about 8.8 s after posing starts (8 s and a share of 4 by actor). motion-idle-*.png at 14, 16 and 18 s are checked by hand (a break playing, not the idle loop)"
+note = "Needs the clip bank with the idle breaks (clips-matching.toml, M_Neutral_Stand_Idle_Break_v01-v06) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. At the open spot in Goodsprings facing south, third person from 3 s, the camera circled to the side at 4 s; the player stands still. The player's break comes about 8.8 s after posing starts (8 s and a share of 4 by actor). motion-idle-*.png at 14, 16 and 18 s are checked by hand (a break playing, not the idle loop); motion-idle-look.png at 7 s shows the head and chest turned the way the log's look line says"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "player-body"]
 paths = ["examples/codemods/motion-overhaul/**"]
-env = { NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "3:view,3.5:zoom=250,4:orbit=90:5", NVF_PLAY_TEST_SHOTS = "14:{repo}/target/smoke/motion-idle-14.png,16:{repo}/target/smoke/motion-idle-16.png,18:{repo}/target/smoke/motion-idle-18.png" }
+env = { NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "3:view,3.5:zoom=250,4:orbit=90:5", NVF_PLAY_TEST_SHOTS = "7:{repo}/target/smoke/motion-idle-look.png,14:{repo}/target/smoke/motion-idle-14.png,16:{repo}/target/smoke/motion-idle-16.png,18:{repo}/target/smoke/motion-idle-18.png" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 20
 expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: idle breaks: [1-9]\d* clips', label = "the bank's idle breaks are found" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: skeleton \d+: the look follows GASP.s look poses \(21 cells, standing and crouched\) over Bip01 Spine, Bip01 Spine1, Bip01 Spine2, Bip01 Neck', label = "the player's look follows GASP's authored look poses (§8 head look)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: an idle break, M_Neutral_Stand_Idle_Break_v0\d \(\d+\.\d s\)', label = "standing still a while plays an idle break" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
@@ -583,8 +584,9 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: reduced detail \(the clip graph, no foot IK\) at \d+ units', label = "past the nearest three, people get the clip graph (levels of detail)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: relaxed style: [1-9]\d* clips', label = "the bank's Relaxed set is found" },
   { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80: moves relaxed", label = "Easy Pete, at ease, moves in the Relaxed style" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: [0-9A-F]{8}: a look \d+ degrees (left|right) and \d+ (up|down): the look poses turn the head .*\(across the same way, up and down the same way\)', label = "GASP's look poses turn a head the way the neck-and-head look does (§8 head look)" },
 ]
-forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|: a look .* opposite ways)' }]
 
 [[scenario]]
 name = "codemod-cape"

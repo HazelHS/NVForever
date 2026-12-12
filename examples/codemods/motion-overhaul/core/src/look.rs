@@ -305,3 +305,126 @@ mod tests {
         assert!((run(30.0) - run(144.0)).abs() < 0.05, "{} {}", run(30.0), run(144.0));
     }
 }
+
+/// The head's facing in the model, as a yaw from the model's forward about
+/// its up (the same sense on every pose: for comparing two turns).
+pub fn head_yaw(parents: &[i32], order: &[usize], local: &[Pose], rest_world: &[(Q, V3)], set: &LookSet) -> Option<f32> {
+    let w = world(parents, order, local);
+    let head = set.chain.last()?.0;
+    let facing = (w.get(head)?.0 * rest_world.get(head)?.0.conj()).rotate(set.forward);
+    let side = set.forward.cross(set.up);
+    Some(facing.dot(side).atan2(facing.dot(set.forward)))
+}
+
+/// The head's facing above the model's horizontal (radians, up positive).
+pub fn head_pitch(parents: &[i32], order: &[usize], local: &[Pose], rest_world: &[(Q, V3)], set: &LookSet) -> Option<f32> {
+    let w = world(parents, order, local);
+    let head = set.chain.last()?.0;
+    let facing = (w.get(head)?.0 * rest_world.get(head)?.0.conj()).rotate(set.forward);
+    Some(facing.dot(set.up).clamp(-1.0, 1.0).asin())
+}
+
+/// The look offsets' grid (GASP's aim offset poses, `M_Neutral_AO_*`): yaws
+/// in degrees, positive to the right, and pitches, positive up
+/// [documented: the clips' names, `X+135_Y+90`; the signs checked in game].
+pub const OFFSET_YAWS: [f32; 7] = [-135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0];
+pub const OFFSET_PITCHES: [f32; 3] = [-90.0, 0.0, 90.0];
+
+/// Authored look offsets for one skeleton: the bones they turn (the spine's
+/// first, `spine` of them, then the neck and head) and, standing and
+/// crouched, each grid cell's turn of each bone in its own frame against the
+/// straight-ahead pose (cell `pitch × 7 + yaw`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offsets {
+    pub bones: Vec<usize>,
+    pub spine: usize,
+    pub grid: [Vec<Vec<Q>>; 2],
+}
+
+/// Where a value lies on a grid's axis: the cell below it and the share of
+/// the way to the next (clamped to the axis).
+fn on_axis(axis: &[f32], v: f32) -> (usize, f32) {
+    let last = axis.len() - 1;
+    let v = v.clamp(axis[0], axis[last]);
+    let i = axis.iter().rposition(|&a| a <= v).unwrap_or(0).min(last - 1);
+    (i, (v - axis[i]) / (axis[i + 1] - axis[i]))
+}
+
+/// Each offset bone's turn for a look `yaw` (radians, positive to the left,
+/// as [`LookState::step`] gives it) and `pitch` (positive up): the four
+/// grid cells around it mixed.
+pub fn offset_turns(grid: &[Vec<Q>], yaw: f32, pitch: f32) -> Vec<Q> {
+    let (x, wx) = on_axis(&OFFSET_YAWS, -yaw.to_degrees());
+    let (y, wy) = on_axis(&OFFSET_PITCHES, pitch.to_degrees());
+    let cell = |yi: usize, xi: usize| &grid[yi * OFFSET_YAWS.len() + xi];
+    let row = |yi: usize| -> Vec<Q> {
+        cell(yi, x).iter().zip(cell(yi, x + 1)).map(|(a, b)| a.nlerp(*b, wx)).collect()
+    };
+    row(y).iter().zip(row(y + 1).iter()).map(|(a, b)| a.nlerp(*b, wy)).collect()
+}
+
+/// Lays the look offsets on a pose: each bone turned in its own frame by its
+/// share of the look; with `spine` false (a weapon drawn: the hands hold the
+/// grip) the spine's bones are left as they are. Whether the grid fits.
+pub fn apply_offsets(local: &mut [Pose], offsets: &Offsets, crouched: bool, yaw: f32, pitch: f32, spine: bool) -> bool {
+    let grid = &offsets.grid[usize::from(crouched)];
+    if grid.len() != OFFSET_YAWS.len() * OFFSET_PITCHES.len() || grid.iter().any(|c| c.len() != offsets.bones.len()) {
+        return false;
+    }
+    for (k, (&b, turn)) in offsets.bones.iter().zip(offset_turns(grid, yaw, pitch)).enumerate() {
+        if k < offsets.spine && !spine {
+            continue;
+        }
+        if let Some(p) = local.get_mut(b) {
+            p.0 = (p.0 * turn).normalized();
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::*;
+
+    fn grid() -> Vec<Vec<Q>> {
+        // One bone turned about z by the cell's yaw (to the right is
+        // negative about z), about x by its pitch.
+        let mut g = Vec::new();
+        for p in OFFSET_PITCHES {
+            for y in OFFSET_YAWS {
+                let q = Q::from_axis_angle(V3 { x: 0.0, y: 0.0, z: 1.0 }, -y.to_radians())
+                    * Q::from_axis_angle(V3 { x: 1.0, y: 0.0, z: 0.0 }, p.to_radians());
+                g.push(vec![q]);
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn a_look_mixes_the_cells_around_it() {
+        let g = grid();
+        // Straight ahead: no turn.
+        assert!(offset_turns(&g, 0.0, 0.0)[0].angle() < 1e-4);
+        // 45 degrees to the left (yaw positive), level: the X-45 cell.
+        let t = offset_turns(&g, 45f32.to_radians(), 0.0)[0];
+        assert!((t.angle() - 45f32.to_radians()).abs() < 1e-3);
+        assert!(t.rotate(V3 { x: 0.0, y: 1.0, z: 0.0 }).x < 0.0, "a turn to the left");
+        // Half way between cells: about half way round.
+        let t = offset_turns(&g, -22.5f32.to_radians(), 0.0)[0];
+        assert!((t.angle() - 22.5f32.to_radians()).abs() < 0.02);
+        // Past the grid: clamped to its edge.
+        let t = offset_turns(&g, 0.0, 2.0)[0];
+        assert!((t.angle() - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_spine_is_left_while_a_weapon_is_drawn() {
+        let g = grid();
+        let offsets = Offsets { bones: vec![0, 1], spine: 1, grid: [g.iter().map(|c| vec![c[0], c[0]]).collect(), Vec::new()] };
+        let mut pose = vec![(Q::IDENTITY, V3 { x: 0.0, y: 0.0, z: 0.0 }); 2];
+        assert!(apply_offsets(&mut pose, &offsets, false, 0.5, 0.0, false));
+        assert!(pose[0].0.angle() < 1e-5 && pose[1].0.angle() > 0.4);
+        // A grid that does not fit (the crouched one is empty) is refused.
+        assert!(!apply_offsets(&mut pose, &offsets, true, 0.5, 0.0, true));
+    }
+}

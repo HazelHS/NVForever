@@ -107,6 +107,11 @@ type = "bool"
 default = true
 description = "The head turns toward where the camera looks (for the player in third person), the neck taking part of the turn; past what a neck turns it eases back ahead."
 
+[look_poses]
+type = "bool"
+default = true
+description = "The head look follows the authored look poses: the chest and spine turn with the neck and head (not while a weapon is drawn). Off, the neck and head turn alone."
+
 [look_yaw]
 type = "float"
 default = 70.0

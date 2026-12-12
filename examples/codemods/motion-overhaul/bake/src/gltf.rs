@@ -259,6 +259,9 @@ pub fn load(path: &Path) -> Result<Gltf, String> {
                 )
             }
             Some(uri) => {
+                // A URI reference (glTF 2.0 §2.8: RFC 3986): `+` is sent as
+                // `%2B` [observed: Blender's export of GASP's `X+135` clips].
+                let uri = &percent_decode(uri)?;
                 if uri.contains("..") || uri.contains(':') || uri.starts_with(['/', '\\']) {
                     return Err(format!("buffer URI {uri} leaves the clip's folder"));
                 }
@@ -488,5 +491,33 @@ mod tests {
             z: 0.0,
         });
         assert!((x.y - 1.0).abs() < 1e-5);
+    }
+}
+
+/// A URI's percent escapes decoded (`%2B` to `+`).
+fn percent_decode(uri: &str) -> Result<String, String> {
+    let b = uri.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = uri.get(i + 1..i + 3).ok_or_else(|| format!("buffer URI {uri}: a % with no two hex digits"))?;
+            out.push(u8::from_str_radix(hex, 16).map_err(|_| format!("buffer URI {uri}: bad escape %{hex}"))?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| format!("buffer URI {uri} is not UTF-8 once decoded"))
+}
+
+#[cfg(test)]
+mod uri_tests {
+    #[test]
+    fn escapes_decode_and_bad_ones_are_refused() {
+        assert_eq!(super::percent_decode("M_AO_X%2B135_Y%2B90.bin").unwrap(), "M_AO_X+135_Y+90.bin");
+        assert_eq!(super::percent_decode("plain.bin").unwrap(), "plain.bin");
+        assert!(super::percent_decode("a%2").is_err() && super::percent_decode("a%zz").is_err());
     }
 }

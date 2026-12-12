@@ -3149,3 +3149,259 @@ file = "M_ragdoll_reach_up_right"
 gait = "air"
 angle = 0
 loop = false
+
+# Look offsets (GASP's aim offset grid: yaw -135..135 by 45, pitch -90, 0,
+# 90; standing and crouched): additive poses for the head look, never played
+# (src/lib.rs LookOffsets).
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+135_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+135_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+135_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+45_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+45_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+45_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+90_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+90_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X+90_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-135_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-135_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-135_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-45_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-45_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-45_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-90_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-90_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X-90_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X0_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X0_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Crouch_X0_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+135_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+135_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+135_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+45_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+45_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+45_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+90_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+90_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X+90_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-135_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-135_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-135_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-45_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-45_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-45_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-90_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-90_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X-90_Y0"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X0_Y+90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X0_Y-90"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_AO_Stand_X0_Y0"
+gait = "air"
+angle = 0
+loop = false
