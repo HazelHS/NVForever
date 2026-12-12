@@ -380,6 +380,35 @@ DevTools panel (built on the existing [codemod_devtools.rs](../../engine/nvforev
 seconds to a file in the cache, and `--codemod-replay <file>` feeds them back to the mod
 without a game, so a database or weight change can be compared on the same input.
 
+**As built (2026-12-12): lines and labels.**
+
+```wit
+interface motion-debug {
+    record rgba { r: f32, g: f32, b: f32, a: f32 }
+    shown: func() -> bool;
+    line: func(start: vec3, end: vec3, color: rgba);
+    label: func(at: vec3, text: string, color: rgba);
+}
+```
+
+- Motion tier, from `on-motion-prepare` or `on-pose-finalize`; capability `debug.draw`.
+  World space, game units; colour components clamped to 0 to 1. A shape lasts the frame
+  it is drawn in: nothing is kept.
+- Drawn only in development mode (`--codemod-dev` or `NVF_CODEMOD_DEV=1`) while "Mod
+  drawings" is ticked on the F9 DevTools Gizmos tab (ticked at the start in development
+  mode). Otherwise `shown` is false and the host drops every shape as it arrives, so a mod
+  that asks `shown` first builds nothing, and one that does not costs a call a shape.
+- Limits a call (each worker's share, §5.4): 4096 lines and 128 labels; a label's text at
+  most 160 bytes, cut at a character. Past them, or with a value not finite, a shape is
+  dropped without an error: a drawing aid never stops a mod
+  (`fnv_codemod::phase4a::CallBuffer::push_debug`).
+- Engine (`engine/nvforever/src/codemod_motion_debug.rs`): after the finalize call, lines
+  are gizmos; labels are projected through the world camera and shown as Bevy UI text
+  from a pool of nodes (not egui: its context exists only while a tool panel is open), at
+  most 256 on screen. Spheres and arrows are lines a mod
+  draws itself. A record of `shown`'s answer goes into captures (`Answer::DebugShown`)
+  so a replay draws as the run did. [design]
+
 ## 7. `motion-kernels`: generic native helpers
 
 The research behind this section: open-source motion-matching implementations
@@ -420,7 +449,7 @@ Whether they are needed at all is the first measurement of phase M2 (§11). [des
 | `anim.movement` | `movement-control` | Move characters in place of the game |
 | `physics.rig` | `physical-rig` | Drive physical bodies on living characters |
 | `anim.assets` | `anim-assets` | Read its own animation data and keep a cache folder |
-| `debug.draw` | `motion-debug` | Draw debug shapes (development mode only) |
+| `debug.draw` | `motion-debug` | Draw debug shapes over the world (development mode only) |
 
 All need `api = "0.4"`. `motion-kernels` and `spatial-batch` follow `anim.pose` and
 `game.read` respectively. [design]

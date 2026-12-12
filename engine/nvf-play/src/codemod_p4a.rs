@@ -23,7 +23,7 @@ pub use fnv_codemod;
 use fnv_codemod::modifiers::{OwnerScope, TierKind};
 use fnv_codemod::owned_handles::{HandleKind, HandleToken};
 use fnv_codemod::phase4a::{
-    ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
+    ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, DebugShape, FrameFlags,
     GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, QueryMask, Ray, RayHit,
     RigBalance, RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
     CameraSpec, HolsterSpec, SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
@@ -88,6 +88,8 @@ struct Inner {
     balances: HashMap<u32, RigBalance>,
     /// Each mod's share of the motion budget the last frame (`motion-load`).
     loads: HashMap<String, f32>,
+    /// Whether `motion-debug` shapes are drawn (`--codemod-dev`).
+    debug_shown: bool,
 }
 
 /// Thread-safe engine bridge for API 0.4 (`pose-control`, `movement-control`,
@@ -218,6 +220,12 @@ impl Phase4aBridge {
     /// Publish the share of the motion budget a mod's calls took this frame.
     pub fn set_motion_load(&self, mod_id: &str, load: f32) {
         self.lock().loads.insert(mod_id.to_owned(), load);
+    }
+
+    /// Whether mods' `motion-debug` shapes are drawn: the game runs with
+    /// `--codemod-dev` (design §6.8). Off, the host drops them as they come.
+    pub fn set_debug_shown(&self, shown: bool) {
+        self.lock().debug_shown = shown;
     }
 
     /// The motion budget per frame, from `[CodeMods] MotionBudgetMs`.
@@ -525,6 +533,10 @@ impl Phase4aHost for Phase4aBridge {
         self.lock().loads.get(mod_id).copied()
     }
 
+    fn debug_shown(&self) -> Option<bool> {
+        Some(self.lock().debug_shown)
+    }
+
     fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
         sweeps
             .iter()
@@ -670,6 +682,8 @@ pub struct MotionFrame {
     pub keys: Vec<(String, u32, AnimKey)>,
     /// Rig commands mods queued this frame, in order, for the rig system.
     pub rig: Vec<(String, RigCommand)>,
+    /// `motion-debug` shapes mods drew this frame, for the overlay.
+    pub debug: Vec<(String, DebugShape)>,
     /// Actors the engine owns this frame (dead, out cold, in conversation):
     /// still sent, flagged `suspended`, but their root motion and pose are
     /// not used (design §6.2 Suspension).
@@ -856,6 +870,12 @@ impl MotionFrame {
                 self.rig.push((mod_id.to_owned(), c));
             }
         }
+    }
+
+    /// Keep a call's debug shapes for this frame's drawing.
+    pub fn take_debug(&mut self, mod_id: &str, shapes: Vec<DebugShape>) {
+        self.debug
+            .extend(shapes.into_iter().map(|s| (mod_id.to_owned(), s)));
     }
 
     /// Record a mod's prepare call this frame.
@@ -1531,6 +1551,7 @@ pub fn motion_prepare(
     frame.held.clear();
     frame.keys.clear();
     frame.rig.clear();
+    frame.debug.clear();
     frame.suspended.clear();
     frame.spent = Duration::ZERO;
     frame.dt = time.delta_secs();
@@ -1774,6 +1795,7 @@ pub fn motion_prepare(
                     }
                     frame.take_keys(&mod_id, prepared.keys);
                     frame.take_rig(&mod_id, prepared.rig);
+                    frame.take_debug(&mod_id, prepared.debug);
                 }
                 Err(fnv_codemod::MotionCallError::NoMotionTier) => {}
                 Err(e) => {
@@ -2695,6 +2717,18 @@ mod tests {
         };
         frame.take_rig("m", vec![impulse(1), impulse(2)]);
         assert_eq!(frame.rig, vec![("m".to_owned(), impulse(1))]);
+    }
+
+    #[test]
+    fn debug_shapes_are_kept_for_the_frame_and_shown_only_in_dev_mode() {
+        let bridge = Phase4aBridge::default();
+        assert_eq!(bridge.debug_shown(), Some(false));
+        bridge.set_debug_shown(true);
+        assert_eq!(bridge.debug_shown(), Some(true));
+        let mut frame = MotionFrame::default();
+        let line = DebugShape::Line { from: [0.0; 3], to: [1.0; 3], color: [1.0; 4] };
+        frame.take_debug("m", vec![line.clone()]);
+        assert_eq!(frame.debug, [("m".to_owned(), line)]);
     }
 
     #[test]

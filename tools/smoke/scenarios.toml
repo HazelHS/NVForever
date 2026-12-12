@@ -685,6 +685,21 @@ expect = [
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|no physical rig)' }]
 [[scenario]]
+name = "codemod-motion-overhaul-debug-overlay"
+source = "[design] Motion-tier debug drawing (docs/design/code-mods-0.4-animation.md §6.8 motion-debug, anim-overhaul-mod.md §14 the debug overlay): in development mode the overhaul draws each posed person's path ahead, facing, velocity and clip, and the budget over the player"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Development mode by NVF_CODEMOD_DEV=1, debug_overlay on by the test aid NVF_PLAY_TEST_CODEMOD_INI. Easy Pete, Ringo and Sunny are moved in front of the player at 3 s; the player runs ahead from 6 s to 8 s. motion-debug-overlay.png at 7.5 s is checked by hand: cyan paths ahead, yellow arrows, labels over the heads, the budget line over the player"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation"]
+paths = ["engine/nvforever/src/codemod_motion_debug.rs", "engine/nvforever/src/codemod_devtools.rs", "engine/nvf-play/src/codemod_p4a.rs", "crates/fnv-codemod/src/runtime/v04.rs", "crates/fnv-codemod/src/phase4a.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_CODEMOD_DEV = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0,3:moveto:RingoRef:player:250:-250:0,3:moveto:SunnyRef:player:-250:-250:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=450", NVF_PLAY_TEST_MOVE = "6:1:0,8:0:0", NVF_PLAY_TEST_CODEMOD_INI = "[motion-overhaul]|debug_overlay = true", NVF_PLAY_TEST_SHOTS = "5:{repo}/target/smoke/motion-debug-overlay-still.png,7.5:{repo}/target/smoke/motion-debug-overlay.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 10
+expect = [
+  { text = "codemod[motion-overhaul]: motion-overhaul: the debug overlay on: each person's path ahead", label = "the setting is read, and the host says the shapes are shown (development mode)" },
+  { re = 'codemod motion-debug: first drawing: [1-9]\d* lines and [1-9]\d* labels from motion-overhaul', label = "the mod's lines and labels reach the engine's overlay" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }, { text = "drawn only in development mode" }]
+[[scenario]]
 name = "codemod-cape"
 source = "[design] Code-mod visual tier and the authored SDK cape (docs/design/code-mods.md §8.11, §9.1, §14–16)."
 note = "Build examples/codemods/cape in place, then stage a new home with python examples/codemods/cape/make_fixture.py --stage-home DIR. Set NVF_SMOKE_CODEMOD_CAPE_HOME to that absolute path. Use a quick build with dev-aids. The probe samples the actual Bevy bone transforms after the visual tick."

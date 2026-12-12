@@ -41,7 +41,7 @@ use nvforever_codemod::export_codemod_v04;
 use nvforever_codemod::log::{self, Level};
 use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
-    anim_assets, motion_types, movement_control, physical_rig, pose_control, spatial_batch, ActionFlags, BodyMode, MotorTarget,
+    anim_assets, motion_debug, motion_types, movement_control, physical_rig, pose_control, spatial_batch, ActionFlags, BodyMode, MotorTarget, Rgba,
     ActorFrameIn, ActorPost, AnimEvent, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
     HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
     TurnMode, HitInfo,
@@ -1198,6 +1198,61 @@ struct Motion {
     unseen: HashMap<u32, f32>,
     last_blend: HashMap<u32, Blend>,
     fades: HashMap<u32, (Blend, f32)>,
+    /// The `debug_overlay` setting, and whether its shapes are drawn now
+    /// (the setting on and the game in development mode), read with the
+    /// settings each second.
+    debug_overlay: bool,
+    debug_shown: bool,
+}
+
+/// The debug overlay's colours: the path ahead, its headings, the body's
+/// facing, its velocity, the labels.
+const DEBUG_PATH: Rgba = Rgba { r: 0.2, g: 0.9, b: 1.0, a: 1.0 };
+const DEBUG_YAW: Rgba = Rgba { r: 0.2, g: 0.5, b: 1.0, a: 1.0 };
+const DEBUG_FACING: Rgba = Rgba { r: 1.0, g: 0.85, b: 0.2, a: 1.0 };
+const DEBUG_VELOCITY: Rgba = Rgba { r: 0.4, g: 1.0, b: 0.4, a: 1.0 };
+const DEBUG_TEXT: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.9 };
+const DEBUG_BUDGET: Rgba = Rgba { r: 1.0, g: 0.7, b: 0.4, a: 1.0 };
+/// Heights over the feet: the drawn path (off the ground), a person's label
+/// (over the head), the budget's (over the player's label).
+const DEBUG_LIFT: f32 = 4.0;
+const DEBUG_LABEL_AT: f32 = 140.0;
+const DEBUG_BUDGET_AT: f32 = 155.0;
+
+fn at(v: Vec3, dx: f32, dy: f32, dz: f32) -> Vec3 {
+    Vec3 { x: v.x + dx, y: v.y + dy, z: v.z + dz }
+}
+
+/// The path the matching asks for: the capsule now and at each of
+/// `AHEAD_SECONDS`, a tick at each showing the heading then.
+fn draw_ahead(root: Vec3, ahead: &Ahead) {
+    let mut prev = at(root, 0.0, 0.0, DEBUG_LIFT);
+    for k in 0..AHEAD_SECONDS.len() {
+        let [dx, dy] = ahead.moved[k];
+        let p = at(root, dx, dy, DEBUG_LIFT);
+        motion_debug::line(prev, p, DEBUG_PATH);
+        let (s, c) = ahead.yaw[k].sin_cos();
+        motion_debug::line(p, at(p, s * 14.0, c * 14.0, 0.0), DEBUG_YAW);
+        prev = p;
+    }
+}
+
+/// The visible body's facing (an arrow at the feet), its simulated velocity
+/// (a second's travel) and a label over the head.
+fn draw_body(root: Vec3, body_yaw: f32, vel: [f32; 2], text: &str) {
+    let (s, c) = body_yaw.sin_cos();
+    let base = at(root, 0.0, 0.0, DEBUG_LIFT);
+    let tip = at(base, s * 40.0, c * 40.0, 0.0);
+    motion_debug::line(base, tip, DEBUG_FACING);
+    // The arrow's head, 30 degrees either side, back from the tip.
+    for side in [-0.5f32, 0.5] {
+        let (hs, hc) = (body_yaw + std::f32::consts::PI + side).sin_cos();
+        motion_debug::line(tip, at(tip, hs * 10.0, hc * 10.0, 0.0), DEBUG_FACING);
+    }
+    if vel[0].hypot(vel[1]) > 1.0 {
+        motion_debug::line(base, at(base, vel[0], vel[1], 2.0), DEBUG_VELOCITY);
+    }
+    motion_debug::label(at(root, 0.0, 0.0, DEBUG_LABEL_AT), text, DEBUG_TEXT);
 }
 
 /// One stance of GASP's look offsets for a skeleton (0 standing, 1
@@ -2272,6 +2327,22 @@ impl Motion {
         }
         self.relaxed = relaxed;
         self.relaxed_player = relaxed_player;
+        let debug_overlay = config::get_bool("debug_overlay").unwrap_or(false);
+        let debug_shown = debug_overlay && motion_debug::shown();
+        if (self.curve_age.is_none() && debug_overlay)
+            || (debug_overlay, debug_shown) != (self.debug_overlay, self.debug_shown)
+        {
+            say(&format!(
+                "motion-overhaul: the debug overlay {}",
+                match (debug_overlay, debug_shown) {
+                    (false, _) => "off",
+                    (true, true) => "on: each person's path ahead, facing, velocity and clip, and the budget over the player",
+                    (true, false) => "on, but drawn only in development mode (--codemod-dev, Mod drawings ticked on the F9 Gizmos tab)",
+                }
+            ));
+        }
+        self.debug_overlay = debug_overlay;
+        self.debug_shown = debug_shown;
         let down_on = config::get_bool("fall_down_pose").unwrap_or(true);
         if self.curve_age.is_none() || down_on != self.down_on {
             say(&format!(
@@ -2956,6 +3027,18 @@ impl CodeModV04 for MotionOverhaul {
                     motion.full_count
                 ));
             }
+            if motion.debug_shown {
+                motion_debug::label(
+                    at(p, 0.0, 0.0, DEBUG_BUDGET_AT),
+                    &format!(
+                        "motion budget {:.0}% | full detail {} of {allowed} (setting {})",
+                        load * 100.0,
+                        people.len().min(allowed),
+                        motion.full_count
+                    ),
+                    DEBUG_BUDGET,
+                );
+            }
             let full = lod::full_detail(&people, &motion.full, allowed);
             for &(actor, d) in &people {
                 let reduced = !full.contains(&actor);
@@ -3483,6 +3566,9 @@ impl CodeModV04 for MotionOverhaul {
                             ahead.moved[k] = moved_ahead;
                             ahead.yaw[k] = yaw;
                         }
+                        if motion.debug_shown {
+                            draw_ahead(frame.root.pos, &ahead);
+                        }
                         let player = motion.players.entry(frame.actor).or_default();
                         let air = motion.air.entry(frame.actor).or_default();
                         let jumped = frame.intent.actions.contains(ActionFlags::JUMP);
@@ -3913,6 +3999,30 @@ impl CodeModV04 for MotionOverhaul {
                             ""
                         }
                     );
+                    if motion.debug_shown {
+                        let top = used
+                            .iter()
+                            .max_by(|a, b| a.1.total_cmp(&b.1))
+                            .and_then(|&(c, w)| Some((motion.bank.as_ref()?.clips.get(c)?.name.as_str(), w)));
+                        let style = match motion.players.get(&frame.actor).map(|p| p.style) {
+                            Some(Style::Relaxed) => "relaxed",
+                            _ => "ready",
+                        };
+                        let level = if frame.actor == PLAYER {
+                            "player"
+                        } else if reduced {
+                            "reduced"
+                        } else {
+                            "full"
+                        };
+                        let clip = top.map_or(String::from("no clip"), |(n, w)| format!("{n} {w:.2}"));
+                        draw_body(
+                            frame.root.pos,
+                            body_yaw,
+                            sim.vel,
+                            &format!("{clip} | {level} | {style} | {:.0} u/s{notes}", sim.speed()),
+                        );
+                    }
                     motion.report(frame.actor, dt, sim.speed(), &used, &notes);
                     let wanted_speed = (wanted[0] * wanted[0] + wanted[1] * wanted[1]).sqrt();
                     let watch = motion.watches.entry(frame.actor).or_default();

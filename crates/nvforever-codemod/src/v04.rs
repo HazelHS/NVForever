@@ -77,9 +77,10 @@ pub mod bindings {
 
 pub use anim_events::AnimKey;
 pub use bindings::nvforever::api0_4_0::{
-    anim_assets, anim_events, motion_kernels, motion_types, movement_control, physical_rig,
-    pose_control, spatial_batch,
+    anim_assets, anim_events, motion_debug, motion_kernels, motion_types, movement_control,
+    physical_rig, pose_control, spatial_batch,
 };
+pub use motion_debug::Rgba;
 pub use motion_kernels::{FeatureMatrix, IndexKind, RowRange};
 pub use motion_types::{
     ActionFlags, ActorFrameIn, ActorPost, AnimEvent, BonePose, Foot, FrameFlags, GroundSample,

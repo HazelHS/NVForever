@@ -75,8 +75,8 @@ mod wit_v04 {
     });
 }
 pub(super) use wit_v04::nvforever::api0_4_0::{
-    anim_assets, anim_events, motion_kernels, motion_types, movement_control, physical_rig,
-    pose_control, spatial_batch,
+    anim_assets, anim_events, motion_debug, motion_kernels, motion_types, movement_control,
+    physical_rig, pose_control, spatial_batch,
 };
 pub(super) use wit_v04::{CodeModHostV04, CodeModHostV04Pre};
 
@@ -766,6 +766,56 @@ impl Data {
             return Err(wrong_stage("physical-rig reads run on the motion tier"));
         }
         self.phase4a_host()
+    }
+}
+
+impl Data {
+    /// A `motion-debug` shape: kept when the call may draw and drawings are
+    /// shown; otherwise dropped without an error.
+    fn debug_shape(&mut self, shape: phase4a::DebugShape) {
+        if self.v04_api("motion-debug").is_err()
+            || self.check_permission("debug.draw").is_err()
+            || !self.motion
+            || self.keys.is_none()
+            || !motion_debug::Host::shown(self)
+        {
+            return;
+        }
+        if let Some(buffer) = self.keys.as_mut() {
+            buffer.push_debug(shape);
+        }
+    }
+}
+
+fn from_rgba(c: motion_debug::Rgba) -> [f32; 4] {
+    [c.r, c.g, c.b, c.a]
+}
+
+impl motion_debug::Host for Data {
+    fn shown(&mut self) -> bool {
+        self.motion
+            && self.check_permission("debug.draw").is_ok()
+            && self
+                .phase4a_host()
+                .ok()
+                .and_then(|host| host.debug_shown())
+                .unwrap_or(false)
+    }
+
+    fn line(&mut self, start: types::Vec3, end: types::Vec3, color: motion_debug::Rgba) {
+        self.debug_shape(phase4a::DebugShape::Line {
+            from: from_vec3(start),
+            to: from_vec3(end),
+            color: from_rgba(color),
+        });
+    }
+
+    fn label(&mut self, at: types::Vec3, text: String, color: motion_debug::Rgba) {
+        self.debug_shape(phase4a::DebugShape::Label {
+            at: from_vec3(at),
+            text,
+            color: from_rgba(color),
+        });
     }
 }
 

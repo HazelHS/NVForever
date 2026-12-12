@@ -55,6 +55,7 @@ mod nif_mirror;
 mod codemod_anim;
 mod codemod_anim_ik;
 mod codemod_motion;
+mod codemod_motion_debug;
 mod codemod_rig;
 mod codemod_ui_menus;
 mod codemod_devtools;

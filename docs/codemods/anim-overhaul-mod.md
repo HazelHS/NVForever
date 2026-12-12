@@ -1095,13 +1095,14 @@ its order, the order the Code Mods tab shows them):
 | `stick_run_at` | Controller | Run from stick push | float 0.1 to 1 | 0.95 |
 | `stick_least` | Controller | Slowest pace | float 0 to 1 | 0.35 |
 | `pad_sprint_toggle` | Controller | Sprint button toggles | bool | true |
+| `debug_overlay` | Tools | Debug overlay | bool | false |
 
 The plan's keys, where they went: `npcs` and `max-npcs-full` 20 are `npc_count` (0 to 20) and
 `npc_full_detail` (0 to 20, §10); `physical-reactions` and
 `reaction-strength` split into `flinch`, `hit_push`, `stumble`, `fall`, `balance` and
 `death_animation`; `player-root-motion` has no switch (the player's root motion is mixed
 with the capsule's speed, §7.4); foot IK has no switch (always on at full detail);
-`debug-overlay` is not built (§14). [design]
+`debug-overlay` is `debug_overlay` (§14). [design]
 
 **As built** (`examples/codemods/motion-overhaul/config.toml`): the stick's pace curve only,
 `stick_walk_at` 0.45, `stick_run_at` 0.95 and `stick_least` 0.35 (`core/src/stick.rs`). The
@@ -1114,8 +1115,8 @@ default false): a hit crippling a leg fells people, and you (§9.6). [design]
 
 **On the settings page** (as built, 2026-12-12): every key has a `label` and a `category`,
 so the pause menu's Settings › Code Mods tab lists the overhaul's settings under the
-headings Camera, Weapon sling, Aiming, Hits and falls, Style, Head look, People and
-Controller, in that order (`code-mods.md` §8.9). The mod's options live there, not in
+headings Camera, Weapon sling, Aiming, Hits and falls, Style, Head look, People,
+Controller and Tools, in that order (`code-mods.md` §8.9). The mod's options live there, not in
 the game's own tabs: the holster sling, the camera's shoulder switch and lags, and the
 aiming zoom (`camera_aim_zoom`, 0 to 50 nearer than the wheel's distance, 50 by default,
 sent in `movement-control.set-camera`'s `aim-zoom`). The game's Aiming camera distance row is
@@ -1138,6 +1139,27 @@ options go in `config.toml` with a label and a category. [design: owner 2026-12-
 - In game with `--codemod-dev`: the F9 tab shows per actor the trajectory, the chosen clip
   and frame, the cost per feature group, the physical state and the time spent; record and
   replay (T§6.8) to compare weights on the same input.
+
+**As built: the debug overlay** (2026-12-12). The setting `debug_overlay` (Tools, off by
+default) draws over the world through `motion-debug` (T§6.8), which shows only in
+development mode (`--codemod-dev` or `NVF_CODEMOD_DEV=1`) with Mod drawings ticked on the
+F9 Gizmos tab (ticked at the start). For each person the mod poses at full detail and the
+player:
+
+- the path the matching asks for (cyan): the capsule now and a third, two thirds and
+  one second ahead from the simulation's prediction (§6.1), with a tick (blue) at each
+  showing the heading then;
+- the visible body's facing (a yellow arrow at the feet) and the simulated velocity (green,
+  a second's travel);
+- a label over the head: the clip with the largest weight and its weight, the level of
+  detail (player, full, reduced), the style (ready or relaxed), the speed and the
+  report's notes (crouching, the play rate, the arms left to the game).
+
+People at reduced detail get the arrow, velocity and label but no path (they do not match).
+Over the player, in orange: the share of the motion budget the mod used last frame and how
+many people have full detail against the setting (the governor, §10). With the setting on
+outside development mode the log says the overlay is on but not drawn. Nothing is drawn or
+built while it is off; with it on, about 10 lines and a label a person. [design]
 
 ## 15. Milestones (follow the tier's phases)
 

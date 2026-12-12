@@ -56,6 +56,14 @@ pub const MAX_RIG_IMPULSE: f32 = 1.0e6;
 /// ragdoll takes it [design: GASP-style deaths are 1 to 2 s; more would hold
 /// a dead body up on screen].
 pub const MAX_DEATH_HOLD: f32 = 3.0;
+/// `motion-debug` lines one motion call may draw (design §6.8); more are
+/// dropped. A trajectory of 8 points and a few marks for 21 people is about
+/// 300 [design].
+pub const MAX_DEBUG_LINES: usize = 4096;
+/// `motion-debug` labels one motion call may draw; more are dropped.
+pub const MAX_DEBUG_LABELS: usize = 128;
+/// Bytes of one label's text; longer is cut at a character.
+pub const MAX_DEBUG_LABEL_BYTES: usize = 160;
 
 /// Animation keys one motion call may emit (design §6.7).
 pub const MAX_KEYS_PER_CALL: usize = 256;
@@ -149,6 +157,14 @@ pub struct MotorTarget {
     pub stiffness: f32,
     pub damping: f32,
     pub max_torque: f32,
+}
+
+/// A shape a mod draws over the world for one frame (`motion-debug`,
+/// design §6.8): world space, game units, colour components 0 to 1.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DebugShape {
+    Line { from: [f32; 3], to: [f32; 3], color: [f32; 4] },
+    Label { at: [f32; 3], text: String, color: [f32; 4] },
 }
 
 /// What a motion call asks of an actor's rig; the engine applies it before
@@ -257,6 +273,11 @@ pub struct CallBuffer {
     actors: Vec<u32>,
     pub keys: Vec<(u32, AnimKey)>,
     pub rig: Vec<RigCommand>,
+    /// `motion-debug` shapes, at most [`MAX_DEBUG_LINES`] lines and
+    /// [`MAX_DEBUG_LABELS`] labels.
+    pub debug: Vec<DebugShape>,
+    debug_lines: usize,
+    debug_labels: usize,
 }
 
 impl CallBuffer {
@@ -266,7 +287,46 @@ impl CallBuffer {
             actors,
             keys: Vec::new(),
             rig: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Keep a debug shape: one not finite, or past the call's limits, is
+    /// dropped without an error (a drawing aid must never stop a mod).
+    /// Colours are clamped to 0..=1; a label's text is cut to
+    /// [`MAX_DEBUG_LABEL_BYTES`] at a character. Whether it is kept.
+    pub fn push_debug(&mut self, shape: DebugShape) -> bool {
+        let finite = |c: &[f32; 4]| c.iter().all(|v| v.is_finite());
+        let clamp = |c: [f32; 4]| c.map(|v| v.clamp(0.0, 1.0));
+        let shape = match shape {
+            DebugShape::Line { from, to, color } => {
+                if self.debug_lines >= MAX_DEBUG_LINES
+                    || !finite3(from)
+                    || !finite3(to)
+                    || !finite(&color)
+                {
+                    return false;
+                }
+                self.debug_lines += 1;
+                DebugShape::Line { from, to, color: clamp(color) }
+            }
+            DebugShape::Label { at, mut text, color } => {
+                if self.debug_labels >= MAX_DEBUG_LABELS || !finite3(at) || !finite(&color) {
+                    return false;
+                }
+                if text.len() > MAX_DEBUG_LABEL_BYTES {
+                    let mut end = MAX_DEBUG_LABEL_BYTES;
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    text.truncate(end);
+                }
+                self.debug_labels += 1;
+                DebugShape::Label { at, text, color: clamp(color) }
+            }
+        };
+        self.debug.push(shape);
+        true
     }
 
     pub fn push_rig(&mut self, command: RigCommand) -> Result<(), KeyError> {
@@ -873,6 +933,12 @@ pub trait Phase4aHost: Send + Sync {
     fn motion_load(&self, _mod_id: &str) -> Option<f32> {
         None
     }
+
+    /// Whether `motion-debug` shapes are drawn (the game runs with
+    /// `--codemod-dev`); when not, the host drops them as they arrive.
+    fn debug_shown(&self) -> Option<bool> {
+        None
+    }
 }
 
 fn finite3(v: [f32; 3]) -> bool {
@@ -1177,6 +1243,41 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_claim_spec(7, &bad).is_err());
+    }
+
+    #[test]
+    fn debug_shapes_past_the_limits_are_dropped() {
+        let mut buf = CallBuffer::for_call(vec![7]);
+        let line = |x: f32| DebugShape::Line {
+            from: [x, 0.0, 0.0],
+            to: [0.0, 0.0, 1.0],
+            color: [2.0, -1.0, 0.5, 1.0],
+        };
+        assert!(!buf.push_debug(line(f32::NAN)));
+        for i in 0..MAX_DEBUG_LINES {
+            assert!(buf.push_debug(line(i as f32)));
+        }
+        assert!(!buf.push_debug(line(0.0)));
+        assert_eq!(
+            buf.debug[0],
+            DebugShape::Line { from: [0.0; 3], to: [0.0, 0.0, 1.0], color: [1.0, 0.0, 0.5, 1.0] }
+        );
+        // Labels count apart from lines; a long one is cut at a character.
+        let label = |text: &str| DebugShape::Label {
+            at: [0.0; 3],
+            text: text.into(),
+            color: [1.0; 4],
+        };
+        assert!(buf.push_debug(label(&"é".repeat(MAX_DEBUG_LABEL_BYTES))));
+        let DebugShape::Label { text, .. } = buf.debug.last().unwrap() else {
+            panic!("a label");
+        };
+        assert_eq!(text.len(), MAX_DEBUG_LABEL_BYTES);
+        for _ in 1..MAX_DEBUG_LABELS {
+            assert!(buf.push_debug(label("a")));
+        }
+        assert!(!buf.push_debug(label("a")));
+        assert_eq!(buf.debug.len(), MAX_DEBUG_LINES + MAX_DEBUG_LABELS);
     }
 
     #[test]

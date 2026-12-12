@@ -20,7 +20,7 @@ use crate::motion_capture::{
 };
 use crate::phase4a::{
     validate_motion_outputs, validate_pose_outputs, ActorFrameIn, ActorPost, AnimKey, CallBuffer,
-    MotionOut, OutputError, PoseOut, RigCommand,
+    DebugShape, MotionOut, OutputError, PoseOut, RigCommand,
 };
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,8 @@ pub struct MotionPrepared {
     pub keys: Vec<(u32, AnimKey)>,
     /// `physical-rig` commands from this call, in order.
     pub rig: Vec<RigCommand>,
+    /// `motion-debug` shapes from this call, for this frame's drawing.
+    pub debug: Vec<DebugShape>,
 }
 
 /// Validated `on-pose-finalize` results for one mod.
@@ -71,6 +73,8 @@ pub struct PoseFinalized {
     pub keys: Vec<(u32, AnimKey)>,
     /// `physical-rig` commands from this call, in order.
     pub rig: Vec<RigCommand>,
+    /// `motion-debug` shapes from this call, for this frame's drawing.
+    pub debug: Vec<DebugShape>,
 }
 
 impl Host {
@@ -130,6 +134,7 @@ impl Host {
             refused,
             keys: buffer.keys,
             rig: buffer.rig,
+            debug: buffer.debug,
         })
     }
 
@@ -181,6 +186,7 @@ impl Host {
             refused,
             keys: buffer.keys,
             rig: buffer.rig,
+            debug: buffer.debug,
         })
     }
 
@@ -542,6 +548,7 @@ impl Host {
                     outputs.extend(v);
                     buffer.keys.extend(b.keys);
                     buffer.rig.extend(b.rig);
+                    buffer.debug.extend(b.debug);
                 }
                 Err(e) => stopped.push((i, e)),
             }

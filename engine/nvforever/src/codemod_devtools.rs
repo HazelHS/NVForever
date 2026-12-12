@@ -71,6 +71,10 @@ pub struct GizmoFlags {
     pub tethers_and_joints: bool,
     pub navmesh_regions: bool,
     pub triggers_and_reverb: bool,
+    /// Motion mods' `motion-debug` lines and labels (`codemod_motion_debug`);
+    /// on at the start in development mode. Not in [`Self::any_enabled`]:
+    /// the host drops mods' shapes while it is off.
+    pub mod_drawings: bool,
 }
 
 impl GizmoFlags {
@@ -89,6 +93,7 @@ impl GizmoFlags {
             tethers_and_joints: true,
             navmesh_regions: true,
             triggers_and_reverb: true,
+            mod_drawings: true,
         }
     }
 
@@ -105,6 +110,7 @@ impl GizmoFlags {
                 "triggers" | "reverb" | "portals" | "triggers_and_reverb" => {
                     flags.triggers_and_reverb = true;
                 }
+                "mods" | "mod_drawings" => flags.mod_drawings = true,
                 _ => {}
             }
         }
@@ -382,8 +388,10 @@ pub struct CodemodDevToolsPlugin {
 
 impl Plugin for CodemodDevToolsPlugin {
     fn build(&self, app: &mut App) {
+        let mut gizmos = self.config.initial_gizmos;
+        gizmos.mod_drawings |= self.config.dev_mode;
         let initial_state = CodemodDevToolsState {
-            gizmos: self.config.initial_gizmos,
+            gizmos,
             ..Default::default()
         };
         app.insert_resource(self.config.clone())
@@ -404,7 +412,8 @@ impl Plugin for CodemodDevToolsPlugin {
             .add_systems(
                 EguiPrimaryContextPass,
                 draw_devtools_window_system.after(crate::tool_panel::draw),
-            );
+            )
+            .add_plugins(crate::codemod_motion_debug::MotionDebugPlugin);
     }
 }
 
@@ -1059,6 +1068,10 @@ fn draw_gizmos_tab(ui: &mut egui::Ui, state: &mut CodemodDevToolsState) {
             "Triggers & Reverb Zones (sky-blue 3B portals & 3H reverb boxes/spheres) — {} portals, {} reverb",
             state.cached_portal_count, state.cached_reverb_count
         ),
+    );
+    ui.checkbox(
+        &mut state.gizmos.mod_drawings,
+        "Mod drawings (motion mods' own lines and labels, motion-debug)",
     );
     ui.add_space(8.0);
     ui.horizontal(|ui| {

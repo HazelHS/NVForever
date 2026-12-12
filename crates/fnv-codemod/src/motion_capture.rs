@@ -40,6 +40,7 @@ pub enum Answer {
     RigStates(Option<Vec<RigBodyState>>),
     RigBalance(Option<RigBalance>),
     MotionLoad(Option<f32>),
+    DebugShown(Option<bool>),
 }
 
 /// What a captured call sent.
@@ -291,6 +292,18 @@ impl Phase4aHost for TapeHost {
             Answer::MotionLoad,
             |a| match a {
                 Answer::MotionLoad(v) => Some(v),
+                _ => None,
+            },
+            || None,
+        )
+    }
+
+    fn debug_shown(&self) -> Option<bool> {
+        self.answer(
+            || self.inner.debug_shown(),
+            Answer::DebugShown,
+            |a| match a {
+                Answer::DebugShown(v) => Some(v),
                 _ => None,
             },
             || None,

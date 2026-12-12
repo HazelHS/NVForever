@@ -520,6 +520,7 @@ fn pose_finalize(
             let result = result.map(|mut f| {
                 frame.take_keys(&mod_id, std::mem::take(&mut f.keys));
                 frame.take_rig(&mod_id, std::mem::take(&mut f.rig));
+                frame.take_debug(&mod_id, std::mem::take(&mut f.debug));
                 f
             });
             match result {

@@ -363,3 +363,10 @@ label = "Sprint button toggles"
 category = "Controller"
 default = true
 description = "a press of the Sprint button starts a sprint that lasts until you press it again or anything interrupts it (an action, aiming, crouching, no AP, a jump or fall, walking); then press it again to sprint (off: hold it)."
+
+[debug_overlay]
+type = "bool"
+label = "Debug overlay"
+category = "Tools"
+default = false
+description = "draws each animated person's path ahead, facing and velocity, with their clip over the head, and the motion budget over the player. Shown only when the game runs in development mode (--codemod-dev)."
