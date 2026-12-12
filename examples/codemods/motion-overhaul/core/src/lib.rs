@@ -20,4 +20,5 @@ pub mod react;
 pub mod retarget;
 pub mod sim;
 pub mod stick;
+pub mod stumble;
 pub mod traverse;

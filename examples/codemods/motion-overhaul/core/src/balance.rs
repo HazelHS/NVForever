@@ -131,6 +131,17 @@ impl Watch {
         (verdict, off)
     }
 
+    /// A hit starts the step under way again from its own way (§9.7): that
+    /// is a step too. Returns whether the steps were spent already, in which
+    /// case the hit fells the body instead.
+    pub fn restep(&mut self) -> bool {
+        if self.steps >= STEPS_MOST {
+            return true;
+        }
+        self.steps += 1;
+        false
+    }
+
     /// The watch is over: long enough with no step under way.
     pub fn over(&self, stepping: bool) -> bool {
         self.age >= WATCH && !stepping
@@ -149,6 +160,15 @@ mod tests {
         // A metre high, 1 m/s: sqrt(1 / 9.81) s ahead.
         let c = capture([0.0; 2], [SCALE, 0.0], SCALE, SCALE);
         assert!((c[0] - SCALE * (1.0f32 / G).sqrt()).abs() < 1e-3, "{c:?}");
+    }
+
+    #[test]
+    fn hits_restarting_a_step_spend_the_steps_then_fell() {
+        let mut w = Watch::default();
+        assert!(!w.restep());
+        assert!(!w.restep());
+        assert_eq!(w.steps, STEPS_MOST);
+        assert!(w.restep(), "a third push with the steps spent fells");
     }
 
     #[test]

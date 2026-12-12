@@ -1,14 +1,15 @@
 # Motion overhaul mod (design, working title)
 
-Status: **milestones A and B built** (2026-12-10, branch `feat/anim-overhaul-design`):
+Status: **milestones A to F built** (A and B 2026-12-10, C to F by 2026-12-12, branch
+`feat/anim-overhaul-design`; each section's "As built" says how far):
 [examples/codemods/motion-overhaul](../../examples/codemods/motion-overhaul/README.md)
 holds the `motion-bake` tool, the shared `motion-core` crate and the mod. The
 player stands, walks, runs, sprints, sneaks and jumps by motion matching (§7.4) over
 root-motion clips, behind a character simulation, retargeted at run time (§4.2); the
 fallback graph (§7.5) poses a bank without root motion. This was seen and played in game
 on the owner's install with a locally baked bank: smoke `codemod-motion-overhaul`,
-`-inertia`, `-wall` and `-air` and their screenshots. Milestones C to F and the rest of
-this document are still design.
+`-inertia`, `-wall` and `-air` and their screenshots; the later milestones each have
+their smoke scenarios, named where they are described.
 It needs the proposed Code Mods 0.4 motion tier:
 [docs/design/code-mods-0.4-animation.md](../design/code-mods-0.4-animation.md) (called
 "the tier doc" below; its section numbers are written T§n).
@@ -114,7 +115,6 @@ name = "leg_l"
 source = ["thigh_l", "calf_l", "foot_l", "ball_l"]
 target = ["Bip01 L Thigh", "Bip01 L Calf", "Bip01 L Foot", "Bip01 L Toe0"]
 mode = "rotation"
-ik-goal = "foot"                  # post-pass keeps the source foot path (no sliding)
 
 # … arms, neck/head, clavicles, fingers …
 
@@ -165,9 +165,8 @@ bank serves every skeleton a profile names.
   - Planted feet slide back at the clip's own speed to within about 10 %, so with
     the playback rate matched to the movement speed they stay put.
 
-The steps below are the full plan. Steps 1 to 5 are done as above. The IK post-pass
-(6) is not built in the bake. Instead, the mod keeps the feet on the ground at run
-time:
+The steps below are all done: 1 to 5 as above, 6 and 7 as follows. The feet (6) are
+kept on the ground at run time:
 - one ray under each ankle;
 - the pelvis lowered when a foot must reach lower;
 - two-bone IK on each leg.
@@ -217,9 +216,8 @@ roots' lead does not show as sliding. [design]
 5. **Root motion**: move the source root's ground-plane translation and yaw onto `Bip01`,
    the bone New Vegas movement clips drive [observed: animation.md §9.2]; the pelvis
    (`Bip01 NonAccum`'s children) keeps only the local motion.
-6. **IK post-pass**: per `ik-goal`, solve the target leg so the foot follows the scaled
-   source foot path; same for hands holding props. This is what stops sliding when
-   proportions differ.
+6. **Feet**: planted feet kept on the ground and in place where proportions and play
+   rates differ: at run time, by ground IK and foot locking (above).
 7. **Validation**: report bone-length error, foot slide (cm per step) and root-speed
    change per clip; fail the bake above a threshold.
 
@@ -639,9 +637,11 @@ views: a slide off the ground for less than 0.2 s (`SLIDE_AIR_GRACE`, a bump at 
 on, and the game's stance in the air (not a crouch) no longer reads as standing up; before,
 a first-person slide downhill ended after 1.07 s at 220 units/s. Smoke
 `codemod-motion-overhaul-slide-first-person`: 497 units/s in, over after 1.27 s at 167,
-as in third person [observed 2026-12-12]. Not built: a first-person camera of its own for
-the slide (a dip or a tilt); the code-mod API has no first-person camera control yet.
-[design]
+as in third person [observed 2026-12-12]. The first-person view dips with it: 14 units
+below the crouch's eye and rolled 4° to the right, easing in and out over about 0.12 s
+(`SLIDE_VIEW_DROP`, `SLIDE_VIEW_ROLL`, `SLIDE_VIEW_EASE`, values to be judged by eye),
+sent each frame through `motion-out.view` (code-mods-0.4-animation.md §31), which lowers
+the arms rig with the view so the arms stay in place. [design]
 
 **Traversal** (as built, 2026-12-10; core `traverse`). On a jump, or at a sprint, the mod
 casts rays ahead: face rays at six heights (0.25 to 1.5 m), in the middle and 0.2 m either
@@ -698,18 +698,11 @@ swinging freely about that one pivot as a hanging weight with inertia (`holster_
 first, looked wrong [observed: owner, 2026-12-10]. Drawing it and putting it away play
 none of the game's clips (their reach over the shoulder): the weapon goes between the
 hand and the sling as the hands time it [design: owner 2026-12-11, "disable the grab and
-put away animations while the new holstering / sling is enabled"]. A right hand held to
-the grip by IK through the move was tried the same day and taken out: some weapons turned
-over in the hand, the hand missed the grip, and the sling's place drifted over repeated
-draws [observed: owner, 2026-12-11]; doing it well needs the weapon models' sockets
-(where the hand holds each), left for later. The place and the angles
-are first guesses, to be checked in play.
+put away animations while the new holstering / sling is enabled"]. The place and the
+angles are first guesses, to be checked in play.
 
 The first try grafted the game's whole upper body at `Spine1`. It held the weapon
 right, but the owner found the spine too rigid in play [observed, 2026-12-10].
-
-The mod's own weapon clips, aim offset clips, head look and timed clips are still to
-come, as is an additive recoil.
 
 ## 9. Physical reactions
 
@@ -878,8 +871,8 @@ the torso); its shots show Easy Pete falling, lying on his back, sitting up and 
 fighting, and at 6.4 and 6.6 s (shots `motion-fall-reach-*`) sitting down hard with a
 hand out behind him, then down with both arms out [observed, 2026-12-11]. The reach can
 flip for a frame between ways while the tip is near nothing (back, forward, back in one
-run). Stumbling with a balance controller (§9.3) is not built: it needs the centre of mass
-and foot contacts from the engine. The engine's own stagger fired too for an actor's first hit
+run). Stumbling is built from GASPALS' shove clips (§9.7), the balance of §9.3
+deciding when a push needs a step (§9.10). The engine's own stagger fired too for an actor's first hit
 while the mod read the rig (and turned the engine's reactions off) only on that hit; it
 now reads it as soon as the engine has built it, and no engine stagger shows in the fall
 or flinch smoke [observed: 2026-12-12]. [design; values by eye]
@@ -900,6 +893,38 @@ reactions: N clips; stumbles from 4 sides", "a heavy hit from the front (Left Ar
 standing without a walking body is given a character while the clip's root carries it
 (code-mods-0.4-animation.md, NPCs standing without a walking body), so its stumble and
 get-ups move it rather than stepping on the spot. [design; values by eye]
+
+**Stumbles shaped by the hit and the ground** (2026-12-12, the owner's go-ahead for the
+four steps below over a balance controller of more physics; core `stumble`, `mm::Shape`,
+`src/lib.rs` `start_stumble`). Every stumble, a heavy hit's and a balance step's (§9.10):
+1. **The hit's force** sets the step: its push share (`hit_share`, 1 a shot's ordinary
+   push) gives the reach, its square root within 0.7 to 1.5, by which the root's travel is
+   scaled, and the play rate, one over the reach's square root: a light hit steps shorter
+   and a little quicker, a hard one further and slower, the feet moving at most about a
+   fifth off the clip's pace. A balance step takes share 1.
+2. **Between two sides**: the clips of the two sides nearest the way the push goes play
+   together, the second's share the angle off the first over a right angle (half at 45°;
+   none under 2%): poses mixed bone by bone, roots mixed over the same span of time
+   (`Player::play_shaped`).
+3. **The ground first**: one ray along the way at 40 units up, as far as the step and 20
+   more, and three down at points along it. A wall shortens the step to stop 20 units
+   short of it, or, with less than 30% of it left, gives no step (the hit plays its
+   reaction clip; "would stumble it, but a wall is there"). No ground within 50 units
+   below a point the step reaches: the body goes over the edge as a fall (§9.6) ("stumbles
+   it over an edge: it falls").
+4. **A hit during a stumble** with a way starts it again from the new way, whatever its
+   weight ("a hit while it stumbles from the S (P) stumbles it: …"). Each restart counts as
+   a balance step (`balance::Watch::restep`); with the steps spent (2), the next hit fells
+   the body the way it went ("finds its steps spent: it falls").
+Logs end with the clips, the mix, the step's length and pace: "… stumbles it:
+M_relaxed_ragdoll_shove_stand_B_V and 33% of M_relaxed_ragdoll_shove_stand_L_V, 60 units at
+1.00 times its pace". Smokes `codemod-motion-overhaul-stumble` (48 units from the front) and
+`-balance` (mixed steps of 59 to 68 units, a hit restarting one) [observed 2026-12-12]; the
+wall and the edge by unit tests `walls_shorten_a_stumble_and_ledges_fell_it`, the rest by
+`a_hit_between_two_sides_mixes_their_stumbles`, `a_harder_hit_steps_further_and_slower`,
+`a_shaped_clip_mixes_its_two_roots_and_scales_rate_and_reach` and
+`hits_restarting_a_step_spend_the_steps_then_fell`. A co-op guest plays the first clip of a
+mix alone; the host moves the body. [design; values by eye]
 
 ### 9.8 As built: the owner's play of 2026-12-12
 
@@ -1094,8 +1119,14 @@ to 1.8 ms, against 0.73 ms and 2.6 ms before; the search was already one a frame
 most of the 135 to 155 µs per actor and frame is elsewhere (the pose's retargeting and
 the finalize stage) [hypothesis: not yet split by stage]. Goodsprings put no more than
 five people near the player, so `npc_count` stays 6 until a busier place measures more.
-Not built: the third level (the game's own animation past a distance; today the claim's
-own reach, 1500 units, does that).
+**The third level: the game's own pose** (2026-12-12; core `lod::hand_back`). Past 1700
+units from the player a person's pose eases into the game's own (`vanilla_pose`, the
+claims read it as input), all of it by 1900, on a smoothstep; the gameplay instance lets
+the claim go at 2000 (`NPC_LET_GO`), so the game takes over a pose that already is its
+own, with no pop. Logged once per person ("past 1700 units its pose eases into the
+game's, all of it by 1900"). Unit test `far_people_ease_into_the_game_s_pose`; smoke
+`codemod-motion-overhaul-hand-back` (Easy Pete moved 1800 units away) [observed:
+2026-12-12]. [design]
 
 **Twenty at full detail (2026-12-12).** Smoke `codemod-motion-overhaul-crowd-20` adds 14
 settlers (`PlaceAtMe`) behind the crowd's six and sets `npc_count` and `npc_full_detail`
@@ -1312,16 +1343,16 @@ built while it is off; with it on, about 10 lines and a label a person. [design]
 |---|---|---|
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
-| C. Weapons and aim | M3 events | The game's own weapon clips (owner 2026-12-12), aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
-| D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, moved by its displacement where the game's AI sends them; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
-| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
+| C. Weapons and aim | M3 events | The game's own weapon clips (owner 2026-12-12), aim offset, hand IK, timings matched. **Built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing; the holstered weapon in a sling (§8 as built) |
+| D. NPCs | M3 | NPCs within budget with LOD. **Built**: people near the player posed by motion matching (6 by default, up to 20), moved by its displacement where the game's AI sends them; furniture and special idles left to the game; the nearest in full detail, the others by the clip graph without foot IK, and past 1700 units the game's own pose eased back in (§10 as built) |
+| E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **Built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
 | F. Co-op | M5 | Co-op peers agree. **Built**: a guest's copy plays the host's clips and mirrors its fallen bodies, run with two games (§10 as built) |
 
 ## 15. Risks
 
 - **Data volume**: a good locomotion database is hundreds of clips. Licensed humanoid
   locomotion sets of that size are the bottleneck, not the code.
-- **Proportions**: New Vegas bodies differ from the mannequin; the IK post-pass and
+- **Proportions**: New Vegas bodies differ from the mannequin; foot IK, foot locking and
   validation (§4.2) decide whether retargeted clips look right.
 - **Balance controller quality**: the simple controller (§9.3) stumbles convincingly but
   will not match dedicated middleware; it is tunable and replaceable.

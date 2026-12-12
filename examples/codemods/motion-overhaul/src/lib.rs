@@ -35,6 +35,7 @@ use motion_core::react::{self, Reaction};
 use motion_core::retarget::{Adjust, AimSet, Rig, Skeleton};
 use motion_core::sim::{self, Sim};
 use motion_core::stick::Curve;
+use motion_core::stumble::{self, Path};
 use motion_core::traverse::{self, Beyond, Crossing, Kind, Sight, Timing};
 use nvforever_codemod::config;
 use nvforever_codemod::v02::spatial_query;
@@ -46,7 +47,7 @@ use nvforever_codemod::v04::{
     anim_assets, motion_debug, motion_types, movement_control, physical_rig, pose_control, spatial_batch, ActionFlags, BodyMode, MotorTarget, Rgba,
     ActorFrameIn, ActorPost, AnimEvent, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
     HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
-    TurnMode, HitInfo,
+    TurnMode, HitInfo, ViewOffset,
 };
 
 /// The player's reference.
@@ -251,6 +252,22 @@ const LOCK_TOLD_AT: u32 = 20;
 const SLIDE_AIR_GRACE: f32 = 0.2;
 /// A push below this (units/s) gets up still.
 const SLIDE_OUT_MOVING: f32 = 40.0;
+/// A first-person slide's dip of the view below the crouch's eye (units), its
+/// roll (radians, to the right) and how fast it comes and goes (seconds to
+/// about two thirds) [design: GASP's slide lowers and tilts the camera with
+/// the body; values to be judged by eye].
+const SLIDE_VIEW_DROP: f32 = 14.0;
+const SLIDE_VIEW_ROLL: f32 = 0.07;
+const SLIDE_VIEW_EASE: f32 = 0.12;
+
+/// The first-person slide's view share this frame (0 to 1), easing toward 1
+/// while it slides and back to 0 after.
+fn slide_view_share(share: f32, sliding: bool, dt: f32) -> f32 {
+    let target = if sliding { 1.0 } else { 0.0 };
+    let k = 1.0 - (-dt / SLIDE_VIEW_EASE).exp();
+    let s = share + (target - share) * k;
+    if s < 1e-3 { 0.0 } else { s }
+}
 
 #[derive(Default)]
 struct SlideClips {
@@ -506,6 +523,89 @@ fn hit_side(travel: [f32; 2]) -> usize {
     } else {
         3
     }
+}
+
+/// How a stumble began ([`start_stumble`]).
+enum Stumbled {
+    /// The step plays; the line to log.
+    Steps(String),
+    /// A wall is already there: no step.
+    Blocked,
+    /// No ground on the way: the body goes over it as a fall.
+    Ledge,
+    /// No stumble clip for the side.
+    NoClip,
+}
+
+/// Heights a stumble's way is checked at (units above the feet), how many
+/// points along it look for the ground, and how far below the feet they look.
+const STUMBLE_PROBE_UP: f32 = 40.0;
+const STUMBLE_PROBE_POINTS: usize = 3;
+
+/// Starts a stumble (§9.7): the clips of the two sides nearest the way the
+/// push goes, mixed (`stumble::side_mix`); the step's reach and pace by the
+/// push's `share` (1 a shot's ordinary push); and the ground along the way
+/// looked at first: a wall shortens the step or leaves none, no ground falls.
+/// `travel` is the push's way in the body's frame, `way` the same in the
+/// world, `at` the feet.
+#[allow(clippy::too_many_arguments)]
+fn start_stumble(
+    player: &mut Player,
+    bank: &Bank,
+    reacts: &HitReacts,
+    actor: u32,
+    travel: [f32; 2],
+    way: [f32; 2],
+    share: f32,
+    at: Vec3,
+    scale: f32,
+) -> Stumbled {
+    let (main, other, w) = stumble::side_mix(travel);
+    let Some(c) = reacts.stumbles[main] else { return Stumbled::NoClip };
+    let mix = reacts.stumbles[other].filter(|_| w > 0.02).map(|o| (o, w));
+    let (reach, rate) = stumble::reach_and_rate(share);
+    // How far the step goes, from the clips' roots (source metres).
+    let travel_of = |clip: u32| {
+        let k = &bank.clips[clip as usize];
+        let (a, b) = (mm::place_at_time(k, 0.0), mm::place_at_time(k, (k.length() - IDLE_BREAK_TAIL).max(0.0)));
+        (b.x - a.x).hypot(b.y - a.y)
+    };
+    let metres = match mix {
+        Some((o, w)) => travel_of(c) + (travel_of(o) - travel_of(c)) * w,
+        None => travel_of(c),
+    };
+    let length = metres * reach * scale;
+    let n = way[0].hypot(way[1]);
+    let path = if n > 1e-4 && length > 1.0 {
+        let d = [way[0] / n, way[1] / n];
+        let up = at.z + STUMBLE_PROBE_UP;
+        let point = |t: f32, z: f32| Vec3 { x: at.x + d[0] * t, y: at.y + d[1] * t, z };
+        let ray = |from: Vec3, to: Vec3| Ray { from, to, mask: QueryMask::STATICS | QueryMask::TERRAIN, ignore_actor: actor };
+        let mut rays = vec![ray(point(0.0, up), point(length + stumble::WALL_MARGIN, up))];
+        for i in 0..STUMBLE_PROBE_POINTS {
+            let t = (i as f32 + 1.0) / STUMBLE_PROBE_POINTS as f32 * length;
+            rays.push(ray(point(t, up), point(t, at.z - stumble::LEDGE_DROP - 10.0)));
+        }
+        let hits = spatial_batch::raycast_batch(&rays);
+        let wall = hits.first().copied().flatten().map(|h| h.distance);
+        let drops: Vec<Option<f32>> = hits.iter().skip(1).map(|h| h.map(|h| at.z - h.point.z)).collect();
+        stumble::path(length, wall, &drops)
+    } else {
+        Path::Clear
+    };
+    let (reach, cut) = match path {
+        Path::Clear => (reach, None),
+        Path::Short(s) => (reach * s, Some(s)),
+        Path::Blocked => return Stumbled::Blocked,
+        Path::Ledge => return Stumbled::Ledge,
+    };
+    let clip = &bank.clips[c as usize];
+    player.play_shaped(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0), mm::Shape { mix, rate, reach });
+    player.pace = None;
+    let mixed = mix.map_or(String::new(), |(o, w)| format!(" and {:.0}% of {}", w * 100.0, bank.clips[o as usize].name));
+    let units = length * cut.unwrap_or(1.0);
+    let cut = cut.map_or(String::new(), |s| format!(", cut to {:.0}% by a wall", s * 100.0));
+    Stumbled::Steps(format!("{}{mixed}, {units:.0} units at {rate:.2} times its pace{cut}", clip.name))
 }
 
 /// A hit's weight: a crippling hit heavy, the head, torso and legs medium,
@@ -1285,6 +1385,14 @@ struct Motion {
     /// actors whose first hold was logged.
     foot_lock: bool,
     locks: HashMap<u32, [FootLock; 2]>,
+    /// The player's feet at its last frame (the third level's distance), and
+    /// the people whose hand-back was logged.
+    player_at: Option<V3>,
+    hand_back_told: HashSet<u32>,
+    /// The first-person slide's view share ([`slide_view_share`]), and
+    /// whether its dip was logged.
+    slide_view: f32,
+    slide_view_told: bool,
     /// Each actor's holds so far (count, seconds, the most off), logged once
     /// at [`LOCK_TOLD_AT`].
     lock_told: HashMap<u32, (u32, f32, f32)>,
@@ -3205,6 +3313,9 @@ impl CodeModV04 for MotionOverhaul {
         motion.locks.retain(|a, _| kept.contains(a));
         let mut searches = 0;
         for frame in frames {
+            if frame.actor == PLAYER {
+                motion.player_at = Some(V3 { x: frame.root.pos.x, y: frame.root.pos.y, z: frame.root.pos.z });
+            }
             let reduced = frame.actor != PLAYER && !motion.full.contains(&frame.actor);
             // A new skeleton is the frame's whole work (the budget is per
             // frame); posing starts with the next one.
@@ -3799,23 +3910,59 @@ impl CodeModV04 for MotionOverhaul {
                             let hit = hits[0];
                             let travel = sim.to_body([hit.direction.x, hit.direction.y]);
                             let (side, weight) = (hit_side(travel), hit_weight(&hit.body_part, hit.crippled));
-                            let stumble = motion.hit_reacts.stumbles[side].filter(|_| weight == 2 && frame.actor != PLAYER);
-                            if let Some(c) = stumble {
-                                // A heavy hit on someone standing: a stumble,
-                                // played out, its root carrying the capsule.
-                                let clip = &bank.clips[c as usize];
-                                player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
-                                player.pace = None;
+                            let way = [hit.direction.x, hit.direction.y];
+                            let part = if hit.body_part.is_empty() { "body" } else { hit.body_part.as_str() };
+                            // A heavy hit on someone standing stumbles them; a hit
+                            // with a way while they stumble starts it again from
+                            // the new way. Played out, its root carrying the capsule.
+                            let again = stumbling && way[0].hypot(way[1]) > 1e-4;
+                            // Each restart is a balance step; with the steps spent
+                            // the hit fells the body the way it went.
+                            let spent = again && motion.fall_on && motion.balances.get_mut(&frame.actor).is_some_and(balance::Watch::restep);
+                            let tried = (frame.actor != PLAYER && !spent && (weight == 2 || again)).then(|| {
+                                start_stumble(player, bank, &motion.hit_reacts, frame.actor, travel, way, hit_share(hit.force), frame.root.pos, scale)
+                            });
+                            let what = if again { "a hit while it stumbles" } else { "a heavy hit" };
+                            let side_name = HIT_SIDES[side].to_ascii_lowercase();
+                            let ledge = matches!(tried, Some(Stumbled::Ledge)) && motion.fall_on;
+                            let fell = if spent || ledge {
+                                let fall_way = V3 { x: way[0], y: way[1], z: 0.0 };
+                                let f = start_fall(frame.actor, target, &mut motion.rigs, player.body_yaw, &hit.body_part, fall_way, motion.hit_push);
+                                if let Some(f) = f {
+                                    let how = if ledge { "stumbles it over an edge" } else { "finds its steps spent" };
+                                    info(&format!(
+                                        "motion-overhaul: {:08X}: {what} from the {side_name} ({part}) {how}: it falls",
+                                        frame.actor
+                                    ));
+                                    motion.balances.remove(&frame.actor);
+                                    motion.reacts.remove(&frame.actor);
+                                    motion.stumbling.remove(&frame.actor);
+                                    motion.hit_playing.remove(&frame.actor);
+                                    motion.falls.insert(frame.actor, f);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if fell {
+                                // The fall has the body now.
+                            } else if let Some(Stumbled::Steps(line)) = tried {
                                 motion.stumbling.insert(frame.actor);
                                 motion.hit_playing.remove(&frame.actor);
                                 info(&format!(
-                                    "motion-overhaul: {:08X}: a heavy hit from the {} ({}) stumbles it ({})",
-                                    frame.actor,
-                                    HIT_SIDES[side].to_ascii_lowercase(),
-                                    if hit.body_part.is_empty() { "body" } else { hit.body_part.as_str() },
-                                    clip.name
+                                    "motion-overhaul: {:08X}: {what} from the {side_name} ({part}) stumbles it: {line}",
+                                    frame.actor
                                 ));
                             } else if let Some(c) = motion.hit_reacts.pick(side, weight, motion.hit_count) {
+                                if let Some(Stumbled::Blocked) = tried {
+                                    info(&format!(
+                                        "motion-overhaul: {:08X}: {what} from the {side_name} ({part}) would stumble it, but a wall is there",
+                                        frame.actor
+                                    ));
+                                }
+                                motion.stumbling.remove(&frame.actor);
                                 motion.hit_count += 1;
                                 let clip = &bank.clips[c as usize];
                                 player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
@@ -3858,7 +4005,6 @@ impl CodeModV04 for MotionOverhaul {
                                     let fall_way = V3 { x: way[0], y: way[1], z: 0.0 };
                                     let over = w.over(stepping);
                                     let (steps, most) = (w.steps, w.most);
-                                    let step_clip = motion.hit_reacts.stumbles[side];
                                     match verdict {
                                         balance::Verdict::Falls if motion.fall_on => {
                                             motion.balances.remove(&frame.actor);
@@ -3874,18 +4020,32 @@ impl CodeModV04 for MotionOverhaul {
                                             }
                                         }
                                         balance::Verdict::Steps | balance::Verdict::Falls => {
-                                            if let Some(c) = step_clip {
-                                                let clip = &bank.clips[c as usize];
-                                                player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
-                                                player.pace = None;
-                                                motion.stumbling.insert(frame.actor);
-                                                motion.hit_playing.remove(&frame.actor);
-                                                info(&format!(
-                                                    "motion-overhaul: {:08X}: it loses its balance, its capture point {past:.0} units off its feet: a step to the {} ({}, step {steps})",
-                                                    frame.actor,
-                                                    ["back", "front", "right", "left"][side],
-                                                    clip.name
-                                                ));
+                                            // The step goes the way the body tips, mixed
+                                            // between two sides; a ledge there falls.
+                                            let travel = sim.to_body(way);
+                                            match start_stumble(player, bank, &motion.hit_reacts, frame.actor, travel, way, 1.0, frame.root.pos, scale) {
+                                                Stumbled::Steps(line) => {
+                                                    motion.stumbling.insert(frame.actor);
+                                                    motion.hit_playing.remove(&frame.actor);
+                                                    info(&format!(
+                                                        "motion-overhaul: {:08X}: it loses its balance, its capture point {past:.0} units off its feet: a step to the {} ({line}, step {steps})",
+                                                        frame.actor,
+                                                        ["back", "front", "right", "left"][side],
+                                                    ));
+                                                }
+                                                Stumbled::Ledge if motion.fall_on => {
+                                                    motion.balances.remove(&frame.actor);
+                                                    if let Some(f) = start_fall(frame.actor, target, &mut motion.rigs, player.body_yaw, "", fall_way, motion.hit_push) {
+                                                        info(&format!(
+                                                            "motion-overhaul: {:08X}: it loses its balance at an edge: it falls",
+                                                            frame.actor
+                                                        ));
+                                                        motion.reacts.remove(&frame.actor);
+                                                        motion.stumbling.remove(&frame.actor);
+                                                        motion.falls.insert(frame.actor, f);
+                                                    }
+                                                }
+                                                Stumbled::Blocked | Stumbled::Ledge | Stumbled::NoClip => {}
                                             }
                                         }
                                         balance::Verdict::Holds if over => {
@@ -4277,12 +4437,34 @@ impl CodeModV04 for MotionOverhaul {
                     motion.followed.remove(&frame.actor);
                 }
             }
+            // A first-person slide lowers and rolls the view.
+            let mut view = None;
+            if frame.actor == PLAYER {
+                let fp_slide = motion
+                    .slides
+                    .get(&frame.actor)
+                    .is_some_and(|s| s.phase != SlidePhase::None && s.first_person);
+                motion.slide_view = slide_view_share(motion.slide_view, fp_slide, dt);
+                if motion.slide_view > 0.0 {
+                    let s = motion.slide_view;
+                    view = Some(ViewOffset { drop: SLIDE_VIEW_DROP * s, roll: SLIDE_VIEW_ROLL * s });
+                    if s > 0.99 && !motion.slide_view_told {
+                        motion.slide_view_told = true;
+                        info(&format!(
+                            "motion-overhaul: {:08X}: first-person slide dips the view {SLIDE_VIEW_DROP:.0} units and rolls it {:.1} degrees",
+                            frame.actor,
+                            SLIDE_VIEW_ROLL.to_degrees()
+                        ));
+                    }
+                }
+            }
             out.push(MotionOut {
                 actor: frame.actor,
                 state: write_state(&state, feet, &sim, play),
                 displacement,
                 facing: None,
                 pass_through: crossing.is_some(),
+                view,
             });
         }
 
@@ -4641,6 +4823,27 @@ impl CodeModV04 for MotionOverhaul {
                     &mut motion.rigs,
                     &mut motion.reacts,
                 );
+            }
+            // The third level (core `lod::hand_back`): far out, the pose eases
+            // into the game's, all of it before the person is let go.
+            let back = motion.player_at.map_or(0.0, |p| {
+                lod::hand_back((p.x - post.root.pos.x).hypot(p.y - post.root.pos.y))
+            });
+            if post.actor != PLAYER && back > 0.0 {
+                if let Some(game) = post.vanilla_pose.as_ref().filter(|g| g.len() == local.len()) {
+                    for (l, g) in local.iter_mut().zip(game) {
+                        l.0 = l.0.nlerp(q(g.rot).normalized(), back);
+                        l.1 = l.1.lerp(v3(g.pos), back);
+                    }
+                    if motion.hand_back_told.insert(post.actor) {
+                        info(&format!(
+                            "motion-overhaul: {:08X}: past {:.0} units its pose eases into the game's, all of it by {:.0}",
+                            post.actor,
+                            lod::HAND_BACK_FROM,
+                            lod::HAND_BACK_TO
+                        ));
+                    }
+                }
             }
             let pose = local
                 .into_iter()

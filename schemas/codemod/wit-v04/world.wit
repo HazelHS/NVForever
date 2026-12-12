@@ -135,6 +135,17 @@ interface motion-types {
         // (spatial-batch). The game's movement takes over again on the first
         // frame without it. Only for the player, under mod-displacement.
         pass-through: bool,
+        // The first-person view this frame, eased by the mod: lowered by
+        // `drop` game units (at most 60) and rolled by `roll` radians about
+        // the line of sight (at most 0.5, positive to the right): a slide's
+        // dip. Only for the player, under mod-displacement; none for the
+        // view as the game places it.
+        view: option<view-offset>,
+    }
+
+    record view-offset {
+        drop: f32,
+        roll: f32,
     }
 
     record actor-post {

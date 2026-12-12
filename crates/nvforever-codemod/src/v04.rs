@@ -85,7 +85,7 @@ pub use motion_kernels::{FeatureMatrix, IndexKind, RowRange};
 pub use motion_types::{
     ActionFlags, ActorFrameIn, ActorPost, AnimEvent, BonePose, Foot, FrameFlags, GroundSample,
     HitInfo, Intent, MotionOut, PoseOut, RootTransform, SkeletonInfo, SpeedClass, Stance,
-    SuspendReason,
+    SuspendReason, ViewOffset,
 };
 pub use movement_control::{CameraSpec, HolsterSpec, MovementClaim, SlingAnchor, RootMotionMode, SprintMode, TurnMode};
 pub use physical_rig::{BodyMode, BodyState, MotorTarget, Rig, RigLayout};

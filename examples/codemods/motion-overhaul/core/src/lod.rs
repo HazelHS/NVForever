@@ -71,6 +71,20 @@ impl Shed {
 /// Seconds over which a change of level fades from the pose before it.
 pub const FADE: f32 = 0.3;
 
+/// The third level: past `HAND_BACK_FROM` units from the player a person's
+/// pose eases into the game's own, all of it by `HAND_BACK_TO`, so letting
+/// the person go (the mod's `NPC_LET_GO`, further out) shows no jump
+/// [design; values by eye, inside the engine's motion range].
+pub const HAND_BACK_FROM: f32 = 1700.0;
+pub const HAND_BACK_TO: f32 = 1900.0;
+
+/// How much of the game's own pose a person at `distance` takes (0 to 1,
+/// eased at both ends).
+pub fn hand_back(distance: f32) -> f32 {
+    let t = ((distance - HAND_BACK_FROM) / (HAND_BACK_TO - HAND_BACK_FROM)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The people (`(actor, distance)`) with full detail now, given those who
 /// had it (`had`), at most `count`.
 pub fn full_detail(people: &[(u32, f32)], had: &HashSet<u32>, count: usize) -> HashSet<u32> {
@@ -96,6 +110,15 @@ pub fn fade_weight(left: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_people_ease_into_the_game_s_pose() {
+        assert_eq!(hand_back(HAND_BACK_FROM - 1.0), 0.0);
+        assert_eq!(hand_back(HAND_BACK_TO + 1.0), 1.0);
+        let mid = hand_back((HAND_BACK_FROM + HAND_BACK_TO) / 2.0);
+        assert!((mid - 0.5).abs() < 1e-5);
+        assert!(hand_back(HAND_BACK_FROM + 10.0) < 0.05, "eased in");
+    }
 
     #[test]
     fn the_nearest_few_get_full_detail() {

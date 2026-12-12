@@ -482,12 +482,28 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-hand-back"
+source = "[design] Motion overhaul's third level of detail (examples/codemods/motion-overhaul/core/src/lod.rs hand_back): past 1700 units from the player a posed person's pose eases into the game's own, all of it by 1900, before the claim is let go at 2000, so the hand-back shows no jump [design: anim-overhaul-mod.md §10]"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Easy Pete is moved beside the player at 3 s (posed), then 1800 units off at 9 s, inside the band; the line says the hand-back started. Whether it shows no jump is for the eye"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "actors"]
+paths = ["examples/codemods/motion-overhaul/core/src/lod.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:call:EasyPeteRef:SetActorRefEssential:1,3:moveto:EasyPeteRef:player:0:-300:0,9:moveto:EasyPeteRef:player:0:-1800:0", NVF_PLAY_TEST_CONTROL = "3:view" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 14
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80 is posed by motion matching', label = "Pete is posed beside the player" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80: past 1700 units its pose eases into the game's, all of it by 1900", label = "far off, his pose eases into the game's" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed)' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-slide-first-person"
 source = "[design] Motion overhaul slides in first person (examples/codemods/motion-overhaul/src/lib.rs slide_step, config slide_first_person): crouching while moving at a sprint's pace in first person slides the capsule on, the speed worn down by friction, with no clips (the game's view shows it) [design: owner 2026-12-12, the slide optional and in first person too]"
 note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The slide scenario's sprint and crouch in first person (the game starts there), the view turned to 90 degrees (facing 180, the first-person run slid off a ledge at 1.2 s, ending off the ground; smoke 2026-12-12): Sprint bound to G at 3 s, the player runs ahead from 6 s, G held from 6.3 s sprints, the crouch at 8.5 s slides; still crouched and pushing ahead, it ends at the friction's floor; stop at 13 s"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "player-body"]
-paths = ["examples/codemods/motion-overhaul/**"]
+paths = ["examples/codemods/motion-overhaul/**", "engine/nvforever/src/player_body.rs", "engine/nvf-play/src/codemod_p4a.rs"]
 env = { NVF_PLAY_TEST_LOOK = "2:90:0", NVF_PLAY_TEST_PAUSE = "2:4", NVF_PLAY_TEST_SETTINGS = "3:bind:Sprint=G", NVF_PLAY_TEST_CONTROL = "8.5:sneak", NVF_PLAY_TEST_MOVE = "6:1:0,13:0:0", NVF_PLAY_TEST_KEYS = "6.3:g:2.4" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--sprint", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 15
@@ -496,6 +512,9 @@ expect = [
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide at (\d+) units/s \(first person\)', range = [400, 600], label = "crouching at a sprint in first person slides" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide over after (\d\.\d\d) s at \d+ units/s \(first person\)', range = [0.3, 1.7], label = "the slide wears down and ends" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00000014: first-person slide dips the view 14 units and rolls it 4.0 degrees", label = "the slide dips and rolls the first-person view (motion-out.view)" },
+  { text = "player view: a code mod dips the first-person view", label = "the engine lowers and rolls the first-person rig by it" },
+  { text = "player view: the code mod's dip is over", label = "and gives the view back after the slide" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|view changed)' }]
 
@@ -596,7 +615,7 @@ args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading"
 run_seconds = 10
 expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: hit reactions: \d+ clips; stumbles from 4 sides', label = "the bank's stumbles are found for the four sides" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a heavy hit from the (front|back|left|right) \(.*Arm.*\) stumbles it \(M_relaxed_ragdoll_shove_stand_[FBLR]_V\)', label = "the crippling arm hit stumbles Easy Pete by the clip for its side" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a heavy hit from the (?:front|back|left|right) \(.*Arm.*\) stumbles it: M_relaxed_ragdoll_shove_stand_[FBLR]_V(?: and \d+% of M_relaxed_ragdoll_shove_stand_[FBLR]_V)?, (\d+) units at \d\.\d\d times its pace', range = [40, 200], label = "the crippling arm hit stumbles Easy Pete by the clips for its way, as far as its force takes him" },
   { text = "codemod[motion-overhaul]: motion-overhaul: 00104C80: the stumble is over; matching takes over", label = "matching takes over when the stumble ends" },
   { text = "codemod motion: a mod's root motion carries actor 00104C80, standing: it gets a character", label = "standing without a walk, Pete gets a character for the stumble's root motion" },
   { re = "00104C80: a code mod's root motion carried it [1-9]\\d* units of", label = "the residents move Pete by the stumble's root motion" },
@@ -637,7 +656,7 @@ args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading"
 run_seconds = 16
 expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: people hit watch their balance', label = "balance is on (config balance)" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: it loses its balance, its capture point \d+ units off its feet: a step to the (back|front|left|right) \(M_relaxed_ragdoll_shove_stand_[FBLR]_V, step 1\)', label = "pushed off his feet, Pete takes a stumbling step the way he tips" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: it loses its balance, its capture point \d+ units off its feet: a step to the (?:back|front|left|right) \(M_relaxed_ragdoll_shove_stand_[FBLR]_V(?: and \d+% of M_relaxed_ragdoll_shove_stand_[FBLR]_V)?, (\d+) units at 1\.00 times its pace(?:, cut to \d+% by a wall)?, step 1\)', range = [40, 200], label = "pushed off his feet, Pete takes a stumbling step the way he tips" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the fall is dropped)' }]
 

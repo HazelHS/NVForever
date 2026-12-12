@@ -1163,6 +1163,7 @@ pub(super) fn from_wit_motion_out(m: motion_types::MotionOut) -> MotionOut {
         displacement: from_vec3(m.displacement),
         facing: m.facing,
         pass_through: m.pass_through,
+        view: m.view.map(|v| [v.drop, v.roll]),
     }
 }
 

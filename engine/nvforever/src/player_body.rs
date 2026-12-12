@@ -2091,6 +2091,8 @@ struct Motion {
     lower: WeaponLower,
     /// The first-person sprint pose's fade (`sprint_view.rs`).
     sprint: crate::sprint_view::SprintView,
+    /// A code mod's dip of the first-person view was last reported on (a smoke check).
+    mod_view_told: bool,
     /// The true iron sights were last reported on the eye (a smoke check).
     sights_told: bool,
     /// The weapon was last reported lowered (a smoke check).
@@ -2182,6 +2184,7 @@ impl Default for Motion {
             moved_at: [None; 2],
             lower: WeaponLower::default(),
             sprint: crate::sprint_view::SprintView::default(),
+            mod_view_told: false,
             sights_told: false,
             lower_told: false,
             sights_share: 0.0,
@@ -5796,7 +5799,7 @@ fn drive_body(
         (Option<Res<nvf_play::aim_zoom::AimZoom>>, Option<Res<nvf_play::combat::Combat>>, Option<Res<ScriptState>>, Option<ResMut<nvf_play::aim_zoom::TrueSights>>, Option<Res<nvf_play::aim_zoom::Scope>>, Option<ResMut<nvf_play::aim_zoom::Scope3d>>, Option<Res<nvf_play::aim_zoom::LensSway>>),
         (Res<crate::weapon_lower::Ahead>, ResMut<nvf_play::player::Lunge>, Option<Res<nvf_play::console::ShowFirstPerson>>, Option<Res<nvf_play::vats_mode::VatsMode>>, Option<Res<nvf_play::inertia::MovementInertia>>, Option<ResMut<PlayerBlows>>, Option<Res<nvf_play::photo_mode::PhotoMode>>),
     ),
-    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (turn_by_mod, holster_by_mod, weapon_bounds)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::control::TurnByMod>>, Option<Res<nvf_play::codemod_p4a::HolsterByMod>>, WeaponBounds)),
+    (mut driven, parents, sighting_nodes, sighting_changed, mut toddler, script_nodes, script_edited, location, free_turn, (turn_by_mod, holster_by_mod, weapon_bounds, root_by_mod)): (ResMut<nvf_play::player::ViewDriven>, Query<&ChildOf>, Query<(Option<&Name>, Option<&Children>)>, SightingChangedQuery, Option<ResMut<nvf_play::player::PlayerToddler>>, ScriptNodes, ScriptEditedQuery, Option<Res<nvf_play::Location>>, Option<Res<nvf_play::control::FreeTurn>>, (Option<Res<nvf_play::control::TurnByMod>>, Option<Res<nvf_play::codemod_p4a::HolsterByMod>>, WeaponBounds, Option<Res<nvf_play::codemod_p4a::RootMotionOverride>>)),
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
@@ -6480,6 +6483,16 @@ fn drive_body(
         at = [at[0] + o.x, at[1] + o.y, at[2] + o.z];
         moved[1] = o != Vec3::ZERO;
     }
+    // A code mod's dip of the first-person view (a slide's, `motion-out.view`): the whole
+    // arms rig lower, as the head bob moves it, and rolled below with the sprint's roll.
+    let mod_view = root_by_mod.as_deref().and_then(|r| r.player_view).filter(|_| !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none());
+    if let Some([drop, _]) = mod_view {
+        at[2] -= drop;
+    }
+    if mod_view.is_some() != m.mod_view_told {
+        m.mod_view_told = mod_view.is_some();
+        info!("player view: {}", if m.mod_view_told { "a code mod dips the first-person view" } else { "the code mod's dip is over" });
+    }
     // Under the full Pip-Boy the sway and the bob fade out on its clock: say once when
     // they are out, and how far into the raise (#6141; smoke `pipboy-raise-rig-out`).
     m.pipboy_rig = if pipboy.is_some() && !live {
@@ -6673,7 +6686,7 @@ fn drive_body(
     let stride = body.first.as_ref().map_or(0.0, |f| f.animator.phase);
     // None started in a conversation's close-up, whose view is upright ([`TalkZoom::view`]).
     let roll_on = advanced && state.head_bob && !third_view && idles.held.is_none() && !idles.first.covers() && pipboy.is_none() && !talk.aim;
-    let roll = m.sprint.roll(stride, sprint_share, roll_on, dt);
+    let roll = m.sprint.roll(stride, sprint_share, roll_on, dt) + mod_view.map_or(0.0, |[_, r]| r);
     if roll != 0.0 && player.body_view.is_none() && !third_view {
         player.body_view = Some(crate::sprint_view::rolled_view(player.heading, player.pitch, roll));
     }

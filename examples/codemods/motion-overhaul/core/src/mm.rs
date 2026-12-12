@@ -591,6 +591,20 @@ pub struct Ahead {
     pub sprint: bool,
 }
 
+/// How a played clip is shaped ([`Player::play_shaped`]): a stumble mixed
+/// between two sides, its step lengthened or shortened, played faster or
+/// slower.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    /// A second clip played at the same time under the first, and its share
+    /// (0 to 1).
+    pub mix: Option<(u32, f32)>,
+    /// The play rate (1 the clip's own).
+    pub rate: f32,
+    /// The root's travel times this.
+    pub reach: f32,
+}
+
 /// One actor's motion-matching playback (kept in the mod's memory).
 #[derive(Clone, Debug, Default)]
 pub struct Player {
@@ -621,6 +635,9 @@ pub struct Player {
     pub hold_search: bool,
     /// The style the caller wants matched; a bank without it matches Neutral.
     pub style: Style,
+    /// The shape of a clip played by [`Player::play_shaped`], until the next
+    /// clip.
+    pub shape: Option<Shape>,
 }
 
 fn decay(age: f32, halflife: f32) -> f32 {
@@ -647,7 +664,7 @@ impl Player {
     /// (inertialization).
     fn switch_to(&mut self, bank: &Bank, clip: u32, time: f32) {
         if let Some((last_rot, last_pelvis)) = &self.last {
-            let (rot, pelvis) = pose_at(bank, clip, time);
+            let (rot, pelvis) = self.shaped_pose(bank, clip, time);
             self.offset = last_rot
                 .iter()
                 .zip(&rot)
@@ -664,6 +681,38 @@ impl Player {
     /// Plays `clip` from `time` with no search for `lock` seconds (the airborne
     /// states' jumps, falls and landings), blended in from the pose shown.
     pub fn play(&mut self, bank: &Bank, clip: u32, time: f32, lock: f32) {
+        self.shape = None;
+        self.play_on(bank, clip, time, lock);
+    }
+
+    /// Plays `clip` like [`Player::play`], shaped by `shape` until the next
+    /// clip: mixed with a second clip, at its rate, its root's travel scaled.
+    /// `lock` is in the clip's own seconds (at its own rate).
+    pub fn play_shaped(&mut self, bank: &Bank, clip: u32, time: f32, lock: f32, shape: Shape) {
+        let rate = if shape.rate.is_finite() && shape.rate > 0.0 { shape.rate } else { 1.0 };
+        let mix = shape
+            .mix
+            .filter(|&(c, w)| (c as usize) < bank.clips.len() && w.is_finite() && w > 0.0)
+            .map(|(c, w)| (c, w.min(1.0)));
+        let reach = if shape.reach.is_finite() { shape.reach.max(0.0) } else { 1.0 };
+        self.shape = Some(Shape { mix, rate, reach });
+        self.play_on(bank, clip, time, lock / rate);
+    }
+
+    /// A clip's pose at `time`, mixed by the shape's second clip if any.
+    fn shaped_pose(&self, bank: &Bank, clip: u32, time: f32) -> (Vec<Q>, V3) {
+        let (mut rot, mut pelvis) = pose_at(bank, clip, time);
+        if let Some((other, w)) = self.shape.and_then(|s| s.mix) {
+            let (rot2, pelvis2) = pose_at(bank, other, time.min(bank.clips[other as usize].length()));
+            for (a, b) in rot.iter_mut().zip(&rot2) {
+                *a = a.nlerp(*b, w);
+            }
+            pelvis = pelvis.lerp(pelvis2, w);
+        }
+        (rot, pelvis)
+    }
+
+    fn play_on(&mut self, bank: &Bank, clip: u32, time: f32, lock: f32) {
         if !self.started {
             self.last = None;
         }
@@ -775,7 +824,9 @@ impl Player {
             // Play on; the body turns as the clip's root turns.
             let clip = &bank.clips[self.clip as usize];
             let before = place_at_time(clip, self.time);
-            self.rate = self.pace.map_or(1.0, |p| warp_rate(clip, self.time, p));
+            let was = self.time;
+            let own = self.shape.map_or(1.0, |s| s.rate);
+            self.rate = self.pace.map_or(own, |p| warp_rate(clip, self.time, p));
             self.time += dt * self.rate;
             if !clip.looping && self.time >= clip.length() {
                 self.time = clip.length();
@@ -783,8 +834,21 @@ impl Player {
             }
             let after = place_at_time(clip, self.time);
             let step = before.to_local(after);
-            self.root_step = [step.x, step.y];
-            self.body_yaw = wrap(self.body_yaw - wrap(after.yaw - before.yaw));
+            let mut root = [step.x, step.y];
+            let mut turn = wrap(after.yaw - before.yaw);
+            if let Some(shape) = self.shape {
+                if let Some((other, w)) = shape.mix {
+                    // The second clip's root, over the same span of time.
+                    let oc = &bank.clips[other as usize];
+                    let (b, a) = (place_at_time(oc, was.min(oc.length())), place_at_time(oc, self.time.min(oc.length())));
+                    let s = b.to_local(a);
+                    root = [root[0] + (s.x - root[0]) * w, root[1] + (s.y - root[1]) * w];
+                    turn += (wrap(a.yaw - b.yaw) - turn) * w;
+                }
+                root = root.map(|v| v * shape.reach);
+            }
+            self.root_step = root;
+            self.body_yaw = wrap(self.body_yaw - turn);
         }
         // Held near the simulation's yaw.
         let gap = wrap(sim_yaw - self.body_yaw);
@@ -841,12 +905,13 @@ impl Player {
                         frame: f,
                         cost,
                     });
+                    self.shape = None;
                     self.switch_to(bank, clip, new_time);
                 }
             }
         }
 
-        let (mut rot, mut pelvis) = pose_at(bank, self.clip, self.time);
+        let (mut rot, mut pelvis) = self.shaped_pose(bank, self.clip, self.time);
         if !self.offset.is_empty() {
             let w = decay(self.offset_age, INERT_HALFLIFE);
             if w < 1e-3 {
@@ -859,11 +924,15 @@ impl Player {
             }
         }
         self.last = Some((rot.clone(), pelvis));
+        let used = match self.shape.and_then(|s| s.mix) {
+            Some((other, w)) => vec![(self.clip as usize, 1.0 - w), (other as usize, w)],
+            None => vec![(self.clip as usize, 1.0)],
+        };
         (
             Blend {
                 rot,
                 pelvis,
-                used: vec![(self.clip as usize, 1.0)],
+                used,
             },
             switch,
         )
@@ -1225,6 +1294,29 @@ mod tests {
         }
         assert_eq!(back.map(|s| s.to), Some(2), "back to the run");
         assert!(!p.is_locked());
+    }
+
+    #[test]
+    fn a_shaped_clip_mixes_its_two_roots_and_scales_rate_and_reach() {
+        let mut bank = bank();
+        bank.clips.push(clip("step_a", Gait::Air, Stance::Stand, 1.0, 0.0, false, 61));
+        bank.clips.push(clip("step_b", Gait::Air, Stance::Stand, 3.0, 0.0, false, 61));
+        let db = Database::new(&bank);
+        let mut p = Player::default();
+        let idle = ahead_of(0.0, 0.0, false);
+        p.update(&bank, &db, 1.0 / 30.0, &idle, 0.0, 1.0);
+        let shape = Shape { mix: Some((6, 0.5)), rate: 0.5, reach: 1.5 };
+        p.play_shaped(&bank, 5, 0.0, 1.0, shape);
+        assert!((p.lock_left() - 2.0).abs() < 1e-5, "the lock is in the clip's seconds");
+        let (blend, _) = p.update(&bank, &db, 1.0 / 30.0, &idle, 0.0, 1.0);
+        // Half of each (2 m/s), at half the rate (1/60 s of clip), half again as far.
+        let want = 2.0 / 60.0 * 1.5;
+        assert!((p.root_step[1] - want).abs() < 1e-4, "{:?}", p.root_step);
+        assert!((p.time - 1.0 / 60.0).abs() < 1e-5);
+        assert_eq!(blend.used, vec![(5, 0.5), (6, 0.5)]);
+        // A plain play drops the shape.
+        p.play(&bank, 5, 0.0, 1.0);
+        assert_eq!(p.shape, None);
     }
 
     #[test]

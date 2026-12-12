@@ -576,6 +576,10 @@ pub struct RootMotionOverride {
     /// it as given, height too, through what it meets, without gravity or a
     /// jump (a vault or a climb).
     pub player_pass: Option<[f32; 3]>,
+    /// The first-person view's drop (game units) and roll (radians) this
+    /// frame, from the mod moving the player (`motion-out.view`); read by
+    /// `control::place_camera`.
+    pub player_view: Option<[f32; 2]>,
     /// Walked actors' horizontal velocity by reference, replacing the one
     /// their walking system asked for (`NpcBody::velocity`).
     pub npcs: HashMap<u32, [f32; 2]>,
@@ -1477,12 +1481,16 @@ pub fn carry_step(walked: bool, v: [f32; 2], was: Option<f32>, dt: f32) -> Optio
 
 /// The root motion to use for `actor`: from its best pose owner that also
 /// holds a `mod-displacement` movement claim on it and returned an output.
-fn pick_root_motion(
+/// One mod's motion result for an actor: the displacement, whether it passes
+/// through, and the first-person view's offset (`motion-out`).
+type MotionResult = ([f32; 3], bool, Option<[f32; 2]>);
+
+fn pick_root_motion<T: Copy>(
     claims: &[PoseClaimInfo],
     movement: &[MovementClaimInfo],
-    outputs: &HashMap<(String, u32), ([f32; 3], bool)>,
+    outputs: &HashMap<(String, u32), T>,
     actor: u32,
-) -> Option<([f32; 3], bool)> {
+) -> Option<T> {
     pose_owners(claims, actor).into_iter().find_map(|owner| {
         let moves = movement.iter().any(|m| {
             m.owner.mod_id == owner.owner.mod_id
@@ -1531,6 +1539,7 @@ pub fn motion_prepare(
     let sprinting = (stance_motion, sprint_tuning);
     root.player = None;
     root.player_pass = None;
+    root.player_view = None;
     root.npcs.clear();
     root.carried.clear();
     let hits: Vec<_> = hits.read().copied().collect();
@@ -1707,7 +1716,7 @@ pub fn motion_prepare(
         return;
     }
     let dt = frame.dt;
-    let mut displacements: HashMap<(String, u32), ([f32; 3], bool)> = HashMap::new();
+    let mut displacements: HashMap<(String, u32), MotionResult> = HashMap::new();
     {
         let phys_cell = std::cell::RefCell::new(&mut *phys);
         let queries = crate::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
@@ -1786,7 +1795,7 @@ pub fn motion_prepare(
                         }
                         displacements.insert(
                             (mod_id.clone(), out.actor),
-                            (out.displacement, out.pass_through),
+                            (out.displacement, out.pass_through, out.view_offset()),
                         );
                         frame.states.insert((mod_id.clone(), out.actor), out.state);
                     }
@@ -1827,7 +1836,7 @@ pub fn motion_prepare(
         let root_motion = (!frame.suspended.contains(&actor))
             .then(|| pick_root_motion(&claims, &movement, &displacements, actor))
             .flatten();
-        let Some((d, pass)) = root_motion else {
+        let Some((d, pass, view)) = root_motion else {
             frame.last_root.remove(&actor);
             continue;
         };
@@ -1836,6 +1845,7 @@ pub fn motion_prepare(
         if actor == PLAYER {
             root.player = Some(v);
             root.player_pass = pass.then_some(d);
+            root.player_view = view;
         } else {
             root.npcs.insert(actor, v);
             // Standing without a walking body (or carried already): the
@@ -1905,6 +1915,7 @@ fn hold_still(stunned: &HashSet<u32>, root: &mut RootMotionOverride) {
         if actor == PLAYER {
             root.player = Some([0.0, 0.0]);
             root.player_pass = None;
+            root.player_view = None;
         } else {
             root.npcs.insert(actor, [0.0, 0.0]);
             root.carried.remove(&actor);
@@ -2697,12 +2708,14 @@ mod tests {
         let mut root = RootMotionOverride {
             player: Some([50.0, 0.0]),
             player_pass: Some([1.0, 0.0, 2.0]),
+            player_view: Some([20.0, 0.2]),
             npcs: HashMap::from([(7, [10.0, 0.0]), (8, [3.0, 3.0])]),
             ..Default::default()
         };
         hold_still(&HashSet::from([PLAYER, 7]), &mut root);
         assert_eq!(root.player, Some([0.0, 0.0]));
         assert_eq!(root.player_pass, None, "a stunned player passes through nothing");
+        assert_eq!(root.player_view, None, "nor dips the view");
         assert_eq!(root.npcs[&7], [0.0, 0.0]);
         assert_eq!(root.npcs[&8], [3.0, 3.0], "others walk on");
     }

@@ -573,6 +573,24 @@ pub struct MotionOut {
     /// what it meets and without falling (WIT `pass-through`).
     #[serde(default)]
     pub pass_through: bool,
+    /// The first-person view lowered (game units) and rolled (radians), the
+    /// player's only (WIT `view`); clamped by [`MotionOut::view_offset`].
+    #[serde(default)]
+    pub view: Option<[f32; 2]>,
+}
+
+/// The most a mod lowers the first-person view, game units.
+pub const MAX_VIEW_DROP: f32 = 60.0;
+/// The most a mod rolls the first-person view, radians.
+pub const MAX_VIEW_ROLL: f32 = 0.5;
+
+impl MotionOut {
+    /// The view offset in range: drop 0..=[`MAX_VIEW_DROP`], roll within
+    /// [`MAX_VIEW_ROLL`]; none when either is not a number.
+    pub fn view_offset(&self) -> Option<[f32; 2]> {
+        let [drop, roll] = self.view?;
+        (drop.is_finite() && roll.is_finite()).then(|| [drop.clamp(0.0, MAX_VIEW_DROP), roll.clamp(-MAX_VIEW_ROLL, MAX_VIEW_ROLL)])
+    }
 }
 
 /// One claimed actor's input to `on-pose-finalize`.
@@ -1416,6 +1434,16 @@ mod tests {
                 OutputError::StateTooLarge(0x21),
             ]
         );
+    }
+
+    #[test]
+    fn view_offsets_stay_in_range() {
+        let view = |v| MotionOut { view: Some(v), ..Default::default() }.view_offset();
+        assert_eq!(MotionOut::default().view_offset(), None);
+        assert_eq!(view([12.0, -0.1]), Some([12.0, -0.1]));
+        assert_eq!(view([500.0, 3.0]), Some([MAX_VIEW_DROP, MAX_VIEW_ROLL]));
+        assert_eq!(view([-5.0, -3.0]), Some([0.0, -MAX_VIEW_ROLL]));
+        assert_eq!(view([f32::NAN, 0.0]), None);
     }
 
     #[test]

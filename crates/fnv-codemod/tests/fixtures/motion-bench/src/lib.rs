@@ -99,6 +99,7 @@ impl CodeModV04 for MotionBench {
                     },
                     facing: None,
                     pass_through: false,
+                    view: None,
                 }
             })
             .collect()

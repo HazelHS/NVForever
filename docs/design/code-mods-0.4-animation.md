@@ -1153,12 +1153,7 @@ Pete's head turns. [design]
   shoulder to the back, do not play for a slung weapon: the weapon goes between the hand
   and the sling as the hands time it (in the hand from the draw's hand-over, in the sling
   from the put-away's) [design: owner 2026-12-11, "disable the grab and put away
-  animations while the new holstering / sling is enabled"]. A slide from the hand to the
-  sling in the clip's time (the first try), then the right hand held to the grip by
-  two-bone IK through both moves, were tried on 2026-12-11 and taken out: some weapons
-  turned over in the hand, the hand missed the grip, and the sling's place drifted over
-  repeated draws [observed: owner, 2026-12-11]. Doing it well needs where each weapon
-  model is held (sockets), left for later. The log gives the anchor's and the grip's
+  animations while the new holstering / sling is enabled"]. The log gives the anchor's and the grip's
   places in the bind pose the first time a weapon hangs in the sling.
 - **The motion overhaul** hangs it from the chest, the weapon's middle 11 units left of,
   8 in front of and 15 below `Bip01 Spine2`, at the lower ribs: a rough rifle sling (1 in
@@ -1172,3 +1167,22 @@ Pete's head turns. [design]
   `the_slung_weapon_hangs_at_its_place_with_its_barrel_along_the_spec` and
   `the_sling_swings_back_as_the_body_speeds_forward_and_settles`. Not yet played.
 
+
+## 31. The first-person view: a dip and a roll (2026-12-12)
+
+- **`motion-out.view`.** A mod whose `mod-displacement` claim moves the player may give,
+  each frame, an offset of the first-person view: `drop` game units lower (0 to 60) and
+  `roll` radians about the line of sight (within ±0.5, positive to the right). The mod
+  eases it itself; none (or a frame without it) is the view as the game places it. Out
+  of range values are clamped, a value that is not a number drops the offset
+  (`MotionOut::view_offset`). Other actors, a stunned player and the third-person view
+  ignore it. [design]
+- **Where it acts.** The drop moves the whole first-person arms rig (camera node, arms
+  and weapon) lower, as the head bob does, so the arms stay in the view; the roll joins
+  Sprint's side sway on the view's rotation (nvforever `player_body`). An idle that drives
+  the view, the Pip-Boy and a conversation's close-up have the view to themselves. The
+  engine logs "player view: a code mod dips the first-person view" when one starts and
+  "the code mod's dip is over" when it ends (`RootMotionOverride::player_view`). [design]
+- **Used by** the motion overhaul's first-person slide (anim-overhaul-mod.md §8). Checked:
+  unit tests `view_offsets_stay_in_range` and `stunned_actors_are_held_still`; smoke
+  `codemod-motion-overhaul-slide-first-person`.
