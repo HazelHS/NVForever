@@ -508,6 +508,18 @@ and forbids "opposite ways"]. The bake needed one fix for these clips: Blender w
 buffer's file name percent-encoded (`X%2B135`), now decoded (glTF 2.0 §2.8, URIs are
 RFC 3986 references; `bake/src/gltf.rs`).
 
+**The arms under a look** (2026-12-12). The owner saw people who turned to look swing an
+arm out from the hip as they walked: the arms hang from the chest, so a look that turns
+the chest turned the whole arm with it, its swing carried away from the body. Now, after
+the look (poses or shares), each upper arm (`Bip01 L/R UpperArm`) is turned back 85% of the
+way toward its world rotation before the look (`LOOK_ARMS_KEEP`; core
+`Rig::keep_world`): the shoulder still moves with the chest, the arm still swings as the
+walk swings it, from the hips' way. Not while a weapon is drawn (the hands hold the game's
+grip). Logged once an actor for a look past 20°: "a look N degrees to the side: the arms
+keep 85% of their swing from the hips, the hands A and B units from where the chest would
+swing them". In the co-op run's looks of 20 to 63° the hands moved 0.2 to 6.7 units
+[observed 2026-12-12]. [design; the share by eye]
+
 **Breathing** (as built, 2026-12-12; core `breath`, config `breathing`). Layer 4's
 breathing additive from GASP's `M_Additive_Stand_Breath` (a 1.57 s loop; through it the
 upper arms move up to 8°, the clavicles 6°, the spine 5° and the neck 4° [observed: the
@@ -1039,11 +1051,29 @@ same clip within 0.3 s of the host's time is left alone. On the host the state i
 its own, so nothing changes there (core `follow`). Logged once an actor: "plays the host's
 clips (co-op): CLIP at T s". [design]
 
-Run on one machine, a host and a guest joined by `--host`/`--join` with the mod in both:
-the guest's copy posed Easy Pete and followed the host's clip (`M_Relaxed_Walk_Stop_F_Rfoot`
-at 1.30 s), with no errors in either game [observed 2026-12-12]. Not checked: how close
-the two poses look side by side, and the host's other two people (the guest's player stood
-too far from them for its copy to pose them). [hypothesis]
+A round that finds the host on the clip the guest plays, within 0.3 s, renews the hold:
+without it the guest's own search took over between rounds and switched away and back
+(`Stop`, `Turn_180`, `Stop` in a second) [observed 2026-12-12, fixed]. Logged on a guest
+each time a round switches its clip: "the host's clip: CLIP at T s".
+
+Run on one machine, a host and a guest joined by `--host`/`--join` with the mod in both,
+the guest standing by the fight (Sunny against Easy Pete, essential) [observed 2026-12-12]:
+
+- The guest's copy of Easy Pete followed the host's clips through the walk, the hit
+  reactions (`MM_HitReact_Back_Med_01`, `_Left_`), the balance steps
+  (`M_relaxed_ragdoll_shove_stand_*`) and the get-up (`M_ragdoll_getup_walk_F`): 78 clip
+  switches, each a round after the host's.
+- When the host's Pete fell, the guest mirrored his rig 35 ms later ("mirrors the host's
+  physical rig (4 of 18 bodies held where the host has them, the rest limp)") and let it
+  go back to the animation when the host's did, 1.3 s later (T§26).
+- The host's motion tier was stopped three times as the guest joined, its calls running
+  35 times past the budget ("the motion budget 3522% used") while the guest's game
+  loaded on the same machine; it came back within 2 s. Two games on one machine share its
+  cores; a guest on its own machine would not load on the host's. [observed; hypothesis
+  for two machines]
+
+Not checked: the poses frame by frame side by side (the two games' pictures are taken at
+their own times). [hypothesis]
 
 ## 11. Living alongside the game
 
@@ -1181,7 +1211,7 @@ built while it is off; with it on, about 10 lines and a label a person. [design]
 | C. Weapons and aim | M3 events | The game's own weapon clips (owner 2026-12-12), aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, moved by its displacement where the game's AI sends them; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
-| F. Co-op | M5 | Co-op peers agree. **First step built**: a guest's copy plays the host's clips (§10 as built) |
+| F. Co-op | M5 | Co-op peers agree. **Built**: a guest's copy plays the host's clips and mirrors its fallen bodies, run with two games (§10 as built) |
 
 ## 15. Risks
 

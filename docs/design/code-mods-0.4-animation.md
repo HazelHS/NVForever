@@ -856,8 +856,9 @@ what the game built. `read-game-clip`: §25. [design]
   [design]
 - **Limits.** Guests' rigs from the bodies sent and thinning by distance: §26. Run once
   in a two-game session on one machine (2026-12-12, the motion overhaul): the guest's copy
-  took the host's state and followed its clip (anim-overhaul-mod.md §10). Physical rigs
-  mirrored to a guest are not run yet. [observed; hypothesis for the rigs]
+  took the host's state and followed its clips, and mirrored the host's fallen rig 35 ms
+  after the fall, back to the animation with the host's (log `codemod rig: actor X mirrors
+  the host's physical rig`; anim-overhaul-mod.md §10). [observed]
 
 ## 21. M6 creatures as built (2026-12-09)
 

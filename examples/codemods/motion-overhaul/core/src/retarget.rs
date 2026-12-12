@@ -404,6 +404,28 @@ impl Rig {
         world(&self.parents, &self.order, local)
     }
 
+    /// Turns each of `bones` in `local` back toward its world rotation in
+    /// `before` (a world pose of the same skeleton), by `keep` (0 to 1): a
+    /// share of a turn of its parents undone (the arms not swung out by a
+    /// look that turns the chest). The bones must not lie under one another.
+    pub fn keep_world(&self, local: &mut [Pose], before: &[Pose], bones: &[usize], keep: f32) {
+        let keep = keep.clamp(0.0, 1.0);
+        if keep <= 0.0 {
+            return;
+        }
+        let after = self.world_pose(local);
+        for &b in bones {
+            let Some(parent) = self.parents.get(b).and_then(|&p| usize::try_from(p).ok()) else {
+                continue;
+            };
+            let (Some(now), Some(was), Some(up)) = (after.get(b), before.get(b), after.get(parent)) else {
+                continue;
+            };
+            let want = now.0.nlerp(was.0, keep);
+            local[b].0 = (up.0.conj() * want).normalized();
+        }
+    }
+
     pub fn rest_world(&self) -> &[(Q, V3)] {
         &self.rest_world
     }
@@ -800,6 +822,29 @@ mod tests {
             (down[3].1.z - flat[3].1.z + 5.0).abs() < 0.01,
             "ankle follows"
         );
+    }
+
+    #[test]
+    fn a_kept_bone_does_not_swing_with_its_parent() {
+        // The thigh (the "arm") hangs under the root (the "chest"); a turn of
+        // the root swings it, keeping its world rotation undoes that.
+        let rig = Rig::new(&leg_skeleton(), &leg_bank(v3(0.0, 0.0, -1.0))).unwrap();
+        let (mut local, before) = rig.pose(&[Q::IDENTITY; 2], V3::ZERO);
+        let turn = Q::from_axis_angle(v3(0.0, 1.0, 0.0), 0.6);
+        local[0].0 = turn * local[0].0;
+        let foot = |l: &[Pose]| rig.world_pose(l)[3].1;
+        let swung = foot(&local);
+        let mut kept = local.clone();
+        rig.keep_world(&mut kept, &before, &[1], 1.0);
+        // The hip turns with the root (it is the root's), the leg hangs as before.
+        assert!(close(rig.world_pose(&kept)[1].1, rig.world_pose(&local)[1].1));
+        assert!(close(foot(&kept) - rig.world_pose(&kept)[1].1, before[3].1 - before[1].1));
+        assert!(!close(swung, foot(&kept)));
+        // Half kept: half way round.
+        let mut half = local.clone();
+        rig.keep_world(&mut half, &before, &[1], 0.5);
+        let angle = |l: &[Pose]| rig.world_pose(l)[1].0.dot(before[1].0).abs();
+        assert!(angle(&half) > angle(&local) && angle(&half) < angle(&kept));
     }
 
     #[test]

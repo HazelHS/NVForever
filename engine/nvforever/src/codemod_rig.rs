@@ -421,6 +421,16 @@ fn drive_rigs(
         if host.is_none() && !p.mirrored {
             continue;
         }
+        if p.mirrored != host.is_some() {
+            match host {
+                Some(bodies) => info!(
+                    "codemod rig: actor {id:08X} mirrors the host's physical rig ({} of {} bodies held where the host has them, the rest limp)",
+                    bodies.len(),
+                    p.modes.len()
+                ),
+                None => info!("codemod rig: actor {id:08X}: the host's rig is animated again; its mirror follows the animation"),
+            }
+        }
         p.mirrored = host.is_some();
         for i in 0..p.modes.len() {
             let held = host.and_then(|bodies| bodies.iter().find(|b| usize::from(b.body) == i));

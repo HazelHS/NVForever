@@ -124,6 +124,12 @@ const AIM_TURN_AHEAD: f32 = 6.0;
 /// (made to sum to 1 over those found), measured in the chest's frame.
 const LOOK_CHAIN: [(&str, f32); 3] = [("Bip01 Neck", 0.2), ("Bip01 Neck1", 0.3), ("Bip01 Head", 0.5)];
 const LOOK_CHEST: [&str; 2] = ["Bip01 Spine2", "Bip01 Spine1"];
+/// The share of a look's chest turn the upper arms do not follow: they hang
+/// from the shoulders the look turns, but swing as the walk swings them, not
+/// out from the hips [design: owner's play 2026-12-12, the arms swung out
+/// with the chest as people turned to look; by eye].
+const LOOK_ARMS_KEEP: f32 = 0.85;
+const LOOK_ARMS: [&str; 2] = ["Bip01 L UpperArm", "Bip01 R UpperArm"];
 /// The bones GASP's look offsets turn: the spine's, then the neck and head.
 const OFFSET_SPINE: [&str; 3] = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"];
 const OFFSET_HEAD: [&str; 3] = ["Bip01 Neck", "Bip01 Neck1", "Bip01 Head"];
@@ -1219,6 +1225,8 @@ struct Motion {
     wrote: HashMap<u32, Playback>,
     followed: HashMap<u32, Playback>,
     follow_told: HashSet<u32>,
+    /// Actors whose arms' keeping under a look was logged.
+    arms_told: HashSet<u32>,
 }
 
 /// The debug overlay's colours: the path ahead, its headings, the body's
@@ -3782,15 +3790,24 @@ impl CodeModV04 for MotionOverhaul {
                             ) {
                                 Follow::Own => {}
                                 Follow::Near => {
+                                    // The host still plays it: hold it until
+                                    // the next round, no search of our own.
                                     motion.followed.extend(sent.map(|s| (frame.actor, s)));
+                                    player.hold(follow::HOLD.max(player.lock_left()));
                                 }
                                 Follow::Adopt(host) if (host.clip as usize) < bank.clips.len() => {
                                     motion.followed.insert(frame.actor, host);
+                                    let switched = host.clip != player.clip;
                                     player.play(bank, host.clip, host.time, follow::HOLD);
                                     player.body_yaw = host.body_yaw;
                                     if motion.follow_told.insert(frame.actor) {
                                         info(&format!(
                                             "motion-overhaul: {:08X}: plays the host's clips (co-op): {} at {:.2} s",
+                                            frame.actor, bank.clips[host.clip as usize].name, host.time
+                                        ));
+                                    } else if switched {
+                                        info(&format!(
+                                            "motion-overhaul: {:08X}: the host's clip: {} at {:.2} s",
                                             frame.actor, bank.clips[host.clip as usize].name, host.time
                                         ));
                                     }
@@ -4323,6 +4340,14 @@ impl CodeModV04 for MotionOverhaul {
                     // not while the hands hold a weapon), else the neck and
                     // head turned by shares.
                     let before = (!motion.offsets_told.contains(&post.actor)).then(|| local.clone());
+                    // The arms' world turn before the look (their own, not
+                    // the game's with a weapon drawn).
+                    let arms: Vec<usize> = if pending.arms_to_game {
+                        Vec::new()
+                    } else {
+                        LOOK_ARMS.iter().filter_map(|n| target.names.iter().position(|b| b == n)).collect()
+                    };
+                    let arms_before = (!arms.is_empty()).then(|| target.rig.world_pose(&local));
                     let authored = motion.look_poses
                         && target.offsets.as_ref().is_some_and(|o| {
                             look_mod::apply_offsets(&mut local, o, pending.crouched, yaw, pitch, !pending.arms_to_game)
@@ -4355,6 +4380,28 @@ impl CodeModV04 for MotionOverhaul {
                     }
                     if !authored {
                         target.rig.look(&mut local, set, yaw, pitch);
+                    }
+                    if let Some(world) = &arms_before {
+                        let swung = (yaw.abs() > 0.35 && !motion.arms_told.contains(&post.actor)).then(|| local.clone());
+                        target.rig.keep_world(&mut local, world, &arms, LOOK_ARMS_KEEP);
+                        // Once an actor, a look well to the side: how far the
+                        // hands stay from where the chest would swing them.
+                        if let Some(swung) = swung {
+                            motion.arms_told.insert(post.actor);
+                            let hands: Vec<usize> = ["Bip01 L Hand", "Bip01 R Hand"]
+                                .iter()
+                                .filter_map(|n| target.names.iter().position(|b| b == n))
+                                .collect();
+                            let (a, b) = (target.rig.world_pose(&swung), target.rig.world_pose(&local));
+                            let moved: Vec<String> = hands.iter().map(|&h| format!("{:.1}", (a[h].1 - b[h].1).length())).collect();
+                            info(&format!(
+                                "motion-overhaul: {:08X}: a look {:.0} degrees to the side: the arms keep {:.0}% of their swing from the hips, the hands {} units from where the chest would swing them",
+                                post.actor,
+                                yaw.abs().to_degrees(),
+                                LOOK_ARMS_KEEP * 100.0,
+                                moved.join(" and ")
+                            ));
+                        }
                     }
                 }
             }

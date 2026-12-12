@@ -58,7 +58,8 @@ impl Playback {
 pub enum Follow {
     /// None, the mod's own, or a round already followed: play on.
     Own,
-    /// The host's new round, close to what plays: keep it, note it seen.
+    /// The host's new round, close to what plays: keep it, note it seen,
+    /// and hold it [`HOLD`] more (the host still plays it).
     Near,
     /// The host's new round: play its clip from its time.
     Adopt(Playback),
