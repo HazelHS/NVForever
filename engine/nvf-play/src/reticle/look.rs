@@ -293,6 +293,9 @@ pub struct Situation {
     pub scoped: bool,
     /// The player's tweak keeps the crosshair down the iron sights (docs/design/tweaks.md).
     pub keep_down_sights: bool,
+    /// A code mod's third-person dot, this many units across
+    /// (`crate::control::CameraByMod::crosshair_dot`).
+    pub mod_dot: Option<f32>,
 }
 
 /// What the crosshair shows in `s`, with Dynamic crosshair `dynamic`, the style and the
@@ -303,6 +306,11 @@ pub fn shown(dynamic: bool, style: CrosshairStyle, look: &CrosshairLook, s: Situ
         n if s.shotgun && n > 0 => CrosshairStyle::by_name(pick(&SHOTGUN_STYLES, n)).unwrap_or(style),
         _ => style,
     };
+    // A code mod's dot in third person, whatever the style and the rows say (not through
+    // a scope) [design: owner 2026-12-12, "a single dot only 2-5 pixels in size"].
+    if let (true, false, Some(side)) = (s.third_person, s.scoped, s.mod_dot) {
+        return Shown::dot(side);
+    }
     if s.scoped {
         return match look.scoped.min(2) {
             1 if dynamic => Shown::dot(look.dot_side().max(DOT_SIDE[1])),
@@ -767,7 +775,7 @@ pub fn update_preview(
 mod tests {
     use super::*;
 
-    const HIP: Situation = Situation { gun: true, shotgun: false, third_person: false, sights: false, aiming: false, scoped: false, keep_down_sights: false };
+    const HIP: Situation = Situation { gun: true, shotgun: false, third_person: false, sights: false, aiming: false, scoped: false, keep_down_sights: false, mod_dot: None };
     const CROSS: Shown = Shown::Drawn { bars: true, dot: None, ring: false, spread: true };
 
     fn cross_rect(look: &CrosshairLook, i: usize, spread: f32) -> Rect {
@@ -845,6 +853,18 @@ mod tests {
         assert_eq!(shown(true, style, &look, Situation { gun: false, ..HIP }), Shown::Arrows { spread: false });
         assert_eq!(shown(false, style, &look, HIP), Shown::Arrows { spread: false });
         assert_eq!(shown(false, style, &look, Situation { sights: true, ..HIP }), Shown::Hidden);
+    }
+
+    #[test]
+    fn a_code_mods_dot_is_the_third_person_crosshair() {
+        let look = CrosshairLook { aim_third: 3, no_gun: 3, ..default() };
+        let style = CrosshairStyle::Circle;
+        let dot = Situation { third_person: true, mod_dot: Some(3.0), ..HIP };
+        assert_eq!(shown(true, style, &look, dot), Shown::dot(3.0), "whatever the style");
+        assert_eq!(shown(true, style, &look, Situation { aiming: true, ..dot }), Shown::dot(3.0), "aiming too");
+        assert_eq!(shown(false, style, &look, Situation { gun: false, ..dot }), Shown::dot(3.0), "no gun, Dynamic crosshair off");
+        assert_eq!(shown(true, style, &look, Situation { scoped: true, ..dot }), Shown::Hidden, "a scope still hides it");
+        assert_eq!(shown(true, style, &look, Situation { third_person: false, ..dot }), shown(true, style, &look, HIP), "first person: the player's");
     }
 
     #[test]

@@ -3553,6 +3553,9 @@ impl CombatWorld for PhysView<'_> {
         // and swings pass it, or one held (or left held) there stops every shot (#6943).
         if ignore.contains(&PLAYER) {
             f.exclude.extend(self.held);
+            // The player's own living bodies (a code mod's physical rig, under the player's
+            // reference): its shots and swings start inside them [design, owner 2026-12-12].
+            f.exclude.push(Key::Actor(FormId::PLAYER_REF.0));
         }
         // The shooter's own hit volume and character.
         f.exclude.extend(ignore.iter().filter(|&&a| a != PLAYER).flat_map(|&a| [Key::Actor(a as u32), Key::Character(a as u32)]));
@@ -3584,6 +3587,8 @@ impl CombatWorld for PhysView<'_> {
             normal: h.normal,
             distance: h.distance,
             actor: match h.owner {
+                // The player's own living bodies (a code mod's physical rig) are the player.
+                Owner::Actor { form_id, .. } if form_id == FormId::PLAYER_REF.0 => Some(PLAYER),
                 Owner::Actor { form_id, .. } => Some(form_id as ActorId),
                 _ if player_hit => Some(PLAYER),
                 _ => None,
@@ -8877,6 +8882,12 @@ mod tests {
     /// body part 0, centred at (100, 0, 10), and a head, part 1, at (140, 0, 10); with
     /// `stale`, the hit volume its ragdoll has not yet taken over from this frame.
     fn corpse_world(id: u32, stale: bool) -> PhysState {
+        bodies_world(id, stale, false)
+    }
+
+    /// [`corpse_world`]'s bodies, or with `living` a code mod's physical rig on a living
+    /// actor (`PhysWorld::add_living_ragdoll`), the same bodies on the living hit layer.
+    fn bodies_world(id: u32, stale: bool, living: bool) -> PhysState {
         use fnv_collide::ragdoll::{Ragdoll, RagdollBody};
         use fnv_collide::{CollisionObject, Iso, Motion, Shape};
         let body = |shape: Shape, mass: f32| {
@@ -8901,7 +8912,12 @@ mod tests {
         let at = |p: [f32; 3]| Iso { translation: p, rotation: Iso::IDENTITY.rotation };
         let nodes = [at([100.0, 0.0, 10.0]), at([140.0, 0.0, 10.0])];
         let mut phys = PhysState::default();
-        phys.world.add_ragdoll(&fnv_phys::RagdollStart { form_id: id, ragdoll: &ragdoll, scale: 1.0, nodes: &nodes, velocity: [0.0; 3], parts: &[0, 1], asleep: true });
+        let start = fnv_phys::RagdollStart { form_id: id, ragdoll: &ragdoll, scale: 1.0, nodes: &nodes, velocity: [0.0; 3], parts: &[0, 1], asleep: true };
+        if living {
+            phys.world.add_living_ragdoll(&start);
+        } else {
+            phys.world.add_ragdoll(&start);
+        }
         // A trap's jointed bodies beside it: a placed object's, not a corpse.
         let trap = [at([100.0, 100.0, 10.0]), at([140.0, 100.0, 10.0])];
         phys.world.add_object_ragdoll(&fnv_phys::RagdollStart { form_id: id + 1, ragdoll: &ragdoll, scale: 1.0, nodes: &trap, velocity: [0.0; 3], parts: &[], asleep: true });
@@ -8909,6 +8925,19 @@ mod tests {
             phys.world.set_actor_volume(id, fnv_phys::HitVolume { feet: [100.0, 0.0, 2.0], radius: 20.0, height: 16.0, dead: true });
         }
         phys
+    }
+
+    #[test]
+    fn the_players_shots_pass_the_players_own_physical_rig() {
+        // A code mod's physical rig gives the player living hit bodies under the player's
+        // reference; the player's own shots struck them and hurt the player (owner,
+        // 2026-12-12: "the player ... take damage from their own fire arms").
+        let id = FormId::PLAYER_REF.0;
+        let mut phys = bodies_world(id, false, true);
+        let (from, to) = ([-300.0, 0.0, 10.0], [300.0, 0.0, 10.0]);
+        let struck = |phys: &mut PhysState, ignore: &[ActorId]| view(phys, None, None).ray(from, to, ignore).and_then(|h| h.actor);
+        assert_eq!(struck(&mut phys, &[PLAYER]), None, "the player's own shot passes its rig");
+        assert_eq!(struck(&mut phys, &[0x1234]), Some(PLAYER), "another's shot still strikes it, as the player");
     }
 
     #[test]

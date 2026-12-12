@@ -832,6 +832,7 @@ pub struct SprintByMod {
 /// - `shoulder_switch`: the Camera Left Shoulder and Camera Right Shoulder controls put the
 ///   camera behind that shoulder (`left`), its spots mirrored ([`shoulder_side`]);
 /// - `aim_zoom`: the aiming spot's distance, as nearer than the wheel's;
+/// - `crosshair_dot`: the third-person crosshair as a dot of that size;
 /// - `follow_lag`, `turn_lag`: a spring arm's lag, seconds the camera takes to follow most
 ///   of the player's moves and the view's turns ([`lag_share`]); the turn's lag stands
 ///   aside while a gun is aimed, so the crosshair stays where the shots go.
@@ -846,6 +847,9 @@ pub struct CameraByMod {
     /// spot comes, game units ([`wanted_spot`]); the settings page's Aiming camera
     /// distance then shows as set by a code mod.
     pub aim_zoom: Option<f32>,
+    /// While a mod asks for it: the third-person crosshair as a dot this many HUD units
+    /// across (`crate::reticle::look::shown`).
+    pub crosshair_dot: Option<f32>,
 }
 
 /// The camera's spot (right, up, behind) behind the shoulder the switch picked: the left

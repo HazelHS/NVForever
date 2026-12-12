@@ -111,9 +111,13 @@ struct Powered {
     /// Whether skipped motor targets were logged (once an actor).
     motors_told: bool,
     /// Per body, the seconds left of its bone's ease back into the pose after
-    /// it turned kinematic, and the bone's local transform as physics last
-    /// drew it (where the ease starts).
-    ease: Vec<(f32, Option<Transform>)>,
+    /// it turned kinematic, and the bone's world transform as physics last
+    /// drew it (where the ease starts). World, not local: the get-up moves and
+    /// turns the actor's root and the pose changes the bones above the body's
+    /// (`Bip01`) in the same frame, and a local start drew the body where it lay
+    /// moved and turned with them for the ease's first frames [observed: owner
+    /// 2026-12-12, Easy Pete getting up "from a different pose ... a frame or two"].
+    ease: Vec<(f32, Option<bevy::math::Affine3A>)>,
 }
 
 /// Seconds over which a body set kinematic again eases from where physics
@@ -495,11 +499,11 @@ fn stand_up(phys: &mut PhysState, player: Option<&mut Player>, actor: u32, root:
 
 /// Bones of bodies that are not kinematic, where the bodies are drawn; bones
 /// of bodies just set kinematic eased from there into the pose ([`EASE_BACK`]).
-fn pose_rigs(mut rigs: ResMut<PoweredRigs>, time: Res<Time>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>) {
+fn pose_rigs(mut rigs: ResMut<PoweredRigs>, time: Res<Time>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>, parents: Query<&ChildOf>) {
     let dt = time.delta_secs();
     for (&id, p) in &mut rigs.rigs {
         if !p.mirrored {
-            ease_back(p, dt, &mut transforms);
+            ease_back(p, dt, &mut transforms, &parents);
         }
         if !p.mirrored && p.modes.iter().all(|m| *m == BodyMode::Kinematic) {
             continue;
@@ -513,31 +517,78 @@ fn pose_rigs(mut rigs: ResMut<PoweredRigs>, time: Res<Time>, phys: Res<PhysState
         }
         write_bones(&p.rig, &p.corpse, &bodies, &globals, &mut transforms);
         if !p.mirrored {
-            // Where physics drew each bone: an ease back starts there.
+            // Where physics drew each bone, in the world: an ease back starts there.
             p.ease.resize(p.modes.len(), (0.0, None));
+            let world = rig_world(&p.rig, &transforms, &parents);
             for (bone, body) in p.corpse.body_of.iter().enumerate() {
                 let Some(b) = *body else { continue };
                 if p.modes.get(b).is_some_and(|m| *m != BodyMode::Kinematic) {
-                    p.ease[b].1 = p.rig.nodes.get(bone).and_then(|&n| transforms.get(n).ok()).copied();
+                    p.ease[b].1 = world.get(bone).copied();
                 }
             }
         }
     }
 }
 
-/// Blend the bones of bodies easing back from where physics left them toward
-/// the animated pose already in their transforms.
-fn ease_back(p: &mut Powered, dt: f32, transforms: &mut Query<&mut Transform>) {
-    for (bone, body) in p.corpse.body_of.iter().enumerate() {
-        let Some(b) = *body else { continue };
-        let (Some(&(left, Some(from))), Some(BodyMode::Kinematic)) = (p.ease.get(b), p.modes.get(b)) else { continue };
-        if left <= 0.0 {
-            continue;
+/// An entity's world transform from the local transforms up its parents, as
+/// this frame's propagation will make it (`GlobalTransform` is the last
+/// frame's until then).
+fn world_now(entity: Entity, transforms: &Query<&mut Transform>, parents: &Query<&ChildOf>) -> bevy::math::Affine3A {
+    let mut world = bevy::math::Affine3A::IDENTITY;
+    let mut at = Some(entity);
+    for _ in 0..128 {
+        let Some(e) = at else { break };
+        if let Ok(t) = transforms.get(e) {
+            world = t.compute_affine() * world;
         }
-        let Some(mut t) = p.rig.nodes.get(bone).and_then(|&n| transforms.get_mut(n).ok()) else { continue };
-        let w = ease_weight(left);
-        t.rotation = t.rotation.slerp(from.rotation, w).normalize();
-        t.translation = t.translation.lerp(from.translation, w);
+        at = parents.get(e).ok().map(ChildOf::parent);
+    }
+    world
+}
+
+/// Each bone of the rig in the world, from this frame's local transforms.
+fn rig_world(rig: &ActorRig, transforms: &Query<&mut Transform>, parents: &Query<&ChildOf>) -> Vec<bevy::math::Affine3A> {
+    let n = rig.nodes.len().min(rig.skel.parents.len());
+    let mut world = Vec::with_capacity(n);
+    if n == 0 {
+        return world;
+    }
+    world.push(world_now(rig.nodes[0], transforms, parents));
+    for i in 1..n {
+        let parent = world[rig.skel.parents[i].filter(|&p| p < i).unwrap_or(0)];
+        world.push(parent * transforms.get(rig.nodes[i]).map_or(bevy::math::Affine3A::IDENTITY, |t| t.compute_affine()));
+    }
+    world
+}
+
+/// Blend the bones of bodies easing back from where physics left them, in
+/// the world, toward the animated pose already in their transforms: the
+/// start is turned into each bone's parent as it stands this frame.
+fn ease_back(p: &mut Powered, dt: f32, transforms: &mut Query<&mut Transform>, parents: &Query<&ChildOf>) {
+    let easing = |b: usize| matches!((p.ease.get(b), p.modes.get(b)), (Some(&(left, Some(_))), Some(BodyMode::Kinematic)) if left > 0.0);
+    if p.corpse.body_of.iter().flatten().any(|&b| easing(b)) {
+        let n = p.rig.nodes.len().min(p.rig.skel.parents.len());
+        let mut world: Vec<bevy::math::Affine3A> = Vec::with_capacity(n);
+        for i in 0..n {
+            let parent = if i == 0 {
+                let node = p.rig.nodes[0];
+                let local = transforms.get(node).map_or(bevy::math::Affine3A::IDENTITY, |t| t.compute_affine());
+                world_now(node, transforms, parents) * local.inverse()
+            } else {
+                world[p.rig.skel.parents[i].filter(|&q| q < i).unwrap_or(0)]
+            };
+            let body = p.corpse.body_of.get(i).copied().flatten().filter(|&b| easing(b));
+            if let (Some(b), Ok(mut t)) = (body, transforms.get_mut(p.rig.nodes[i])) {
+                let (left, from) = (p.ease[b].0, p.ease[b].1.unwrap_or_default());
+                let (_, rotation, translation) = (parent.inverse() * from).to_scale_rotation_translation();
+                if rotation.is_finite() && translation.is_finite() {
+                    let w = ease_weight(left);
+                    t.rotation = t.rotation.slerp(rotation.normalize(), w).normalize();
+                    t.translation = t.translation.lerp(translation, w);
+                }
+            }
+            world.push(parent * transforms.get(p.rig.nodes[i]).map_or(bevy::math::Affine3A::IDENTITY, |t| t.compute_affine()));
+        }
     }
     for e in &mut p.ease {
         e.0 = (e.0 - dt).max(0.0);

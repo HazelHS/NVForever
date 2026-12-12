@@ -369,6 +369,14 @@ const HIT_WEIGHTS: [&str; 3] = ["Lgt", "Med", "Hvy"];
 /// matching [design; by eye].
 const HIT_REACT_UNDER: f32 = 150.0;
 const HIT_REACT_MIN: f32 = 0.35;
+/// While a hit's reaction clip plays with a weapon drawn, the aim's share:
+/// the arms and the weapon ride the clip's flinch part way, then the aim eases
+/// back [design: owner 2026-12-12, "during flinching the arms need some
+/// additional blend"].
+const HIT_AIM: f32 = 0.5;
+/// The flinch spring's share while a reaction clip plays (the clip flinches
+/// too; the two at full looked overdone) [design: owner 2026-12-12].
+const HIT_FLINCH_WITH_CLIP: f32 = 0.5;
 
 impl HitReacts {
     fn new(bank: &Bank) -> HitReacts {
@@ -809,6 +817,9 @@ struct Pending {
     pelvis: V3,
     /// Leave the arms to the game (a weapon is drawn).
     arms_to_game: bool,
+    /// A hit's reaction clip (or a stumble) plays: the aim loosens
+    /// ([`HIT_AIM`]) and the flinch spring is softer ([`HIT_FLINCH_WITH_CLIP`]).
+    reacting: bool,
     /// Crouched (the look's crouched poses), and sprinting (breathing).
     crouched: bool,
     sprint: bool,
@@ -1054,6 +1065,9 @@ struct Motion {
     hit_playing: HashMap<u32, f32>,
     /// People stumbling from a heavy hit (the clip's root carries them).
     stumbling: HashSet<u32>,
+    /// Actors with a weapon drawn whose whole body follows a clip (a crossing,
+    /// a fall, a get-up): the aim is eased out.
+    whole_body: HashSet<u32>,
     hit_count: usize,
     crossings: HashMap<u32, Cross>,
     /// Seconds left before a sprint crosses again, per actor.
@@ -1763,14 +1777,20 @@ fn send_movement_settings(movement: MovementClaim) {
         follow_lag: lag("camera_follow_lag", 0.12),
         turn_lag: lag("camera_turn_lag", 0.06),
         aim_zoom: config::get_float("camera_aim_zoom").map_or(50.0, |v| v as f32).clamp(0.0, 50.0),
+        crosshair_dot: if config::get_bool("crosshair_dot").unwrap_or(true) {
+            config::get_float("crosshair_dot_size").map_or(3.0, |v| v as f32).clamp(2.0, 5.0)
+        } else {
+            0.0
+        },
     };
     match movement_control::set_camera(movement, camera) {
         Ok(()) => info(&format!(
-            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s, aim zoom {:.0}",
+            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s, aim zoom {:.0}, crosshair dot {:.0}",
             if camera.shoulder_switch { "on" } else { "off" },
             camera.follow_lag,
             camera.turn_lag,
-            camera.aim_zoom
+            camera.aim_zoom,
+            camera.crosshair_dot
         )),
         Err(e) => warn(&format!("motion-overhaul: the camera stays the engine's: {}", e.message)),
     }
@@ -2507,7 +2527,7 @@ impl CodeModV04 for MotionOverhaul {
     }
 
     fn on_config_changed(key: &str) {
-        let settings = key.starts_with("camera_") || key.starts_with("holster_") || key == "pad_sprint_toggle";
+        let settings = key.starts_with("camera_") || key.starts_with("crosshair_") || key.starts_with("holster_") || key == "pad_sprint_toggle";
         if let Some(movement) = MOVEMENT.lock().unwrap().filter(|_| settings) {
             send_movement_settings(movement);
         }
@@ -3019,7 +3039,11 @@ impl CodeModV04 for MotionOverhaul {
                         // A get-up plays at its own rate, its root carrying
                         // the capsule.
                         let stumbling = motion.stumbling.contains(&frame.actor);
-                        player.pace = (!airborne && crossing.is_none() && rising.is_none() && !stumbling)
+                        // A reaction clip too: its root steps the body back
+                        // (the hit's knock-back); warped to the still capsule's
+                        // pace it played slowed down.
+                        let reacting = motion.hit_playing.contains_key(&frame.actor);
+                        player.pace = (!airborne && crossing.is_none() && rising.is_none() && !stumbling && !reacting)
                             .then(|| sim.speed() / scale.max(1e-3));
                         // At ease (standing, no weapon out, out of combat): the
                         // Relaxed set; otherwise the Neutral one.
@@ -3096,6 +3120,7 @@ impl CodeModV04 for MotionOverhaul {
                                 motion.hit_count += 1;
                                 let clip = &bank.clips[c as usize];
                                 player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
+                                player.pace = None;
                                 motion.hit_playing.insert(frame.actor, 0.0);
                                 info(&format!(
                                     "motion-overhaul: {:08X}: a hit from the {} ({}) plays {}",
@@ -3121,7 +3146,10 @@ impl CodeModV04 for MotionOverhaul {
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
                         player.hold_search = false;
                         searches += usize::from(player.searched());
-                        if (rising.is_some() && motion.falls.contains_key(&frame.actor)) || motion.stumbling.contains(&frame.actor) {
+                        if (rising.is_some() && motion.falls.contains_key(&frame.actor))
+                            || motion.stumbling.contains(&frame.actor)
+                            || motion.hit_playing.contains_key(&frame.actor)
+                        {
                             // Getting up: the clip's root carries the capsule
                             // (a get-up that ends walking walks it off), and
                             // the simulation keeps that pace for matching.
@@ -3249,7 +3277,28 @@ impl CodeModV04 for MotionOverhaul {
                         }
                         feet_z.insert(out.len(), z);
                     }
-                    let arms_to_game = frame.intent.weapon_drawn;
+                    // A vault or mantle, a fall and a get-up are the clip's whole
+                    // body, the weapon carried in its hands: the aim and the arms'
+                    // reach for the game's grip ease out as it starts and back in
+                    // once it is over (AIM_EASE) [design: owner 2026-12-12].
+                    let whole_body = crossing.is_some() || rising.is_some() || down;
+                    let arms_to_game = frame.intent.weapon_drawn && !whole_body;
+                    if frame.intent.weapon_drawn && whole_body != motion.whole_body.contains(&frame.actor) {
+                        if whole_body {
+                            motion.whole_body.insert(frame.actor);
+                        } else {
+                            motion.whole_body.remove(&frame.actor);
+                        }
+                        info(&format!(
+                            "motion-overhaul: {:08X}: weapon drawn: {}",
+                            frame.actor,
+                            if whole_body {
+                                "the whole body follows the clip; the aim eases out"
+                            } else {
+                                "the aim and the arms' reach ease back in"
+                            }
+                        ));
+                    }
                     let used = blend.used.clone();
                     motion.pending.insert(
                         frame.actor,
@@ -3257,6 +3306,7 @@ impl CodeModV04 for MotionOverhaul {
                             rot: blend.rot,
                             pelvis: blend.pelvis,
                             arms_to_game,
+                            reacting: motion.hit_playing.contains_key(&frame.actor) || motion.stumbling.contains(&frame.actor),
                             crouched: sneaking,
                             sprint: frame.intent.speed_class == SpeedClass::Sprint,
                             ground: feet,
@@ -3355,6 +3405,7 @@ impl CodeModV04 for MotionOverhaul {
                     motion.air.remove(&frame.actor);
                     motion.crossings.remove(&frame.actor);
                     motion.stumbling.remove(&frame.actor);
+                    motion.whole_body.remove(&frame.actor);
                 }
             }
             if let Some([x, y]) = rise_shift {
@@ -3442,10 +3493,15 @@ impl CodeModV04 for MotionOverhaul {
             // The weapon aim eases in on a draw and out on a holster.
             let share = motion.aim.entry(post.actor).or_insert(0.0);
             let step = dt / AIM_EASE;
-            *share = if pending.arms_to_game {
-                (*share + step).min(1.0)
+            let goal = match (pending.arms_to_game, pending.reacting) {
+                (false, _) => 0.0,
+                (true, true) => HIT_AIM,
+                (true, false) => 1.0,
+            };
+            *share = if *share < goal {
+                (*share + step).min(goal)
             } else {
-                (*share - step).max(0.0)
+                (*share - step).max(goal)
             };
             let share = *share;
             let game = post
@@ -3527,7 +3583,8 @@ impl CodeModV04 for MotionOverhaul {
                 motion.kicks.entry(post.actor).or_default().hit(up, up * KICK_SIDE * side);
             }
             for (part, pitch, yaw) in &pending.flinches {
-                let (pitch, yaw) = (pitch * motion.flinch, yaw * motion.flinch);
+                let soft = if pending.reacting { HIT_FLINCH_WITH_CLIP } else { 1.0 };
+                let (pitch, yaw) = (pitch * motion.flinch * soft, yaw * motion.flinch * soft);
                 info(&format!(
                     "motion-overhaul: {:08X}: a hit to the {} throws the upper body {:.1} degrees back and {:.1} aside",
                     post.actor,

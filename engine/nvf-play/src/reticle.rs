@@ -627,7 +627,7 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut kit: Local<Option<Kit>>,
-    (mut shown, mut sweep, campfires): (Local<Option<Prompt>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>),
+    (mut shown, mut sweep, campfires, by_mod): (Local<Option<Prompt>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::control::CameraByMod>>),
     mut root: Query<&mut Visibility, With<Root>>,
     (mut crosses, mut bars, mut rings): (
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), (Without<Root>, Without<look::Ring>)>,
@@ -710,6 +710,7 @@ fn draw(
         aiming: aim_zoom.is_some_and(|a| a.aimed),
         scoped,
         keep_down_sights: keep,
+        mod_dot: by_mod.as_ref().and_then(|m| m.crosshair_dot),
     };
     let plain = look::shown(dynamic, style, &look, situation);
     // Hidden down the sights or by a scope: the crosshair and its prompt go, as before.

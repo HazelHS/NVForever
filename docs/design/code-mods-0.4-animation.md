@@ -1039,8 +1039,10 @@ Pete's head turns. [design]
   aiming spot that much nearer than the wheel's distance, in place of the player's Aiming
   camera distance, which the settings page then shows as set by a code mod
   (`control::wanted_spot`) [design: owner 2026-12-12, "Aim zoom ... should be returned to
-  its original functionality", the zoom moving to the mod's own settings]. [design: owner
-  2026-12-10]
+  its original functionality", the zoom moving to the mod's own settings]. `crosshair-dot`
+  (HUD units, 0 or 1 to 8) makes the plain third-person crosshair a single dot that wide
+  whatever the player's crosshair style, except through a scope (`reticle::look::shown`,
+  `Situation::mod_dot`) [design: owner 2026-12-12]. [design: owner 2026-12-10]
 - **Checked.** Unit tests `a_camera_spec_holds_only_on_a_held_player_movement_claim_and_is_clamped`,
   `the_shoulder_switch_taps_the_dpad_and_holds_the_old_controls` and
   `the_camera_mirrors_its_shoulder_and_lags_as_a_mod_asks`. Not yet played.

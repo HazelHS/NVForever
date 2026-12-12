@@ -789,6 +789,40 @@ standing without a walking body is given a character while the clip's root carri
 (code-mods-0.4-animation.md, NPCs standing without a walking body), so its stumble and
 get-ups move it rather than stepping on the spot. [design; values by eye]
 
+### 9.8 As built: the owner's play of 2026-12-12
+
+What the owner saw playing the build of 2026-12-12, and what changed for it:
+
+- **Vaulting with a gun drawn** kept the aim layer and the arms' reach for the game's grip
+  over the vault. Now a crossing (hurdle, vault, mantle), a fall and a get-up are the clip's
+  whole body: with a weapon drawn the aim and the reach ease out over 0.25 s as it starts
+  and back in once it is over, the weapon carried in the clip's hands. Log: "weapon drawn:
+  the whole body follows the clip; the aim eases out", then "… ease back in". [design:
+  owner 2026-12-12]
+- **Reactions looked odd**: a hit's reaction clip played warped to the still capsule's pace
+  (slowed to the warp's least rate) with its root dropped, the feet sliding, and the flinch
+  spring at full on top of the clip's own flinch, the hands held to the game's aim
+  throughout. Now a reaction clip plays at its own rate, its root carrying the body (the
+  hit's knock-back is the clip's step back, NPCs given a character for it as a stumble
+  is); the flinch spring is half as strong while it plays (`HIT_FLINCH_WITH_CLIP`); with a
+  weapon drawn the aim loosens to half (`HIT_AIM`) so the arms and weapon ride the flinch,
+  then eases back. [design: owner 2026-12-12; values by eye]
+- **A frame of another pose getting up**: the engine eased the rig's bones back from where
+  physics drew them as local transforms, but the get-up moves the actor's root under the
+  pelvis, turns it to the clip's heading and changes the bones above the body (`Bip01`) in
+  that frame; the lying pose was drawn moved and turned with them for the ease's first
+  frames. The ease now starts from where each bone lay in the world, turned into its
+  parent as it stands each frame (`codemod_rig::ease_back`). [observed: owner 2026-12-12]
+- **Shot by your own gun**: the player's physical rig gave the player living hit bodies
+  under the player's reference, and the player's shots, which pass the player's capsule,
+  did not pass them; firing (even standing) could strike yourself. The player's shots and
+  swings now pass the player's own bodies, and another's shot on them is a hit on the
+  player (`combat::PhysView::ray`). [observed: owner 2026-12-12]
+- **A dot crosshair** in third person (config `crosshair_dot`, on; `crosshair_dot_size` 3,
+  2 to 5 HUD units): through `movement-control.set-camera`'s `crosshair-dot` the plain
+  crosshair is a single dot whatever its style, except through a scope; first person keeps
+  the player's crosshair. [design: owner 2026-12-12, "a single dot only 2-5 pixels in size"]
+
 ## 10. NPCs
 
 - Claim pose and movement for humanoid actors whose skeleton has a profile, when their 3D

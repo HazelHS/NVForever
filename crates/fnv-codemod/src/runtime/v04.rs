@@ -411,6 +411,7 @@ impl movement_control::Host for Data {
             follow_lag: spec.follow_lag,
             turn_lag: spec.turn_lag,
             aim_zoom: spec.aim_zoom,
+            crosshair_dot: spec.crosshair_dot,
         }
         .clamped();
         state.record_phase4a_command(&owner, Phase4aCommand::SetCamera { token, spec });

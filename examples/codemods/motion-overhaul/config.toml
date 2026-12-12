@@ -32,6 +32,22 @@ min = 0.0
 max = 50.0
 description = "Third person, with the game's Closer camera while aiming on: how much nearer (game units) than the mouse wheel's distance the camera comes while you aim a gun (0 none, up to 50). It takes the place of the game's Aiming camera distance row."
 
+[crosshair_dot]
+type = "bool"
+label = "Dot crosshair"
+category = "Camera"
+default = true
+description = "Third person: the crosshair is a single small dot (the size below), easier to aim by than the game's crosshair without iron sights. Off: your crosshair settings."
+
+[crosshair_dot_size]
+type = "float"
+label = "Dot size"
+category = "Camera"
+default = 3.0
+min = 2.0
+max = 5.0
+description = "How wide the third-person dot is, in the HUD's units (about a pixel each at 960 lines high)."
+
 [holster_sling]
 type = "bool"
 label = "Sling at your side"

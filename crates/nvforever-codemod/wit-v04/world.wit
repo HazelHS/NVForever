@@ -249,6 +249,10 @@ interface movement-control {
         // while a gun is aimed with the aiming camera on, 0 to 50 (0: no
         // nearer); it takes the place of the player's Aiming camera distance.
         aim-zoom: f32,
+        // In third person the plain crosshair is a dot this many units across
+        // (the HUD's units, a pixel at 960 lines high; 1 to 8), whatever its
+        // style; 0 leaves the player's crosshair.
+        crosshair-dot: f32,
     }
 
     set-camera: func(claim: movement-claim, spec: camera-spec) -> result<_, error>;

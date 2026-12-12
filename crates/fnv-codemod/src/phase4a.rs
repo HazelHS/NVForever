@@ -642,6 +642,9 @@ pub struct CameraSpec {
     pub turn_lag: f32,
     /// Game units nearer than the wheel's distance while aiming, 0 to [`MAX_AIM_ZOOM`].
     pub aim_zoom: f32,
+    /// The third-person crosshair as a dot this many HUD units across, 0 (the player's
+    /// crosshair) or 1 to [`MAX_CROSSHAIR_DOT`].
+    pub crosshair_dot: f32,
 }
 
 /// The longest camera lag a mod may ask for, seconds.
@@ -649,13 +652,16 @@ pub const MAX_CAMERA_LAG: f32 = 1.0;
 /// The most a mod may bring the aiming camera nearer, game units [design: owner
 /// 2026-12-11, "start at 0 and go up to 50"].
 pub const MAX_AIM_ZOOM: f32 = 50.0;
+/// The largest crosshair dot a mod may ask for, HUD units (the crosshair's Big dot).
+pub const MAX_CROSSHAIR_DOT: f32 = 8.0;
 
 impl CameraSpec {
     /// The spec with its lags made finite and kept within 0 to [`MAX_CAMERA_LAG`].
     pub fn clamped(self) -> CameraSpec {
         let lag = |v: f32| if v.is_finite() { v.clamp(0.0, MAX_CAMERA_LAG) } else { 0.0 };
         let near = if self.aim_zoom.is_finite() { self.aim_zoom.clamp(0.0, MAX_AIM_ZOOM) } else { 0.0 };
-        CameraSpec { follow_lag: lag(self.follow_lag), turn_lag: lag(self.turn_lag), aim_zoom: near, ..self }
+        let dot = if self.crosshair_dot.is_finite() && self.crosshair_dot > 0.0 { self.crosshair_dot.clamp(1.0, MAX_CROSSHAIR_DOT) } else { 0.0 };
+        CameraSpec { follow_lag: lag(self.follow_lag), turn_lag: lag(self.turn_lag), aim_zoom: near, crosshair_dot: dot, ..self }
     }
 }
 
