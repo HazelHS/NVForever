@@ -3405,3 +3405,11 @@ file = "M_Neutral_AO_Stand_X0_Y0"
 gait = "air"
 angle = 0
 loop = false
+
+# Breathing (an additive: each frame's turn from its first laid on the
+# standing pose; src/lib.rs Breath). Held, never searched.
+[[clip]]
+file = "M_Additive_Stand_Breath"
+gait = "air"
+angle = 0
+loop = true

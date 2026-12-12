@@ -245,6 +245,9 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   weapon drawn, in combat or crouched they move ready, and their idle
   breaks are relaxed ones too. `relaxed` (on)
   turns it off for everyone; `relaxed_player` (off) gives it to you too.
+- **Breathing.** Standing, the chest, shoulders and head breathe: slowly
+  at rest, hard after a run or a sprint, easing back over half a minute.
+  `breathing` (1) scales it, 0 turns it off.
 - **Head look.** The neck and head turn toward where the camera looks,
   up to `look_yaw` (70°) either way, `look_up` (35°) and `look_down`
   (40°); with the camera looking back at you the head eases back ahead.

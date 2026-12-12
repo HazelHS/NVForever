@@ -20,11 +20,12 @@ use std::sync::Mutex;
 use motion_core::air;
 use motion_core::fall;
 use motion_core::bank::{Bank, Clip, Gait, Stance};
+use motion_core::breath::Breath;
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::kick::{self, Kick};
 use motion_core::lod;
 use motion_core::look::{self as look_mod, Look, LookLimits, LookSet, Offsets};
-use motion_core::math::{Q, V3};
+use motion_core::math::{QAccum, Q, V3};
 use motion_core::mm::{self, Ahead, Database, Player, Style, AHEAD_SECONDS};
 use motion_core::react::{self, Reaction};
 use motion_core::retarget::{Adjust, AimSet, Rig, Skeleton};
@@ -118,6 +119,21 @@ const LOOK_CHEST: [&str; 2] = ["Bip01 Spine2", "Bip01 Spine1"];
 /// The bones GASP's look offsets turn: the spine's, then the neck and head.
 const OFFSET_SPINE: [&str; 3] = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"];
 const OFFSET_HEAD: [&str; 3] = ["Bip01 Neck", "Bip01 Neck1", "Bip01 Head"];
+/// The bones the breathing moves, and which of them are the clavicles
+/// (left alone while the hands hold a weapon).
+const BREATH_BONES: [(&str, bool); 7] = [
+    ("Bip01 Spine", false),
+    ("Bip01 Spine1", false),
+    ("Bip01 Spine2", false),
+    ("Bip01 Neck", false),
+    ("Bip01 Head", false),
+    ("Bip01 L Clavicle", true),
+    ("Bip01 R Clavicle", true),
+];
+/// Exertion past which a body is logged out of breath, and under which it
+/// has caught it again.
+const BREATH_OUT: f32 = 0.7;
+const BREATH_BACK: f32 = 0.2;
 /// Where in each held look-offset clip its pose is read (seconds).
 const OFFSET_AT: f32 = 0.2;
 /// The spine bones a shot's kick tips back, lowest first, with their shares.
@@ -776,8 +792,9 @@ struct Pending {
     pelvis: V3,
     /// Leave the arms to the game (a weapon is drawn).
     arms_to_game: bool,
-    /// Crouched (the look's crouched poses).
+    /// Crouched (the look's crouched poses), and sprinting (breathing).
     crouched: bool,
+    sprint: bool,
     /// Foot IK: the ground under each foot against the body's (left, right).
     ground: [f32; 2],
     /// The simulation's yaw lag and lean.
@@ -959,8 +976,11 @@ struct Target {
     /// poses for this skeleton when the bank has them ([`look_offsets`]).
     look: Option<LookSet>,
     offsets: Option<Offsets>,
-    /// The look offsets' stance to build next (2: done, or none to build).
+    /// What to build next after the skeleton's own frame: 0 and 1 the look
+    /// offsets' stances, 2 the breathing, 3 done.
     offsets_next: u8,
+    /// The breathing's turns for this skeleton ([`breath_poses`]).
+    breath: Option<BreathPoses>,
     /// The spine a shot's kick tips ([`KICK_SPINE`]).
     kick: Option<LookSet>,
 }
@@ -1039,6 +1059,11 @@ struct Motion {
     look_poses: bool,
     /// The actors whose authored look was measured (logged once).
     offsets_told: HashSet<u32>,
+    /// Breathing: its strength (config `breathing`, 0 none), each actor's
+    /// breath and whether it was last logged out of breath.
+    breathing: f32,
+    breaths: HashMap<u32, Breath>,
+    breath_told: HashMap<u32, bool>,
     look_limits: LookLimits,
     /// Each actor's shot kick, the share of the kick shown (config `recoil`)
     /// and the shots so far (each shot's sideways kick from it).
@@ -1111,6 +1136,87 @@ fn look_offsets(bank: &Bank, rig: &Rig, names: &[String], stance: usize) -> Opti
     }
     let n = spine.len();
     Some((bones, n, grid))
+}
+
+/// GASP's breathing for a skeleton: per frame of the clip, each breathing
+/// bone's turn in its own frame from its mean over the cycle.
+#[derive(Clone)]
+struct BreathPoses {
+    bones: Vec<(usize, bool)>,
+    frames: Vec<Vec<Q>>,
+    rate: f32,
+    length: f32,
+}
+
+fn breath_poses(bank: &Bank, rig: &Rig, names: &[String]) -> Option<BreathPoses> {
+    let c = bank.clips.iter().position(|c| c.name == "M_Additive_Stand_Breath")? as u32;
+    let clip = &bank.clips[c as usize];
+    let bones: Vec<(usize, bool)> = BREATH_BONES
+        .iter()
+        .filter_map(|&(n, clav)| names.iter().position(|b| b == n).map(|i| (i, clav)))
+        .collect();
+    if bones.is_empty() || clip.frames < 2 {
+        return None;
+    }
+    let pose = |f: u32| {
+        let (rot, pel) = mm::pose_at(bank, c, f as f32 / clip.rate);
+        rig.pose(&rot, pel).0
+    };
+    // Each bone's turns against its mean over the cycle, so the breath
+    // swings about the standing pose rather than from wherever it starts.
+    let poses: Vec<Vec<Q>> = (0..clip.frames).map(|f| {
+        let p = pose(f);
+        bones.iter().map(|&(b, _)| p[b].0).collect()
+    }).collect();
+    let mean: Vec<Q> = (0..bones.len())
+        .map(|k| {
+            let mut acc = QAccum::default();
+            for p in &poses {
+                acc.add(p[k], 1.0);
+            }
+            acc.get()
+        })
+        .collect();
+    let frames = poses
+        .iter()
+        .map(|p| p.iter().zip(&mean).map(|(q, m)| (m.conj() * *q).normalized()).collect())
+        .collect();
+    Some(BreathPoses { bones, frames, rate: clip.rate, length: clip.length() })
+}
+
+/// Breathing laid on a pose: the clip's turns at the actor's phase, by
+/// its depth (the clavicles left while the hands hold a weapon).
+#[allow(clippy::too_many_arguments)]
+fn breathe(breaths: &mut HashMap<u32, Breath>, told: &mut HashMap<u32, bool>, strength: f32, actor: u32, target: &Target, local: &mut [(Q, V3)], dt: f32, speed: f32, sprint: bool, arms_to_game: bool) {
+    let Some(bp) = &target.breath else { return };
+    if strength <= 0.0 {
+        return;
+    }
+    let b = breaths.entry(actor).or_default();
+    let depth = (b.step(dt, speed, sprint, bp.length) * strength).min(2.0);
+    let out = told.get(&actor).copied().unwrap_or(false);
+    if !out && b.exertion > BREATH_OUT {
+        told.insert(actor, true);
+        info(&format!("motion-overhaul: {actor:08X}: out of breath (exertion {:.2})", b.exertion));
+    } else if out && b.exertion < BREATH_BACK {
+        told.insert(actor, false);
+        info(&format!("motion-overhaul: {actor:08X}: has caught its breath"));
+    }
+    if depth < 1e-3 {
+        return;
+    }
+    let n = bp.frames.len();
+    let at = b.phase * bp.rate;
+    let (i, w) = ((at.floor() as usize) % n, at.fract());
+    for (k, &(bone, clav)) in bp.bones.iter().enumerate() {
+        if clav && arms_to_game {
+            continue;
+        }
+        let d = bp.frames[i][k].nlerp(bp.frames[(i + 1) % n][k], w);
+        if let Some(p) = local.get_mut(bone) {
+            p.0 = (p.0 * Q::IDENTITY.nlerp(d, depth)).normalized();
+        }
+    }
 }
 
 /// A physical rig's bodies: each one's skeleton bone and joint parent body.
@@ -1811,6 +1917,18 @@ impl Motion {
             ));
         }
         self.look_poses = look_poses;
+        let breathing = get("breathing", 1.0).clamp(0.0, 2.0);
+        if self.curve_age.is_none() || breathing != self.breathing {
+            info(&format!(
+                "motion-overhaul: {}",
+                if breathing > 0.0 {
+                    format!("breathing at {breathing:.2}: shallow at rest, deep and fast after running or a sprint")
+                } else {
+                    "no breathing".into()
+                }
+            ));
+        }
+        self.breathing = breathing;
         self.look_limits = look_limits;
         self.aim_turn_ahead = aim_turn_ahead;
         self.aim_spine = aim_spine;
@@ -1824,9 +1942,21 @@ impl Motion {
     /// the work), logging when a skeleton's are whole.
     fn step_offsets(&mut self) {
         let Some(bank) = &self.bank else { return };
-        let Some((id, target)) = self.targets.iter_mut().find_map(|(id, t)| t.as_mut().filter(|t| t.offsets_next < 2).map(|t| (*id, t))) else {
+        let Some((id, target)) = self.targets.iter_mut().find_map(|(id, t)| t.as_mut().filter(|t| t.offsets_next < 3).map(|t| (*id, t))) else {
             return;
         };
+        if target.offsets_next == 2 {
+            target.breath = breath_poses(bank, &target.rig, &target.names);
+            target.offsets_next = 3;
+            if let Some(b) = &target.breath {
+                info(&format!(
+                    "motion-overhaul: skeleton {id}: breathing, {} frames over {}",
+                    b.frames.len(),
+                    b.bones.iter().map(|&(i, _)| target.names[i].as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            return;
+        }
         let stance = usize::from(target.offsets_next);
         match look_offsets(bank, &target.rig, &target.names, stance) {
             Some((bones, spine, grid)) => {
@@ -2073,6 +2203,7 @@ impl Motion {
                     look,
                     offsets: None,
                     offsets_next: 0,
+                    breath: None,
                     kick,
                 })
             }
@@ -2426,6 +2557,21 @@ impl CodeModV04 for MotionOverhaul {
                     }
                 }
                 if f.age > fall::FALL_MOST + FALL_RISE_MOST {
+                    let state = match (f.rise, motion.players.get(&frame.actor)) {
+                        (None, _) => "it never lay still".to_string(),
+                        (Some(r), _) if !r.started => "its get-up never started".to_string(),
+                        (Some(_), Some(p)) => format!(
+                            "its get-up held: {} at {:.2} s, {:.2} s locked",
+                            bank.clips.get(p.clip as usize).map_or("no clip", |c| c.name.as_str()),
+                            p.time,
+                            p.lock_left()
+                        ),
+                        (Some(_), None) => "its get-up lost its player".to_string(),
+                    };
+                    info(&format!(
+                        "motion-overhaul: {:08X}: the fall is dropped after {:.1} s: {state}",
+                        frame.actor, f.age
+                    ));
                     set_all(frame.actor, f.bodies, BodyMode::Kinematic);
                     motion.falls.remove(&frame.actor);
                 }
@@ -2974,6 +3120,7 @@ impl CodeModV04 for MotionOverhaul {
                             pelvis: blend.pelvis,
                             arms_to_game,
                             crouched: sneaking,
+                            sprint: frame.intent.speed_class == SpeedClass::Sprint,
                             ground: feet,
                             adjust,
                             planned: moved,
@@ -3257,6 +3404,8 @@ impl CodeModV04 for MotionOverhaul {
                     target.rig.look(&mut local, set, k.angle[1], k.angle[0]);
                 }
             }
+            // Breathing, under the look (the head keeps its eyes on the point).
+            breathe(&mut motion.breaths, &mut motion.breath_told, motion.breathing, post.actor, target, &mut local, dt, pending.speed, pending.sprint, pending.arms_to_game);
             // The head turns toward where the actor looks (for the player, where
             // the camera looks), on top of the pose.
             if let Some(set) = &target.look {

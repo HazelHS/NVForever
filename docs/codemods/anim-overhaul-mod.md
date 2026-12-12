@@ -486,6 +486,24 @@ and forbids "opposite ways"]. The bake needed one fix for these clips: Blender w
 buffer's file name percent-encoded (`X%2B135`), now decoded (glTF 2.0 §2.8, URIs are
 RFC 3986 references; `bake/src/gltf.rs`).
 
+**Breathing** (as built, 2026-12-12; core `breath`, config `breathing`). Layer 4's
+breathing additive from GASP's `M_Additive_Stand_Breath` (a 1.57 s loop; through it the
+upper arms move up to 8°, the clavicles 6°, the spine 5° and the neck 4° [observed: the
+clip's own keys]). For each skeleton, after its own frame (with the look poses, one step a
+frame), the mod retargets each of its 48 frames and keeps, for `Bip01 Spine`, `Spine1`,
+`Spine2`, `Neck`, `Head` and both clavicles, the turn from the bone's mean over the cycle
+(so the breath swings about the standing pose). Each frame the turns at the actor's phase
+are laid on the pose, under the head look, scaled by a depth from an exertion level: a
+sprint asks for all of it and a run (from 250 units/s) half, climbing at 1/6 a second;
+at rest it falls back with a 6 s half-life. The depth runs from 0.35 at rest to 1 out of
+breath, the cycle's pace from half the clip's to all of it, and it fades out between 50
+and 200 units/s (moving, the clips' own breathing shows). While a weapon is drawn the
+clavicles are left (the hands hold the grip); the spine's breath carries the weapon, as
+the recoil's does. `breathing` scales it (0 none, up to 2). Logs "out of breath" past an
+exertion of 0.7 and "has caught its breath" under 0.2; smoke
+`codemod-motion-overhaul-traverse` expects the first after its sprint, and
+`codemod-motion-overhaul-idle` the skeleton's breathing. [design; values by eye]
+
 **Recoil** (as built, 2026-12-11; core `kick`, config `recoil`). Layer 4's first additive:
 each `fire` event kicks a damped spring (28 rad/s, damping 0.55: the peak about 0.05 s
 after the shot, settled within about 0.3 s, stepped by its exact solution so any frame
@@ -864,7 +882,7 @@ default false): a hit crippling a leg fells people, and you (§9.6). [design]
 |---|---|---|
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
-| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks; shots kick the upper body and hits throw it (§8 as built) |
+| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, their movement the game's; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by GASP's get-up clips (§9.6) |
 | F. Cover, co-op | M5 | Player cover; co-op peers agree |

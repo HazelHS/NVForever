@@ -465,6 +465,7 @@ expect = [
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over \d\.\d\d m, \d\.\d\d m ahead \(at a sprint\): M_Neutral_Traversal_', label = "a sprint at a fence crosses it with no jump" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over after \d\.\d\d s', label = "the crossing ends and matching takes over" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: out of breath \(exertion', label = "the sprint leaves the player out of breath (§8 breathing)" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
@@ -548,7 +549,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after \d+\.\d s, face (up|down); gets up by M_Neutral_GetUp_(Back|Front)', label = "once he lies still he gets up by the clip for the way he faces" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: up again \d+\.\d s after the fall', label = "matching takes over when the get-up ends" },
 ]
-forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the fall is dropped)' }]
 
 [[scenario]]
 name = "codemod-motion-overhaul-idle"
@@ -562,6 +563,7 @@ args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading"
 run_seconds = 20
 expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: idle breaks: [1-9]\d* clips', label = "the bank's idle breaks are found" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: skeleton \d+: breathing, \d+ frames over Bip01 Spine', label = "the skeleton's breathing is built from GASP's breath clip (§8 breathing)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: skeleton \d+: the look follows GASP.s look poses \(21 cells, standing and crouched\) over Bip01 Spine, Bip01 Spine1, Bip01 Spine2, Bip01 Neck', label = "the player's look follows GASP's authored look poses (§8 head look)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: an idle break, M_Neutral_Stand_Idle_Break_v0\d \(\d+\.\d s\)', label = "standing still a while plays an idle break" },
 ]

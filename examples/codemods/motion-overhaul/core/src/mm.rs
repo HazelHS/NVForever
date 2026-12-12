@@ -687,6 +687,11 @@ impl Player {
         self.locked > 0.0
     }
 
+    /// Seconds left before a played clip lets matching search again.
+    pub fn lock_left(&self) -> f32 {
+        self.locked
+    }
+
     /// Whether the playing clip has reached its end (a non-looping one).
     pub fn at_end(&self, bank: &Bank) -> bool {
         let clip = &bank.clips[self.clip as usize];

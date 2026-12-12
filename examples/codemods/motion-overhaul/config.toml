@@ -112,6 +112,13 @@ type = "bool"
 default = true
 description = "The head look follows the authored look poses: the chest and spine turn with the neck and head (not while a weapon is drawn). Off, the neck and head turn alone."
 
+[breathing]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+description = "How strongly the chest, shoulders and head breathe while standing (0 none, up to 2): shallow and slow at rest, deep and fast after running or a sprint, easing back over half a minute."
+
 [look_yaw]
 type = "float"
 default = 70.0
