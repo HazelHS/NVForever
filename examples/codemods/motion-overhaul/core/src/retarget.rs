@@ -426,6 +426,41 @@ impl Rig {
         }
     }
 
+    /// Bends each leg of `local` so its ankle reaches its target (model
+    /// space; `None` leaves the leg), the foot keeping its turn in the world
+    /// (two-bone IK about the model's right, as [`Rig::pose_grounded`]).
+    /// Whether any leg moved.
+    pub fn place_ankles(&self, local: &mut [Pose], targets: [Option<V3>; 2], right: V3) -> bool {
+        let world_pose = self.world_pose(local);
+        let n = self.rest.len();
+        let mut changed = false;
+        for (leg, target) in self.legs.iter().zip(targets) {
+            let (Some([a, b, c]), Some(target)) = (*leg, target) else { continue };
+            if (world_pose[c].1 - target).length() < 0.01 {
+                continue;
+            }
+            let (ga, gb) = two_bone(
+                [world_pose[a].1, world_pose[b].1, world_pose[c].1],
+                target,
+                (world_pose[a].0, world_pose[b].0),
+                right,
+            );
+            let parent = usize::try_from(self.parents[a]).ok().filter(|&p| p < n);
+            let pr = parent.map_or(Q::IDENTITY, |p| world_pose[p].0);
+            local[a].0 = (pr.conj() * ga).normalized();
+            local[b].0 = (ga.conj() * gb).normalized();
+            local[c].0 = (gb.conj() * world_pose[c].0).normalized();
+            changed = true;
+        }
+        changed
+    }
+
+    /// The model's right for a pose turned by `yaw` (the simulation's lag,
+    /// [`Adjust::yaw`]): the knees' bend hint.
+    pub fn right(&self, yaw: f32) -> V3 {
+        Q::from_axis_angle(v3(0.0, 0.0, 1.0), yaw).rotate(self.frame.rotate(v3(1.0, 0.0, 0.0)))
+    }
+
     /// Turns each of `bones` in `local` with `anchor` instead of its parent:
     /// its world rotation in `before` (a world pose of the same skeleton)
     /// turned by the anchor's turn from `before` to `local`. The clavicles of
@@ -871,6 +906,21 @@ mod tests {
         rig.keep_world(&mut half, &before, &[1], 0.5);
         let angle = |l: &[Pose]| rig.world_pose(l)[1].0.dot(before[1].0).abs();
         assert!(angle(&half) > angle(&local) && angle(&half) < angle(&kept));
+    }
+
+    #[test]
+    fn a_placed_ankle_reaches_its_target_and_the_foot_keeps_its_turn() {
+        let rig = Rig::new(&leg_skeleton(), &leg_bank(v3(0.0, 0.0, -1.0))).unwrap();
+        let (mut local, before) = rig.pose(&[Q::IDENTITY; 2], V3::ZERO);
+        let ankle = rig.ankles(&before)[0].expect("an ankle");
+        let target = ankle + v3(0.0, 3.0, 2.0);
+        assert!(rig.place_ankles(&mut local, [Some(target), None], rig.right(0.0)));
+        let after = rig.world_pose(&local);
+        assert!(close(rig.ankles(&after)[0].unwrap(), target));
+        let foot = 3;
+        assert!(after[foot].0.dot(before[foot].0).abs() > 0.9999);
+        // Already there: nothing to do.
+        assert!(!rig.place_ankles(&mut local, [Some(target), None], rig.right(0.0)));
     }
 
     #[test]

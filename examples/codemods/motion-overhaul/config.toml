@@ -5,6 +5,22 @@ category = "Camera"
 default = true
 description = "Third person: the Camera Left Shoulder and Camera Right Shoulder controls (a tap of D-pad left or right on the controller; Hotkey 4 and Ammo Swap move to a hold) put the camera behind that shoulder."
 
+[camera_lag]
+type = "bool"
+label = "Camera lag"
+category = "Camera"
+default = true
+description = "Third person: the camera trails your turns and moves a little, as a spring arm does, by the two lags below. Off: it follows at once, as in the game."
+
+[camera_turn_lag]
+type = "float"
+label = "Rotation lag"
+category = "Camera"
+default = 0.06
+min = 0.0
+max = 1.0
+description = "Third person: seconds the camera takes to catch up with the view's turns (0 for none)."
+
 [camera_follow_lag]
 type = "float"
 label = "Follow lag"
@@ -12,16 +28,14 @@ category = "Camera"
 default = 0.12
 min = 0.0
 max = 1.0
-description = "Third person: seconds the camera takes to catch up with your moves, as a spring arm lags (0 for none)."
+description = "Third person: seconds the camera takes to catch up with your moves (0 for none)."
 
-[camera_turn_lag]
-type = "float"
-label = "Turn lag"
+[camera_lag_aiming]
+type = "bool"
+label = "Rotation lag while aiming"
 category = "Camera"
-default = 0.06
-min = 0.0
-max = 1.0
-description = "Third person: seconds the camera takes to catch up with the view's turns (0 for none; none while aiming)."
+default = false
+description = "Third person: the rotation lag stays on while you aim a gun. Off: aiming turns the camera at once, so the crosshair stays where your shots go."
 
 [camera_aim_zoom]
 type = "float"
@@ -329,6 +343,13 @@ label = "People move by their animation"
 category = "People"
 default = true
 description = "People animated by the overhaul move by their animation's own motion, as you do: a stumble or a get-up carries them. Off, their movement stays the game's."
+
+[foot_lock]
+type = "bool"
+label = "Foot locking"
+category = "Movement"
+default = true
+description = "Planted feet stay where they land while the body moves over them, so they do not slide; a foot lets go as its clip lifts it or the leg would stretch. Off: the feet go where the clips put them."
 
 [slide]
 type = "bool"

@@ -249,9 +249,12 @@ interface movement-control {
         shoulder-switch: bool,
         // Seconds the camera takes to follow the player's moves and the
         // view's turns (most of the way: a spring arm's lag); 0 for none, at
-        // most 1. The turn's lag stands aside while aiming.
+        // most 1.
         follow-lag: f32,
         turn-lag: f32,
+        // The turn's lag while a gun is aimed, seconds as above: 0 for none
+        // (the crosshair stays where the shots go), at most 1.
+        aim-turn-lag: f32,
         // Game units the camera comes nearer than the mouse wheel's distance
         // while a gun is aimed with the aiming camera on, 0 to 50 (0: no
         // nearer); it takes the place of the player's Aiming camera distance.

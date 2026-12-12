@@ -1098,8 +1098,9 @@ Pete's head turns. [design]
   (`bindings::SHOULDER_TAPS`, `Bindings::pad_binding`). The camera's spots, drawn, holstered
   and aiming, are mirrored behind the left shoulder and eased there as any change of spot.
   `follow-lag` and `turn-lag` (seconds, 0 to 1) are a spring arm's lags: the camera's pivot
-  and its turn reach 95 % of the player's in that time; the turn's lag stands aside while a
-  gun is aimed, and a jump of 300 units or more (a teleport) is not lagged
+  and its turn reach 95 % of the player's in that time; while a gun is aimed the turn's lag
+  is `aim-turn-lag` (0: none, the crosshair where the shots go; added 2026-12-12 for the
+  motion overhaul's "Rotation lag while aiming", the owner's choice), and a jump of 300 units or more (a teleport) is not lagged
   (`control::CameraByMod`, `place_camera`). `aim-zoom` (game units, 0 to 50) places the
   aiming spot that much nearer than the wheel's distance, in place of the player's Aiming
   camera distance, which the settings page then shows as set by a code mod

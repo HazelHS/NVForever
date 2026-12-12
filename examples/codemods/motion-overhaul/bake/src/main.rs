@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! motion-bake import  --profile P.toml --clips C.toml [--source DIR] --out BANK
+//!                     [--max-slide CM_PER_S] [--max-root-off PERCENT]
 //! motion-bake report  --bank BANK
 //! motion-bake preview --bank BANK --skeleton S.json [--png OUT.png] [--only a,b]
 //! ```
@@ -265,6 +266,55 @@ struct Baked {
     clip: Clip,
     /// Planted frames of each foot, for the report.
     planted: [usize; 2],
+    /// The validation (§4.2 step 7), with root motion only: how fast planted
+    /// feet move over the ground (cm/s), and how far the root's speed is from
+    /// the speed the planted feet give (percent).
+    slide: Option<f32>,
+    root_off: Option<f32>,
+}
+
+/// How fast planted feet move over the ground, cm/s: each foot's lowest point
+/// (ankle or toe; `low` says which) placed in the world by the root's place
+/// and turn (`root`: x, y, yaw, metres), over the middle half of each plant
+/// (a heel strike and a toe-off move the lowest point while it is still within
+/// the plant's height) where the same point stays lowest. `None` without root
+/// motion or plants.
+fn foot_slide(low: &[Vec<(V3, bool)>; 2], contact: &[Vec<bool>], root: &[[f32; 3]]) -> Option<f32> {
+    if root.is_empty() {
+        return None;
+    }
+    let world = |side: usize, f: usize| {
+        let (p, _) = low[side][f];
+        let r = root[f.min(root.len() - 1)];
+        let q = Q::from_axis_angle(v3(0.0, 0.0, 1.0), r[2]);
+        let w = q.rotate(p);
+        v3(w.x + r[0], w.y + r[1], 0.0)
+    };
+    let (mut moved, mut frames) = (0.0, 0usize);
+    for side in 0..2 {
+        let n = low[side].len();
+        let mut f = 0;
+        while f < n {
+            if !contact[side][f] {
+                f += 1;
+                continue;
+            }
+            let start = f;
+            while f < n && contact[side][f] {
+                f += 1;
+            }
+            // The plant start..f: its middle half.
+            let len = f - start;
+            let (a, b) = (start + len / 4, start + len - len / 4);
+            for g in a..b.saturating_sub(1) {
+                if low[side][g].1 == low[side][g + 1].1 {
+                    moved += (world(side, g + 1) - world(side, g)).length();
+                    frames += 1;
+                }
+            }
+        }
+    }
+    (frames > 0).then(|| moved / (frames as f32 / RATE) * 100.0)
 }
 
 fn bake_clip(
@@ -292,6 +342,7 @@ fn bake_clip(
     let mut rot = Vec::with_capacity(frames as usize * bones.len());
     let mut pelvis_off = Vec::with_capacity(frames as usize);
     let mut foot_pos: [Vec<V3>; 2] = [Vec::new(), Vec::new()];
+    let mut lowest: [Vec<(V3, bool)>; 2] = [Vec::new(), Vec::new()];
     let mut ankles: [Vec<V3>; 2] = [Vec::new(), Vec::new()];
     let mut root_places: Vec<[f32; 3]> = Vec::with_capacity(frames as usize);
     let mut rise: Vec<f32> = Vec::with_capacity(frames as usize);
@@ -319,6 +370,7 @@ fn bake_clip(
         for (side, (foot, toe)) in feet.iter().enumerate() {
             let (a, b) = (pose[*foot].1, pose[*toe].1);
             foot_pos[side].push(if a.z < b.z { a } else { b });
+            lowest[side].push(if a.z < b.z { (a, false) } else { (b, true) });
             ankles[side].push(a);
         }
     }
@@ -355,6 +407,18 @@ fn bake_clip(
     if !moves {
         root_places.clear();
     }
+    // Not the air's clips (jumps, slides, deaths, get-ups): their feet are not
+    // meant to stay put.
+    let slide = if gait == Gait::Air { None } else { foot_slide(&lowest, &contact, &root_places) };
+    // The root's mean ground speed against the planted feet's: travelling
+    // loops only (a start, a stop or a turn changes speed over the clip, and an
+    // idle has no feet speed to match).
+    let root_off = (entry.looping && !root_places.is_empty() && velocity.length() > 0.2).then(|| {
+        let (a, b) = (root_places[0], root_places[root_places.len() - 1]);
+        let secs = (root_places.len() - 1).max(1) as f32 / RATE;
+        let root_speed = (b[0] - a[0]).hypot(b[1] - a[1]) / secs;
+        (root_speed / velocity.length() - 1.0) * 100.0
+    });
     let feet_out: Vec<[V3; 2]> = ankles[0]
         .iter()
         .zip(&ankles[1])
@@ -387,6 +451,8 @@ fn bake_clip(
             contact[0].iter().filter(|c| **c).count(),
             contact[1].iter().filter(|c| **c).count(),
         ],
+        slide,
+        root_off,
     })
 }
 
@@ -479,6 +545,14 @@ fn import(args: &Args) -> Result<(), String> {
         .ok_or("the pelvis is not among the bones")? as u32;
 
     let mut clips = Vec::new();
+    // Validation limits, when given: a clip past either fails the bake.
+    let limit = |flag: &str| -> Result<Option<f32>, String> {
+        args.get(flag).map(|v| v.parse::<f32>().map_err(|e| format!("{flag} {v}: {e}"))).transpose()
+    };
+    let (max_slide, max_root_off) = (limit("--max-slide")?, limit("--max-root-off")?);
+    let mut failed: Vec<String> = Vec::new();
+    let mut slides: Vec<(f32, String)> = Vec::new();
+    let mut offs: Vec<(f32, String)> = Vec::new();
     println!(
         "profile {}: {} tracks, source leg {:.3} m, source forward {:?}",
         profile.name,
@@ -487,8 +561,8 @@ fn import(args: &Args) -> Result<(), String> {
         forward.to_array().map(|v| (v * 100.0).round() / 100.0)
     );
     println!(
-        "{:<34} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6} {:>7}",
-        "clip", "stance", "gait", "len s", "m/s", "travel", "steps", "planted"
+        "{:<34} {:>6} {:>6} {:>6} {:>6} {:>7} {:>6} {:>7} {:>7} {:>6}",
+        "clip", "stance", "gait", "len s", "m/s", "travel", "steps", "planted", "slide", "root"
     );
     for entry in &list.clip {
         let gait = Gait::parse(&entry.gait)
@@ -513,8 +587,10 @@ fn import(args: &Args) -> Result<(), String> {
         let baked = bake_clip(&source, &profile, &clip_frame, &bones, entry, gait, stance)?;
         let c = &baked.clip;
         let travel = c.velocity.x.atan2(c.velocity.y).to_degrees();
+        let slide = baked.slide.map_or("-".to_string(), |s| format!("{s:.1}"));
+        let root_off = baked.root_off.map_or("-".to_string(), |o| format!("{o:+.0}%"));
         println!(
-            "{:<34} {:>6} {:>6} {:>6.2} {:>6.2} {:>6.0}° {:>6} {:>3}/{:<3}",
+            "{:<34} {:>6} {:>6} {:>6.2} {:>6.2} {:>6.0}° {:>6} {:>3}/{:<3} {:>7} {:>6}",
             c.name,
             entry.stance,
             entry.gait,
@@ -523,8 +599,22 @@ fn import(args: &Args) -> Result<(), String> {
             travel,
             c.cycles.len(),
             baked.planted[0],
-            baked.planted[1]
+            baked.planted[1],
+            slide,
+            root_off
         );
+        if let Some(s) = baked.slide {
+            slides.push((s, c.name.clone()));
+            if max_slide.is_some_and(|m| s > m) {
+                failed.push(format!("{}: planted feet slide {s:.1} cm/s", c.name));
+            }
+        }
+        if let Some(o) = baked.root_off {
+            offs.push((o.abs(), c.name.clone()));
+            if max_root_off.is_some_and(|m| o.abs() > m) {
+                failed.push(format!("{}: the root's speed {o:+.0}% off the feet's", c.name));
+            }
+        }
         if !matches!(gait, Gait::Idle | Gait::Air | Gait::Other) && c.speed() > 0.2 {
             let off = (travel - entry.angle + 540.0).rem_euclid(360.0) - 180.0;
             if off.abs() > 30.0 {
@@ -535,6 +625,22 @@ fn import(args: &Args) -> Result<(), String> {
             }
         }
         clips.push(baked.clip);
+    }
+    // The validation's summary: the median and the worst of each measure.
+    for (what, unit, list) in [("planted feet slide", "cm/s", &mut slides), ("root speed off the feet's", "%", &mut offs)] {
+        if list.is_empty() {
+            continue;
+        }
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (worst, name) = &list[list.len() - 1];
+        println!(
+            "validation: {what}: median {:.1} {unit}, worst {worst:.1} {unit} ({name}), over {} clips",
+            list[list.len() / 2].0,
+            list.len()
+        );
+    }
+    if !failed.is_empty() {
+        return Err(format!("{} clips past the validation limits, no bank written:\n  {}", failed.len(), failed.join("\n  ")));
     }
     let bank = Bank {
         tracks,

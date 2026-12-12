@@ -26,6 +26,7 @@ use motion_core::bank::{Bank, Clip, Gait, Stance};
 use motion_core::breath::Breath;
 use motion_core::graph::{Blend, LocoState, Locomotion};
 use motion_core::kick::{self, Kick};
+use motion_core::lock::FootLock;
 use motion_core::lod;
 use motion_core::look::{self as look_mod, Look, LookLimits, LookSet, Offsets};
 use motion_core::math::{QAccum, Q, V3};
@@ -227,6 +228,23 @@ const SLIDE_INTO_FOR: f32 = 0.4;
 /// to a crouch moving, to a stand still, to a run (the hips are up by then)
 /// [observed: as above].
 const SLIDE_OUT_HOLD: [f32; 4] = [0.6, 0.45, 1.0, 0.65];
+/// A hit's push against a shot's: the engine's `force` (the struck part's
+/// change of speed, units/s: a shot 140, a melee blow 220, a power attack
+/// 352 [observed: engine combat.rs SHOT_PUSH, MELEE_PUSH, POWER_PUSH]) over a
+/// shot's, kept within 0.5 to 3; 1 when the engine sends none (the player's
+/// hits) [design].
+const HIT_FORCE_SHOT: f32 = 140.0;
+fn hit_share(force: f32) -> f32 {
+    if force.is_finite() && force > 0.0 {
+        (force / HIT_FORCE_SHOT).clamp(0.5, 3.0)
+    } else {
+        1.0
+    }
+}
+
+/// Foot locking's holds counted before an actor's are logged.
+const LOCK_TOLD_AT: u32 = 20;
+
 /// How long a slide may be off the ground (a bump, a dip at speed) before the
 /// air takes it, seconds [design; observed: a first-person slide downhill in
 /// Goodsprings left the ground for a frame at 220 units/s, smoke 2026-12-12].
@@ -902,6 +920,9 @@ struct Pending {
     sprint: bool,
     /// Foot IK: the ground under each foot against the body's (left, right).
     ground: [f32; 2],
+    /// Planted feet may be held (on the ground, walking or standing, in
+    /// full detail; not crossing, sliding, falling or in the air).
+    lock_feet: bool,
     /// The simulation's yaw lag and lean.
     adjust: Adjust,
     /// The capsule move asked for this frame (world x, y).
@@ -917,7 +938,8 @@ struct Pending {
     weapon_type: String,
     /// Hits taken since the last frame: the body part, the kick's pitch and yaw.
     flinches: Vec<(String, f32, f32)>,
-    /// The same hits in the world: where they struck and the way they went.
+    /// The same hits in the world: where they struck and the way they went,
+    /// its length the push's size ([`hit_share`]).
     hits: Vec<(String, V3, V3)>,
 }
 
@@ -1259,6 +1281,13 @@ struct Motion {
     /// `slide_first_person`).
     slide_on: bool,
     slide_first_person: bool,
+    /// Foot locking (config `foot_lock`), each actor's two feet, and the
+    /// actors whose first hold was logged.
+    foot_lock: bool,
+    locks: HashMap<u32, [FootLock; 2]>,
+    /// Each actor's holds so far (count, seconds, the most off), logged once
+    /// at [`LOCK_TOLD_AT`].
+    lock_told: HashMap<u32, (u32, f32, f32)>,
     debug_shown: bool,
     /// Co-op ([`follow`]): the playback written for each actor last, the
     /// host's followed last, and the actors whose following was logged.
@@ -1585,7 +1614,9 @@ fn react_step(
                 };
                 let at = pos[usize::from(near)];
                 let point = if (*point - at).length() <= PUSH_ON_BODY { *point } else { at };
+                let share = way.length();
                 let way = way.normalized().unwrap_or(V3 { x: 0.0, y: 0.0, z: 0.0 });
+                let push = push * share;
                 let modes: Vec<(u16, BodyMode)> = bodies.iter().map(|&b| (b, BodyMode::Powered)).collect();
                 let _ = physical_rig::set_modes(actor, &modes);
                 let _ = physical_rig::impulse_at(
@@ -1601,10 +1632,11 @@ fn react_step(
                     r.most = 0.0;
                 }
                 info(&format!(
-                    "motion-overhaul: {actor:08X}: a hit to the {} loosens {} and pushes {}",
+                    "motion-overhaul: {actor:08X}: a hit to the {} loosens {} and pushes {}, {}",
                     if part.is_empty() { "body" } else { part.as_str() },
                     bodies.iter().map(|&b| map.names[usize::from(b)].as_str()).collect::<Vec<_>>().join(", "),
-                    map.names[usize::from(near)]
+                    map.names[usize::from(near)],
+                    if share > 0.0 { format!("{share:.1} times a shot's push") } else { "no way told, so not at all".to_string() }
                 ));
             }
         }
@@ -2150,13 +2182,17 @@ fn look_for_npcs(dt: f32) {
 fn send_movement_settings(movement: MovementClaim) {
     // The third-person camera: the shoulder switch (a tap of the D-pad's sides) and a
     // spring arm's lag.
+    // Camera lag off: none; the turn's lag while aiming only if asked.
+    let lag_on = config::get_bool("camera_lag").unwrap_or(true);
     let lag = |key: &str, default: f32| {
-        config::get_float(key).map_or(default, |v| v as f32).clamp(0.0, 1.0)
+        if lag_on { config::get_float(key).map_or(default, |v| v as f32).clamp(0.0, 1.0) } else { 0.0 }
     };
+    let turn_lag = lag("camera_turn_lag", 0.06);
     let camera = CameraSpec {
         shoulder_switch: config::get_bool("camera_shoulder_switch").unwrap_or(true),
         follow_lag: lag("camera_follow_lag", 0.12),
-        turn_lag: lag("camera_turn_lag", 0.06),
+        turn_lag,
+        aim_turn_lag: if config::get_bool("camera_lag_aiming").unwrap_or(false) { turn_lag } else { 0.0 },
         aim_zoom: config::get_float("camera_aim_zoom").map_or(50.0, |v| v as f32).clamp(0.0, 50.0),
         crosshair_dot: if config::get_bool("crosshair_dot").unwrap_or(true) {
             config::get_float("crosshair_dot_size").map_or(3.0, |v| v as f32).clamp(2.0, 5.0)
@@ -2166,10 +2202,11 @@ fn send_movement_settings(movement: MovementClaim) {
     };
     match movement_control::set_camera(movement, camera) {
         Ok(()) => info(&format!(
-            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s, aim zoom {:.0}, crosshair dot {:.0}",
+            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s ({:.2} s aiming), aim zoom {:.0}, crosshair dot {:.0}",
             if camera.shoulder_switch { "on" } else { "off" },
             camera.follow_lag,
             camera.turn_lag,
+            camera.aim_turn_lag,
             camera.aim_zoom,
             camera.crosshair_dot
         )),
@@ -2427,6 +2464,18 @@ impl Motion {
         }
         self.slide_on = slide_on;
         self.slide_first_person = slide_first_person;
+        let foot_lock = config::get_bool("foot_lock").unwrap_or(true);
+        if self.curve_age.is_none() || foot_lock != self.foot_lock {
+            say(&format!(
+                "motion-overhaul: {}",
+                if foot_lock {
+                    "planted feet are held where they land until the clip lifts them"
+                } else {
+                    "no foot locking: the feet go where the clips put them"
+                }
+            ));
+        }
+        self.foot_lock = foot_lock;
         let down_on = config::get_bool("fall_down_pose").unwrap_or(true);
         if self.curve_age.is_none() || down_on != self.down_on {
             say(&format!(
@@ -3153,6 +3202,7 @@ impl CodeModV04 for MotionOverhaul {
         motion.deaths.retain(|a, _| kept.contains(a));
         motion.balances.retain(|a, _| kept.contains(a));
         motion.anim_center.retain(|a, _| kept.contains(a));
+        motion.locks.retain(|a, _| kept.contains(a));
         let mut searches = 0;
         for frame in frames {
             let reduced = frame.actor != PLAYER && !motion.full.contains(&frame.actor);
@@ -4071,6 +4121,13 @@ impl CodeModV04 for MotionOverhaul {
                             crouched: sneaking,
                             sprint: frame.intent.speed_class == SpeedClass::Sprint,
                             ground: feet,
+                            lock_feet: frame.ground.grounded
+                                && !reduced
+                                && !airborne
+                                && crossing.is_none()
+                                && sliding.is_none()
+                                && rising.is_none()
+                                && !down,
                             adjust,
                             planned: moved,
                             speed: sim.speed(),
@@ -4109,11 +4166,14 @@ impl CodeModV04 for MotionOverhaul {
                                 .iter()
                                 .filter(|_| !down)
                                 .filter_map(|e| match e {
-                                    AnimEvent::HitTaken(hit) => Some((
-                                        hit.body_part.clone(),
-                                        V3 { x: hit.point.x, y: hit.point.y, z: hit.point.z },
-                                        V3 { x: hit.direction.x, y: hit.direction.y, z: hit.direction.z },
-                                    )),
+                                    AnimEvent::HitTaken(hit) => {
+                                        let share = hit_share(hit.force);
+                                        Some((
+                                            hit.body_part.clone(),
+                                            V3 { x: hit.point.x, y: hit.point.y, z: hit.point.z },
+                                            V3 { x: hit.direction.x * share, y: hit.direction.y * share, z: hit.direction.z * share },
+                                        ))
+                                    }
                                     _ => None,
                                 })
                                 .collect(),
@@ -4286,12 +4346,47 @@ impl CodeModV04 for MotionOverhaul {
             let Some(Some(target)) = motion.targets.get(&post.skeleton_id) else {
                 continue;
             };
-            let (mut local, _) = target.rig.pose_grounded(
+            let (mut local, grounded) = target.rig.pose_grounded(
                 &pending.rot,
                 pending.pelvis,
                 pending.ground,
                 &pending.adjust,
             );
+            // Foot locking: a planted foot held where it landed (core `lock`).
+            if motion.foot_lock && pending.lock_feet {
+                let (s, c) = post.root.yaw.sin_cos();
+                let [rx, ry, rz] = [post.root.pos.x, post.root.pos.y, post.root.pos.z];
+                let locks = motion.locks.entry(post.actor).or_default();
+                let mut targets = [None; 2];
+                for (side, ankle) in target.rig.ankles(&grounded).into_iter().enumerate() {
+                    let Some(p) = ankle else { continue };
+                    // The model's +X is the actor's right, +Y its heading.
+                    let w = V3 { x: rx + p.x * c + p.y * s, y: ry - p.x * s + p.y * c, z: rz + p.z };
+                    let (at, released) = locks[side].step(w, dt);
+                    if locks[side].holds() {
+                        let (dx, dy) = (at.x - rx, at.y - ry);
+                        targets[side] = Some(V3 { x: dx * c - dy * s, y: dx * s + dy * c, z: p.z });
+                    }
+                    if let Some(r) = released {
+                        let told = motion.lock_told.entry(post.actor).or_default();
+                        told.0 += 1;
+                        told.1 += r.secs;
+                        told.2 = told.2.max(r.most);
+                        if told.0 == LOCK_TOLD_AT {
+                            info(&format!(
+                                "motion-overhaul: {:08X}: {} planted feet held where they landed, {:.2} s each on average, at most {:.1} units from where the clips had them",
+                                post.actor,
+                                told.0,
+                                told.1 / told.0 as f32,
+                                told.2
+                            ));
+                        }
+                    }
+                }
+                target.rig.place_ankles(&mut local, targets, target.rig.right(pending.adjust.yaw));
+            } else {
+                motion.locks.remove(&post.actor);
+            }
             // The weapon aim eases in on a draw and out on a holster.
             let share = motion.aim.entry(post.actor).or_insert(0.0);
             let step = dt / AIM_EASE;

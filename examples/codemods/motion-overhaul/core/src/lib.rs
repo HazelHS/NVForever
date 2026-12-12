@@ -11,6 +11,7 @@ pub mod fall;
 pub mod follow;
 pub mod graph;
 pub mod kick;
+pub mod lock;
 pub mod lod;
 pub mod look;
 pub mod math;

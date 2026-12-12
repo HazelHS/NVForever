@@ -751,6 +751,8 @@ pub struct CameraSpec {
     /// Seconds, 0 to [`MAX_CAMERA_LAG`].
     pub follow_lag: f32,
     pub turn_lag: f32,
+    /// The turn's lag while a gun is aimed (0: none).
+    pub aim_turn_lag: f32,
     /// Game units nearer than the wheel's distance while aiming, 0 to [`MAX_AIM_ZOOM`].
     pub aim_zoom: f32,
     /// The third-person crosshair as a dot this many HUD units across, 0 (the player's
@@ -772,7 +774,7 @@ impl CameraSpec {
         let lag = |v: f32| if v.is_finite() { v.clamp(0.0, MAX_CAMERA_LAG) } else { 0.0 };
         let near = if self.aim_zoom.is_finite() { self.aim_zoom.clamp(0.0, MAX_AIM_ZOOM) } else { 0.0 };
         let dot = if self.crosshair_dot.is_finite() && self.crosshair_dot > 0.0 { self.crosshair_dot.clamp(1.0, MAX_CROSSHAIR_DOT) } else { 0.0 };
-        CameraSpec { follow_lag: lag(self.follow_lag), turn_lag: lag(self.turn_lag), aim_zoom: near, crosshair_dot: dot, ..self }
+        CameraSpec { follow_lag: lag(self.follow_lag), turn_lag: lag(self.turn_lag), aim_turn_lag: lag(self.aim_turn_lag), aim_zoom: near, crosshair_dot: dot, ..self }
     }
 }
 

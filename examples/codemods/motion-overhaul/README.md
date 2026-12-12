@@ -298,6 +298,11 @@ cargo build --release -p motion-bake
 
   `motion-bake report` prints each clip's root travel and turn, or "no root
   motion".
+- **Validation.** Each clip's line ends with `slide` (how fast its planted
+  feet move over the ground, cm/s) and `root` (on travelling loops, the root's
+  speed against the feet's), and a summary gives the median and the worst.
+  `--max-slide CM_PER_S` and `--max-root-off PERCENT` fail the bake when a clip
+  is past them; without them it only reports (anim-overhaul-mod.md §4.2).
 - **Bank version.** The bank is version 4 (each clip keeps its root's
   height, for climbs and vaults); bake a bank from before again.
   `motion-bake report --bank <bank> --frames <part of a clip name>` prints a

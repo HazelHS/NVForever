@@ -421,6 +421,7 @@ impl movement_control::Host for Data {
             shoulder_switch: spec.shoulder_switch,
             follow_lag: spec.follow_lag,
             turn_lag: spec.turn_lag,
+            aim_turn_lag: spec.aim_turn_lag,
             aim_zoom: spec.aim_zoom,
             crosshair_dot: spec.crosshair_dot,
         }

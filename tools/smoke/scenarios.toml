@@ -465,6 +465,23 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-camera-lag"
+source = "[design] Motion overhaul camera lag (examples/codemods/motion-overhaul/config.toml camera_lag, camera_turn_lag, camera_follow_lag, camera_lag_aiming; WIT camera-spec aim-turn-lag; engine nvf-play control.rs place_camera): the camera's rotation and follow lags as sliders, on or off, and the rotation lag kept while aiming when asked [design: owner 2026-12-12, a spring arm's lag like UE5's, aiming an extra toggle]"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The settings by the test aid NVF_PLAY_TEST_CODEMOD_INI: rotation lag 0.2 s, follow lag 0.3 s, kept while aiming; the engine's camera line names all three. The feel is checked by hand in play"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "camera"]
+paths = ["examples/codemods/motion-overhaul/config.toml", "engine/nvf-play/src/control.rs", "crates/fnv-codemod/src/phase4a.rs"]
+env = { NVF_PLAY_TEST_CODEMOD_INI = "[motion-overhaul]|camera_lag = true|camera_turn_lag = 0.2|camera_follow_lag = 0.3|camera_lag_aiming = true", NVF_PLAY_TEST_CONTROL = "3:view" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 10
+expect = [
+  { text = "code-mod settings: the test aid lays", label = "the run's settings are laid over codemods.ini" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: the camera: shoulder switch on, follow lag 0.30 s, turn lag 0.20 s (0.20 s aiming)", label = "the mod sends the two lags and keeps the rotation lag while aiming" },
+  { text = "code mods: the third-person camera: shoulder switch on, follow lag 0.30 s, turn lag 0.20 s (0.20 s aiming)", label = "the engine takes them (movement-control.set-camera aim-turn-lag)" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed)' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-slide-first-person"
 source = "[design] Motion overhaul slides in first person (examples/codemods/motion-overhaul/src/lib.rs slide_step, config slide_first_person): crouching while moving at a sprint's pace in first person slides the capsule on, the speed worn down by friction, with no clips (the game's view shows it) [design: owner 2026-12-12, the slide optional and in first person too]"
 note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The slide scenario's sprint and crouch in first person (the game starts there), the view turned to 90 degrees (facing 180, the first-person run slid off a ledge at 1.2 s, ending off the ground; smoke 2026-12-12): Sprint bound to G at 3 s, the player runs ahead from 6 s, G held from 6.3 s sprints, the crouch at 8.5 s slides; still crouched and pushing ahead, it ends at the friction's floor; stop at 13 s"
@@ -496,7 +513,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: traversal: (\d+) hurdle, vault and mantle clips', range = [3, 9], label = "the bank's traversal clips are found" },
   { text = "codemod[motion-overhaul]: motion-overhaul: the controller's Sprint button toggles a sprint", label = "the mod asks for the controller sprint toggle (movement-control.set-sprint)" },
   { text = "code mods: a mod holding the player's movement makes the controller's Sprint button a toggle", label = "the engine takes the mod's sprint toggle" },
-  { re = 'code mods: the third-person camera: shoulder switch on, follow lag 0\.\d\d s, turn lag 0\.\d\d s, aim zoom 50, crosshair a dot 3 across', label = "the engine takes the mod's camera, its aiming zoom and its crosshair dot (movement-control.set-camera)" },
+  { re = 'code mods: the third-person camera: shoulder switch on, follow lag 0\.\d\d s, turn lag 0\.\d\d s \(0\.00 s aiming\), aim zoom 50, crosshair a dot 3 across', label = "the engine takes the mod's camera, its aiming zoom and its crosshair dot (movement-control.set-camera)" },
   { re = 'code mods: back-carried weapons hang in a sling from the chest: grip at \(-11, 8, -15\) from it', label = "the engine takes the mod's sling (movement-control.set-holster)" },
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: (hurdle|vault) over \d\.\d\d m, \d\.\d\d m ahead \(at a sprint\): M_Neutral_Traversal_', label = "a sprint at a fence crosses it with no jump" },

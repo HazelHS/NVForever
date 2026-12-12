@@ -172,7 +172,41 @@ time:
 - the pelvis lowered when a foot must reach lower;
 - two-bone IK on each leg.
 
-That is §8 step 5, heights only. The validation thresholds (7) are not built.
+That is §8 step 5, heights only.
+
+**Foot locking** (step 6 at run time, as built 2026-12-12; core `lock`, config
+`foot_lock`, Movement, on). The bake keeps the source's feet; what slides in game is the
+gap between the clip's travel and the capsule's (play rate, blends, the simulation's turn).
+After the ground IK, each foot of an actor walking or standing in full detail (not
+crossing, sliding, falling or in the air) is watched in the world: when the clip's ankle
+almost stops (under 30 units/s on the ground and up), its place is held, and the leg bends
+by two-bone IK to keep it there on the ground plane (the height stays the clip's and the
+ground IK's; `Rig::place_ankles`). It lets go when the clip lifts it (over 60 units/s) or
+the held place lies 10 units from the clip's foot, easing in over 0.08 s and out over
+0.15 s. The ankle's speeds are averaged over 0.05 s: NPCs' capsules move in the physics'
+steps, and unaveraged their holds broke after 0.06 to 0.13 s. Logged once an actor after
+20 holds: "20 planted feet held where they landed, S s each on average, at most N units
+from where the clips had them"; in the main and crowd smokes 0.37 to 0.73 s, at most 10
+[observed 2026-12-12]. [design; values by eye, our own after the common practice of
+locking planted feet]
+
+**Validation** (step 7, as built 2026-12-12; `motion-bake import`). Each clip's line
+ends with two measures, for clips with root motion and not of the air (jumps, slides,
+deaths and get-ups do not keep their feet still):
+- **slide**: how fast the planted feet move over the ground, cm/s: each foot's lowest
+  point (ankle or toe) placed in the world by the root's place and turn, over the middle
+  half of each plant (a heel strike and a toe-off move the lowest point while it is still
+  within 3 cm of the ground);
+- **root**: on travelling loops, how far the root's mean speed is from the speed the
+  planted feet give (a start, a stop or a turn changes speed over the clip).
+Bone length needs no measure: the retarget turns bones and never stretches them, so the
+target's lengths are kept by construction. A summary gives each measure's median and
+worst. `--max-slide CM_PER_S` and `--max-root-off PERCENT` fail the bake, writing no bank,
+when a clip is past them; without them it only reports. On the GASPALS bank: slide median
+7.7 cm/s, worst 103 (`M_Neutral_Run_Loop_B`); root median 5.7 %, worst 28 % (the walk
+loops' roots run ahead of their feet, `M_Neutral_Walk_Loop_F` 2.0 m/s against 1.62)
+[observed 2026-12-12]. In game the play rate follows the feet's speed (§7.4), so the
+roots' lead does not show as sliding. [design]
 
 1. **Rest-pose alignment**: put source and target in the same reference pose (T or A),
    then express every source rotation as a change from its rest pose.
@@ -640,6 +674,16 @@ those buttons; and a spring arm's lag, 0.12 s behind the player's moves and 0.06
 the view's turns (none while aiming) [design: owner 2026-12-10, "similar to that of the
 spring arm found in UE5"].
 
+**Camera lag settings** (2026-12-12, the owner: the lag optional in the menu, a slider for
+the rotation lag and one for the follow lag, and a toggle for it while aiming). Camera:
+`camera_lag` (on), `camera_turn_lag` "Rotation lag" (0.06 s), `camera_follow_lag` "Follow
+lag" (0.12 s) and `camera_lag_aiming` "Rotation lag while aiming" (off). Off, the camera
+follows at once; the aiming toggle sends the rotation lag as `camera-spec.aim-turn-lag`,
+which the engine uses while a gun is aimed in place of none (code-mods-0.4-animation.md
+§29). The follow lag applies while aiming either way. Smoke
+`codemod-motion-overhaul-camera-lag` sees 0.2, 0.3 and 0.2 s reach the engine [observed
+2026-12-12]; the feel is for play. [design]
+
 **Holster** (as built, 2026-12-10; config `holster_*`, on by default). Through
 `movement-control.set-holster` (code-mods-0.4-animation.md §30): a weapon the game carries
 on the back hangs in a sling at the left side instead, as Metal Gear Solid V carries a
@@ -724,7 +768,12 @@ turned off on them (`set-hit-reactions(actor, false)`). On a `hit-taken` (core
   [observed: 2026-12-11, smoke `codemod-motion-overhaul-flinch`].
 - **The push**: `impulse-at` on the struck body, at the hit's point when it lies within
   40 units of the body, else at the body, the way the hit travelled, `hit_push` (6000,
-  0 off: no rig, the game's staggers) mass × units/s.
+  0 off: no rig, the game's staggers) mass × units/s, times the hit's `force` against a
+  shot's (2026-12-12): the engine sends the struck part's change of speed, a shot 140
+  units/s, a melee blow 220, a power attack 352 [observed: engine combat.rs], so a blow
+  pushes 1.6 times a shot and a power attack 2.5 times, kept within 0.5 to 3; a hit with
+  no force (the player's) pushes 1 time, one with no way told not at all (`hit_share`;
+  logged "N times a shot's push"). [design]
 - **Motors**: each frame, every loose body's target is its bone's rotation relative to
   its joint parent's bone in the mod's final pose (after foot IK, aim, recoil and head
   look). Stiffness 120 for 0.15 s, then a smooth rise to 2500 over 0.35 s, damping
@@ -767,9 +816,8 @@ back to the wish, the capsule moves the step, and motion matching picks the clip
 catch it, the lean following the change. Not while crossing, in the air or sliding;
 NPCs' movement is the game's, so not on them. Smoke `codemod-motion-overhaul-flinch`
 sees the torso's 70 (the hit aid's limb option does not reach the player's hit
-location, so a leg hit is not seen there). Not built yet: the balance controller of
-§9.3 (it needs `center-of-mass` and contacts), falling, down and getting up; a hit's
-`force` does not size the push.
+location, so a leg hit is not seen there). Built later: the balance (§9.10), falling,
+down and getting up (§9.6); a hit's push sized by its force (§9.5).
 
 ### 9.6 As built: falling and getting up (milestone E, 2026-12-11)
 
@@ -1145,8 +1193,10 @@ its order, the order the Code Mods tab shows them):
 | Key | Heading | Label | Type | Default |
 |---|---|---|---|---|
 | `camera_shoulder_switch` | Camera | Shoulder switch | bool | true |
+| `camera_lag` | Camera | Camera lag | bool | true |
+| `camera_turn_lag` | Camera | Rotation lag | float 0 to 1 | 0.06 |
 | `camera_follow_lag` | Camera | Follow lag | float 0 to 1 | 0.12 |
-| `camera_turn_lag` | Camera | Turn lag | float 0 to 1 | 0.06 |
+| `camera_lag_aiming` | Camera | Rotation lag while aiming | bool | false |
 | `camera_aim_zoom` | Camera | Aiming zoom | float 0 to 50 | 50 |
 | `crosshair_dot` | Camera | Dot crosshair | bool | true |
 | `crosshair_dot_size` | Camera | Dot size | float 2 to 5 | 3 |

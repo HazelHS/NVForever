@@ -834,13 +834,15 @@ pub struct SprintByMod {
 /// - `aim_zoom`: the aiming spot's distance, as nearer than the wheel's;
 /// - `crosshair_dot`: the third-person crosshair as a dot of that size;
 /// - `follow_lag`, `turn_lag`: a spring arm's lag, seconds the camera takes to follow most
-///   of the player's moves and the view's turns ([`lag_share`]); the turn's lag stands
-///   aside while a gun is aimed, so the crosshair stays where the shots go.
+///   of the player's moves and the view's turns ([`lag_share`]); while a gun is aimed the
+///   turn's lag is `aim_turn_lag` (0 by default, so the crosshair stays where the shots go;
+///   owner 2026-12-12, a lag while aiming the player's choice).
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct CameraByMod {
     pub shoulder_switch: bool,
     pub follow_lag: f32,
     pub turn_lag: f32,
+    pub aim_turn_lag: f32,
     /// The camera is behind the left shoulder.
     pub left: bool,
     /// While a mod sets the camera: how much nearer than the wheel's distance the aiming
@@ -1866,10 +1868,10 @@ pub fn place_camera(
     let pitch = (p.pitch + o.pitch).clamp(pitch_lo, pitch_hi);
     let pivot = body.pivot.unwrap_or(eye);
     // A mod's spring arm ([`CameraByMod`]): the camera follows the pivot and the view's turn
-    // a little late; the turn at once while a gun is aimed.
+    // a little late; while a gun is aimed, the turn by the mod's aiming lag (none unless set).
     let dt = time.delta_secs();
     let (lag_pivot, lag_view) = &mut *lagged;
-    let (follow, turn) = by_mod.as_deref().map_or((0.0, 0.0), |m| (m.follow_lag, if gun_aimed { 0.0 } else { m.turn_lag }));
+    let (follow, turn) = by_mod.as_deref().map_or((0.0, 0.0), |m| (m.follow_lag, if gun_aimed { m.aim_turn_lag } else { m.turn_lag }));
     let arm_pivot = match *lag_pivot {
         Some(l) if follow > 0.0 && (0..3).map(|i| (pivot[i] - l[i]).powi(2)).sum::<f32>() < LAG_SNAP * LAG_SNAP => {
             let k = lag_share(follow, dt);
