@@ -542,11 +542,12 @@ env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyP
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 14
 expect = [
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: getting up: 2 clips; reaching to break a fall: 4 ways', label = "the bank's get-up and reaching clips are found" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: getting up: 20 clips \(8 standing, 4 walking, 4 running, 4 crouched\); reaching to break a fall: 4 ways', label = "the bank's get-up and reaching clips are found" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: skeleton \d+: get-ups measured: M_', label = "the get-ups are measured on the skeleton (how each first pose lies, when it is up)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a hit crippling the .*Leg.* fells it', label = "the crippling hit fells Easy Pete" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: falling, it reaches (forward|right|back|left) to break the fall \(M_ragdoll_reach_', label = "falling, his arms reach the way he tips" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: down after \d\.\d s: the body goes limp', label = "down, the body goes limp" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after \d+\.\d s, face (up|down); gets up by M_Neutral_GetUp_(Back|Front)', label = "once he lies still he gets up by the clip for the way he faces" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after \d+\.\d s, (face up|face down|on its side) \(roll -?\d+°\); gets up (standing|walking|running|crouched) by M_(Neutral_GetUp|ragdoll_getup)_\w+ \(its first pose \d+° off, up at \d+\.\d s\)', label = "once he lies still he gets up by the clip whose first pose lies as he does" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: up again \d+\.\d s after the fall', label = "matching takes over when the get-up ends" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the fall is dropped)' }]

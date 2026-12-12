@@ -129,15 +129,20 @@ fn npc_weapons(
         if !frame.npc_headings.is_empty() {
             frame.npc_headings.clear();
         }
+        if !frame.npc_feet.is_empty() {
+            frame.npc_feet.clear();
+        }
         frame.npc_busy.clear();
         return;
     }
     // Each NPC's heading, as `nav.rs` turns its body (`tr_heading`), and those
     // the engine animates itself for now: playing a special idle or on furniture.
     frame.npc_headings.clear();
+    frame.npc_feet.clear();
     frame.npc_busy.clear();
     for (rig, t, idle) in &turned {
         frame.npc_headings.insert(rig.reference, crate::nav::tr_heading(t));
+        frame.npc_feet.insert(rig.reference, t.translation.to_array());
         if idle.is_some_and(|i| i.0.cur.is_some()) {
             frame.npc_busy.insert(rig.reference);
         }

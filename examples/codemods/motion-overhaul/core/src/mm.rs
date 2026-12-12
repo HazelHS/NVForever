@@ -672,6 +672,17 @@ impl Player {
         self.since_search = 0.0;
     }
 
+    /// Plays `clip` like [`Player::play`] but cut in, with no blend from the
+    /// pose shown: for a clip that starts where the body already is (a
+    /// get-up from the fallen body's pose), where a blend from the last
+    /// animated pose would pass through the air.
+    pub fn cut_to(&mut self, bank: &Bank, clip: u32, time: f32, lock: f32) {
+        self.last = None;
+        self.offset.clear();
+        self.offset_pelvis = V3::ZERO;
+        self.play(bank, clip, time, lock);
+    }
+
     /// Holds the playing clip `lock` seconds more from now, with no search.
     pub fn hold(&mut self, lock: f32) {
         self.locked = lock.max(0.0);

@@ -3413,3 +3413,134 @@ file = "M_Additive_Stand_Breath"
 gait = "air"
 angle = 0
 loop = true
+
+# Getting up from a ragdoll (GASPALS): lying on the back, front or a side,
+# ending standing, crouched, walking or running, or rolling up. The mod
+# picks by the first pose against the fallen body (src/lib.rs fall_down).
+[[clip]]
+file = "M_ragdoll_getup_stand_B"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_stand_F"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_stand_L"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_stand_R"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_walk_B"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_walk_F"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_walk_L"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_walk_R"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_run_B"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_run_F"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_run_L"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_run_R"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_crouch_B"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_crouch_F"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_crouch_L"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_crouch_R"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_roll_L"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_getup_roll_R"
+gait = "air"
+angle = 0
+loop = false
+
+# Lying poses (GASPALS): the body powered toward them once down.
+[[clip]]
+file = "M_ragdoll_poses_OnGround"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_poses_injured"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_ragdoll_poses_rolling"
+gait = "air"
+angle = 0
+loop = false
+

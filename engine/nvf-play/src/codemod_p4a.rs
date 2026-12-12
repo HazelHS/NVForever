@@ -587,6 +587,10 @@ impl MotionStats {
 /// The motion tier's per-frame state shared by both stages.
 #[derive(Resource, Default)]
 pub struct MotionFrame {
+    /// Claimed actors not sent last frame and why (logged when it changes).
+    unsent: HashMap<u32, &'static str>,
+    /// Actors claimed last frame (a claim's end is logged).
+    claimed: HashSet<u32>,
     /// Per (mod, actor) state blob the mod returned last frame.
     states: HashMap<(String, u32), Vec<u8>>,
     /// Skeleton id last sent per (mod, actor).
@@ -660,6 +664,10 @@ pub struct MotionFrame {
     /// so a mod's foot rays and look points face the way the NPC does, standing
     /// too (before 2026-12-11 a standing NPC was sent a yaw of 0).
     pub npc_headings: HashMap<u32, f32>,
+    /// Each drawn NPC's feet (game units), from its transform: where an NPC
+    /// standing without a walking body is sent ([`npc_standing_frame`]), so a
+    /// mod keeps posing a claimed NPC the residents stopped walking.
+    pub npc_feet: HashMap<u32, [f32; 3]>,
     /// NPCs the engine animates itself for now: on furniture, or playing a
     /// special idle (a package's or a script's). Sent suspended (`scripted`),
     /// so a mod's locomotion does not take their pose.
@@ -1334,6 +1342,38 @@ fn npc_frame(
     }
 }
 
+/// The frame of an NPC standing without a walking body at `feet` (the
+/// residents keep a body only while they walk one): on the ground, still,
+/// facing `heading`, wishing nothing.
+fn npc_standing_frame(
+    actor: u32,
+    feet: [f32; 3],
+    lod: u8,
+    weapon: Option<&(String, bool)>,
+    heading: Option<f32>,
+) -> ActorFrameIn {
+    let yaw = heading.unwrap_or(0.0);
+    ActorFrameIn {
+        actor,
+        lod,
+        root: RootTransform { pos: feet, yaw },
+        ground: GroundSample {
+            grounded: true,
+            ..Default::default()
+        },
+        intent: Intent {
+            desired_facing: yaw,
+            stance: Stance::Stand,
+            speed_class: SpeedClass::Idle,
+            weapon_type: weapon.map_or(String::new(), |(t, _)| t.clone()),
+            weapon_drawn: weapon.is_some_and(|&(_, drawn)| drawn),
+            ..Default::default()
+        },
+        speed_mult: 1.0,
+        ..Default::default()
+    }
+}
+
 /// The root motion to use for `actor`: from its best pose owner that also
 /// holds a `mod-displacement` movement claim on it and returned an output.
 fn pick_root_motion(
@@ -1464,6 +1504,7 @@ pub fn motion_prepare(
         .unwrap_or_default();
     // Every claimed actor in range, once.
     let mut inputs: HashMap<u32, ActorFrameIn> = HashMap::new();
+    let mut unsent: HashMap<u32, &'static str> = HashMap::new();
     for actor in claims.iter().map(|c| c.actor) {
         if inputs.contains_key(&actor) {
             continue;
@@ -1471,22 +1512,24 @@ pub fn motion_prepare(
         let (mut input, runs) = if actor == PLAYER {
             (player_input.clone(), true)
         } else {
-            let Some(body) = phys.npcs.get(&actor) else {
+            let body = phys.npcs.get(&actor);
+            // No walking body: standing where it is drawn.
+            let Some(f) = body.map(|b| b.ch.feet).or_else(|| frame.npc_feet.get(&actor).copied()) else {
+                unsent.insert(actor, "it has no walking body and is not drawn");
                 continue;
             };
-            let f = body.ch.feet;
             let d = (f[0] - player.feet[0]).hypot(f[1] - player.feet[1]);
             let Some(lod) = lod_for(d) else {
+                unsent.insert(actor, "it is out of the motion range");
                 continue;
             };
-            (
-                {
-                    let mut f = npc_frame(actor, body, lod, frame.npc_weapons.get(&actor), frame.npc_headings.get(&actor).copied());
-                    f.intent.look_target = frame.npc_looks.get(&actor).copied();
-                    f
-                },
-                lod_runs(lod, frame.tick, actor),
-            )
+            let (weapon, heading) = (frame.npc_weapons.get(&actor), frame.npc_headings.get(&actor).copied());
+            let mut input = match body {
+                Some(body) => npc_frame(actor, body, lod, weapon, heading),
+                None => npc_standing_frame(actor, f, lod, weapon, heading),
+            };
+            input.intent.look_target = frame.npc_looks.get(&actor).copied();
+            (input, lod_runs(lod, frame.tick, actor))
         };
         let busy = actor != PLAYER && frame.npc_busy.contains(&actor);
         let suspension = actor_suspension(script.as_deref(), actor) | if busy { FrameFlags::SUSPENDED } else { 0 };
@@ -1515,6 +1558,22 @@ pub fn motion_prepare(
         frame.prepared_root.insert(actor, input.root.pos);
         inputs.insert(actor, input);
     }
+    for (&actor, &why) in &unsent {
+        if frame.unsent.get(&actor) != Some(&why) {
+            info!("codemod motion: claimed actor {actor:08X} is not sent: {why}");
+        }
+    }
+    for actor in frame.unsent.keys() {
+        if !unsent.contains_key(actor) {
+            info!("codemod motion: claimed actor {actor:08X} is sent again");
+        }
+    }
+    frame.unsent = unsent;
+    let claimed: HashSet<u32> = claims.iter().map(|c| c.actor).collect();
+    for actor in frame.claimed.difference(&claimed) {
+        info!("codemod motion: actor {actor:08X} is no longer claimed");
+    }
+    frame.claimed = claimed;
     // Held actors keep last frame's root motion; actors gone out of range
     // forget theirs.
     let MotionFrame {
@@ -2124,6 +2183,17 @@ mod tests {
         f.flags = FrameFlags(0);
         let (events, _) = derive_events_scripted(Some(&seen), &f, false);
         assert_eq!(events, [AnimEvent::PoseResumed]);
+    }
+
+    #[test]
+    fn an_npc_standing_without_a_walking_body_is_sent_still_where_it_stands() {
+        let weapon = ("1hp".to_string(), true);
+        let f = npc_standing_frame(7, [10.0, 20.0, 30.0], 0, Some(&weapon), Some(1.5));
+        assert_eq!((f.actor, f.root.pos, f.root.yaw), (7, [10.0, 20.0, 30.0], 1.5));
+        assert!(f.ground.grounded);
+        assert_eq!(f.intent.desired_velocity, [0.0; 3]);
+        assert_eq!((f.intent.stance, f.intent.speed_class), (Stance::Stand, SpeedClass::Idle));
+        assert!(f.intent.weapon_drawn && f.intent.weapon_type == "1hp");
     }
 
     #[test]

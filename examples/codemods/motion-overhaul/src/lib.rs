@@ -472,7 +472,11 @@ const IDLE_BREAK_TAIL: f32 = 0.3;
 
 /// Seconds a fall may take to get up after it lies still, past which it is
 /// dropped (something kept the actor from posing) [design].
-const FALL_RISE_MOST: f32 = 4.0;
+const FALL_RISE_MOST: f32 = 6.0;
+
+/// Seconds a get-up plays on after it is up before matching takes over
+/// [design; by eye].
+const RISE_SETTLE: f32 = 0.25;
 
 /// Starts, plays out or lets go of an idle break; a line to log when one
 /// starts.
@@ -977,10 +981,12 @@ struct Target {
     look: Option<LookSet>,
     offsets: Option<Offsets>,
     /// What to build next after the skeleton's own frame: 0 and 1 the look
-    /// offsets' stances, 2 the breathing, 3 done.
+    /// offsets' stances, 2 the breathing, 3 the get-ups, 4 done.
     offsets_next: u8,
     /// The breathing's turns for this skeleton ([`breath_poses`]).
     breath: Option<BreathPoses>,
+    /// The get-up clips measured on this skeleton ([`getup_measures`]).
+    getups: Vec<fall::GetUp>,
     /// The spine a shot's kick tips ([`KICK_SPINE`]).
     kick: Option<LookSet>,
 }
@@ -1026,7 +1032,8 @@ struct Motion {
     falls: HashMap<u32, Fall>,
     fall_on: bool,
     fall_player: bool,
-    getups: [Option<u32>; 2],
+    /// The bank's get-up clips.
+    getups: Vec<u32>,
     /// The reaching clips while falling, by [`fall::REACH_WAYS`].
     reaches: [Option<u32>; 4],
     /// Each actor's reaction clip playing, its age (seconds), and the count of
@@ -1146,6 +1153,43 @@ struct BreathPoses {
     frames: Vec<Vec<Q>>,
     rate: f32,
     length: f32,
+}
+
+/// The get-up clips measured on a skeleton: how each first pose lies (the
+/// chest's roll about the body, the way it lies, its pelvis) and when it is
+/// up, so a fall picks the one that starts as the body lies.
+fn getup_measures(bank: &Bank, rig: &Rig, names: &[String], clips: &[u32]) -> Vec<fall::GetUp> {
+    let find = |list: &[&str]| list.iter().find_map(|n| names.iter().position(|b| b == n));
+    let (Some(pelvis), Some(chest), Some(head)) = (
+        find(&["Bip01 Pelvis"]),
+        find(&["Bip01 Spine2", "Bip01 Spine1", "Bip01 Spine"]),
+        find(&["Bip01 Head", "Bip01 Neck"]),
+    ) else {
+        return Vec::new();
+    };
+    // The chest's forward in its own frame, from the rest pose facing +Y.
+    let (_, rest) = rig.pose(&vec![Q::IDENTITY; bank.tracks.len()], V3::ZERO);
+    let Some(chest_rest) = rest.get(chest) else { return Vec::new() };
+    let forward = chest_rest.0.conj().rotate(V3 { x: 0.0, y: 1.0, z: 0.0 });
+    clips
+        .iter()
+        .filter_map(|&c| {
+            let clip = bank.clips.get(c as usize)?;
+            let end = fall::RiseEnd::of_name(&clip.name)?;
+            let (rot, pel) = mm::pose_at(bank, c, 0.0);
+            let (_, model) = rig.pose(&rot, pel);
+            let (p, h, ch) = (model.get(pelvis)?, model.get(head)?, model.get(chest)?);
+            let heights: Vec<f32> = clip.pelvis.iter().map(|v| v.z).collect();
+            Some(fall::GetUp {
+                clip: c,
+                end,
+                roll: fall::chest_roll(ch.0.rotate(forward), p.1, h.1),
+                way: fall::lying_way(p.1, h.1),
+                pelvis: [p.1.x, p.1.y],
+                up_at: fall::up_at(&heights, clip.rate),
+            })
+        })
+        .collect()
 }
 
 fn breath_poses(bank: &Bank, rig: &Rig, names: &[String]) -> Option<BreathPoses> {
@@ -1431,6 +1475,8 @@ struct Fall {
     limp: bool,
     reached: Option<usize>,
     rise: Option<Rise>,
+    /// Told once that the game took the pose back while it got up.
+    held_told: bool,
 }
 
 /// Getting up: the clip, the heading it plays at, the capsule's move that
@@ -1440,6 +1486,9 @@ struct Rise {
     clip: u32,
     heading: f32,
     shift: [f32; 2],
+    /// Seconds the clip holds the body before matching takes over: until it
+    /// is up ([`fall::GetUp::up_at`]) and a moment more.
+    until: f32,
     started: bool,
 }
 
@@ -1495,7 +1544,7 @@ fn start_fall(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, head
         (Some(h), Some(p)) => [h.pos.x - p.pos.x, h.pos.y - p.pos.y],
         _ => [0.0; 2],
     };
-    Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, facing: heading, push, lean, limp: false, reached: None, rise: None })
+    Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, facing: heading, push, lean, limp: false, reached: None, rise: None, held_told: false })
 }
 
 /// A falling body's frame: its bodies held, softly, to a reaching pose for
@@ -1537,7 +1586,7 @@ fn fall_reach(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, map: &RigM
 /// A fallen body's frame: once it lies still, the get-up clip for the way
 /// its chest faces, turned to the way it lies, and the rig back to the
 /// pose. A line to log when it starts to get up.
-fn fall_down(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, getups: [Option<u32>; 2]) -> Option<String> {
+fn fall_down(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, end: fall::RiseEnd) -> Option<String> {
     let states = physical_rig::body_states(actor).ok()?;
     let fastest = states.iter().map(|s| v3(s.lin_vel).length()).fold(0.0, f32::max);
     if !fall::settled(f.age, fastest) {
@@ -1545,34 +1594,29 @@ fn fall_down(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, getups: [Op
     }
     let state = |b: u16| states.iter().find(|s| s.body == b);
     let (chest, head, pelvis) = (state(f.chest)?, state(f.head)?, state(f.pelvis)?);
-    let up = fall::face_up(q(chest.rot), f.forward);
-    let side = usize::from(!up);
-    let clip = getups[side].or(getups[1 - side]);
+    let roll = fall::chest_roll(q(chest.rot).rotate(f.forward), v3(pelvis.pos), v3(head.pos));
     set_all(actor, f.bodies, BodyMode::Kinematic);
     let world_way = fall::lying_way(v3(pelvis.pos), v3(head.pos));
-    let Some(clip) = clip else {
-        f.rise = Some(Rise { clip: u32::MAX, heading: world_way, shift: [0.0; 2], started: true });
+    let Some(g) = fall::pick_getup(roll, end, &target.getups) else {
+        f.rise = Some(Rise { clip: u32::MAX, heading: world_way, shift: [0.0; 2], until: 0.0, started: true });
         return Some(format!("lay still after {:.1} s; no get-up clip", f.age));
     };
-    // The clip's first pose in its model (+Y forward).
-    let (rot, pel) = mm::pose_at(bank, clip, 0.0);
-    let (_, model) = target.rig.pose(&rot, pel);
-    let bone = |n: &str| target.names.iter().position(|b| b == n);
-    let (mp, mh) = (bone("Bip01 Pelvis").and_then(|i| model.get(i)), bone("Bip01 Head").and_then(|i| model.get(i)));
-    let (heading, shift) = match (mp, mh) {
-        (Some(p), Some(h)) => {
-            let heading = fall::rise_heading(world_way, fall::lying_way(p.1, h.1));
-            let off = fall::to_world([p.1.x, p.1.y], heading);
-            (heading, [-off[0], -off[1]])
-        }
-        _ => (world_way, [0.0; 2]),
-    };
-    f.rise = Some(Rise { clip, heading, shift, started: false });
+    // The clip's first pose lies the way the body does: turned to it, its
+    // pelvis put on the fallen one's.
+    let heading = fall::rise_heading(world_way, g.way);
+    let off = fall::to_world(g.pelvis, heading);
+    let clip = &bank.clips[g.clip as usize];
+    let until = (g.up_at + RISE_SETTLE).min((clip.length() - IDLE_BREAK_TAIL).max(0.0));
+    f.rise = Some(Rise { clip: g.clip, heading, shift: [-off[0], -off[1]], until, started: false });
     Some(format!(
-        "lay still after {:.1} s, face {}; gets up by {}",
+        "lay still after {:.1} s, {} (roll {:.0}°); gets up {} by {} (its first pose {:.0}° off, up at {:.1} s)",
         f.age,
-        if up { "up" } else { "down" },
-        bank.clips[clip as usize].name
+        fall::roll_word(roll),
+        roll.to_degrees(),
+        g.end.word(),
+        clip.name,
+        motion_core::sim::wrap(g.roll - roll).abs().to_degrees(),
+        g.up_at
     ))
 }
 
@@ -1942,9 +1986,22 @@ impl Motion {
     /// the work), logging when a skeleton's are whole.
     fn step_offsets(&mut self) {
         let Some(bank) = &self.bank else { return };
-        let Some((id, target)) = self.targets.iter_mut().find_map(|(id, t)| t.as_mut().filter(|t| t.offsets_next < 3).map(|t| (*id, t))) else {
+        let Some((id, target)) = self.targets.iter_mut().find_map(|(id, t)| t.as_mut().filter(|t| t.offsets_next < 4).map(|t| (*id, t))) else {
             return;
         };
+        if target.offsets_next == 3 {
+            target.getups = getup_measures(bank, &target.rig, &target.names, &self.getups);
+            target.offsets_next = 4;
+            if !target.getups.is_empty() {
+                let lies: Vec<String> = target
+                    .getups
+                    .iter()
+                    .map(|g| format!("{} {} {:.0}° up at {:.1} s", bank.clips[g.clip as usize].name, g.end.word(), g.roll.to_degrees(), g.up_at))
+                    .collect();
+                info(&format!("motion-overhaul: skeleton {id}: get-ups measured: {}", lies.join("; ")));
+            }
+            return;
+        }
         if target.offsets_next == 2 {
             target.breath = breath_poses(bank, &target.rig, &target.names);
             target.offsets_next = 3;
@@ -2026,17 +2083,25 @@ impl Motion {
                             self.cross_clips = CrossClips::new(&bank);
                             self.idle_breaks = IdleBreaks::new(&bank);
                             self.hit_reacts = HitReacts::new(&bank);
-                            let getup = |side: &str| {
-                                bank.clips.iter().position(|c| c.gait == Gait::Air && c.name.contains("GetUp_") && c.name.ends_with(side)).map(|i| i as u32)
-                            };
-                            self.getups = [getup("_Back"), getup("_Front")];
+                            self.getups = (0..bank.clips.len() as u32)
+                                .filter(|&i| {
+                                    let c = &bank.clips[i as usize];
+                                    c.gait == Gait::Air && fall::RiseEnd::of_name(&c.name).is_some()
+                                })
+                                .collect();
                             self.reaches = fall::REACH_WAYS.map(|w| {
                                 bank.clips.iter().position(|c| c.gait == Gait::Air && c.name.ends_with(&format!("_reach_{w}"))).map(|i| i as u32)
                             });
-                            if self.getups.iter().any(Option::is_some) {
+                            if !self.getups.is_empty() {
+                                let ends = [fall::RiseEnd::Stand, fall::RiseEnd::Walk, fall::RiseEnd::Run, fall::RiseEnd::Crouch]
+                                    .map(|e| self.getups.iter().filter(|&&c| fall::RiseEnd::of_name(&bank.clips[c as usize].name) == Some(e)).count());
                                 info(&format!(
-                                    "motion-overhaul: getting up: {} clips; reaching to break a fall: {} ways",
-                                    self.getups.iter().flatten().count(),
+                                    "motion-overhaul: getting up: {} clips ({} standing, {} walking, {} running, {} crouched); reaching to break a fall: {} ways",
+                                    self.getups.len(),
+                                    ends[0],
+                                    ends[1],
+                                    ends[2],
+                                    ends[3],
                                     self.reaches.iter().flatten().count()
                                 ));
                             }
@@ -2203,6 +2268,7 @@ impl Motion {
                     look,
                     offsets: None,
                     offsets_next: 0,
+                    getups: Vec::new(),
                     breath: None,
                     kick,
                 })
@@ -2541,6 +2607,13 @@ impl CodeModV04 for MotionOverhaul {
             }
             if let (Some(f), Some(bank), Some(target)) = (motion.falls.get_mut(&frame.actor), &motion.bank, target) {
                 f.age += dt;
+                if !posing && f.rise.is_some_and(|r| r.started) && !f.held_told {
+                    f.held_told = true;
+                    info(&format!(
+                        "motion-overhaul: {:08X}: the game holds the pose while it gets up ({:?}, {:.1} s after the fall)",
+                        frame.actor, frame.flags, f.age
+                    ));
+                }
                 if !f.limp {
                     if f.age >= fall::FALL_POWERED {
                         f.limp = true;
@@ -2552,7 +2625,7 @@ impl CodeModV04 for MotionOverhaul {
                         }
                     }
                 } else if f.rise.is_none() {
-                    if let Some(line) = fall_down(f, frame.actor, bank, target, motion.getups) {
+                    if let Some(line) = fall_down(f, frame.actor, bank, target, fall::rise_end(sneaking, length(wanted))) {
                         info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
                     }
                 }
@@ -2910,7 +2983,9 @@ impl CodeModV04 for MotionOverhaul {
                         // The clip plays at the capsule's pace (its stride meets
                         // the ground it covers); in the air at its own.
                         let body_before = player.body_yaw;
-                        player.pace = (!airborne && crossing.is_none())
+                        // A get-up plays at its own rate, its root carrying
+                        // the capsule.
+                        player.pace = (!airborne && crossing.is_none() && rising.is_none())
                             .then(|| sim.speed() / scale.max(1e-3));
                         // At ease (standing, no weapon out, out of combat): the
                         // Relaxed set; otherwise the Neutral one.
@@ -2945,8 +3020,7 @@ impl CodeModV04 for MotionOverhaul {
                             if let Some(r) = f.rise.as_mut() {
                                 if !r.started {
                                     r.started = true;
-                                    let length = bank.clips[r.clip as usize].length();
-                                    player.play(bank, r.clip, 0.0, (length - IDLE_BREAK_TAIL).max(0.0));
+                                    player.cut_to(bank, r.clip, 0.0, r.until);
                                     player.body_yaw = r.heading;
                                     sim.yaw = r.heading;
                                     rise_shift = Some(r.shift);
@@ -2994,7 +3068,18 @@ impl CodeModV04 for MotionOverhaul {
                         let (mut blend, _) = player.update(bank, db, dt, &ahead, sim.yaw, scale);
                         player.hold_search = false;
                         searches += usize::from(player.searched());
-                        if !airborne && sliding.is_none() && crossing.is_none() {
+                        if rising.is_some() && motion.falls.contains_key(&frame.actor) {
+                            // Getting up: the clip's root carries the capsule
+                            // (a get-up that ends walking walks it off), and
+                            // the simulation keeps that pace for matching.
+                            let [r, f] = player.root_step.map(|v| v * scale);
+                            let (sn, cs) = body_before.sin_cos();
+                            moved = [r * cs + f * sn, -r * sn + f * cs];
+                            if dt > 0.0 {
+                                sim.vel = [moved[0] / dt, moved[1] / dt];
+                                sim.acc = [0.0, 0.0];
+                            }
+                        } else if !airborne && sliding.is_none() && crossing.is_none() {
                             // Slow, the clip's own root carries part of the
                             // capsule: a start's first moments, a slow walk, a
                             // tight turn, so the capsule does not move ahead of

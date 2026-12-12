@@ -880,6 +880,19 @@ suspended, its `pose-suspended` reason `scripted` (`MotionFrame::npc_busy`,
 `derive_events_scripted`), so a locomotion mod leaves sitting and package idles to the game.
 Unit test `an_npc_busy_with_the_engines_own_animation_is_suspended_as_scripted`. [design]
 
+**NPCs standing without a walking body** (2026-12-12). The residents keep a character (a
+walking body, `PhysState::npcs`) only while they walk an NPC, and the motion tier sent only
+NPCs with one: a claimed NPC that stopped (to shoot, to face the player) left the tier
+without a word, the game's pose showing, a mod's state for it (a get-up under way) stranded
+[observed: smoke codemod-motion-overhaul-fall, 2026-12-12]. Such an NPC is now sent standing
+where it is drawn (its transform's feet, `MotionFrame::npc_feet`, collected with the
+headings): grounded, `stand`, `idle`, wishing no move (`npc_standing_frame`). Its root
+motion has no body to move and is dropped. A claimed actor that is still not sent (no body
+and not drawn, or out of the motion range) is logged when the reason changes ("codemod
+motion: claimed actor X is not sent: …", "… is sent again"), and so is a claim's end
+("actor X is no longer claimed"). Unit test
+`an_npc_standing_without_a_walking_body_is_sent_still_where_it_stands`. [design]
+
 **NPC look points and the engine's own foot and head work** (2026-12-11). Where a mod's
 pose claim covers an NPC's head, the engine's head tracking (`head_look.rs`) still chooses
 whom it looks at, but writes no bones: it puts that point (the target's eyes, game space)

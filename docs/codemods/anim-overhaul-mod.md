@@ -726,21 +726,41 @@ when the way it reaches most changes ("falling, it reaches back to break the fal
 kinematic and makes the actor `ragdolled` (stunned: no root motion, an NPC does not attack;
 code-mods-0.4-animation.md §M4), so the mod stops posing it and physics draws the body. The
 mod times the fall in the prepare stage: once the body has been down 1.2 s and every body
-moves slower than 40 units/s, or after 4 s whatever it does, it reads the chest's rotation
-against the chest's forward taken from the pose it fell from: forward above the horizontal
-is face up (`M_Neutral_GetUp_Back`), else face down (`M_Neutral_GetUp_Front`). The rig goes
+moves slower than 40 units/s, or after 4 s whatever it does, it reads how the body lies:
+the chest's roll about the line from the pelvis to the head (`fall::chest_roll`: 0 face up,
+±180° face down, about ±90° on a side), the chest's forward taken from the pose it fell from.
+Each get-up clip was measured the same way on the skeleton when it was built (its first pose's
+roll, the way it lies, its pelvis, and when it is up: the first frame from which the hips
+have climbed 85 % of the way to their last height and stay above 70 %; `fall::up_at`). The
+get-up's end follows what the actor wants as it lies: crouched when sneaking, running from a
+wanted 180 units/s, walking from 40, else standing (`fall::rise_end`); of the clips with that
+end the one whose first pose lies nearest is played (`fall::pick_getup`; none of that end:
+the nearest standing one). The bank holds GASP's `M_Neutral_GetUp_Back` and `_Front` and
+GASPALS' `M_ragdoll_getup_{stand,walk,run,crouch}_{B,F,L,R}` and `_roll_L`/`_R`, 20 in all;
+measured on the New Vegas skeleton `_B` lies at about 0°, `_F` at 180°, `_L` at +100° and
+`_R` at −100° [observed: smoke codemod-motion-overhaul-fall, 2026-12-12]. The rig goes
 back to kinematic: the engine moves the character under the pelvis and eases each bone from
-where physics drew it to the pose (0.2 s). The get-up clip plays from its start, held to its
-end less 0.3 s, at the heading that lays its first pose the way the fallen body lies (pelvis
-to head, `fall::rise_heading`), the capsule moved once so the clip's pelvis lands on the
-fallen one. While it rises the actor wishes no move, faces that heading, has no foot IK and
-no airborne state (stood back under its pelvis the capsule may drop a little, which played
-a take-off and landing over the get-up before this was held off); matching takes over at
-its end. The hit that fells sends nothing to the finalize stage, so no hit reaction powers
+where physics drew it to the pose (0.2 s). The get-up clip is cut in at its start, with no
+blend from the pose shown before the fall (a blend from that standing pose passed through a
+crumpled body in the air for its first moments [observed by the owner, 2026-12-12]), held until
+it is up and 0.25 s more, at the heading that lays its first pose the way the fallen body lies
+(pelvis to head, `fall::rise_heading`), the capsule moved once so the clip's pelvis lands on
+the fallen one. While it rises the clip plays at its own rate and its root carries the capsule
+(a get-up that ends walking walks off, the simulation keeping that pace for matching); the
+actor faces that heading, has no foot IK and no airborne state (stood back under its pelvis
+the capsule may drop a little, which played a take-off and landing over the get-up before
+this was held off); matching takes over once it is up. The hit that fells sends nothing to the finalize stage, so no hit reaction powers
 the limb it struck. Config `fall` (people, default on) and `fall_player` (you, default off:
 a few seconds without control); with `hit_push` 0 there is no rig and no fall. Logs: "a hit
-crippling the {part} fells it", "lay still after N s, face up|down; gets up by CLIP", "up
-again N s after the fall". Smoke `codemod-motion-overhaul-fall` (the hit aid's new
+crippling the {part} fells it", "skeleton N: get-ups measured: …", "lay still after N s, face
+up|face down|on its side (roll R°); gets up standing|walking|running|crouched by CLIP (its
+first pose D° off, up at T s)", "up again N s after the fall"; "the game holds the pose while
+it gets up" if posing stops before then, and "the fall is dropped after N s: …" when a fall
+outlasts 10 s. The engine sent an NPC to the motion tier only while the residents walked it
+(a standing NPC has no walking body), so an Easy Pete who stood still to shoot as he got up
+dropped out of the tier mid-get-up and the game's pose showed; the engine now sends a claimed
+NPC standing without a body where it is drawn, wishing nothing
+(code-mods-0.4-animation.md) [observed: smoke codemod-motion-overhaul-fall, 2026-12-12]. Smoke `codemod-motion-overhaul-fall` (the hit aid's new
 `:at=<location>` puts the hit on the left leg: the aid's hits otherwise land at location 0,
 the torso); its shots show Easy Pete falling, lying on his back, sitting up and on his feet
 fighting, and at 6.4 and 6.6 s (shots `motion-fall-reach-*`) sitting down hard with a

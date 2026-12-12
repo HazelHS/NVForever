@@ -95,6 +95,145 @@ pub fn rise_heading(world: f32, clip: f32) -> f32 {
     crate::sim::wrap(world - clip)
 }
 
+/// How a get-up ends: standing still, walking, running or crouched (GASPALS'
+/// `M_ragdoll_getup_{stand,walk,run,crouch}_*`; its rolls and GASP's
+/// `M_Neutral_GetUp_*` end standing).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RiseEnd {
+    Stand,
+    Walk,
+    Run,
+    Crouch,
+}
+
+impl RiseEnd {
+    /// The end a get-up clip's name says, or none for a clip that is no
+    /// get-up.
+    pub fn of_name(name: &str) -> Option<RiseEnd> {
+        let n = name.to_ascii_lowercase();
+        if !n.contains("getup") {
+            return None;
+        }
+        Some(if n.contains("getup_walk") {
+            RiseEnd::Walk
+        } else if n.contains("getup_run") {
+            RiseEnd::Run
+        } else if n.contains("getup_crouch") {
+            RiseEnd::Crouch
+        } else {
+            RiseEnd::Stand
+        })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            RiseEnd::Stand => "standing",
+            RiseEnd::Walk => "walking",
+            RiseEnd::Run => "running",
+            RiseEnd::Crouch => "crouched",
+        }
+    }
+}
+
+/// The wanted speeds (units/s) from which a get-up ends walking and running
+/// [design; the game's walk is about 80 units/s and its run about 300].
+pub const RISE_WALK_FROM: f32 = 40.0;
+pub const RISE_RUN_FROM: f32 = 180.0;
+
+/// The end a get-up should have for what the actor wants as it lies:
+/// crouched when sneaking, else by the speed it wants to move at.
+pub fn rise_end(sneaking: bool, wanted_speed: f32) -> RiseEnd {
+    if sneaking {
+        RiseEnd::Crouch
+    } else if wanted_speed >= RISE_RUN_FROM {
+        RiseEnd::Run
+    } else if wanted_speed >= RISE_WALK_FROM {
+        RiseEnd::Walk
+    } else {
+        RiseEnd::Stand
+    }
+}
+
+/// How a body lies about its own length: the angle (radians) its chest's
+/// forward (`chest_forward`, where it points) is turned from straight up,
+/// about the line from the pelvis to the head: 0 face up, ±π face down,
+/// ±π/2 on a side. The same for a body in the world and a clip's pose in its
+/// model.
+pub fn chest_roll(chest_forward: V3, pelvis: V3, head: V3) -> f32 {
+    let along = V3 { x: head.x - pelvis.x, y: head.y - pelvis.y, z: 0.0 };
+    let len = along.x.hypot(along.y).max(1e-6);
+    let (ax, ay) = (along.x / len, along.y / len);
+    // Across the body, level: the along line turned a quarter clockwise.
+    let across = chest_forward.x * ay - chest_forward.y * ax;
+    across.atan2(chest_forward.z)
+}
+
+/// Words for a roll: face up, face down or on its side.
+pub fn roll_word(roll: f32) -> &'static str {
+    let a = roll.abs();
+    if a <= std::f32::consts::FRAC_PI_4 {
+        "face up"
+    } else if a >= 3.0 * std::f32::consts::FRAC_PI_4 {
+        "face down"
+    } else {
+        "on its side"
+    }
+}
+
+/// A get-up clip measured on a skeleton: how its first pose lies (its chest
+/// roll, the way it lies in its model, its pelvis there, model units) and
+/// when it is up (seconds), matching taking over from then.
+#[derive(Clone, Debug)]
+pub struct GetUp {
+    pub clip: u32,
+    pub end: RiseEnd,
+    pub roll: f32,
+    pub way: f32,
+    pub pelvis: [f32; 2],
+    pub up_at: f32,
+}
+
+/// The share of the climb from the lowest pelvis to the last frame's at
+/// which a get-up counts as up, and the share it must not drop below after
+/// [design; by eye].
+pub const UP_SHARE: f32 = 0.85;
+pub const UP_STAYS: f32 = 0.7;
+
+/// When a get-up is up, from its pelvis heights a frame (any unit, the
+/// height of the hips): the first frame from which the hips reach
+/// `UP_SHARE` of the climb from their lowest to their last height and stay
+/// above `UP_STAYS` of it; the clip's end when they never do.
+pub fn up_at(heights: &[f32], rate: f32) -> f32 {
+    let Some(&last) = heights.last() else { return 0.0 };
+    let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
+    let climb = last - low;
+    let end = heights.len().saturating_sub(1) as f32 / rate.max(1e-3);
+    if climb <= 1e-4 {
+        return end;
+    }
+    let (up, stays) = (low + climb * UP_SHARE, low + climb * UP_STAYS);
+    // The last frame below the floor that must hold; up is after it.
+    let after = heights.iter().rposition(|&h| h < stays).map_or(0, |i| i + 1);
+    heights[after..]
+        .iter()
+        .position(|&h| h >= up)
+        .map_or(end, |i| (after + i) as f32 / rate.max(1e-3))
+}
+
+/// The get-up for a body lying at `roll` that should end `end`: the one of
+/// that end whose first pose lies nearest it, else the nearest standing
+/// one, else the nearest of any.
+pub fn pick_getup(roll: f32, end: RiseEnd, getups: &[GetUp]) -> Option<&GetUp> {
+    let off = |g: &&GetUp| crate::sim::wrap(g.roll - roll).abs();
+    let nearest = |want: Option<RiseEnd>| {
+        getups
+            .iter()
+            .filter(|g| want.is_none_or(|w| g.end == w))
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+    };
+    nearest(Some(end)).or_else(|| nearest(Some(RiseEnd::Stand))).or_else(|| nearest(None))
+}
+
 /// A model-space offset (x right, y forward) turned to a game heading, in
 /// the world.
 pub fn to_world(offset: [f32; 2], heading: f32) -> [f32; 2] {
@@ -125,6 +264,54 @@ mod tests {
         assert_eq!(w[0].0, 3);
         assert!(reach_stiffness("Bip01 L Forearm") > reach_stiffness("Bip01 Spine1"));
         assert!(reach_stiffness("Bip01 Spine1") > reach_stiffness("Bip01 R Calf"));
+    }
+
+    #[test]
+    fn the_chest_roll_reads_how_a_body_lies() {
+        let (pelvis, head) = (v3(0.0, 0.0, 0.0), v3(0.0, 10.0, 0.0));
+        assert!(chest_roll(v3(0.0, 0.0, 1.0), pelvis, head).abs() < 1e-5);
+        assert!((chest_roll(v3(0.0, 0.0, -1.0), pelvis, head).abs() - std::f32::consts::PI).abs() < 1e-5);
+        let side = chest_roll(v3(1.0, 0.0, 0.0), pelvis, head);
+        assert!((side.abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert_eq!(roll_word(side), "on its side");
+        // The same lie turned to another heading reads the same.
+        let turned = chest_roll(v3(0.0, -1.0, 0.0), pelvis, v3(10.0, 0.0, 0.0));
+        assert!((turned - side).abs() < 1e-5, "{turned} {side}");
+        assert_eq!(roll_word(0.3), "face up");
+        assert_eq!(roll_word(-3.0), "face down");
+    }
+
+    #[test]
+    fn a_get_up_is_up_once_the_hips_reach_and_stay_high() {
+        // Lying, a stumble back down, then up with a walk's bob.
+        let h = [0.1, 0.1, 0.5, 0.3, 0.6, 0.85, 0.95, 0.9, 0.95, 0.92, 0.95];
+        let t = up_at(&h, 10.0);
+        assert!((t - 0.5).abs() < 1e-5, "{t}");
+        // Never climbing: the end.
+        assert!((up_at(&[0.2, 0.2, 0.2], 10.0) - 0.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_get_up_is_picked_by_its_end_and_how_it_lies() {
+        let g = |clip, end, roll: f32| GetUp { clip, end, roll, way: 0.0, pelvis: [0.0; 2], up_at: 1.0 };
+        let all = [
+            g(0, RiseEnd::Stand, 0.0),
+            g(1, RiseEnd::Stand, 3.1),
+            g(2, RiseEnd::Walk, 1.5),
+            g(3, RiseEnd::Walk, -3.0),
+        ];
+        assert_eq!(pick_getup(3.0, RiseEnd::Walk, &all).unwrap().clip, 3);
+        assert_eq!(pick_getup(-3.1, RiseEnd::Stand, &all).unwrap().clip, 1);
+        // No crouched get-up: the nearest standing one.
+        assert_eq!(pick_getup(0.2, RiseEnd::Crouch, &all).unwrap().clip, 0);
+        assert_eq!(rise_end(true, 300.0), RiseEnd::Crouch);
+        assert_eq!(rise_end(false, 300.0), RiseEnd::Run);
+        assert_eq!(rise_end(false, 80.0), RiseEnd::Walk);
+        assert_eq!(rise_end(false, 0.0), RiseEnd::Stand);
+        assert_eq!(RiseEnd::of_name("M_ragdoll_getup_crouch_L"), Some(RiseEnd::Crouch));
+        assert_eq!(RiseEnd::of_name("M_Neutral_GetUp_Back"), Some(RiseEnd::Stand));
+        assert_eq!(RiseEnd::of_name("M_ragdoll_getup_roll_R"), Some(RiseEnd::Stand));
+        assert_eq!(RiseEnd::of_name("M_ragdoll_reach_left"), None);
     }
 
     #[test]
