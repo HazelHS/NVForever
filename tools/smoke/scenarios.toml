@@ -353,7 +353,7 @@ forbid = [{ re = 'codemod\[motion-creatures\]: .*?(stopped|init failed)' }, { re
 
 [[scenario]]
 name = "codemod-motion-overhaul"
-source = "[design] Motion overhaul milestone A (docs/codemods/anim-overhaul-mod.md §15) on the API 0.4 motion tier: the mod reads its baked clip bank from its package, retargets it at run time onto the skeleton the engine sends, and poses the player through its locomotion blend while driving the player's movement"
+source = "[design] Motion overhaul milestone A (docs/codemods/anim-overhaul-mod.md §14) on the API 0.4 motion tier: the mod reads its baked clip bank from its package, retargets it at run time onto the skeleton the engine sends, and poses the player through its locomotion blend while driving the player's movement"
 note = "Needs a clip bank baked on the machine (examples/codemods/motion-overhaul/README.md: motion-bake import into package/clips/locomotion.nvmb; no clips are in the repository). Build the mod (fnvtool codemod build), then set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The spot is open desert north of Goodsprings (the lod-night-diffuse spot), for clear pictures. The view turns south at 2 s, goes to third person at 3 s; the player runs ahead from 5 s, ahead-right from 9 s, right from 12 s, back from 15 s, walks ahead from 18 s and stops at 21 s, sneaks ahead from 22 s, draws the 9mm pistol (equipped by the test aid) at 27 s and walks ahead with it (the hands reaching by IK for the game's grip), stands with it from 31 s and aims (the body turns to face the camera's way, the mod's free camera), jumps at 32 s (the game's own pose in the air); the camera is circled to the side for the run ahead, the run back, the walk, the sneak and the pistol walk; screenshots go to target/smoke/motion-overhaul-*.png."
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "player-body"]
@@ -686,7 +686,7 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|no physical rig)' }]
 [[scenario]]
 name = "codemod-motion-overhaul-debug-overlay"
-source = "[design] Motion-tier debug drawing (docs/design/code-mods-0.4-animation.md §6.8 motion-debug, anim-overhaul-mod.md §14 the debug overlay): in development mode the overhaul draws each posed person's path ahead, facing, velocity and clip, and the budget over the player"
+source = "[design] Motion-tier debug drawing (docs/design/code-mods-0.4-animation.md §6.8 motion-debug, anim-overhaul-mod.md §13 the debug overlay): in development mode the overhaul draws each posed person's path ahead, facing, velocity and clip, and the budget over the player"
 note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Development mode by NVF_CODEMOD_DEV=1, debug_overlay on by the test aid NVF_PLAY_TEST_CODEMOD_INI. Easy Pete, Ringo and Sunny are moved in front of the player at 3 s; the player runs ahead from 6 s to 8 s. motion-debug-overlay.png at 7.5 s is checked by hand: cyan paths ahead, yellow arrows, labels over the heads, the budget line over the player"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation"]

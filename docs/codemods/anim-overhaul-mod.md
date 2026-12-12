@@ -29,8 +29,6 @@ person and for NPCs:
   catch their balance and fall if they can't; hits to the arm, torso or head react
   locally; fallen characters get up. Reference point: the physics-driven characters of
   late-2000s and later action games, described here only by what a player sees. [design]
-- **Cover movement (animation side)**: entering, moving along, peeking and leaving cover
-  for the player; NPC cover decisions wait for AI hooks (§11). [design]
 - **Clips from common skeletons**: animation authored for the Unreal Engine mannequin
   skeleton, Mixamo's skeleton or other humanoids, imported as glTF 2.0 and retargeted
   onto New Vegas skeletons through profiles. [design]
@@ -202,7 +200,7 @@ steps. [design]
 Each clip carries, besides its tracks:
 
 - **Tags**: `locomotion`, `stance:stand|crouch|sneak`, `weapon:none|1hp|2hr|…`,
-  `cover`, `get-up:front|back`, `stumble`, `start|stop|turn|pivot`.
+  `get-up:front|back`, `stumble`, `start|stop|turn|pivot`.
 - **Events**: footstep L/R, foot planted (ranges), weapon attach/detach, reload stages,
   throw release. Turned into `anim-events.emit` keys at run time (T§6.7).
 - **Curves**: foot-planted weight per foot, speed, "can-interrupt".
@@ -285,7 +283,7 @@ play-rate matching in place of stride warping:
 ### 7.2 Databases and choosing between them
 
 One database per situation, picked by a table (the "chooser" idea): stance × weapon
-drawn/holstered × in-cover × injured. Switching database forces a search. A database holds
+drawn/holstered × injured. Switching database forces a search. A database holds
 only clips tagged for it, mirrored ones included. [design]
 
 **As built: styles (2026-12-11).** One database, its entries tagged by style instead of
@@ -1025,16 +1023,7 @@ the budget its calls took the last frame, new in the engine) and sheds full deta
 `npc_full_detail` (core `lod::Shed`). Logged, at most every 2 s: "the motion budget N%
 used: full detail for at most K people (setting S)". [design; values by eye]
 
-## 11. Cover (animation and movement only)
-
-- **Player**: a registered action (`input-camera.register-action`) checks for a cover
-  surface ahead (`spatial-batch` rays at waist and head height). Entering plays a
-  root-motion clip warped to the surface; moving along it uses a cover database (§7.2);
-  peeking and blind fire are aim-offset variants; leaving is a matched transition.
-- **NPCs**: not in this mod's first version. Cover decisions belong to AI; when AI hooks
-  exist, the same cover database animates them.
-
-## 12. Living alongside the game
+## 11. Living alongside the game
 
 - **Suspension** (T§6.2): scripted idles, dialogue, furniture, VATS and kill-cams, death →
   the mod stops writing that actor and blends back in on resume with inertialization.
@@ -1044,7 +1033,7 @@ used: full detail for at most K people (setting S)". [design; values by eye]
   bone-override mod) layers on top through the existing bone-override order.
 - **Co-op**: host-authoritative motion state (T§10).
 
-## 13. Settings (`config.toml`)
+## 12. Settings (`config.toml`)
 
 Every setting, as built (2026-12-12; `examples/codemods/motion-overhaul/config.toml`, in
 its order, the order the Code Mods tab shows them):
@@ -1102,7 +1091,7 @@ The plan's keys, where they went: `npcs` and `max-npcs-full` 20 are `npc_count` 
 `reaction-strength` split into `flinch`, `hit_push`, `stumble`, `fall`, `balance` and
 `death_animation`; `player-root-motion` has no switch (the player's root motion is mixed
 with the capsule's speed, §7.4); foot IK has no switch (always on at full detail);
-`debug-overlay` is `debug_overlay` (§14). [design]
+`debug-overlay` is `debug_overlay` (§13). [design]
 
 **As built** (`examples/codemods/motion-overhaul/config.toml`): the stick's pace curve only,
 `stick_walk_at` 0.45, `stick_run_at` 0.95 and `stick_least` 0.35 (`core/src/stick.rs`). The
@@ -1125,7 +1114,7 @@ camera. The few game rows the mod overrides stay where they are and say so (Deta
 third-person camera and its sneak and weapon-out rows, Lean, the shoulder controls). New
 options go in `config.toml` with a label and a category. [design: owner 2026-12-12]
 
-## 14. Tools
+## 13. Tools
 
 - `motion-bake import --profile P --clips C --source DIR --out BANK`: bake the
   clips a list names (built, milestone A).
@@ -1161,7 +1150,7 @@ many people have full detail against the setting (the governor, §10). With the 
 outside development mode the log says the overlay is on but not drawn. Nothing is drawn or
 built while it is off; with it on, about 10 lines and a label a person. [design]
 
-## 15. Milestones (follow the tier's phases)
+## 14. Milestones (follow the tier's phases)
 
 | Mod milestone | Needs tier phase | Result |
 |---|---|---|
@@ -1170,9 +1159,9 @@ built while it is off; with it on, about 10 lines and a label a person. [design]
 | C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, moved by its displacement where the game's AI sends them; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
-| F. Cover, co-op | M5 | Player cover; co-op peers agree |
+| F. Co-op | M5 | Co-op peers agree |
 
-## 16. Risks
+## 15. Risks
 
 - **Data volume**: a good locomotion database is hundreds of clips. Licensed humanoid
   locomotion sets of that size are the bottleneck, not the code.
@@ -1182,7 +1171,7 @@ built while it is off; with it on, about 10 lines and a label a person. [design]
   will not match dedicated middleware; it is tunable and replaceable.
 - **Budget**: 20 actors at LOD 0 is an estimate until the M2 measurement.
 
-## 17. References
+## 16. References
 
 - Daniel Holden: "Code vs Data Driven Displacement", "Spring-It-On", "Dead Blending";
   example code `orangeduck/Motion-Matching` (MIT). theorangeduck.com.

@@ -19,7 +19,7 @@ logic and data. The engine adds only **generic primitives**: owning an actor's p
 movement, moving pose data in bulk, live physical bodies with engine-run motors, batched
 world queries, coupling events, and a budgeted place in the frame to run. [design]
 
-Out of scope for this proposal: AI decisions (cover selection, combat tactics), facial
+Out of scope for this proposal: AI decisions (combat tactics), facial
 animation, first-person arms (the
 mod can leave them to vanilla, §6.3).
 

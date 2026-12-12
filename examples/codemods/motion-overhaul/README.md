@@ -5,7 +5,7 @@ player stands, walks, runs, sprints and sneaks with motion clips you provide,
 blended by speed and direction. The clips are retargeted onto the game's
 skeleton while the game runs. The design is in
 [docs/codemods/anim-overhaul-mod.md](../../../docs/codemods/anim-overhaul-mod.md);
-this is its milestone A (§15).
+this is its milestone A (§14).
 
 **No animation ships with this folder.** You bake a clip bank from glTF clips
 on your own machine, and the bank stays on that machine. `.gitignore` keeps

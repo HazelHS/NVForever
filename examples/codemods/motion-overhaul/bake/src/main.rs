@@ -7,7 +7,7 @@
 //! motion-bake preview --bank BANK --skeleton S.json [--png OUT.png] [--only a,b]
 //! ```
 //!
-//! See README.md and docs/codemods/anim-overhaul-mod.md §4 and §14.
+//! See README.md and docs/codemods/anim-overhaul-mod.md §4 and §13.
 
 mod gltf;
 mod png;

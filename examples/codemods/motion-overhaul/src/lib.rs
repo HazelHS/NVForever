@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Motion overhaul, milestone A (docs/codemods/anim-overhaul-mod.md §15): the
+//! Motion overhaul, milestone A (docs/codemods/anim-overhaul-mod.md §14): the
 //! player's body is posed from the baked clip bank through the fallback
 //! locomotion graph (standing and crouched), retargeted at run time onto
 //! whatever skeleton the engine reports, and the player's movement is driven by
