@@ -583,7 +583,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: skeleton \d+: get-ups measured: M_', label = "the get-ups are measured on the skeleton (how each first pose lies, when it is up)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: a hit crippling the .*Leg.* fells it', label = "the crippling hit fells Easy Pete" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: falling, it reaches (forward|right|back|left) to break the fall \(M_ragdoll_reach_', label = "falling, his arms reach the way he tips" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: down after \d\.\d s: the body goes limp', label = "down, the body goes limp" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: down after \d\.\d s: [1-9]\d* bodies held softly to M_ragdoll_poses_OnGround', label = "down, the body is held softly in GASPALS' lying pose (fall_down_pose, on), not limp" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after \d+\.\d s, (face up|face down|on its side) \(roll -?\d+°\); gets up (standing|walking|running|crouched) by M_(Neutral_GetUp|ragdoll_getup)_\w+ \(its first pose \d+° off, up at \d+\.\d s\)', label = "once he lies still he gets up by the clip whose first pose lies as he does" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: up again \d+\.\d s after the fall', label = "matching takes over when the get-up ends" },
 ]

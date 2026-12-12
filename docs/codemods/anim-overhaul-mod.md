@@ -835,6 +835,13 @@ What the owner saw playing the build of 2026-12-12, and what changed for it:
   `M_Neutral_Flail` (a 0.73 s loop) until the landing. Log: "a long fall (T s, V units/s
   down): it flails (M_Neutral_Flail)". The hard-landing smoke flails before it lands; the air
   smoke's jumps never do [observed, 2026-12-12]. [design; values by eye]
+- **Down, braced, not limp** (config `fall_down_pose`, on): once the fall's reach is over
+  (0.9 s) the body no longer goes limp: its bodies stay powered, held at a quarter of the
+  reach's stiffness (`fall::rest_stiffness`) to GASPALS' lying pose
+  `M_ragdoll_poses_OnGround`, the pelvis free, so it lies as a person bracing on the ground
+  until it gets up. Log: "down after N s: B bodies held softly to M_ragdoll_poses_OnGround"
+  (off: "… the body goes limp"). Smoke fall: Easy Pete held so, lies still at 1.5 s, up at
+  2.7 s [observed, 2026-12-12]. [design; values by eye]
 
 ## 10. NPCs
 

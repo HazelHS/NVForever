@@ -204,6 +204,13 @@ category = "Hits and falls"
 default = true
 description = "A hit that cripples a person's leg fells them: the body falls limp, and once it lies still they get up the way they lie (face up or face down). Needs hit_push above 0."
 
+[fall_down_pose]
+type = "bool"
+label = "Lie braced when down"
+category = "Hits and falls"
+default = true
+description = "A body that has fallen stays softly powered toward a lying pose (GASPALS' OnGround) until it gets up, rather than lying limp as a corpse does."
+
 [fall_player]
 type = "bool"
 label = "You fall from leg hits"

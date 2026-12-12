@@ -1087,6 +1087,10 @@ struct Motion {
     getups: Vec<u32>,
     /// The reaching clips while falling, by [`fall::REACH_WAYS`].
     reaches: [Option<u32>; 4],
+    /// GASPALS' lying pose (`M_ragdoll_poses_OnGround`), and whether a body
+    /// down is held to it (config `fall_down_pose`) or goes limp.
+    down_clip: Option<u32>,
+    down_on: bool,
     /// Each actor's reaction clip playing, its age (seconds), and the count of
     /// reactions played (the next variant).
     hit_playing: HashMap<u32, f32>,
@@ -1645,6 +1649,27 @@ fn fall_reach(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, map: &RigM
     })
 }
 
+/// Down: the bodies stay powered, held softly ([`fall::rest_stiffness`]) to
+/// GASPALS' lying pose (`M_ragdoll_poses_OnGround`), so the body lies as a
+/// person bracing on the ground rather than a corpse's heap; the pelvis, the
+/// root, has no motor and lies where it falls.
+fn fall_rest(actor: u32, bank: &Bank, target: &Target, map: &RigMap, clip: u32) -> usize {
+    let (rot, pelvis) = mm::pose_at(bank, clip, 0.0);
+    let (_, world) = target.rig.pose(&rot, pelvis);
+    let targets: Vec<MotorTarget> = (0..map.parents.len())
+        .filter_map(|b| {
+            let up = usize::try_from(map.parents[b]).ok()?;
+            let (bone, up_bone) = (map.bones[b]?, map.bones[up]?);
+            let rel = react::relative(world.get(up_bone)?.0, world.get(bone)?.0);
+            let k = fall::rest_stiffness(&map.names[b]);
+            Some(MotorTarget { body: u16::try_from(b).ok()?, rot: quat(rel), stiffness: k, damping: react::damping(k), max_torque: 1.0e9 })
+        })
+        .collect();
+    let n = targets.len();
+    let _ = physical_rig::set_targets(actor, &targets);
+    n
+}
+
 /// A fallen body's frame: once it lies still, the get-up clip for the way
 /// its chest faces, turned to the way it lies, and the rig back to the
 /// pose. A line to log when it starts to get up.
@@ -2026,6 +2051,14 @@ impl Motion {
         }
         self.relaxed = relaxed;
         self.relaxed_player = relaxed_player;
+        let down_on = config::get_bool("fall_down_pose").unwrap_or(true);
+        if self.curve_age.is_none() || down_on != self.down_on {
+            info(&format!(
+                "motion-overhaul: a body down {}",
+                if down_on { "is held softly in a lying pose" } else { "goes limp" }
+            ));
+        }
+        self.down_on = down_on;
         let fall_on = config::get_bool("fall").unwrap_or(true);
         let fall_player = config::get_bool("fall_player").unwrap_or(false);
         if self.curve_age.is_none() || (fall_on, fall_player) != (self.fall_on, self.fall_player) {
@@ -2178,6 +2211,7 @@ impl Motion {
                                     c.gait == Gait::Air && fall::RiseEnd::of_name(&c.name).is_some()
                                 })
                                 .collect();
+                            self.down_clip = bank.clips.iter().position(|c| c.gait == Gait::Air && c.name.ends_with("_poses_OnGround")).map(|i| i as u32);
                             self.reaches = fall::REACH_WAYS.map(|w| {
                                 bank.clips.iter().position(|c| c.gait == Gait::Air && c.name.ends_with(&format!("_reach_{w}"))).map(|i| i as u32)
                             });
@@ -2740,8 +2774,17 @@ impl CodeModV04 for MotionOverhaul {
                 if !f.limp {
                     if f.age >= fall::FALL_POWERED {
                         f.limp = true;
-                        set_all(frame.actor, f.bodies, BodyMode::Limp);
-                        info(&format!("motion-overhaul: {:08X}: down after {:.1} s: the body goes limp", frame.actor, f.age));
+                        let rest = motion.down_clip.filter(|_| motion.down_on).zip(motion.rigs.get(&frame.actor)).map(|(c, map)| (c, fall_rest(frame.actor, bank, target, map, c)));
+                        match rest {
+                            Some((c, n)) if n > 0 => info(&format!(
+                                "motion-overhaul: {:08X}: down after {:.1} s: {n} bodies held softly to {}",
+                                frame.actor, f.age, bank.clips[c as usize].name
+                            )),
+                            _ => {
+                                set_all(frame.actor, f.bodies, BodyMode::Limp);
+                                info(&format!("motion-overhaul: {:08X}: down after {:.1} s: the body goes limp", frame.actor, f.age));
+                            }
+                        }
                     } else if let Some(map) = motion.rigs.get(&frame.actor) {
                         if let Some(line) = fall_reach(f, frame.actor, bank, target, map, motion.reaches) {
                             info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));

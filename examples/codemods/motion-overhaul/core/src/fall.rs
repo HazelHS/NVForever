@@ -29,6 +29,17 @@ pub const TIP_LEAST: f32 = 5.0;
 /// How strongly each body is held to the reaching pose while falling, by its
 /// bone's name: the arms stiff enough to reach, the head held, the spine
 /// loose and the legs looser, so the body still falls [design; by eye].
+/// Down, a body's motors hold it softly to GASPALS' lying pose
+/// (`M_ragdoll_poses_OnGround`): a quarter of the reach's, enough to keep the
+/// limbs from folding as a corpse's do, not enough to lift them
+/// [design: by eye].
+pub const REST_SHARE: f32 = 0.25;
+
+/// The motor stiffness for `bone` while lying down.
+pub fn rest_stiffness(bone: &str) -> f32 {
+    reach_stiffness(bone) * REST_SHARE
+}
+
 pub fn reach_stiffness(bone: &str) -> f32 {
     let b = bone.to_ascii_lowercase();
     if b.contains("arm") || b.contains("hand") || b.contains("clavicle") {
@@ -243,6 +254,16 @@ pub fn to_world(offset: [f32; 2], heading: f32) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn lying_down_holds_softer_than_reaching() {
+        for bone in ["Bip01 L UpperArm", "Bip01 Head", "Bip01 Spine1", "Bip01 R Thigh"] {
+            let (rest, reach) = (rest_stiffness(bone), reach_stiffness(bone));
+            assert!(rest > 0.0 && rest < reach, "{bone}: {rest} of {reach}");
+        }
+        assert!(rest_stiffness("Bip01 L Forearm") > rest_stiffness("Bip01 L Calf"), "the arms hold more than the legs");
+    }
+
     use super::*;
 
     fn v3(x: f32, y: f32, z: f32) -> V3 {
