@@ -421,7 +421,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed \d+ to (\d+) units/s over', range = [170, 260], label = "the stick pushed 0.7: the mod's curve asks for a pace between the walk's and the run's" },
   { text = "controls: Sprint bound to G (was None)", label = "the run binds Sprint on the Controls tab" },
   { re = 'sprint: started', label = "G held sprints" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: sprint clips from M_Neutral_Sprint_', label = "the mod plays the sprint clips while sprinting" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: sprint clips from M_Neutral_(Sprint_|Transition_Run_to_Sprint_)', label = "the mod plays the sprint clips while sprinting (GASP's run-to-sprint transition first: owner 2026-12-12)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed \d+ to (\d+) units/s over', range = [440, 560], label = "the sprint's speed reaches the mod (1.45 x the run)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: jump at (\d+) units/s: M_Neutral_Jump_F_Start_Sprint', range = [400, 600], label = "a jump while sprinting plays the sprint's take-off" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed after \d+\.\d\d s falling at \d+ units/s, carried at (\d+): M_Neutral_Jump_F_Land_Sprint_', range = [400, 600], label = "the sprint jump lands with the sprint's landing, by the speed carried through the air" },
