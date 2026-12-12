@@ -415,10 +415,12 @@ is caught up in 0.34 s, leaning 12 degrees to the side. Crouching takes 0.34 s.
 Evaluated in this order every frame:
 
 1. **Locomotion** (motion matching or the fallback graph), full body.
-2. **Weapon overlay**, upper body by blend mask: holding, aiming, firing, reloading,
-   equip/unequip per weapon type. Weapon types are the vanilla prefixes (`1hp`, `1hm`,
-   `2ha`, `2hr`, `2hh`, `2hl`, `2hm`, `1gt`, `h2h`) [observed: animation.md §9.1].
-   Source: the mod's own clips, or vanilla ones read from the install as a fallback.
+2. **Weapons**: the game's own weapon clips (holding, aiming, firing, reloading,
+   equip/unequip per weapon type) drive the arms; the mod's hands follow them by IK from
+   its matched shoulders (§8 as built). No weapon clips or poses of the mod's own: the
+   owner kept the game's (2026-12-12), so no weapon needs grip points of its own. Weapon
+   types are the vanilla prefixes (`1hp`, `1hm`, `2ha`, `2hr`, `2hh`, `2hl`, `2hm`,
+   `1gt`, `h2h`) [observed: animation.md §9.1].
 3. **Aim offset**: yaw × pitch pose blend toward `intent.aim-target`, spread over
    `Bip01 Spine`, `Spine1`, `Spine2` (vanilla has `aim`, `aimup`, `aimdown` per weapon
    [observed: animation.md §9.1]).
@@ -1156,7 +1158,7 @@ built while it is off; with it on, about 10 lines and a label a person. [design]
 |---|---|---|
 | A. Retarget and play | M1 | Player walks with retargeted glTF clips through the fallback graph, root motion and foot IK. **Built** without root-motion clips: standing and crouched loops in 8 directions, idle to sprint, foot IK (heights), arms left to the game with a weapon drawn. Unreal's glTF exports lost the root's track; FBX exports converted with Blender keep it, which milestone B uses [observed, 2026-12-10] |
 | B. Motion matching, player | M1 (+ M2 measurement) | Player locomotion by motion matching with inertialization. **Built**: 326 GASP-style root-motion clips (starts, stops, pivots, turns, sprints, crouch, jumps), a character simulation, play-rate matching and speed-mixed root motion (§6.2, §7.4); played in game 2026-12-10 |
-| C. Weapons and aim | M3 events | Weapon overlay, aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
+| C. Weapons and aim | M3 events | The game's own weapon clips (owner 2026-12-12), aim offset, hand IK, timings matched. **First step built**: the hands follow the game's own weapon clips by arm IK from the matched shoulders, the spine taking a share of the aim; the head looks where the camera looks, by GASP's authored look poses; shots kick the upper body and hits throw it; breathing (§8 as built) |
 | D. NPCs | M3 | NPCs within budget with LOD. **First step built**: up to 6 people near the player posed by motion matching, moved by its displacement where the game's AI sends them; furniture and special idles left to the game; the 3 nearest in full detail, the others by the clip graph without foot IK (§10 as built) |
 | E. Physical reactions | M4 | Hit routing, stumbling, falling, getting up. **First step built**: a hit looses the struck limb in the actor's physical rig, pushes it and stiffens it back into the pose (§9.5); hits play reaction clips and shove the player's step; a hit crippling a leg fells a person, who gets up by the get-up whose first pose lies as the body does (§9.6); a heavy hit staggers a person standing by GASPALS' stumbles (§9.7) |
 | F. Co-op | M5 | Co-op peers agree |
