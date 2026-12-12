@@ -4038,14 +4038,14 @@ impl CodeModV04 for MotionOverhaul {
                 } else {
                     Q::from_axis_angle(up, yaw * (1.0 - spine))
                 };
-                if let Some(reach) = target.rig.aim(&mut aimed, game, set, spine, ahead, follow) {
+                if let Some(done) = target.rig.aim(&mut aimed, game, set, spine, ahead, follow) {
+                    let reach = done.reach;
                     for (mine, theirs) in local.iter_mut().zip(&aimed) {
                         if mine.0 != theirs.0 {
                             mine.0 = mine.0.nlerp(theirs.0, share);
                         }
                     }
                     bones = drawn;
-                    let far = reach.iter().copied().fold(0.0, f32::max);
                     let said = motion.aim_said.entry(post.actor).or_insert(f32::MAX);
                     *said += dt;
                     if share >= 1.0 && *said >= REPORT_EVERY {
@@ -4056,7 +4056,11 @@ impl CodeModV04 for MotionOverhaul {
                             post.actor,
                             if pending.aiming { ", aiming" } else { "" },
                             reach.join(", "),
-                            if far > 1.0 { " (short of it)" } else { "" },
+                            if done.moved > 0.0 {
+                                format!(" (the grip moved {:.1} units for both hands to hold it)", done.moved)
+                            } else {
+                                String::new()
+                            },
                             ahead.length()
                         ));
                     }

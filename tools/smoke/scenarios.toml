@@ -378,7 +378,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: weapon drawn, aiming: the hands reach', label = "the mod sees the aim (intent aim-target)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at [1-9]\d* units/s: .* \(arms to the game\)$', label = "with a weapon drawn the arms are left to the game's clips" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: with a weapon drawn 2 arms reach for the game.s grip, [1-3] spine bones share the aim, chest "Bip01 Spine\d?"', label = "the weapon aim finds both arms and the spine on the skeleton (§8)" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: weapon drawn: the hands reach for the game.s grip, reach \d\.\d\d, \d\.\d\d of the arms( \(short of it\))?, \d+\.\d units out', label = "with the pistol drawn the arms reach by IK for the game's grip" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: weapon drawn: the hands reach for the game.s grip, reach \d\.\d\d, \d\.\d\d of the arms( \(the grip moved \d+\.\d units for both hands to hold it\))?, \d+\.\d units out', label = "with the pistol drawn the arms reach by IK for the game's grip" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|no spine and arm bones for the weapon aim)' }]
 

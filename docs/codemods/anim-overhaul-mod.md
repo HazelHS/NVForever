@@ -432,6 +432,16 @@ shoulders, and `motion_core::retarget::aim` does three things:
   weapon's aim), moved along with the matched chest;
 - each upper arm and forearm reach that hand by two-bone IK from the matched
   shoulder, the elbow swung toward the side the game's elbow is on.
+- **the grip kept** (2026-12-12): a hand still out of reach once its shoulder has
+  swung moves the whole grip (both hands, the weapon with them, its aim kept) toward
+  that shoulder until the hand is at 0.98 of the arm, so the foregrip hand stays on
+  the weapon. The game's grip was made for its own arms: on the matched body the
+  left hand fell 1 to 12% of the arm short of it in most samples [observed
+  2026-12-12: the smoke logs' "reach 0.81, 1.10 of the arms"]. This is the foregrip
+  IK of layer 5 without the engine's `weapon-nodes`: the game's clips already put
+  the left hand on the foregrip, so keeping the two hands as the game holds them
+  keeps it there. Logged as "(the grip moved N units for both hands to hold it)".
+  [design]
 
 Both model spaces take the mod's root, so the engine's root motion does not turn
 the aim. The bones under the hands (the fingers' grip, the weapon) stay the game's.
