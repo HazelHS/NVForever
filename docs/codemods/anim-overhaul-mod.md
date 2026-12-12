@@ -822,6 +822,14 @@ What the owner saw playing the build of 2026-12-12, and what changed for it:
   2 to 5 HUD units): through `movement-control.set-camera`'s `crosshair-dot` the plain
   crosshair is a single dot whatever its style, except through a scope; first person keeps
   the player's crosshair. [design: owner 2026-12-12, "a single dot only 2-5 pixels in size"]
+- **Hard landings stumble** (config `landing_stumble`, on): landing faster than 850 units/s
+  (`HARD_LANDING`, about where the game's falls start to hurt) carried at a walk or more
+  plays GASPALS' `M_Neutral_Jump_F_Land_Stumble_Lfoot`/`_Rfoot` (taking turns) instead of
+  the heavy landing, its first 1.4 s held (`LAND_STUMBLE_HOLD`: the clips run on 3.3 s and
+  14 m) at its own rate, its root carrying the body; then matching takes over. Log: "landed
+  hard after T s falling at V units/s, carried at C: it stumbles (CLIP)". Smoke
+  `codemod-motion-overhaul-hard-landing` (a run lifted 690 units: landed at 961 units/s, 39
+  damage, the stumble, then matching) [observed, 2026-12-12]. [design; values by eye]
 
 ## 10. NPCs
 

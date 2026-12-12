@@ -190,6 +190,13 @@ min = 0.0
 max = 3.0
 description = "How hard a hit shoves your step the way it went (0 none, 1 a leg hit most, up to 3): you take a step to catch yourself."
 
+[landing_stumble]
+type = "bool"
+label = "Stumble on hard landings"
+category = "Hits and falls"
+default = true
+description = "Landing from a long drop while moving, the body stumbles forward a step or two to catch itself (GASPALS' landing stumbles). Off: a heavy landing."
+
 [fall]
 type = "bool"
 label = "People fall from leg hits"

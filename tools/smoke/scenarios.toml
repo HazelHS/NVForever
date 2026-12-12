@@ -429,6 +429,23 @@ expect = [
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
 [[scenario]]
+name = "codemod-motion-overhaul-hard-landing"
+source = "[design] Motion overhaul hard landings (examples/codemods/motion-overhaul/src/lib.rs air_step, HARD_LANDING, LAND_STUMBLE_HOLD; docs/codemods/anim-overhaul-mod.md §9.8): landing faster than 850 units/s carried at a walk or more plays GASPALS' land stumble, held 1.4 s, its root carrying the player, then matching takes over"
+note = "Needs the clip bank (clips-matching.toml with the M_Neutral_Jump_F_Land_Stumble clips) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. At the open spot the player runs south from 4 s; at 6 s the script aid lifts the player to Z 9040 (about 690 units over the ground there: from 948 units the fall killed the player) and the run goes on through the fall; the keys are let go at 10 s. Shots motion-hard-landing-*.png catch the stumble."
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body"]
+paths = ["examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "3:view,3.5:zoom=320,4:orbit=90:5", NVF_PLAY_TEST_MOVE = "4:1:0,10:0:0", NVF_PLAY_TEST_SCRIPT = "6:call:player:SetPos:Z:9040", NVF_PLAY_TEST_SHOTS = "7.6:{repo}/target/smoke/motion-hard-landing-0.png,8.0:{repo}/target/smoke/motion-hard-landing-1.png,8.4:{repo}/target/smoke/motion-hard-landing-2.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 12
+expect = [
+  { text = "codemod[motion-overhaul]: motion-overhaul: a hard landing on the move stumbles forward", label = "the mod reads landing_stumble (on by default)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed hard after \d+\.\d\d s falling at (\d+) units/s, carried at \d+: it stumbles \(M_Neutral_Jump_F_Land_Stumble_[LR]foot\)', range = [851, 3000], label = "the long drop on the run lands in a stumble forward" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: 00000014: the stumble is over; matching takes over", label = "after its hold, matching takes over" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+
+[[scenario]]
 name = "codemod-motion-overhaul-slide"
 source = "[design] Motion overhaul slides (examples/codemods/motion-overhaul/src/lib.rs slide_step): crouching while moving at a sprint's pace plays the slide's way in and its loop while the capsule carries the speed, worn down by friction, then a way out to a crouch or a stand, still or moving [design: owner 2026-12-10, a slide to dash into cover]"
 note = "Needs the clip bank (clips-matching.toml with the slide clips, baked from exports that keep root motion) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Sprint is bound to G at 3 s. At the open spot facing south, the camera at the player's side: the player runs ahead from 6 s, G held from 6.3 s sprints, the crouch at 8.5 s slides; still crouched and pushing ahead, the slide gets up into a crouched walk; stop at 13 s. The pictures (motion-slide-*.png) are checked by hand: the drop, the slide, the way out"

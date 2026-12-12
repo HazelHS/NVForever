@@ -2016,6 +2016,20 @@ gait = "air"
 angle = 0
 loop = false
 
+# A hard landing on the move: a stumble forward to catch the fall (played out,
+# its root carrying the capsule).
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Stumble_Lfoot"
+gait = "air"
+angle = 0
+loop = false
+
+[[clip]]
+file = "M_Neutral_Jump_F_Land_Stumble_Rfoot"
+gait = "air"
+angle = 0
+loop = false
+
 # Slides (gait "air": held, never searched): crouching at a sprint plays the
 # way in, the loop while the slide slows, then a way out to a crouch or a
 # stand, still or moving.

@@ -156,6 +156,14 @@ const JUMP_RECENT: f32 = 0.3;
 const AIR_GAITS: [f32; 3] = [60.0, 230.0, 400.0];
 /// A landing this fast downwards (units/s) is a heavy one.
 const HEAVY_LANDING: f32 = 650.0;
+/// Landing this fast downwards (units/s) carried at a walk or more, the body
+/// stumbles forward to catch itself (GASPALS' `Jump_F_Land_Stumble`), played
+/// out, its root carrying the capsule: about the height the game's falls
+/// start to hurt from [design: values by eye].
+const HARD_LANDING: f32 = 850.0;
+/// Seconds of a landing stumble held before matching takes over: GASPALS'
+/// run on 3.3 s and 14 m; the first steps catch the fall [design: by eye].
+const LAND_STUMBLE_HOLD: f32 = 1.4;
 /// Seconds a landing holds the body after it touches down, before motion
 /// matching goes on (standing, moving): a standing one plays its whole
 /// settling, a moving one hands back to the stride.
@@ -737,6 +745,8 @@ struct AirClips {
     /// Landings from just before they touch down: light then heavy, each
     /// standing, walking, running, sprinting.
     land: [[AirClip; 4]; 2],
+    /// A hard landing's stumble forward, from the left foot and the right.
+    stumble: [AirClip; 2],
 }
 
 impl AirClips {
@@ -755,6 +765,11 @@ impl AirClips {
                 })
             }),
             fall: find("Jump_Loop_Fall", |_| 0.0),
+            stumble: ["Lfoot", "Rfoot"].map(|f| {
+                find(&format!("Jump_F_Land_Stumble_{f}"), |c| {
+                    (air::touchdown(c) - TOUCHDOWN_LEAD).max(0.0)
+                })
+            }),
             land: ["Light", "Heavy"].map(|w| {
                 gaits.map(|g| {
                     find(&format!("Jump_F_Land_{g}_{w}"), |c| {
@@ -809,6 +824,8 @@ struct Air {
     /// jolts it there) [observed: 0 to 499 units/s at touchdown for the same
     /// sprint jump, play log of 2026-12-10].
     carried: f32,
+    /// Hard landings stumbled so far (the foot it starts from takes turns).
+    stumbles: usize,
 }
 
 /// What a frame decided for the pose step.
@@ -1118,6 +1135,8 @@ struct Motion {
     hit_push: f32,
     /// How far a hit shoves the player's step (config `stumble`, 0 none).
     stumble: f32,
+    /// A hard landing on the move stumbles forward (config `landing_stumble`).
+    landing_stumble: bool,
     /// Whether people at ease move in the Relaxed style (config `relaxed`),
     /// and the player too (`relaxed_player`); each actor's style last told.
     relaxed: bool,
@@ -1975,6 +1994,14 @@ impl Motion {
             ));
         }
         self.stumble = stumble;
+        let landing_stumble = config::get_bool("landing_stumble").unwrap_or(true);
+        if self.curve_age.is_none() || landing_stumble != self.landing_stumble {
+            info(&format!(
+                "motion-overhaul: a hard landing on the move {}",
+                if landing_stumble { "stumbles forward" } else { "lands heavily" }
+            ));
+        }
+        self.landing_stumble = landing_stumble;
         let relaxed = config::get_bool("relaxed").unwrap_or(true);
         let relaxed_player = config::get_bool("relaxed_player").unwrap_or(false);
         if self.curve_age.is_none() || (relaxed, relaxed_player) != (self.relaxed, self.relaxed_player) {
@@ -2379,6 +2406,7 @@ fn game_pose(frame: &ActorFrameIn, jumps: bool) -> bool {
 /// leaves the ground, the fall once the take-off ends, a landing when it is
 /// back; each played by `player` with no search until it has shown. Returns
 /// the lines to log.
+#[allow(clippy::too_many_arguments)]
 fn air_step(
     air: &mut Air,
     player: &mut Player,
@@ -2387,7 +2415,9 @@ fn air_step(
     frame: &ActorFrameIn,
     dt: f32,
     jumped: bool,
-) -> Vec<String> {
+    stumbles: bool,
+) -> (Vec<String>, bool) {
+    let mut stumbled = false;
     let mut lines = Vec::new();
     let name = |c: u32| bank.clips[c as usize].name.clone();
     air.since_jump = if jumped { 0.0 } else { air.since_jump + dt };
@@ -2448,7 +2478,24 @@ fn air_step(
         (AirPhase::Rising | AirPhase::Falling, false) => {
             let heavy = usize::from(air.fall_speed > HEAVY_LANDING);
             let gait = air_gait(air.carried);
-            if let Some((c, from)) = AirClips::pick(&clips.land[heavy], gait) {
+            // A hard landing on the move: a stumble forward, the feet taking
+            // turns from one to the next.
+            let hard = stumbles && air.fall_speed > HARD_LANDING && gait > 0;
+            let stumble = clips.stumble[air.stumbles % 2].or(clips.stumble[(air.stumbles + 1) % 2]).filter(|_| hard);
+            if let Some((c, from)) = stumble {
+                air.stumbles += 1;
+                let clip = &bank.clips[c as usize];
+                player.play(bank, c, from, LAND_STUMBLE_HOLD.min((clip.length() - IDLE_BREAK_TAIL - from).max(0.0)));
+                player.pace = None;
+                stumbled = true;
+                lines.push(format!(
+                    "landed hard after {:.2} s falling at {:.0} units/s, carried at {:.0}: it stumbles ({})",
+                    air.time,
+                    air.fall_speed,
+                    air.carried,
+                    name(c)
+                ));
+            } else if let Some((c, from)) = AirClips::pick(&clips.land[heavy], gait) {
                 let left = bank.clips[c as usize].length() - from;
                 let hold = (LAND_HOLD[usize::from(gait > 0)] + TOUCHDOWN_LEAD).min(left);
                 player.play(bank, c, from, hold);
@@ -2467,7 +2514,7 @@ fn air_step(
         }
         (AirPhase::Ground, false) => {}
     }
-    lines
+    (lines, stumbled)
 }
 
 struct MotionOverhaul;
@@ -3028,7 +3075,12 @@ impl CodeModV04 for MotionOverhaul {
                         let lines = if crossing.is_some() || rising.is_some() {
                             Vec::new()
                         } else {
-                            air_step(air, player, bank, &motion.air_clips, &frame, dt, jumped)
+                            let (lines, stumbled) = air_step(air, player, bank, &motion.air_clips, &frame, dt, jumped, motion.landing_stumble);
+                            if stumbled {
+                                // Played out as a hit's stumble is, its root carrying it.
+                                motion.stumbling.insert(frame.actor);
+                            }
+                            lines
                         };
                         for line in lines {
                             info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
