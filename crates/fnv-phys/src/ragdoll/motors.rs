@@ -22,6 +22,20 @@ use fnv_collide::Iso;
 use rapier3d::math::Rotation;
 use rapier3d::prelude::*;
 
+/// One body of a living ragdoll touching something ([`PhysWorld::ragdoll_touches`]):
+/// where (game units), the normal (a unit vector from the thing into the body), the
+/// impulse the contact gave in the last step (mass × game units a second), and the
+/// actor or reference touched (an actor's ragdoll or hit volume, a placed reference, a
+/// character; none for the terrain).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigTouch {
+    pub body: usize,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub impulse: f32,
+    pub other: Option<u32>,
+}
+
 /// How one body of a living actor's ragdoll moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyMode {
@@ -90,6 +104,73 @@ impl PhysWorld {
     pub fn ragdoll_spins(&self, form_id: u32) -> Option<Vec<Option<[f32; 3]>>> {
         let r = self.ragdolls.get(&form_id)?;
         Some(r.bodies.iter().map(|b| self.w.bodies.get((*b)?).map(|b| b.angvel().to_array())).collect())
+    }
+
+    /// The ragdoll's centre of mass (game units), its velocity (game units a second) and
+    /// its mass: every built body's, weighed by its mass, kinematic ones too (code mods
+    /// 0.4 `physical-rig.center-of-mass`, for a balance controller).
+    pub fn ragdoll_mass_center(&self, form_id: u32) -> Option<([f32; 3], [f32; 3], f32)> {
+        let r = self.ragdolls.get(&form_id)?;
+        let (mut at, mut vel, mut mass) = (Vector::ZERO, Vector::ZERO, 0.0);
+        for b in r.bodies.iter().flatten().filter_map(|&h| self.w.bodies.get(h)) {
+            let m = b.mass();
+            at += b.center_of_mass() * m;
+            vel += b.linvel() * m;
+            mass += m;
+        }
+        (mass > 0.0).then(|| ((at / (mass * self.k)).to_array(), (vel / (mass * self.k)).to_array(), mass))
+    }
+
+    /// What each body of the ragdoll touches after the last step, its own bodies left
+    /// out: one [`RigTouch`] for each body and thing touched, at the contact that pushed
+    /// hardest (the deepest when none pushed). Only a dynamic body (powered or limp)
+    /// touches the ground and the world's fixed bodies: kinematic ones are not in contact
+    /// with them in the physics engine [documented: rapier's default active collision
+    /// types leave kinematic–fixed pairs out].
+    pub fn ragdoll_touches(&self, form_id: u32) -> Vec<RigTouch> {
+        let mut out = Vec::new();
+        let Some(r) = self.ragdolls.get(&form_id) else { return out };
+        let k = self.k;
+        for (i, h) in r.bodies.iter().enumerate() {
+            let Some(b) = h.and_then(|h| self.w.bodies.get(h)) else { continue };
+            for &c in b.colliders() {
+                for pair in self.w.contact_pairs_with(c).filter(|p| p.has_any_active_contact()) {
+                    let mine_first = pair.collider1 == c;
+                    let other = if mine_first { pair.collider2 } else { pair.collider1 };
+                    let co = self.w.colliders.get(other);
+                    let parent = co.and_then(|co| co.parent());
+                    let owner = match parent.and_then(|p| self.ragdoll_of.get(&p)) {
+                        Some(&(f, _)) if f == form_id => continue,
+                        Some(&(f, _)) => Some(f),
+                        None => match co.and_then(|co| Owner::decode(co.user_data)) {
+                            Some(Owner::Ref { form_id: f, .. } | Owner::Actor { form_id: f, .. }) => Some(f),
+                            Some(Owner::Character { id }) => Some(id),
+                            _ => None,
+                        },
+                    };
+                    let Some(pose) = self.w.colliders.get(c).map(|co| *co.position()) else { continue };
+                    let mut best: Option<(f32, f32, RigTouch)> = None;
+                    for m in pair.solver_manifolds() {
+                        // The solver's manifolds (its contact clusters, where it made
+                        // them) hold the impulses it found. The normal points from collider 1 to collider 2: turned
+                        // so it points from the other thing into the body.
+                        let n = if mine_first { -m.data.normal } else { m.data.normal };
+                        for p in &m.points {
+                            let at = pose.transform_point(if mine_first { p.local_p1 } else { p.local_p2 });
+                            let rank = (p.data.impulse.abs(), -p.dist);
+                            if best.as_ref().is_none_or(|b| rank > (b.0, b.1)) {
+                                let touch = RigTouch { body: i, point: (at / k).to_array(), normal: n.to_array(), impulse: p.data.impulse.abs() / k, other: owner };
+                                best = Some((rank.0, rank.1, touch));
+                            }
+                        }
+                    }
+                    if let Some((_, _, t)) = best {
+                        out.push(t);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Apply `impulse` (mass × game units a second) at `point` (game units) to

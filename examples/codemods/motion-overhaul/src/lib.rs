@@ -1627,6 +1627,28 @@ fn start_fall(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, head
     Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, facing: heading, push, lean, limp: false, reached: None, rise: None, held_told: false })
 }
 
+/// The bodies held up from below (a contact's normal pointing up), each once.
+fn held_up(touches: &[physical_rig::Contact]) -> usize {
+    let mut bodies: Vec<u16> = touches.iter().filter(|t| t.normal.z > fall::HELD_UP).map(|t| t.body).collect();
+    bodies.sort_unstable();
+    bodies.dedup();
+    bodies.len()
+}
+
+/// How far the rig's centre of mass is past where its feet are held up
+/// (world x, y), when the engine tells them and a foot is on the ground.
+fn past_feet(actor: u32, map: &RigMap) -> Option<[f32; 2]> {
+    let center = physical_rig::center_of_mass(actor).ok()?;
+    let touches = physical_rig::contacts(actor).ok()?;
+    let foot = |b: u16| {
+        let n = map.names.get(usize::from(b)).map_or(String::new(), |n| n.to_ascii_lowercase());
+        n.contains("foot") || n.contains("calf") || n.contains("toe")
+    };
+    let points: Vec<[f32; 2]> = touches.iter().filter(|t| t.normal.z > fall::HELD_UP && foot(t.body)).map(|t| [t.point.x, t.point.y]).collect();
+    let s = fall::support(&points)?;
+    Some([center.pos.x - s[0], center.pos.y - s[1]])
+}
+
 /// A falling body's frame: its bodies held, softly, to a reaching pose for
 /// the way it tips (the two nearest reach clips mixed, played on from the
 /// fall's start), the arms out to break the fall and the head held. A line
@@ -1636,7 +1658,10 @@ fn fall_reach(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, map: &RigM
     let at = |b: u16| states.iter().find(|s| s.body == b).map(|s| v3(s.pos));
     let (pelvis, head) = (at(f.pelvis)?, at(f.head)?);
     let (s, c) = f.facing.sin_cos();
-    let (dx, dy) = (head.x - pelvis.x - f.lean[0], head.y - pelvis.y - f.lean[1]);
+    // The tip: the centre of mass past the feet while a foot is on the ground
+    // (the balance it lost), else the head past the pelvis from how it leaned.
+    let feet = past_feet(actor, map);
+    let (dx, dy) = feet.map_or((head.x - pelvis.x - f.lean[0], head.y - pelvis.y - f.lean[1]), |d| (d[0], d[1]));
     let tip = [dx * c - dy * s, dx * s + dy * c];
     let ways = fall::reach_weights(tip, f.push);
     let clip_of = |w: usize| reaches[w].or(reaches[0]);
@@ -1659,7 +1684,12 @@ fn fall_reach(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, map: &RigM
     let most = if ways[0].1 >= ways[1].1 { ways[0].0 } else { ways[1].0 };
     (f.reached != Some(most)).then(|| {
         f.reached = Some(most);
-        format!("falling, it reaches {} to break the fall ({})", fall::REACH_WAYS[most], bank.clips[clip_of(most).unwrap_or(a) as usize].name)
+        format!(
+            "falling, it reaches {} to break the fall ({}){}",
+            fall::REACH_WAYS[most],
+            bank.clips[clip_of(most).unwrap_or(a) as usize].name,
+            feet.map_or(String::new(), |d| format!(", its centre of mass {:.0} units past its feet", d[0].hypot(d[1])))
+        )
     })
 }
 
@@ -1741,10 +1771,24 @@ fn death_step(d: &Dying, actor: u32, bank: &Bank, target: &Target, map: &RigMap)
 /// pose. A line to log when it starts to get up.
 fn fall_down(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, end: fall::RiseEnd) -> Option<String> {
     let states = physical_rig::body_states(actor).ok()?;
-    let fastest = states.iter().map(|s| v3(s.lin_vel).length()).fold(0.0, f32::max);
-    if !fall::settled(f.age, fastest) {
-        return None;
-    }
+    // Settled by the centre of mass, lying on the ground, where the engine
+    // tells them; else by the fastest body.
+    let lying = match (physical_rig::center_of_mass(actor), physical_rig::contacts(actor)) {
+        (Ok(c), Ok(touches)) => {
+            let held = held_up(&touches);
+            if !fall::settled_on_ground(f.age, v3(c.vel).length(), held) {
+                return None;
+            }
+            format!(", lying on {held} bodies")
+        }
+        _ => {
+            let fastest = states.iter().map(|s| v3(s.lin_vel).length()).fold(0.0, f32::max);
+            if !fall::settled(f.age, fastest) {
+                return None;
+            }
+            String::new()
+        }
+    };
     let state = |b: u16| states.iter().find(|s| s.body == b);
     let (chest, head, pelvis) = (state(f.chest)?, state(f.head)?, state(f.pelvis)?);
     let roll = fall::chest_roll(q(chest.rot).rotate(f.forward), v3(pelvis.pos), v3(head.pos));
@@ -1762,7 +1806,7 @@ fn fall_down(f: &mut Fall, actor: u32, bank: &Bank, target: &Target, end: fall::
     let until = (g.up_at + RISE_SETTLE).min((clip.length() - IDLE_BREAK_TAIL).max(0.0));
     f.rise = Some(Rise { clip: g.clip, heading, shift: [-off[0], -off[1]], until, started: false });
     Some(format!(
-        "lay still after {:.1} s, {} (roll {:.0}°); gets up {} by {} (its first pose {:.0}° off, up at {:.1} s)",
+        "lay still after {:.1} s, {} (roll {:.0}°); gets up {} by {} (its first pose {:.0}° off, up at {:.1} s){lying}",
         f.age,
         fall::roll_word(roll),
         roll.to_degrees(),

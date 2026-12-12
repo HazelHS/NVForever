@@ -188,6 +188,29 @@ pub struct RigBodyState {
     pub ang_vel: [f32; 3],
 }
 
+/// A rig's centre of mass (game units), its velocity (game units a second) and
+/// its mass, and what its bodies touch, after the last physics step (design
+/// §6.5, a balance controller's input).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RigBalance {
+    pub center: [f32; 3],
+    pub velocity: [f32; 3],
+    pub mass: f32,
+    pub contacts: Vec<RigContact>,
+}
+
+/// One body touching something: where (game units), the normal (a unit vector
+/// from the thing into the body), the impulse of the last step (mass × game
+/// units a second), and the actor or reference touched (none: the terrain).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RigContact {
+    pub body: u16,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub impulse: f32,
+    pub other: Option<u32>,
+}
+
 /// Why an emitted key was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyError {
@@ -826,6 +849,11 @@ pub trait Phase4aHost: Send + Sync {
 
     /// `actor`'s rig bodies after the last physics step.
     fn rig_body_states(&self, _actor: u32) -> Option<Vec<RigBodyState>> {
+        None
+    }
+
+    /// `actor`'s rig's centre of mass and contacts after the last physics step.
+    fn rig_balance(&self, _actor: u32) -> Option<RigBalance> {
         None
     }
 }

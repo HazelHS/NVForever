@@ -437,6 +437,16 @@ interface physical-rig {
     // A body's bone after the last physics step, game units.
     record body-state { body: u16, pos: vec3, rot: quat, lin-vel: vec3, ang-vel: vec3 }
 
+    // The rig's centre of mass (game units), its velocity and its mass, over
+    // every built body.
+    record mass-center { pos: vec3, vel: vec3, mass: f32 }
+
+    // A body touching something: where (game units), the normal from the thing
+    // into the body, the impulse of the last physics step (mass x units/s), and
+    // the actor or reference touched (none: the terrain). One per body and thing,
+    // at its hardest contact; only powered and limp bodies touch the ground.
+    record contact { body: u16, point: vec3, normal: vec3, impulse: f32, other: option<u32> }
+
     // Each body's bone name and its joint parent body (-1: the root).
     record rig-layout { bodies: list<string>, parents: list<s32> }
 
@@ -462,6 +472,8 @@ interface physical-rig {
     // Motion tier. Not found until the engine has built the rig.
     layout: func(actor: u32) -> result<rig-layout, error>;
     body-states: func(actor: u32) -> result<list<body-state>, error>;
+    center-of-mass: func(actor: u32) -> result<mass-center, error>;
+    contacts: func(actor: u32) -> result<list<contact>, error>;
 }
 
 // Host link surface. Optional exports are resolved separately.

@@ -682,8 +682,19 @@ body, the corpse's ragdoll starts from the bones as the rig left them, at the ri
 mean velocity (`nvforever/src/deaths.rs` `DeathHeld`). None for a body a script throws
 (`PushActorAway`), for one killed in VATS or a kill camera, or killed where its ragdoll
 cannot start (unloaded ground). Log: "death hold: ID: killed, its code mod's rig plays the
-death for S s" and "… the corpse's ragdoll takes it (why)". [design, 2026-12-12] No profile (limits and masses from the mod), no `center-of-mass`, no
-contacts and no `pose-from-bodies` yet: `body-states` gives the bodies' poses. [design]
+death for S s" and "… the corpse's ragdoll takes it (why)". [design, 2026-12-12]
+`center-of-mass(actor)` (position, velocity, mass, over every built body, kinematic ones
+too) and `contacts(actor)` (per body and thing touched, its hardest contact: point, the
+normal from the thing into the body, the last step's impulse, the actor or reference
+touched, none for the terrain; its own bodies left out) are read per actor, published with
+the body states after each frame's physics (`fnv-phys` `ragdoll_mass_center`,
+`ragdoll_touches`). Impulses come from the solver's manifolds (its contact clusters where
+it made them; the plain manifolds hold none [observed: 2026-12-12, fnv-phys test
+`a_living_rig_reports_its_mass_centre_and_what_it_stands_on`]); a body asleep keeps its
+last ones. Kinematic bodies touch nothing fixed (rapier leaves kinematic–fixed pairs out),
+so contacts with the ground are a powered or limp body's. [design, 2026-12-12] No profile
+(limits and masses from the mod) and no `pose-from-bodies` yet: `body-states` gives the
+bodies' poses. [design]
 
 **Engine** (`engine/nvforever/src/codemod_rig.rs`, `fnv-phys` `ragdoll/motors.rs`):
 - The rig is the skeleton's own ragdoll with the worn armour's Ragdoll Templates, as the

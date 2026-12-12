@@ -25,7 +25,7 @@ use fnv_codemod::owned_handles::{HandleKind, HandleToken};
 use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, FrameFlags,
     GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, QueryMask, Ray, RayHit,
-    RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
+    RigBalance, RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
     CameraSpec, HolsterSpec, SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::phase4a::{
@@ -85,6 +85,7 @@ struct Inner {
     /// Published by the engine's rig system for `physical-rig` reads.
     layouts: HashMap<u32, RigInfo>,
     body_states: HashMap<u32, Vec<RigBodyState>>,
+    balances: HashMap<u32, RigBalance>,
 }
 
 /// Thread-safe engine bridge for API 0.4 (`pose-control`, `movement-control`,
@@ -197,6 +198,7 @@ impl Phase4aBridge {
             None => {
                 inner.layouts.remove(&actor);
                 inner.body_states.remove(&actor);
+                inner.balances.remove(&actor);
             }
         }
     }
@@ -204,6 +206,11 @@ impl Phase4aBridge {
     /// Publish an actor's rig bodies after a physics step.
     pub fn set_rig_body_states(&self, actor: u32, states: Vec<RigBodyState>) {
         self.lock().body_states.insert(actor, states);
+    }
+
+    /// Publish an actor's rig's centre of mass and contacts after a physics step.
+    pub fn set_rig_balance(&self, actor: u32, balance: RigBalance) {
+        self.lock().balances.insert(actor, balance);
     }
 
     /// The motion budget per frame, from `[CodeMods] MotionBudgetMs`.
@@ -501,6 +508,10 @@ impl Phase4aHost for Phase4aBridge {
 
     fn rig_body_states(&self, actor: u32) -> Option<Vec<RigBodyState>> {
         self.lock().body_states.get(&actor).cloned()
+    }
+
+    fn rig_balance(&self, actor: u32) -> Option<RigBalance> {
+        self.lock().balances.get(&actor).cloned()
     }
 
     fn sweep_batch(&self, sweeps: &[CapsuleSweep]) -> Vec<Option<SweepHit>> {
@@ -2522,11 +2533,15 @@ mod tests {
             ang_vel: [0.0; 3],
         };
         bridge.set_rig_body_states(7, vec![state]);
+        let balance = RigBalance { center: [0.0, 0.0, 40.0], mass: 70.0, ..Default::default() };
+        bridge.set_rig_balance(7, balance.clone());
+        assert_eq!(bridge.rig_balance(7), Some(balance));
         assert_eq!(bridge.rig_info(7), Some(layout));
         assert_eq!(bridge.rig_body_states(7), Some(vec![state]));
         bridge.set_rig_layout(7, None);
         assert_eq!(bridge.rig_info(7), None);
         assert_eq!(bridge.rig_body_states(7), None, "states go with the layout");
+        assert_eq!(bridge.rig_balance(7), None, "so does the balance");
     }
 
     #[test]

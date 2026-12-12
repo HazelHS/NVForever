@@ -1320,3 +1320,36 @@ fn an_impulse_moves_only_a_dynamic_body() {
     assert!(v[0] > 1.0, "pushed along x: {v:?}");
     assert!(!w.ragdoll_impulse(id, 3, [0.0; 3], [1.0, 0.0, 0.0]), "no such body");
 }
+
+#[test]
+fn a_living_rig_reports_its_mass_centre_and_what_it_stands_on() {
+    let (mut w, id) = (ground(), 13);
+    let rag = Arc::new(Ragdoll {
+        bodies: vec![
+            body("low", Shape::Box { half_extents: [10.0, 10.0, 10.0] }, 30.0, [0.0, 0.0, 30.0]),
+            body("high", Shape::Box { half_extents: [10.0, 10.0, 10.0] }, 10.0, [0.0, 0.0, 70.0]),
+        ],
+        joints: vec![],
+        problems: vec![],
+    });
+    let rest: Vec<Iso> = rag.bodies.iter().map(|b| b.rest()).collect();
+    w.add_living_ragdoll(&start(id, &rag, &rest));
+    let (at, vel, mass) = w.ragdoll_mass_center(id).unwrap();
+    assert!((at[2] - 40.0).abs() < 0.5, "weighed by mass: {at:?}");
+    assert!(vel.iter().all(|v| v.abs() < 1e-3) && mass > 0.0);
+    assert!(w.ragdoll_touches(id).is_empty(), "kinematic and above the ground: no touch");
+    // The low block let fall onto the ground: it touches the terrain, pushed up.
+    assert!(w.set_ragdoll_body_mode(id, 0, BodyMode::Limp));
+    // One second: landed, its weight on the ground (a body asleep keeps its last
+    // contacts' impulses).
+    for _ in 0..60 {
+        w.step();
+    }
+    let touches = w.ragdoll_touches(id);
+    let ground = touches.iter().find(|t| t.body == 0 && t.other.is_none()).unwrap_or_else(|| panic!("{touches:?}"));
+    assert!(ground.normal[2] > 0.9, "up from the ground: {ground:?}");
+    // On the body's face, the ground's contact shell below it.
+    assert!(ground.point[2] > -1.0 && ground.point[2] < 5.0 && ground.impulse > 0.0, "{ground:?}");
+    assert!(w.ragdoll_mass_center(id).unwrap().0[2] < 40.0, "the low block dropped");
+    assert!(w.ragdoll_mass_center(99).is_none() && w.ragdoll_touches(99).is_empty());
+}

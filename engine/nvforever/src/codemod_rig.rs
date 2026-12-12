@@ -45,7 +45,7 @@ use fnv_collide::Iso;
 use fnv_phys::{BodyMode as PhysMode, MotorTarget as PhysTarget, RagdollStart};
 use nvf_assets::bone_overrides::BoneOverrideSystems;
 use nvf_assets::data::GameData;
-use nvf_play::codemod_p4a::fnv_codemod::phase4a::{BodyMode, RigBodyState, RigCommand, RigInfo};
+use nvf_play::codemod_p4a::fnv_codemod::phase4a::{BodyMode, RigBalance, RigBodyState, RigCommand, RigContact, RigInfo};
 use nvf_play::codemod_p4a::{MotionFrame, Phase4aBridge, PLAYER};
 use nvf_play::phys::PhysState;
 use nvf_play::player::Player;
@@ -472,8 +472,17 @@ fn drive_rigs(
         if let (Some(b), Some(nodes)) = (bridge.as_deref(), phys.world.ragdoll_nodes(id)) {
             let spins = phys.world.ragdoll_spins(id).unwrap_or_default();
             b.set_rig_body_states(id, body_states(&nodes, &spins));
+            if let Some((center, velocity, mass)) = phys.world.ragdoll_mass_center(id) {
+                let contacts = phys.world.ragdoll_touches(id).into_iter().filter_map(rig_contact).collect();
+                b.set_rig_balance(id, RigBalance { center, velocity, mass, contacts });
+            }
         }
     }
+}
+
+/// A body's touch as a mod reads it (none past the 65 535th body).
+fn rig_contact(t: fnv_phys::RigTouch) -> Option<RigContact> {
+    Some(RigContact { body: u16::try_from(t.body).ok()?, point: t.point, normal: t.normal, impulse: t.impulse, other: t.other })
 }
 
 /// The published state of each built body.

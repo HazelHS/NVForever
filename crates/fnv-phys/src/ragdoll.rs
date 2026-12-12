@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 mod motors;
-pub use motors::{axis_angles, BodyMode, MotorTarget};
+pub use motors::{axis_angles, BodyMode, MotorTarget, RigTouch};
 
 /// Largest friction given to a ragdoll collider [design: some stored values (10 on the
 /// human pelvis) would glue a body to a slope].

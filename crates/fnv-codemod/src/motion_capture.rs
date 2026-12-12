@@ -17,8 +17,8 @@
 use crate::modifiers::OwnerScope;
 use crate::owned_handles::HandleToken;
 use crate::phase4a::{
-    ActorFrameIn, ActorPost, CapsuleSweep, Phase4aAction, Phase4aHost, Ray, RayHit, RigBodyState,
-    RigInfo, SweepHit,
+    ActorFrameIn, ActorPost, CapsuleSweep, Phase4aAction, Phase4aHost, Ray, RayHit, RigBalance,
+    RigBodyState, RigInfo, SweepHit,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -38,6 +38,7 @@ pub enum Answer {
     Sweeps(Vec<Option<SweepHit>>),
     RigInfo(Option<RigInfo>),
     RigStates(Option<Vec<RigBodyState>>),
+    RigBalance(Option<RigBalance>),
 }
 
 /// What a captured call sent.
@@ -265,6 +266,18 @@ impl Phase4aHost for TapeHost {
             Answer::RigStates,
             |a| match a {
                 Answer::RigStates(v) => Some(v),
+                _ => None,
+            },
+            || None,
+        )
+    }
+
+    fn rig_balance(&self, actor: u32) -> Option<RigBalance> {
+        self.answer(
+            || self.inner.rig_balance(actor),
+            Answer::RigBalance,
+            |a| match a {
+                Answer::RigBalance(v) => Some(v),
                 _ => None,
             },
             || None,

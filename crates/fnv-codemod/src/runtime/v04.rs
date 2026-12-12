@@ -854,6 +854,31 @@ impl physical_rig::Host for Data {
         })
     }
 
+    fn center_of_mass(&mut self, actor: u32) -> Result<physical_rig::MassCenter, types::Error> {
+        let b = self
+            .rig_read()?
+            .rig_balance(actor)
+            .ok_or_else(|| gameplay::error(ErrorCode::NotFound, "no rig built for this actor"))?;
+        Ok(physical_rig::MassCenter { pos: to_vec3(b.center), vel: to_vec3(b.velocity), mass: b.mass })
+    }
+
+    fn contacts(&mut self, actor: u32) -> Result<Vec<physical_rig::Contact>, types::Error> {
+        let b = self
+            .rig_read()?
+            .rig_balance(actor)
+            .ok_or_else(|| gameplay::error(ErrorCode::NotFound, "no rig built for this actor"))?;
+        Ok(b.contacts
+            .into_iter()
+            .map(|c| physical_rig::Contact {
+                body: c.body,
+                point: to_vec3(c.point),
+                normal: to_vec3(c.normal),
+                impulse: c.impulse,
+                other: c.other,
+            })
+            .collect())
+    }
+
     fn body_states(&mut self, actor: u32) -> Result<Vec<physical_rig::BodyState>, types::Error> {
         let states = self
             .rig_read()?

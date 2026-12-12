@@ -843,6 +843,22 @@ What the owner saw playing the build of 2026-12-12, and what changed for it:
   (off: "… the body goes limp"). Smoke fall: Easy Pete held so, lies still at 1.5 s, up at
   2.7 s [observed, 2026-12-12]. [design; values by eye]
 
+### 9.8b As built: the fall reads the centre of mass and contacts (2026-12-12)
+
+With `physical-rig.center-of-mass` and `contacts` (T§16), the fall (§9.6) reads them where
+the engine gives them:
+- **The tip** a falling body reaches against is its centre of mass past the middle of
+  where its feet (foot, calf, toe bodies) are held up from below (a contact normal more than
+  0.5 up), while one is; else, as before, the head past the pelvis from how it leaned. The
+  reach line then ends ", its centre of mass N units past its feet".
+- **Lying still**: the centre of mass slower than 40 units/s and at least 3 bodies held up
+  from below (`fall::settled_on_ground`), from 1.2 s, or 4 s down whatever; no longer the
+  fastest body, so a limb still swinging does not keep the body from getting up, and one
+  caught on an edge, held up by too few bodies, waits. The lay-still line ends ", lying on
+  N bodies".
+
+The stepping balance controller of §9.3 is not built yet. [design; values by eye]
+
 ### 9.9 As built: deaths on the rig (2026-12-12)
 
 §9.4 planned to hand a death straight to the engine's ragdoll. Built instead (owner

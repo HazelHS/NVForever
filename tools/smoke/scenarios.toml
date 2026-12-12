@@ -574,7 +574,7 @@ source = "[design] Motion overhaul falling and getting up (anim-overhaul-mod.md 
 note = "Needs the clip bank with M_Neutral_GetUp_Back and _Front (clips-matching.toml) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Easy Pete is moved 300 units in front of the player at 3 s; at 6 s the aid's hit cripples his left leg (location 7). motion-fall-*.png at 6.2 and 6.4 (reaching), 6.6 (falling), 8.5 (down), 9.5 (getting up) and 12 s (up) are checked by hand"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "actors"]
-paths = ["engine/nvforever/src/codemod_rig.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvf-play/src/knockouts.rs", "examples/codemods/motion-overhaul/**"]
+paths = ["engine/nvforever/src/codemod_rig.rs", "engine/nvforever/src/ragdoll.rs", "engine/nvf-play/src/knockouts.rs", "crates/fnv-phys/src/ragdoll/motors.rs", "examples/codemods/motion-overhaul/**"]
 env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:EasyPeteRef:5:limb=LeftMobilityCondition:at=7", NVF_PLAY_TEST_SHOTS = "6.2:{repo}/target/smoke/motion-fall-reach-a.png,6.4:{repo}/target/smoke/motion-fall-reach-b.png,6.6:{repo}/target/smoke/motion-fall-6.png,8.5:{repo}/target/smoke/motion-fall-8.png,9.5:{repo}/target/smoke/motion-fall-9.png,12:{repo}/target/smoke/motion-fall-12.png" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 14
@@ -586,6 +586,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: down after \d\.\d s: [1-9]\d* bodies held softly to M_ragdoll_poses_OnGround', label = "down, the body is held softly in GASPALS' lying pose (fall_down_pose, on), not limp" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after \d+\.\d s, (face up|face down|on its side) \(roll -?\d+°\); gets up (standing|walking|running|crouched) by M_(Neutral_GetUp|ragdoll_getup)_\w+ \(its first pose \d+° off, up at \d+\.\d s\)', label = "once he lies still he gets up by the clip whose first pose lies as he does" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: up again \d+\.\d s after the fall', label = "matching takes over when the get-up ends" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after .*, lying on [3-9]\d* bodies', label = "he lies still by his centre of mass and the bodies the ground holds up (physical-rig center-of-mass, contacts)" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the fall is dropped)' }]
 

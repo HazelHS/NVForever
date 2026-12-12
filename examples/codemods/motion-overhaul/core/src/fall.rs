@@ -79,6 +79,30 @@ pub fn settled(age: f32, fastest: f32) -> bool {
     age >= FALL_MOST || (age >= FALL_LEAST && fastest < SETTLED_SPEED)
 }
 
+/// Bodies held up from below (a contact whose normal points up more than
+/// [`HELD_UP`]) a body lying down has at least [design; a person lying
+/// rests on more than its pelvis and one arm].
+pub const LYING_ON: usize = 3;
+pub const HELD_UP: f32 = 0.5;
+
+/// Whether the fall is over by the rig's centre of mass and contacts (the
+/// engine's `center-of-mass`, `contacts`): long enough down, the centre of
+/// mass slow and the body lying on the ground, or down the longest a fall
+/// lasts. A limb still swinging no longer keeps it from getting up, and a
+/// body caught still on a ledge's edge, held up by too few bodies, waits.
+pub fn settled_on_ground(age: f32, center_speed: f32, held_up: usize) -> bool {
+    age >= FALL_MOST || (age >= FALL_LEAST && center_speed < SETTLED_SPEED && held_up >= LYING_ON)
+}
+
+/// Where the feet stand: the middle of the points where they are held up
+/// (world x, y), if any are.
+pub fn support(points: &[[f32; 2]]) -> Option<[f32; 2]> {
+    (!points.is_empty()).then(|| {
+        let n = points.len() as f32;
+        [points.iter().map(|p| p[0]).sum::<f32>() / n, points.iter().map(|p| p[1]).sum::<f32>() / n]
+    })
+}
+
 /// The chest's forward in its own frame, from its rotation while standing
 /// and the way the actor then faced (game heading, clockwise from +Y).
 pub fn chest_forward(standing: Q, heading: f32) -> V3 {
@@ -265,6 +289,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_fall_settles_once_the_body_lies_on_the_ground_slow() {
+        assert!(!settled_on_ground(FALL_LEAST - 0.1, 0.0, 6), "too soon");
+        assert!(settled_on_ground(FALL_LEAST, 10.0, LYING_ON));
+        assert!(!settled_on_ground(FALL_LEAST, 10.0, LYING_ON - 1), "held up by too few bodies");
+        assert!(!settled_on_ground(2.0, SETTLED_SPEED + 1.0, 8), "still sliding");
+        assert!(settled_on_ground(FALL_MOST, 500.0, 0), "the longest a fall lasts");
+        assert_eq!(support(&[]), None);
+        assert_eq!(support(&[[0.0, 0.0], [10.0, 4.0]]), Some([5.0, 2.0]));
+    }
 
     fn v3(x: f32, y: f32, z: f32) -> V3 {
         V3 { x, y, z }
