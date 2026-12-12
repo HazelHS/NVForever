@@ -1335,6 +1335,8 @@ fn a_living_rig_reports_its_mass_centre_and_what_it_stands_on() {
     let rest: Vec<Iso> = rag.bodies.iter().map(|b| b.rest()).collect();
     w.add_living_ragdoll(&start(id, &rag, &rest));
     let (at, vel, mass) = w.ragdoll_mass_center(id).unwrap();
+    let masses = w.ragdoll_masses(id).unwrap();
+    assert!((masses.iter().sum::<f32>() - mass).abs() < 1e-3 && masses[0] > masses[1], "{masses:?}");
     assert!((at[2] - 40.0).abs() < 0.5, "weighed by mass: {at:?}");
     assert!(vel.iter().all(|v| v.abs() < 1e-3) && mass > 0.0);
     assert!(w.ragdoll_touches(id).is_empty(), "kinematic and above the ground: no touch");

@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use motion_core::air;
+use motion_core::balance;
 use motion_core::death;
 use motion_core::fall;
 use motion_core::bank::{Bank, Clip, Gait, Stance};
@@ -95,6 +96,9 @@ const AIM_ARMS: [[&str; 3]; 2] = [
     ["Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand"],
     ["Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand"],
 ];
+/// The settings' lines logged in one motion call, at most (the call's whole
+/// budget is 16 lines).
+const SAID_EACH: usize = 6;
 /// Seconds to ease the aim in on a draw and out on a holster.
 const AIM_EASE: f32 = 0.25;
 /// The default share of the game's aim bend the spine takes (config
@@ -1106,6 +1110,11 @@ struct Motion {
     hit_playing: HashMap<u32, f32>,
     /// People stumbling from a heavy hit (the clip's root carries them).
     stumbling: HashSet<u32>,
+    /// Balance watched after a hit (§9.10, config `balance`): each person's
+    /// capture point against its feet, its steps.
+    balances: HashMap<u32, balance::Watch>,
+    balance_on: bool,
+    anim_center: HashMap<u32, AnimCenter>,
     /// Actors with a weapon drawn whose whole body follows a clip (a crossing,
     /// a fall, a get-up): the aim is eased out.
     whole_body: HashSet<u32>,
@@ -1116,6 +1125,8 @@ struct Motion {
     /// The stick's pace curve (config.toml), and the seconds since it was read.
     curve: Curve,
     curve_age: Option<f32>,
+    /// The settings' lines waiting to be logged ([`SAID_EACH`] a call).
+    said: std::collections::VecDeque<String>,
     /// The share of the game's aim bend the spine takes (config): with the
     /// weapon out, and aiming.
     aim_spine: f32,
@@ -1340,6 +1351,9 @@ struct RigMap {
     bones: Vec<Option<usize>>,
     parents: Vec<i32>,
     names: Vec<String>,
+    /// Each body's mass as physics has it (empty from an engine that does
+    /// not tell).
+    masses: Vec<f32>,
 }
 
 static MOTION: Mutex<Option<Motion>> = Mutex::new(None);
@@ -1528,7 +1542,7 @@ fn rig_map<'a>(actor: u32, target: &Target, rigs: &'a mut HashMap<u32, RigMap>) 
             layout.bodies.len()
         ));
         let _ = physical_rig::set_hit_reactions(actor, false);
-        slot.insert(RigMap { bones, parents: layout.parents, names: layout.bodies });
+        slot.insert(RigMap { bones, parents: layout.parents, names: layout.bodies, masses: layout.masses });
     }
     rigs.get(&actor)
 }
@@ -1625,6 +1639,48 @@ fn start_fall(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, head
         _ => [0.0; 2],
     };
     Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, facing: heading, push, lean, limp: false, reached: None, rise: None, held_told: false })
+}
+
+/// Where the animated pose put the rig's bodies' centre of mass (world,
+/// units) in the last frame, for balance (§9.10).
+#[derive(Clone, Copy)]
+struct AnimCenter {
+    now: V3,
+}
+
+/// The mass-weighted middle of the rig's bodies' bones in a model-space
+/// pose, put in the world by the root (its +X the actor's right, +Y its
+/// heading); none without masses.
+fn anim_center(map: &RigMap, world: &[(Q, V3)], root: V3, yaw: f32) -> Option<V3> {
+    let (s, c) = yaw.sin_cos();
+    let (mut at, mut m) = (V3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0);
+    for (i, bone) in map.bones.iter().enumerate() {
+        let (Some(b), Some(&w)) = (bone, map.masses.get(i)) else { continue };
+        let Some(p) = world.get(*b).map(|p| p.1) else { continue };
+        at = at + V3 { x: root.x + p.x * c + p.y * s, y: root.y - p.x * s + p.y * c, z: root.z + p.z } * w;
+        m += w;
+    }
+    (m > 0.0).then(|| at * (1.0 / m))
+}
+
+/// How far the rig's physical centre of mass is from where the animated
+/// pose puts it (world x, y, units; §9.10), over the same bodies and masses,
+/// and the animated centre's height over `root_z` (the feet): a clip's lean,
+/// a step or a carry moves both alike; a push moves the physical one alone.
+fn balance_offset(actor: u32, map: &RigMap, anim: Option<&AnimCenter>, root_z: f32) -> Option<([f32; 2], f32)> {
+    let anim = anim?;
+    let states = physical_rig::body_states(actor).ok()?;
+    let (mut at, mut m) = (V3 { x: 0.0, y: 0.0, z: 0.0 }, 0.0);
+    for s in &states {
+        let i = usize::from(s.body);
+        let (Some(Some(_)), Some(&w)) = (map.bones.get(i), map.masses.get(i)) else { continue };
+        at = at + v3(s.pos) * w;
+        m += w;
+    }
+    (m > 0.0).then(|| {
+        let at = at * (1.0 / m);
+        ([at.x - anim.now.x, at.y - anim.now.y], anim.now.z - root_z)
+    })
 }
 
 /// The bodies held up from below (a contact's normal pointing up), each once.
@@ -2084,11 +2140,22 @@ impl Motion {
     /// Reads the stick's settings now and then (a change in the menu shows
     /// within a second).
     fn read_settings(&mut self, dt: f32) {
+        // The settings' lines a few a call: a motion call may log 16 lines,
+        // and the first one's settings with a skeleton's set-up ran past it
+        // (the weapon aim's line was lost) [observed 2026-12-12, smoke].
+        for _ in 0..SAID_EACH {
+            match self.said.pop_front() {
+                Some(line) => info(&line),
+                None => break,
+            }
+        }
         let age = self.curve_age.map_or(SETTINGS_EVERY, |a| a + dt);
         if age < SETTINGS_EVERY {
             self.curve_age = Some(age);
             return;
         }
+        let mut told = Vec::new();
+        let mut say = |line: &str| told.push(line.to_string());
         let d = Curve::default();
         let get = |key: &str, default: f32| config::get_float(key).map_or(default, |v| v as f32);
         let curve = Curve {
@@ -2098,7 +2165,7 @@ impl Motion {
         }
         .checked();
         if self.curve_age.is_none() || curve != self.curve {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: stick: a full walk at {:.2} of a push, a run from {:.2}, the least pace {:.2} of the walk's",
                 curve.walk_at, curve.run_at, curve.least
             ));
@@ -2111,7 +2178,7 @@ impl Motion {
             || (aim_spine, aim_spine_aiming, aim_ahead, aim_turn_ahead)
                 != (self.aim_spine, self.aim_spine_aiming, self.aim_ahead, self.aim_turn_ahead)
         {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: with a weapon drawn the hands reach for the game's grip, the spine taking {aim_spine:.2} of the aim's bend ({aim_spine_aiming:.2} aiming), the hands {aim_ahead:.1} units out at a sprint and {aim_turn_ahead:.1} more in a turn"
             ));
         }
@@ -2125,7 +2192,7 @@ impl Motion {
         };
         let look_on = config::get_bool("look_at").unwrap_or(true);
         if self.curve_age.is_none() || (look_on, look_limits) != (self.look_on, self.look_limits) {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: head look {}: up to {:.0} degrees either way, {:.0} up and {:.0} down",
                 if look_on { "on" } else { "off" },
                 look_limits.yaw.to_degrees(),
@@ -2135,17 +2202,17 @@ impl Motion {
         }
         let recoil = get("recoil", 1.0).clamp(0.0, 3.0);
         if self.curve_age.is_none() || recoil != self.recoil {
-            info(&format!("motion-overhaul: a shot kicks the upper body back, {recoil:.2} of the weapon type's kick"));
+            say(&format!("motion-overhaul: a shot kicks the upper body back, {recoil:.2} of the weapon type's kick"));
         }
         self.recoil = recoil;
         let flinch = get("flinch", 1.0).clamp(0.0, 3.0);
         if self.curve_age.is_none() || flinch != self.flinch {
-            info(&format!("motion-overhaul: a hit throws the upper body the way it travels, {flinch:.2} of the body part's flinch"));
+            say(&format!("motion-overhaul: a hit throws the upper body the way it travels, {flinch:.2} of the body part's flinch"));
         }
         self.flinch = flinch;
         let hit_push = get("hit_push", 6000.0).clamp(0.0, 60000.0);
         if self.curve_age.is_none() || hit_push != self.hit_push {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: a hit {}",
                 if hit_push > 0.0 {
                     format!("looses the bodies where it struck and pushes them ({hit_push:.0})")
@@ -2157,7 +2224,7 @@ impl Motion {
         self.hit_push = hit_push;
         let stumble = get("stumble", 1.0).clamp(0.0, 3.0);
         if self.curve_age.is_none() || stumble != self.stumble {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: a hit {}",
                 if stumble > 0.0 {
                     format!("shoves your step the way it went, a leg's most ({stumble:.2})")
@@ -2169,7 +2236,7 @@ impl Motion {
         self.stumble = stumble;
         let landing_stumble = config::get_bool("landing_stumble").unwrap_or(true);
         if self.curve_age.is_none() || landing_stumble != self.landing_stumble {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: a hard landing on the move {}",
                 if landing_stumble { "stumbles forward" } else { "lands heavily" }
             ));
@@ -2178,7 +2245,7 @@ impl Motion {
         let relaxed = config::get_bool("relaxed").unwrap_or(true);
         let relaxed_player = config::get_bool("relaxed_player").unwrap_or(false);
         if self.curve_age.is_none() || (relaxed, relaxed_player) != (self.relaxed, self.relaxed_player) {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: people at ease move {}",
                 match (relaxed, relaxed_player) {
                     (false, _) => "as in combat (the Neutral style)",
@@ -2191,19 +2258,31 @@ impl Motion {
         self.relaxed_player = relaxed_player;
         let down_on = config::get_bool("fall_down_pose").unwrap_or(true);
         if self.curve_age.is_none() || down_on != self.down_on {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: a body down {}",
                 if down_on { "is held softly in a lying pose" } else { "goes limp" }
             ));
         }
         self.down_on = down_on;
+        let balance_on = config::get_bool("balance").unwrap_or(true);
+        if self.curve_age.is_none() || balance_on != self.balance_on {
+            say(&format!(
+                "motion-overhaul: {}",
+                if balance_on {
+                    "people hit watch their balance: they step when a push tips them and fall when steps cannot catch it"
+                } else {
+                    "people hit keep their feet unless a hit cripples a leg"
+                }
+            ));
+        }
+        self.balance_on = balance_on;
         let death_hold = if config::get_bool("death_animation").unwrap_or(true) {
             get("death_hold", death::HOLD).clamp(0.5, death::HOLD_MOST)
         } else {
             0.0
         };
         if self.curve_age.is_none() || death_hold != self.death_hold {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: {}",
                 if death_hold > 0.0 {
                     format!("people killed play a death on their rigs for {death_hold:.1} s before they fall as corpses")
@@ -2216,7 +2295,7 @@ impl Motion {
         let fall_on = config::get_bool("fall").unwrap_or(true);
         let fall_player = config::get_bool("fall_player").unwrap_or(false);
         if self.curve_age.is_none() || (fall_on, fall_player) != (self.fall_on, self.fall_player) {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: a hit that cripples a leg {}",
                 match (fall_on, fall_player) {
                     (false, false) => "fells nobody",
@@ -2231,7 +2310,7 @@ impl Motion {
         self.look_on = look_on;
         let look_poses = config::get_bool("look_poses").unwrap_or(true);
         if self.curve_age.is_none() || look_poses != self.look_poses {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: the head look {}",
                 if look_poses { "follows GASP's look poses, the spine joining in" } else { "turns the neck and head alone" }
             ));
@@ -2239,7 +2318,7 @@ impl Motion {
         self.look_poses = look_poses;
         let breathing = get("breathing", 1.0).clamp(0.0, 2.0);
         if self.curve_age.is_none() || breathing != self.breathing {
-            info(&format!(
+            say(&format!(
                 "motion-overhaul: {}",
                 if breathing > 0.0 {
                     format!("breathing at {breathing:.2}: shallow at rest, deep and fast after running or a sprint")
@@ -2256,6 +2335,7 @@ impl Motion {
         self.aim_ahead = aim_ahead;
         self.curve = curve;
         self.curve_age = Some(0.0);
+        self.said.extend(told);
     }
 
     /// Builds one stance of one skeleton's look offsets (a frame's share of
@@ -2874,6 +2954,8 @@ impl CodeModV04 for MotionOverhaul {
         motion.fades.retain(|a, _| kept.contains(a));
         motion.death_sent.retain(|a, _| kept.contains(a));
         motion.deaths.retain(|a, _| kept.contains(a));
+        motion.balances.retain(|a, _| kept.contains(a));
+        motion.anim_center.retain(|a, _| kept.contains(a));
         let mut searches = 0;
         for frame in frames {
             let reduced = frame.actor != PLAYER && !motion.full.contains(&frame.actor);
@@ -2929,6 +3011,7 @@ impl CodeModV04 for MotionOverhaul {
             // clip, the actor wishing nothing and facing the way it rises.
             if frame.flags.contains(FrameFlags::DEAD) {
                 motion.falls.remove(&frame.actor);
+                motion.balances.remove(&frame.actor);
             }
             // A death the engine holds for the mod (§9.9): the hold asked on
             // each rig (again now and then: a rig built again starts with none),
@@ -3233,6 +3316,30 @@ impl CodeModV04 for MotionOverhaul {
                 }
             }
             let down = down || motion.falls.get(&frame.actor).is_some_and(|f| f.rise.is_none());
+            // A hit that pushes someone standing: its balance is watched
+            // (§9.10), from where its capture point lies before the push
+            // moves it. A hit with no way pushes no body: none to watch (the
+            // upper body lagging a reaction clip is no loss of balance).
+            let pushing = hits.iter().rev().find(|h| h.direction.x.hypot(h.direction.y) > 1e-3).map(|h| [h.direction.x, h.direction.y]);
+            if posing
+                && motion.balance_on
+                && frame.actor != PLAYER
+                && pushing.is_some()
+                && !reduced
+                && !down
+                && rising.is_none()
+                && crossing.is_none()
+                && !airborne
+                && sliding.is_none()
+            {
+                if let Some(map) = motion.rigs.get(&frame.actor).filter(|_| target.is_some()) {
+                    if let Some((off, _)) = balance_offset(frame.actor, map, motion.anim_center.get(&frame.actor), frame.root.pos.z) {
+                        let w = motion.balances.entry(frame.actor).or_insert_with(|| balance::Watch { rest: Some(off), ..Default::default() });
+                        w.age = 0.0;
+                        w.way = pushing;
+                    }
+                }
+            }
             let react_clip = posing
                 && !down
                 && rising.is_none()
@@ -3471,6 +3578,65 @@ impl CodeModV04 for MotionOverhaul {
                             } else if *age >= HIT_REACT_MIN && length(wanted) > 1.0 {
                                 player.play(bank, player.clip, player.time, 1e-3);
                                 motion.hit_playing.remove(&frame.actor);
+                            }
+                        }
+                        if let Some(w) = motion.balances.get_mut(&frame.actor).filter(|_| !react_clip) {
+                            // Balance after a hit (§9.10): a capture point off
+                            // the feet steps; the steps spent, or far off, falls.
+                            let stepping = motion.stumbling.contains(&frame.actor) && player.is_locked();
+                            let map = motion.rigs.get(&frame.actor);
+                            match map.and_then(|m| balance_offset(frame.actor, m, motion.anim_center.get(&frame.actor), frame.root.pos.z)) {
+                                None => {
+                                    motion.balances.remove(&frame.actor);
+                                }
+                                Some((offset, height)) => {
+                                    let (verdict, off) = w.judge(offset, height, scale, stepping, dt);
+                                    let past = off[0].hypot(off[1]);
+                                    let way = w.way.unwrap_or(off);
+                                    let side = hit_side(sim.to_body(way));
+                                    let fall_way = V3 { x: way[0], y: way[1], z: 0.0 };
+                                    let over = w.over(stepping);
+                                    let (steps, most) = (w.steps, w.most);
+                                    let step_clip = motion.hit_reacts.stumbles[side];
+                                    match verdict {
+                                        balance::Verdict::Falls if motion.fall_on => {
+                                            motion.balances.remove(&frame.actor);
+                                            let facing = player.body_yaw;
+                                            if let Some(f) = start_fall(frame.actor, target, &mut motion.rigs, facing, "", fall_way, motion.hit_push) {
+                                                info(&format!(
+                                                    "motion-overhaul: {:08X}: it loses its balance, its capture point {past:.0} units off its feet after {steps} steps: it falls",
+                                                    frame.actor
+                                                ));
+                                                motion.reacts.remove(&frame.actor);
+                                                motion.stumbling.remove(&frame.actor);
+                                                motion.falls.insert(frame.actor, f);
+                                            }
+                                        }
+                                        balance::Verdict::Steps | balance::Verdict::Falls => {
+                                            if let Some(c) = step_clip {
+                                                let clip = &bank.clips[c as usize];
+                                                player.play(bank, c, 0.0, (clip.length() - IDLE_BREAK_TAIL).max(0.0));
+                                                player.pace = None;
+                                                motion.stumbling.insert(frame.actor);
+                                                motion.hit_playing.remove(&frame.actor);
+                                                info(&format!(
+                                                    "motion-overhaul: {:08X}: it loses its balance, its capture point {past:.0} units off its feet: a step to the {} ({}, step {steps})",
+                                                    frame.actor,
+                                                    ["back", "front", "right", "left"][side],
+                                                    clip.name
+                                                ));
+                                            }
+                                        }
+                                        balance::Verdict::Holds if over => {
+                                            motion.balances.remove(&frame.actor);
+                                            info(&format!(
+                                                "motion-overhaul: {:08X}: it keeps its balance (its capture point {most:.0} units off its feet at most, {steps} steps)",
+                                                frame.actor
+                                            ));
+                                        }
+                                        balance::Verdict::Holds => {}
+                                    }
+                                }
                             }
                         }
                         player.hold_search = frame.actor != PLAYER && searches >= NPC_SEARCHES;
@@ -3988,6 +4154,14 @@ impl CodeModV04 for MotionOverhaul {
                     if !authored {
                         target.rig.look(&mut local, set, yaw, pitch);
                     }
+                }
+            }
+            // The animated centre of mass, for balance (§9.10): kept for
+            // everyone posed with a rig, so a hit's watch starts from it
+            // (not the player, whose balance is not watched).
+            if motion.balance_on && post.actor != PLAYER {
+                if let Some(now) = motion.rigs.get(&post.actor).and_then(|m| anim_center(m, &target.rig.world_pose(&local), v3(post.root.pos), post.root.yaw)) {
+                    motion.anim_center.insert(post.actor, AnimCenter { now });
                 }
             }
             if motion.hit_push > 0.0 && !motion.deaths.contains_key(&post.actor) && (!pending.hits.is_empty() || motion.reacts.contains_key(&post.actor)) {

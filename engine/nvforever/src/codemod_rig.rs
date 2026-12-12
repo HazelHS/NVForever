@@ -195,7 +195,7 @@ fn layout(bodies: Vec<String>, joints: &[(usize, usize)]) -> RigInfo {
     let parents = (0..bodies.len())
         .map(|i| joints.iter().find(|j| j.0 == i).map_or(-1, |j| j.1 as i32))
         .collect();
-    RigInfo { bodies, parents }
+    RigInfo { bodies, parents, masses: Vec::new() }
 }
 
 /// The body the actor stands on: the pelvis's, else the first with no parent.
@@ -342,7 +342,8 @@ fn drive_rigs(
             rigs.failed.insert(id);
             continue;
         }
-        let layout = layout_of(&corpse.data);
+        let mut layout = layout_of(&corpse.data);
+        layout.masses = phys.world.ragdoll_masses(id).unwrap_or_default();
         let root = root_body(&layout);
         info!("codemod rig: actor {id:08X}: {} bodies, {} joints, kinematic", report.bodies, report.joints);
         if let Some(b) = bridge.as_deref() {

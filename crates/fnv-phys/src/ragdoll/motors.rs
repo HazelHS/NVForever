@@ -106,6 +106,13 @@ impl PhysWorld {
         Some(r.bodies.iter().map(|b| self.w.bodies.get((*b)?).map(|b| b.angvel().to_array())).collect())
     }
 
+    /// Each body's mass as built, in the ragdoll's body order (0 for a body
+    /// that was not built): the weights of [`PhysWorld::ragdoll_mass_center`].
+    pub fn ragdoll_masses(&self, form_id: u32) -> Option<Vec<f32>> {
+        let r = self.ragdolls.get(&form_id)?;
+        Some(r.bodies.iter().map(|b| b.and_then(|h| self.w.bodies.get(h)).map_or(0.0, |b| b.mass())).collect())
+    }
+
     /// The ragdoll's centre of mass (game units), its velocity (game units a second) and
     /// its mass: every built body's, weighed by its mass, kinematic ones too (code mods
     /// 0.4 `physical-rig.center-of-mass`, for a balance controller).

@@ -586,7 +586,23 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: down after \d\.\d s: [1-9]\d* bodies held softly to M_ragdoll_poses_OnGround', label = "down, the body is held softly in GASPALS' lying pose (fall_down_pose, on), not limp" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after \d+\.\d s, (face up|face down|on its side) \(roll -?\d+°\); gets up (standing|walking|running|crouched) by M_(Neutral_GetUp|ragdoll_getup)_\w+ \(its first pose \d+° off, up at \d+\.\d s\)', label = "once he lies still he gets up by the clip whose first pose lies as he does" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: up again \d+\.\d s after the fall', label = "matching takes over when the get-up ends" },
-  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after .*, lying on [3-9]\d* bodies', label = "he lies still by his centre of mass and the bodies the ground holds up (physical-rig center-of-mass, contacts)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: lay still after .*, lying on ([3-9]|[1-9]\d+) bodies', label = "he lies still by his centre of mass and the bodies the ground holds up (physical-rig center-of-mass, contacts)" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the fall is dropped)' }]
+
+[[scenario]]
+name = "codemod-motion-overhaul-balance"
+source = "[design] Motion overhaul balance (anim-overhaul-mod.md §9.10; core/src/balance.rs): after a hit pushes a person standing, the rig's capture point (physical-rig center-of-mass over the foot bodies, led by its velocity) is watched; off the feet by more than 15% of a metre it takes a stumbling step from the bank for the way it tips; off again with two steps spent, or four times that far, it falls"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Easy Pete (made essential) is brought 300 units south of the player at 3 s and Sunny 250 units behind him; at 6 s Sunny fights him (her shots push him, the way they go: the test aid's hits push no NPC) until 14 s. motion-balance-*.png at 8, 10 and 12 s are checked by hand"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "actors"]
+paths = ["engine/nvforever/src/codemod_rig.rs", "crates/fnv-phys/src/ragdoll/motors.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:call:EasyPeteRef:SetActorRefEssential:1,3:moveto:EasyPeteRef:player:0:-300:0,3:moveto:SunnyRef:player:0:-550:0,6:combat:SunnyRef:EasyPeteRef,14:call:SunnyRef:StopCombat", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_SHOTS = "8:{repo}/target/smoke/motion-balance-8.png,10:{repo}/target/smoke/motion-balance-10.png,12:{repo}/target/smoke/motion-balance-12.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 16
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: people hit watch their balance', label = "balance is on (config balance)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00104C80: it loses its balance, its capture point \d+ units off its feet: a step to the (back|front|left|right) \(M_relaxed_ragdoll_shove_stand_[FBLR]_V, step 1\)', label = "pushed off his feet, Pete takes a stumbling step the way he tips" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the fall is dropped)' }]
 

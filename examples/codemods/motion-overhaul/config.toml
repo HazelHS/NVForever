@@ -218,6 +218,13 @@ category = "Hits and falls"
 default = false
 description = "A hit that cripples your leg fells you too: you fall and get up as people do, a few seconds without control."
 
+[balance]
+type = "bool"
+label = "Balance after hits"
+category = "Hits and falls"
+default = true
+description = "A person a hit pushes keeps their balance by its centre of mass: when the push tips them past their feet they take a stumbling step, and when steps cannot catch it they fall."
+
 [death_animation]
 type = "bool"
 label = "Death animations"

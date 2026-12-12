@@ -447,8 +447,9 @@ interface physical-rig {
     // at its hardest contact; only powered and limp bodies touch the ground.
     record contact { body: u16, point: vec3, normal: vec3, impulse: f32, other: option<u32> }
 
-    // Each body's bone name and its joint parent body (-1: the root).
-    record rig-layout { bodies: list<string>, parents: list<s32> }
+    // Each body's bone name, its joint parent body (-1: the root) and its mass
+    // as physics has it (the same units as center-of-mass's).
+    record rig-layout { bodies: list<string>, parents: list<s32>, masses: list<f32> }
 
     // Gameplay tier. At most 16 rigs per mod, one per actor.
     create-rig: func(actor: u32) -> result<rig, error>;

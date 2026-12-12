@@ -3,6 +3,7 @@
 //! See docs/codemods/anim-overhaul-mod.md.
 
 pub mod air;
+pub mod balance;
 pub mod bank;
 pub mod breath;
 pub mod death;

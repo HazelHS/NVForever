@@ -851,6 +851,7 @@ impl physical_rig::Host for Data {
         Ok(physical_rig::RigLayout {
             bodies: info.bodies,
             parents: info.parents,
+            masses: info.masses,
         })
     }
 

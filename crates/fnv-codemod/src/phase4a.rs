@@ -176,6 +176,9 @@ pub enum RigCommand {
 pub struct RigInfo {
     pub bodies: Vec<String>,
     pub parents: Vec<i32>,
+    /// Each body's mass as physics has it (empty when not known).
+    #[serde(default)]
+    pub masses: Vec<f32>,
 }
 
 /// One body after the last physics step, its bone's pose, game units.

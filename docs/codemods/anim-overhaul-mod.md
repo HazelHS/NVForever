@@ -857,7 +857,37 @@ the engine gives them:
   caught on an edge, held up by too few bodies, waits. The lay-still line ends ", lying on
   N bodies".
 
-The stepping balance controller of §9.3 is not built yet. [design; values by eye]
+The balance of §9.3 is built as §9.10. [design; values by eye]
+
+### 9.10 As built: balance after a hit (2026-12-12)
+
+§9.3's controller, with GASPALS' stumbles for the steps (config `balance`, on):
+- **Watched**: a person posed (not the player) pushed by a hit (one with a way: a shot
+  or blow that `ActorPush`es) while standing or moving on the ground has its balance
+  watched for 1.5 s from the last hit (`core/src/balance.rs`). A hit with no way does
+  not start a watch: the upper body lagging a reaction clip read as a loss.
+- **The measure** is a capture point, our own use of the textbook one: how far the rig's
+  physical centre of mass is from where the animated pose puts the same bodies (the
+  bones of the rig's bodies, weighed by their masses from `rig-layout`), plus how much
+  faster it moves times sqrt(height / g). A clip's lean, a step or a carry moves both
+  alike; only a push moves the physical one. Measured from where it lay at the hit. The
+  speed is the offset's own, smoothed (30% a frame): the animated centre differenced
+  frame to frame spiked to 124 units/s. A jump of more than a quarter metre in one frame
+  (the rig caught up at a stumble's end) starts the measure afresh.
+- **A step**: off by more than 15% of a metre (11 units on the male skeleton), it plays
+  the stumble for the way the hit went (`M_relaxed_ragdoll_shove_stand_{F,B,L,R}_V`, its
+  root carrying it), not judged again while the step plays and 0.3 s after (the clip stops
+  the feet while the body still moves). **A fall**: off again with 2 steps spent, or 4
+  times that far at once, the fall of §9.6 the way the hit went.
+- Logs: "it loses its balance, its capture point N units off its feet: a step to the W
+  (CLIP, step K)", "… after K steps: it falls", "it keeps its balance (… N units at most, K
+  steps)". Smoke `codemod-motion-overhaul-balance`: Sunny fights Easy Pete (essential);
+  her varmint rifle shots step him right, then front, then fell him after 2 steps
+  [observed 2026-12-12, smoke].
+- The first try measured the centre of mass against the foot bodies: a reaction clip's
+  knock-back moves the feet back under the body, which read as a loss forward, and the
+  feet stopping at a stumble's end read 179 units off [observed 2026-12-12, smoke]. Hence
+  the animated centre as the reference. [design; values by eye]
 
 ### 9.9 As built: deaths on the rig (2026-12-12)
 
@@ -976,15 +1006,61 @@ own reach, 1500 units, does that).
 
 ## 13. Settings (`config.toml`)
 
-| Key | Type | Default |
-|---|---|---|
-| `npcs` | bool | true |
-| `max-npcs-full` | int | 20 |
-| `physical-reactions` | bool | true |
-| `reaction-strength` | float | 1.0 |
-| `player-root-motion` | list: responsive, balanced, grounded | balanced |
-| `foot-ik` | bool | true |
-| `debug-overlay` | bool | false |
+Every setting, as built (2026-12-12; `examples/codemods/motion-overhaul/config.toml`, in
+its order, the order the Code Mods tab shows them):
+
+| Key | Heading | Label | Type | Default |
+|---|---|---|---|---|
+| `camera_shoulder_switch` | Camera | Shoulder switch | bool | true |
+| `camera_follow_lag` | Camera | Follow lag | float 0 to 1 | 0.12 |
+| `camera_turn_lag` | Camera | Turn lag | float 0 to 1 | 0.06 |
+| `camera_aim_zoom` | Camera | Aiming zoom | float 0 to 50 | 50 |
+| `crosshair_dot` | Camera | Dot crosshair | bool | true |
+| `crosshair_dot_size` | Camera | Dot size | float 2 to 5 | 3 |
+| `holster_sling` | Weapon sling | Sling at your side | bool | true |
+| `holster_sway` | Weapon sling | Sway | float 0 to 1 | 1 |
+| `holster_angle` | Weapon sling | Barrel down | float 0 to 85 | 50 |
+| `holster_flare` | Weapon sling | Barrel out | float 0 to 60 | 30 |
+| `holster_out` | Weapon sling | Out from the chest | float 0 to 40 | 11 |
+| `holster_back` | Weapon sling | Behind the chest | float -20 to 20 | -8 |
+| `holster_down` | Weapon sling | Below the chest | float -20 to 40 | 15 |
+| `holster_pivot` | Weapon sling | Hanging point | float -50 to 50 | 10 |
+| `aim_spine` | Aiming | Spine in the aim | float 0 to 1 | 0.5 |
+| `aim_spine_aiming` | Aiming | Spine in the aim, aiming | float 0 to 1 | 0.85 |
+| `aim_ahead` | Aiming | Hands ahead at a sprint | float 0 to 30 | 8 |
+| `aim_turn_ahead` | Aiming | Hands ahead in a turn | float 0 to 30 | 6 |
+| `recoil` | Hits and falls | Recoil | float 0 to 3 | 1 |
+| `flinch` | Hits and falls | Flinch | float 0 to 3 | 1 |
+| `hit_push` | Hits and falls | Hit push | float 0 to 60000 | 6000 |
+| `stumble` | Hits and falls | Your stumble | float 0 to 3 | 1 |
+| `landing_stumble` | Hits and falls | Stumble on hard landings | bool | true |
+| `fall` | Hits and falls | People fall from leg hits | bool | true |
+| `fall_down_pose` | Hits and falls | Lie braced when down | bool | true |
+| `fall_player` | Hits and falls | You fall from leg hits | bool | false |
+| `balance` | Hits and falls | Balance after hits | bool | true |
+| `death_animation` | Hits and falls | Death animations | bool | true |
+| `death_hold` | Hits and falls | Death length | float 0.5 to 3 | 1.5 |
+| `relaxed` | Style | Relaxed style | bool | true |
+| `relaxed_player` | Style | Relaxed style for you | bool | false |
+| `breathing` | Style | Breathing | float 0 to 2 | 1 |
+| `look_at` | Head look | Head look | bool | true |
+| `look_poses` | Head look | Follow the look poses | bool | true |
+| `look_yaw` | Head look | Turn either way | float 0 to 90 | 70 |
+| `look_up` | Head look | Tip up | float 0 to 60 | 35 |
+| `look_down` | Head look | Tip down | float 0 to 60 | 40 |
+| `npc_count` | People | People animated | float 0 to 12 | 6 |
+| `npc_root_motion` | People | People move by their animation | bool | true |
+| `stick_walk_at` | Controller | Full walk at stick push | float 0.05 to 0.95 | 0.45 |
+| `stick_run_at` | Controller | Run from stick push | float 0.1 to 1 | 0.95 |
+| `stick_least` | Controller | Slowest pace | float 0 to 1 | 0.35 |
+| `pad_sprint_toggle` | Controller | Sprint button toggles | bool | true |
+
+The plan's keys, where they went: `npcs` and `max-npcs-full` 20 are `npc_count` (0 to 12
+so far; 20 at full detail is still to do, §10); `physical-reactions` and
+`reaction-strength` split into `flinch`, `hit_push`, `stumble`, `fall`, `balance` and
+`death_animation`; `player-root-motion` has no switch (the player's root motion is mixed
+with the capsule's speed, §7.4); foot IK has no switch (always on at full detail);
+`debug-overlay` is not built (§14). [design]
 
 **As built** (`examples/codemods/motion-overhaul/config.toml`): the stick's pace curve only,
 `stick_walk_at` 0.45, `stick_run_at` 0.95 and `stick_least` 0.35 (`core/src/stick.rs`). The

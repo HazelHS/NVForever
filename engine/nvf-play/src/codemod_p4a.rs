@@ -2523,6 +2523,7 @@ mod tests {
         let layout = RigInfo {
             bodies: vec!["Bip01 Pelvis".into()],
             parents: vec![-1],
+            masses: vec![12.0],
         };
         bridge.set_rig_layout(7, Some(layout.clone()));
         let state = RigBodyState {
@@ -2805,6 +2806,7 @@ mod coop_tests {
             Some(RigInfo {
                 bodies: (0..6).map(|i| format!("b{i}")).collect(),
                 parents: vec![1, -1, 1, 1, 3, 1],
+                masses: Vec::new(),
             }),
         );
         bridge.set_rig_body_states(

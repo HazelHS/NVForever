@@ -683,6 +683,8 @@ mean velocity (`nvforever/src/deaths.rs` `DeathHeld`). None for a body a script 
 (`PushActorAway`), for one killed in VATS or a kill camera, or killed where its ragdoll
 cannot start (unloaded ground). Log: "death hold: ID: killed, its code mod's rig plays the
 death for S s" and "… the corpse's ragdoll takes it (why)". [design, 2026-12-12]
+`layout` gives each body's mass as physics built it (`masses`, the weights of the
+centre of mass, for a mod to find where an animated pose would put it).
 `center-of-mass(actor)` (position, velocity, mass, over every built body, kinematic ones
 too) and `contacts(actor)` (per body and thing touched, its hardest contact: point, the
 normal from the thing into the body, the last step's impulse, the actor or reference
