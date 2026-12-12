@@ -729,9 +729,10 @@ fighting, and at 6.4 and 6.6 s (shots `motion-fall-reach-*`) sitting down hard w
 hand out behind him, then down with both arms out [observed, 2026-12-11]. The reach can
 flip for a frame between ways while the tip is near nothing (back, forward, back in one
 run). Stumbling with a balance controller (§9.3) is not built: it needs the centre of mass
-and foot contacts from the engine. The engine's own stagger still fires for the felling hit
-when it is the actor's first hit (the mod turns the engine's reactions off when it first
-reads the rig) [observed]. [design; values by eye]
+and foot contacts from the engine. The engine's own stagger fired too for an actor's first hit
+while the mod read the rig (and turned the engine's reactions off) only on that hit; it
+now reads it as soon as the engine has built it, and no engine stagger shows in the fall
+or flinch smoke [observed: 2026-12-12]. [design; values by eye]
 
 ## 10. NPCs
 

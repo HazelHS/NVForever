@@ -2395,6 +2395,14 @@ impl CodeModV04 for MotionOverhaul {
                 }
                 _ => false,
             };
+            // The physical rig read as soon as the engine has built it, which
+            // turns the engine's own staggers off before the first hit
+            // (read on that hit, the engine's stagger played for it too).
+            if posing && motion.hit_push > 0.0 && !motion.rigs.contains_key(&frame.actor) {
+                if let Some(t) = target {
+                    rig_map(frame.actor, t, &mut motion.rigs);
+                }
+            }
             // A fall: down until the body lies still, then up by a get-up
             // clip, the actor wishing nothing and facing the way it rises.
             if frame.flags.contains(FrameFlags::DEAD) {
