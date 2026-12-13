@@ -2255,6 +2255,11 @@ fn classic_targets_for(
             missed.barred += 1;
         } else if !actor_in_sight(phys, eye, actor, p) {
             missed.hidden += 1;
+            // What the sight line to its aim point stops at, for the log.
+            let dir = [to[0] / centre, to[1] / centre, to[2] / centre];
+            if let Some(h) = phys.ray(eye, dir, centre, sight_filter()) {
+                info!("vats mode: {actor:08X} has no part in sight: the line to it stops at {:?} {:.0} units out of {centre:.0}", h.owner, h.distance);
+            }
         } else {
             out.push(Candidate { actor, bearing, off });
         }
@@ -2339,6 +2344,11 @@ fn classic_enter(
         targets.len(),
         actor,
         v.classic.scale
+    );
+    info!(
+        "vats mode: classic targets {}; passed over: {}",
+        targets.iter().map(|t| format!("{:08X}", t.actor)).collect::<Vec<_>>().join(", "),
+        missed.text(CLASSIC_FRONT)
     );
     v.classic.targets = targets;
     // Populate the initial target's preview and pick its best/head part on Frame 0 so

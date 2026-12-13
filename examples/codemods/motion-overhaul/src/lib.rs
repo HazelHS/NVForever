@@ -111,6 +111,12 @@ const AIM_EASE: f32 = 0.25;
 /// should swing and move more with the motion matching animations except for
 /// aiming and reloading"].
 const ONE_HANDED_GUNS: [&str; 1] = ["1hp"];
+
+/// A weapon held in both hands: the two-handed stances (`2hr` rifles, `2ha`
+/// automatics, `2hh` heavy weapons, `2hl` launchers, `2hm` melee).
+fn two_handed(weapon_type: &str) -> bool {
+    weapon_type.starts_with("2h")
+}
 /// A reload the engine told without a time holds the left arm this long (s).
 const RELOAD_DEFAULT: f32 = 2.0;
 /// The default share of the game's aim bend the spine takes (config
@@ -586,6 +592,16 @@ const HIT_FLINCH_WITH_CLIP: f32 = 0.5;
 /// 2026-12-13, a flinch while aiming a two-handed gun "looks very
 /// irregular"].
 const HIT_FLINCH_AIMING: f32 = 0.5;
+/// The flinch spring's share for an actor holding a two-handed weapon, which
+/// the physical push leaves alone: the spring is the whole flinch of its torso
+/// and head, so it is larger [design: owner 2026-12-13, the flinch "should
+/// mostly if not entirely ignore the arms"]. With the push, the arms' bodies
+/// were thrown off the grip (a left hand 123 degrees off the pose, the rifle
+/// pointing at the sky a tenth of a second on); left out of the push, the
+/// arms' bodies, posed from their bones a frame late, dragged the loose spine
+/// 52 units [observed: smoke `codemod-motion-overhaul-flinch-two-handed`,
+/// 2026-12-13].
+const HIT_FLINCH_TWO_HANDED: f32 = 3.0;
 
 impl HitReacts {
     fn new(bank: &Bank) -> HitReacts {
@@ -1447,6 +1463,11 @@ struct Motion {
     /// Each actor's shot kick, the share of the kick shown (config `recoil`)
     /// and the shots so far (each shot's sideways kick from it).
     kicks: HashMap<u32, Kick>,
+    /// The flinch of an actor holding a two-handed weapon, a spring of its own:
+    /// it turns the torso while the hands keep their hold ([`two_handed`]).
+    flinch_kicks: HashMap<u32, Kick>,
+    /// Actors told their flinch keeps the hands on a two-handed weapon (the log).
+    flinch_hold_told: HashSet<u32>,
     recoil: f32,
     /// The share of a hit's flinch shown (config `flinch`).
     flinch: f32,
@@ -4831,7 +4852,12 @@ impl CodeModV04 for MotionOverhaul {
             // Aiming, the hands stay on the gun through a hit's clip: half
             // on the game's grip and half on the clip's arms looked broken
             // with a two-handed gun [observed: owner, 2026-12-13].
-            let goal = match (pending.arms_to_game, pending.reacting && !pending.aiming) {
+            // A two-handed weapon's hands keep the game's grip through a hit's
+            // clip whether aiming or not: the flinch is the torso's
+            // [design: owner 2026-12-13, "the gun/hand IK should remain for the
+            // most part in the same place"].
+            let holds = pending.arms_to_game && two_handed(&pending.weapon_type);
+            let goal = match (pending.arms_to_game, pending.reacting && !pending.aiming && !holds) {
                 (false, _) => 0.0,
                 (true, true) => HIT_AIM,
                 (true, false) => 1.0,
@@ -4939,8 +4965,12 @@ impl CodeModV04 for MotionOverhaul {
                 motion.kicks.entry(post.actor).or_default().hit(up, up * KICK_SIDE * side);
             }
             for (part, pitch, yaw) in &pending.flinches {
+                // With the hands held on a two-handed weapon the aimed gun no
+                // longer moves with the chest, so the flinch is not softened
+                // for the aim.
                 let soft = if pending.reacting { HIT_FLINCH_WITH_CLIP } else { 1.0 }
-                    * if pending.aiming { HIT_FLINCH_AIMING } else { 1.0 };
+                    * if pending.aiming && !holds { HIT_FLINCH_AIMING } else { 1.0 }
+                    * if holds { HIT_FLINCH_TWO_HANDED } else { 1.0 };
                 let (pitch, yaw) = (pitch * motion.flinch * soft, yaw * motion.flinch * soft);
                 info(&format!(
                     "motion-overhaul: {:08X}: a hit to the {} throws the upper body {:.1} degrees back and {:.1} aside",
@@ -4949,12 +4979,35 @@ impl CodeModV04 for MotionOverhaul {
                     pitch.to_degrees(),
                     yaw.to_degrees()
                 ));
-                motion.kicks.entry(post.actor).or_default().hit(pitch, yaw);
+                if holds {
+                    motion.flinch_kicks.entry(post.actor).or_default().hit(pitch, yaw);
+                    if motion.flinch_hold_told.insert(post.actor) {
+                        info(&format!(
+                            "motion-overhaul: {:08X}: a flinch with a two-handed weapon ({}): the torso and head flinch, the hands keep their hold, no physical push",
+                            post.actor, pending.weapon_type
+                        ));
+                    }
+                } else {
+                    motion.kicks.entry(post.actor).or_default().hit(pitch, yaw);
+                }
             }
             if let Some(k) = motion.kicks.get_mut(&post.actor) {
                 k.step(dt);
                 if let (Some(set), false) = (&target.kick, k.still()) {
                     target.rig.look(&mut local, set, k.angle[1], k.angle[0]);
+                }
+            }
+            // A two-handed weapon's flinch: the torso turns, then the arms reach
+            // by IK back to where the hands held the weapon before it (carried
+            // only with the chest's place), so the gun keeps its place and aim.
+            if let Some(k) = motion.flinch_kicks.get_mut(&post.actor) {
+                k.step(dt);
+                if let (Some(set), false) = (&target.kick, k.still()) {
+                    let held = local.clone();
+                    target.rig.look(&mut local, set, k.angle[1], k.angle[0]);
+                    if let (Some((aim_set, _)), true) = (&target.aim, holds) {
+                        target.rig.aim(&mut local, &held, aim_set, 0.0, V3::ZERO, Q::IDENTITY);
+                    }
                 }
             }
             // Breathing, under the look (the head keeps its eyes on the point).
@@ -5091,7 +5144,9 @@ impl CodeModV04 for MotionOverhaul {
                     post.actor,
                     target,
                     &target.rig.world_pose(&local),
-                    &pending.hits,
+                    // A two-handed weapon held: no physical push (its flinch is
+                    // the torso's spring, the hands held, below).
+                    if holds { &[] } else { &pending.hits },
                     motion.hit_push,
                     dt,
                     &mut motion.rigs,

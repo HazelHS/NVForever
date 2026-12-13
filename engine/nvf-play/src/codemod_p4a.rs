@@ -697,6 +697,9 @@ pub struct MotionFrame {
     /// `ragdolled` to mods, their walking held still and their attacks held
     /// (design §6.5).
     pub stunned: HashSet<u32>,
+    /// Actors down in their rig or a moment past it (getting up), set by the
+    /// engine's rig system: the engine's own idles do not suspend them.
+    pub rising: HashSet<u32>,
     /// Actors whose rig's mod turned the engine's hit reactions off
     /// (`set-hit-reactions`), set by the engine's rig system.
     pub own_reactions: HashSet<u32>,
@@ -826,6 +829,15 @@ fn key_bodies(bridge: &Phase4aBridge, actor: u32) -> Vec<nvf_coop::motion_net::M
 }
 
 impl MotionFrame {
+    /// Whether the engine's own animation (a special idle, furniture) holds `actor`'s
+    /// pose: never the player's, and an idle the engine plays (a cower) does not take
+    /// the pose of an actor the mod has down or getting up ([`Self::rising`]) [observed in
+    /// NVForever: the owner's play of 2026-12-13, a settler felled beside a house began
+    /// CowerIdles, was suspended and never rose].
+    fn busy(&self, actor: u32) -> bool {
+        actor != PLAYER && self.npc_busy.contains(&actor) && !self.rising.contains(&actor)
+    }
+
     /// Budget left this frame.
     pub fn remaining(&self) -> Duration {
         self.budget.saturating_sub(self.spent)
@@ -1646,7 +1658,7 @@ pub fn motion_prepare(
             input.intent.look_target = frame.npc_looks.get(&actor).copied();
             (input, lod_runs(lod, frame.tick, actor))
         };
-        let busy = actor != PLAYER && frame.npc_busy.contains(&actor);
+        let busy = frame.busy(actor);
         let mut suspension = actor_suspension(script.as_deref(), actor) | if busy { FrameFlags::SUSPENDED } else { 0 };
         // Killed and held: the mod plays its death on the rig (`set-death-hold`).
         if frame.death_held.contains(&actor) {
@@ -2337,6 +2349,17 @@ mod tests {
         f.flags = FrameFlags(0);
         let (events, _) = derive_events_scripted(Some(&seen), &f, false);
         assert_eq!(events, [AnimEvent::PoseResumed]);
+    }
+
+    #[test]
+    fn an_npc_down_in_its_rig_or_rising_is_not_suspended_by_the_engines_idle() {
+        let mut frame = MotionFrame::default();
+        frame.npc_busy.insert(7);
+        assert!(frame.busy(7));
+        frame.rising.insert(7);
+        assert!(!frame.busy(7), "a cower does not hold an actor getting up");
+        frame.npc_busy.insert(PLAYER);
+        assert!(!frame.busy(PLAYER));
     }
 
     #[test]

@@ -2807,6 +2807,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
+    // A code mod's sling on NPCs: after every pose of the frame, before it propagates.
+    .add_systems(PostUpdate, weapons::npc_sling.after(nvf_assets::bone_overrides::BoneOverrideSystems::Apply).after(codemod_rig::pose_rigs).before(bevy::transform::TransformSystems::Propagate))
     // Clips that drive actors' part materials (the Securitron screens), once posed.
     .add_systems(Update, actor_materials::pose.after(locomotion::drive).run_if(nvf_play::photo_mode::view_live))
     .init_resource::<actor_materials::PlayerRigMaterials>()

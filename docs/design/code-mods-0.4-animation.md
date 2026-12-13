@@ -1161,6 +1161,17 @@ Pete's head turns. [design]
   from the put-away's) [design: owner 2026-12-11, "disable the grab and put away
   animations while the new holstering / sling is enabled"]. The log gives the anchor's and the grip's
   places in the bind pose the first time a weapon hangs in the sling.
+- **Every NPC too** (2026-12-13). While the player's movement claim holds a sling, the
+  weapon each NPC carries on the back hangs in the same sling: `weapons::reparent` hangs
+  its `Weapon` node from the anchor bone (the stance's bind places, `Stance::sling_anchors`),
+  and `weapons::npc_sling`, after every pose of the frame (the clips', a code mod's bone
+  writes and its rigs) and before the transforms propagate, sets the node at the spec's
+  place by its model's measured middle and swings it as the player's (the player's
+  `Sling` state per actor, `NpcSling`). An NPC's draw and unequip clips still play: its
+  weapon goes between the hand and the sling at their `prn:` keys. The log names each NPC
+  the first time its weapon hangs in the sling ("npc weapon: … carries its weapon in a
+  code mod's sling from the chest") [design: owner 2026-12-13, "when the sling options is
+  enabled, it should be enabled for all character and NPCs as well as the player"].
 - **The motion overhaul** hangs it from the chest, the weapon's middle 11 units left of,
   8 in front of and 15 below `Bip01 Spine2`, at the lower ribs: a rough rifle sling (1 in
   front was a hand's width too far back [observed: owner, 2026-12-11]), each weapon a

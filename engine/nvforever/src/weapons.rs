@@ -12,6 +12,8 @@ use nvf_assets::anim_play::{BlendPlayer, BoundClip, Layer};
 use nvf_play::combat::WeaponBroken;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use nvf_play::codemod_p4a::fnv_codemod::phase4a::SlingAnchor;
+use nvf_play::codemod_p4a::HolsterByMod;
 
 /// How NPCs' weapons are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -76,6 +78,26 @@ pub struct Stance {
     /// The facts of the crouched draw cycle: each clip's crouched form where there is one,
     /// else the standing clip's.
     pub sneak_facts: StanceFacts,
+    /// The bones a code mod's sling hangs a weapon carried on the back from, with their
+    /// place in the bind pose (the actor's frame, as the player's sling reads it): `Bip01
+    /// Pelvis` for the hip, `Bip01 Spine2` (else `Spine1`) for the chest ([`npc_sling`]).
+    pub sling_anchors: [Option<(usize, Affine3A)>; 2],
+}
+
+impl Stance {
+    /// The anchor bone of a code mod's sling of this kind, and its bind place.
+    pub fn sling_anchor(&self, anchor: SlingAnchor) -> Option<(usize, Affine3A)> {
+        self.sling_anchors[match anchor {
+            SlingAnchor::Hip => 0,
+            SlingAnchor::Chest => 1,
+        }]
+    }
+
+    /// Whether the game carries this stance's weapon on the back (its holster bone a
+    /// spine bone): only those hang in a code mod's sling, as the player's do.
+    pub fn back_carried(&self) -> bool {
+        !self.no_weapon_node && self.holster.starts_with("Bip01 Spine")
+    }
 }
 
 impl Stance {
@@ -146,7 +168,12 @@ impl Stance {
         let sneak_grip = sneak.get(&EquipClip::Equip).filter(|_| real).and_then(|c| left_grip(skel, c, weapon_node)).or(grip);
         let holstered_off = clips.get(&EquipClip::Holster).map_or_else(Vec::new, |c| holstered_off(&c.clip));
         let line = if no_weapon_node { format!("{line}; no Weapon node: for body weapons only") } else { line };
-        Ok((Stance { prefix: prefix.to_string(), clips, weapon_only, facts, holster, drawn, weapon_node, no_weapon_node, bones, weapon_rest, sneak_weapon_rest, grip, sneak_grip, holstered_off, moves: Arc::new(moves), folder, sneak, sneak_weapon_only, sneak_facts }, line))
+        let anchor = |names: &[&str]| {
+            let i = names.iter().find_map(|n| skel.by_name.get(*n).copied())?;
+            Some((i, crate::player_body::bind_model(&skel.locals, &skel.parents, i)))
+        };
+        let sling_anchors = [anchor(&["Bip01 Pelvis"]), anchor(&["Bip01 Spine2", "Bip01 Spine1"])];
+        Ok((Stance { prefix: prefix.to_string(), clips, weapon_only, facts, holster, drawn, weapon_node, no_weapon_node, bones, weapon_rest, sneak_weapon_rest, grip, sneak_grip, holstered_off, moves: Arc::new(moves), folder, sneak, sneak_weapon_only, sneak_facts, sling_anchors }, line))
     }
 
     /// The left hand's grip standing or crouched ([`Stance::grip`]).
@@ -633,7 +660,8 @@ type ReparentItem<'a> = (&'a mut WeaponHold, &'a BlendPlayer, Option<&'a crate::
 
 /// [design, #2512] Hang the weapon from its draw-cycle bone and apply the current
 /// attack/reload visibility sample after `locomotion::drive` advanced it.
-pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Query<&ChildOf>) {
+pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Query<&ChildOf>, holster_by_mod: Option<Res<HolsterByMod>>) {
+    let sling = holster_by_mod.and_then(|h| h.0);
     for (mut w, player, pose, name, package_hidden) in &mut q {
         for (node, shown) in w.part_visibility(pose.and_then(|p| p.weapon_visibility.as_ref())) {
             info!("npc weapon part: {} {node} {}", name.map_or("actor", |n| n.as_str()), if shown { "shown" } else { "hidden" });
@@ -658,6 +686,9 @@ pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Que
         // Without a `Weapon` node the root stands in (`Stance::no_weapon_node`): it hangs
         // from nothing, or the root would become its own bone's child.
         let Some(p) = w.parent_node().filter(|_| !w.stance.no_weapon_node) else { continue };
+        // A code mod's sling hangs a weapon carried on the back from its anchor bone
+        // ([`npc_sling`]), as the player's.
+        let p = sling.filter(|_| !in_hand && w.stance.back_carried() && !w.body).and_then(|s| w.stance.sling_anchor(s.anchor)).map_or(p, |(a, _)| a);
         // Compared with where the node really hangs, not only with the bone the hold last
         // chose: a hold made for a weapon the actor swapped to starts out believing the
         // node hangs from its bind bone (the right hand) while the previous weapon's
@@ -669,6 +700,151 @@ pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Que
             w.parent = p;
         }
     }
+}
+
+/// A code mod's sling on an NPC (`movement-control.set-holster`, design §30): what
+/// [`npc_sling`] keeps per actor, the player's own sling state (its swing and the weapon
+/// model measured).
+#[derive(Component, Default)]
+pub struct NpcSling {
+    sling: crate::player_body::Sling,
+    /// The weapon model it was last said to hang in the sling for (the log line).
+    told: Option<Entity>,
+}
+
+/// What [`npc_sling`] reads per armed actor.
+type SlingItem<'a> = (Entity, &'a WeaponHold, &'a BlendPlayer, Option<&'a mut NpcSling>, Option<&'a Name>);
+
+/// [design: owner 2026-12-13, "when the sling options is enabled, it should be enabled
+/// for all character and NPCs as well as the player"] While a code mod's sling is on, the
+/// weapon an NPC carries on the back (a rifle, a shotgun: its holster bone a spine bone)
+/// hangs from the sling's anchor bone at the sling's place, by the middle of its model,
+/// and swings about it as the player's does (`player_body`'s sling). Runs after every pose
+/// of the frame (the clips', a code mod's) and before the transforms propagate: it sets
+/// the `Weapon` node's own transform, which [`reparent`] hung from the anchor. The
+/// actor's draw and put-away clips still play: the weapon goes between hand and sling at
+/// their `prn:` keys.
+#[allow(clippy::too_many_arguments)]
+pub fn npc_sling(
+    mut commands: Commands,
+    holster_by_mod: Option<Res<HolsterByMod>>,
+    time: Res<Time>,
+    mut q: Query<SlingItem>,
+    mut transforms: Query<&mut Transform>,
+    parents: Query<&ChildOf>,
+    children: Query<&Children>,
+    shapes: Query<(Option<&Mesh3d>, Option<&Visibility>)>,
+    meshes: Res<Assets<Mesh>>,
+) {
+    let spec = holster_by_mod.and_then(|h| h.0);
+    let dt = time.delta_secs();
+    for (e, w, player, sling, name) in &mut q {
+        let anchor = spec.filter(|_| !w.in_hand() && w.stance.back_carried() && !w.body).and_then(|s| Some((s, w.stance.sling_anchor(s.anchor)?)));
+        let Some((spec, (anchor, anchor_bind))) = anchor else {
+            if sling.is_some() {
+                commands.entity(e).remove::<NpcSling>();
+            }
+            continue;
+        };
+        let Some(mut sling) = sling else {
+            commands.entity(e).insert(NpcSling::default());
+            continue;
+        };
+        let (Some(&node), Some(&bone)) = (player.nodes.get(w.stance.weapon_node), player.nodes.get(anchor)) else { continue };
+        // Until `reparent`'s command has hung it from the anchor, it stays where it was.
+        if parents.get(node).map(ChildOf::parent).ok() != Some(bone) {
+            continue;
+        }
+        let model = children.get(node).ok().and_then(|c| c.first().copied());
+        measure_npc_weapon(&mut sling.sling, model, node, &transforms, &children, &shapes, &meshes);
+        let middle = crate::player_body::sling_pivot(&sling.sling, model, &spec);
+        let Ok(scale) = transforms.get(node).map(|t| t.scale) else { continue };
+        let still = crate::player_body::sling_local(&spec, anchor_bind, scale, middle);
+        let place = still.translation + still.rotation * (scale * middle);
+        // The anchor and the actor in the actor's parent's frame, from this frame's poses.
+        let root = player.nodes.first().copied().unwrap_or(e);
+        let anchor_at = up_to(bone, root, &transforms, &parents);
+        let (_, anchor_turn, _) = anchor_at.to_scale_rotation_translation();
+        let (_, body, _) = up_to(root, root, &transforms, &parents).to_scale_rotation_translation();
+        let pivot = anchor_at.transform_point3(place);
+        let turn = crate::player_body::swing_sling(&mut sling.sling, pivot, (anchor_turn * still.rotation).normalize(), body, dt, spec.sway);
+        if let Ok(mut t) = transforms.get_mut(node) {
+            *t = crate::player_body::hang(place, (anchor_turn.inverse() * turn).normalize(), scale, middle);
+        }
+        if model.is_some() && sling.told != model {
+            sling.told = model;
+            let at = if matches!(spec.anchor, SlingAnchor::Hip) { "the hip" } else { "the chest" };
+            info!("npc weapon: {} ({}) carries its weapon in a code mod's sling from {at}", name.map_or("actor", |n| n.as_str()), w.stance.prefix);
+        }
+    }
+}
+
+/// `entity`'s place in the frame of `root`'s parent, from this frame's local transforms.
+fn up_to(entity: Entity, root: Entity, transforms: &Query<&mut Transform>, parents: &Query<&ChildOf>) -> Affine3A {
+    let mut at = Affine3A::IDENTITY;
+    let mut cur = Some(entity);
+    for _ in 0..128 {
+        let Some(e) = cur else { break };
+        if let Ok(t) = transforms.get(e) {
+            at = t.compute_affine() * at;
+        }
+        if e == root {
+            break;
+        }
+        cur = parents.get(e).ok().map(ChildOf::parent);
+    }
+    at
+}
+
+/// Measures an NPC's weapon model once it has settled, as the player's sling does
+/// (`player_body::measure_weapon`): the centre of the bounds of its shown meshes under the
+/// `Weapon` node, in that node's frame, and its length along the barrel. Until then it
+/// hangs by its grip.
+fn measure_npc_weapon(s: &mut crate::player_body::Sling, model: Option<Entity>, node: Entity, transforms: &Query<&mut Transform>, children: &Query<&Children>, shapes: &Query<(Option<&Mesh3d>, Option<&Visibility>)>, meshes: &Assets<Mesh>) {
+    let Some(model) = model else {
+        (s.middle, s.waiting) = (None, None);
+        return;
+    };
+    if s.middle.is_some_and(|(m, _, _)| m == model) {
+        return;
+    }
+    s.middle = None;
+    let waited = match s.waiting {
+        Some((m, n)) if m == model => n.saturating_add(1),
+        _ => 0,
+    };
+    s.waiting = Some((model, waited));
+    if waited < crate::player_body::MEASURE_AFTER {
+        return;
+    }
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    // The node's subtree, each entity with its place in the node's frame; hidden
+    // subtrees (a muzzle flash) are left out.
+    let mut stack: Vec<(Entity, Affine3A, u16)> = children.get(node).map(|c| c.iter().map(|e| (e, Affine3A::IDENTITY, 0)).collect()).unwrap_or_default();
+    while let Some((e, above, depth)) = stack.pop() {
+        let Ok(t) = transforms.get(e) else { continue };
+        let (mesh, shown) = shapes.get(e).unwrap_or((None, None));
+        if shown == Some(&Visibility::Hidden) || depth > 64 {
+            continue;
+        }
+        let m = above * t.compute_affine();
+        if let Some(aabb) = mesh.and_then(|mesh| meshes.get(&mesh.0)).and_then(<Mesh as bevy::camera::primitives::MeshAabb>::get_aabb) {
+            for i in 0..8 {
+                let sign = Vec3::new(if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }, if i & 4 == 0 { -1.0 } else { 1.0 });
+                let p = m.transform_point3(Vec3::from(aabb.center) + Vec3::from(aabb.half_extents) * sign);
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+        }
+        if let Ok(c) = children.get(e) {
+            stack.extend(c.iter().map(|k| (k, m, depth + 1)));
+        }
+    }
+    if lo.x > hi.x {
+        return; // No shape measured yet.
+    }
+    let (middle, size) = ((lo + hi) * 0.5, hi - lo);
+    s.middle = Some((model, middle, size.x));
+    s.waiting = None;
 }
 
 #[cfg(test)]
@@ -685,7 +861,7 @@ mod tests {
             (EquipClip::Unequip, f(0.5, "Bip01 Pelvis")),
         ]);
         let bones = HashMap::from([("Bip01 Pelvis".to_string(), 3), ("Bip01 R Hand".to_string(), 7)]);
-        Arc::new(Stance { prefix: "1hp".into(), clips: BTreeMap::new(), weapon_only: BTreeMap::new(), sneak_facts: facts.clone(), facts, holster: "Bip01 Pelvis".into(), drawn: "Bip01 R Hand".into(), weapon_node: 8, no_weapon_node: false, bones, weapon_rest: None, sneak_weapon_rest: None, grip: None, sneak_grip: None, holstered_off: Vec::new(), moves: Arc::default(), folder: r"meshes\characters\_male".into(), sneak: BTreeMap::new(), sneak_weapon_only: BTreeMap::new() })
+        Arc::new(Stance { prefix: "1hp".into(), clips: BTreeMap::new(), weapon_only: BTreeMap::new(), sneak_facts: facts.clone(), facts, holster: "Bip01 Pelvis".into(), drawn: "Bip01 R Hand".into(), weapon_node: 8, no_weapon_node: false, bones, weapon_rest: None, sneak_weapon_rest: None, grip: None, sneak_grip: None, holstered_off: Vec::new(), moves: Arc::default(), folder: r"meshes\characters\_male".into(), sneak: BTreeMap::new(), sneak_weapon_only: BTreeMap::new(), sling_anchors: [None, None] })
     }
 
     #[test]

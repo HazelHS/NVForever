@@ -75,7 +75,7 @@ type = "bool"
 label = "Sling at your side"
 category = "Weapon sling"
 default = true
-description = "Third person: a weapon carried on the back hangs in a sling at your left side instead, from just below the shoulder, angled down and back, and swings a little as you move."
+description = "Third person: a weapon carried on the back (yours and every NPC's) hangs in a sling at the left side instead, below the shoulder, angled down and back, and swings with the moves."
 
 [holster_sway]
 type = "float"

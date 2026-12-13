@@ -662,6 +662,34 @@ each fix]:
   body's capsule in the air (on what the body lies across) no longer hands the pose back
   to the game; a get-up that waits over half a second logs why (`RISE_WAIT_TOLD`: the
   frame's flags and stance) [hypothesis: the air was the cause; the next such log says].
+- *A two-handed weapon's flinch* (the owner, after the above: "the gun/hand IK should
+  remain for the most part in the same place, while the head, shoulders and torso should
+  continue to flinch"). The physical push was the irregular part: it loosened the arms'
+  bodies with the spine, and the rifle's left hand went 123 degrees off the pose, the
+  rifle pointing at the sky a tenth of a second after the hit. Left out of the push, the
+  arms' bodies (posed from their bones a frame late) dragged the loose spine 52 units
+  instead [observed: smoke `codemod-motion-overhaul-flinch-two-handed`]. So an actor
+  holding a two-handed weapon (`2hr`, `2ha`, `2hh`, `2hl`, `2hm`) now gets no physical
+  push: its flinch is a spring of its own on the torso and head (`flinch_kicks`, three
+  times the size, `HIT_FLINCH_TWO_HANDED`, about 3.4 degrees for a hit to the torso),
+  after which the arms reach by IK back to where the hands held the weapon a moment
+  before (carried only with the chest's place), so the gun keeps its place and aim. Its
+  hands keep the game's grip through a reaction clip whether aiming or not (no `HIT_AIM`
+  loosening), and an aimed flinch is not halved (`HIT_FLINCH_AIMING` now only for
+  one-handed weapons). Recoil still kicks the gun with the chest. A one-handed weapon's
+  flinch, push included, is unchanged.
+- *A settler felled beside a house wall never rose* (00104F0A again; log of 13:13). The
+  crippling hit felled him in his rig, the game began its cower idle (`CowerIdles`) and
+  that idle suspended the mod's pose, so the get-up waited ("the game holds its pose
+  (SUSPENDED | RAGDOLLED)") until the fall was dropped ten seconds on. The engine's own
+  idles no longer suspend an actor while its rig is down or for 3 s after
+  (`codemod_rig::RISE_GRACE`, `MotionFrame::rising`).
+- *The sling for everyone:* with `holster_sling` on, NPCs' back-carried weapons hang in
+  the same sling and swing as the player's (tier doc §30).
+- *A settler VATS would not select* (13:13:59: "1 with no part in sight" while the
+  settler ran and reloaded in the open). Not explained yet: VATS now logs what the sight
+  line to such an actor stops at ("vats mode: … has no part in sight: the line to it
+  stops at …"), and the targets it took and passed over.
 - *Defaults from the owner's settings:* the stick's `stick_walk_at` 0.5, `stick_run_at` 0.9,
   `stick_least` 0.4; the slide sound 0.5.
 

@@ -547,11 +547,11 @@ forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be 
 [[scenario]]
 name = "codemod-motion-overhaul-sling"
 source = "[design] Motion overhaul sling (examples/codemods/motion-overhaul/src/lib.rs holster_spec; movement-control.set-holster; engine/nvforever/src/player_body.rs sling_local, swing_sling): a rifle put away hangs in a sling from the chest, its grip just below the left shoulder at the lower ribs, barrel down and back, swinging as the body moves [design: owner 2026-12-10]"
-note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. A Varmint Rifle is given and equipped, not drawn, so it is carried on the back (`Bip01 Spine2`). The pictures (motion-sling-*.png) are checked by hand: the side view at 7 s and the front at 9.5 s show the rifle at the left side, the trigger toward the floor; drawn at 10.5 s and aimed at 12 s (which logs the weapon model's up, the sling's WEAPON_UP), put away at 14 s, neither with a clip (no reach to the back): the rifle goes between the hand and the sling (motion-sling-stow-*.png); the run from 17 s and the stop at 19.9 s show its swing"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. A Varmint Rifle is given and equipped, not drawn, so it is carried on the back (`Bip01 Spine2`). The pictures (motion-sling-*.png) are checked by hand: the side view at 7 s and the front at 9.5 s show the rifle at the left side, the trigger toward the floor; drawn at 10.5 s and aimed at 12 s (which logs the weapon model's up, the sling's WEAPON_UP), put away at 14 s, neither with a clip (no reach to the back): the rifle goes between the hand and the sling (motion-sling-stow-*.png); the run from 17 s and the stop at 19.9 s show its swing. GoodspringsSettler03Ref (0x00104F0A) is put beside the player at 2 s with a Varmint Rifle equipped and holstered: an NPC's back-carried weapon hangs in the same sling (weapons::npc_sling, owner 2026-12-13)"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "player-body"]
-paths = ["engine/nvforever/src/player_body.rs", "engine/nvf-play/src/codemod_p4a.rs", "examples/codemods/motion-overhaul/**"]
-env = { NVF_PLAY_TEST_GIVE = "0007EA24:1,00004240:20", NVF_PLAY_TEST_CONSOLE = "3:player.equipitem 0007EA24;3.3:close", NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "4.5:view,5:zoom=260,5.5:orbit=90:5,8:orbit=180:5,10:orbit=90:5,10.5:weapon,12:aim,12.8:fire,13.5:release,14:weapon", NVF_PLAY_TEST_MOVE = "17:1:0,19.5:0:0", NVF_PLAY_TEST_SHOTS = "7:{repo}/target/smoke/motion-sling-side.png,9.5:{repo}/target/smoke/motion-sling-front.png,13.9:{repo}/target/smoke/motion-sling-held.png,14.3:{repo}/target/smoke/motion-sling-stow-0.3.png,14.6:{repo}/target/smoke/motion-sling-stow-0.6.png,15:{repo}/target/smoke/motion-sling-stow-1.0.png,16.5:{repo}/target/smoke/motion-sling-stowed.png,18:{repo}/target/smoke/motion-sling-run.png,18.5:{repo}/target/smoke/motion-sling-run-2.png,19.9:{repo}/target/smoke/motion-sling-stop.png" }
+paths = ["engine/nvforever/src/player_body.rs", "engine/nvforever/src/weapons.rs", "engine/nvf-play/src/codemod_p4a.rs", "examples/codemods/motion-overhaul/**"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:call:0x00104F0A:MoveTo:player:0:250:110,3:call:0x00104F0A:AddItem:WeapNVVarmintRifle:1,3.5:call:0x00104F0A:EquipItem:WeapNVVarmintRifle", NVF_PLAY_TEST_GIVE = "0007EA24:1,00004240:20", NVF_PLAY_TEST_CONSOLE = "3:player.equipitem 0007EA24;3.3:close", NVF_PLAY_TEST_LOOK = "2:180:0", NVF_PLAY_TEST_CONTROL = "4.5:view,5:zoom=260,5.5:orbit=90:5,8:orbit=180:5,10:orbit=90:5,10.5:weapon,12:aim,12.8:fire,13.5:release,14:weapon", NVF_PLAY_TEST_MOVE = "17:1:0,19.5:0:0", NVF_PLAY_TEST_SHOTS = "7:{repo}/target/smoke/motion-sling-side.png,9.5:{repo}/target/smoke/motion-sling-front.png,13.9:{repo}/target/smoke/motion-sling-held.png,14.3:{repo}/target/smoke/motion-sling-stow-0.3.png,14.6:{repo}/target/smoke/motion-sling-stow-0.6.png,15:{repo}/target/smoke/motion-sling-stow-1.0.png,16.5:{repo}/target/smoke/motion-sling-stowed.png,18:{repo}/target/smoke/motion-sling-run.png,18.5:{repo}/target/smoke/motion-sling-run-2.png,19.9:{repo}/target/smoke/motion-sling-stop.png" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 21
 expect = [
@@ -562,6 +562,7 @@ expect = [
   { text = 'player body: the slung weapon is put away with no clip', label = "putting the rifle away plays no put-away clip" },
   { text = 'codemod[motion-overhaul]: motion-overhaul: 00000014: a 2hr shot kicks the upper body 4.5 degrees back', label = "a shot kicks the upper body back (recoil)" },
   { re = 'player body: the 2hr model is \d+ units long and \d+ high, its middle \(-?\d+\.\d, -?\d+\.\d, -?\d+\.\d\) from its grip: the sling.s pivot', label = "the rifle model's middle is measured for the sling's pivot" },
+  { re = "npc weapon: .+ \\(2hr\\) carries its weapon in a code mod's sling from the chest", label = "an NPC's back-carried rifle hangs in the same sling" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
 
@@ -595,6 +596,22 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a hit (0\.\d\d) s after the last flinch: no flinch \(rests 1\.0 s\)', range = [0.3, 0.5], label = "a hit 0.4 s later does not flinch again (FLINCH_REST)" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed)' }]
+
+[[scenario]]
+name = "codemod-motion-overhaul-flinch-two-handed"
+source = "[design] Motion overhaul flinch with a two-handed weapon (examples/codemods/motion-overhaul/src/lib.rs two_handed, flinch_kicks): the torso and head flinch on a spring of their own (three times the size, HIT_FLINCH_TWO_HANDED) while the arms reach by IK back to the hands' hold, so the gun keeps its place and aim; no physical push; a one-handed weapon's flinch is unchanged [design: owner 2026-12-13, \"the gun/hand IK should remain for the most part in the same place, while the head, shoulders and torso should continue to flinch\"]"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The flinch scenario's spot and Easy Pete; a Varmint Rifle is given, equipped and drawn, aimed from 6 s; Pete hits the player at 8 s and (after the rest) 10 s. motion-flinch-2h-*.png at 8.1 s and 8.3 s show the torso turned and the rifle where it was (compare motion-flinch-2h-before.png at 7.9 s)"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body", "combat"]
+paths = ["examples/codemods/motion-overhaul/src/lib.rs"]
+env = { NVF_PLAY_TEST_GIVE = "0007EA24:1,00004240:20", NVF_PLAY_TEST_CONSOLE = "2:player.equipitem 0007EA24;2.3:close", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300,3.5:weapon,6:aim", NVF_PLAY_TEST_HIT = "8:player:1:by=EasyPeteRef,10:player:1:by=EasyPeteRef", NVF_PLAY_TEST_SHOTS = "7.9:{repo}/target/smoke/motion-flinch-2h-before.png,8.1:{repo}/target/smoke/motion-flinch-2h-0.1.png,8.3:{repo}/target/smoke/motion-flinch-2h-0.3.png" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 12
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a hit to the \w+ throws the upper body', label = "the hit flinches" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a flinch with a two-handed weapon \(2hr\): the torso and head flinch, the hands keep their hold, no physical push', label = "the rifle's hands keep their hold through the flinch" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed)' }, { re = 'motion-overhaul: 00000014: a hit to the \w+ loosens', label = "no physical push loosens the arms of an actor holding a two-handed weapon" }]
 
 [[scenario]]
 name = "codemod-motion-overhaul-flinch"

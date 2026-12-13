@@ -1118,7 +1118,7 @@ struct Rig {
 /// carries on the back hangs from `Bip01 Pelvis` or `Bip01 Spine2` at the mod's place
 /// instead, and swings about that place as a body with inertia.
 #[derive(Default)]
-struct Sling {
+pub(crate) struct Sling {
     /// The weapon hangs in the sling this frame.
     on: bool,
     /// The weapon it was last said to hang in the sling for (the log line).
@@ -1126,7 +1126,7 @@ struct Sling {
     /// The weapon the up of its model was last said for (the log line).
     up_told: Option<String>,
     /// The pivot's place in the world last frame and its smoothed velocity.
-    last: Option<(Vec3, Vec3)>,
+    pub(crate) last: Option<(Vec3, Vec3)>,
     /// The weapon's resting turn in the world last frame.
     rest: Quat,
     /// The weapon's turn in the world and its angular velocity (radians per second).
@@ -1134,9 +1134,9 @@ struct Sling {
     spin: Vec3,
     /// The weapon model measured, its middle (the centre of its meshes' bounds in the
     /// `Weapon` node's frame) and its length along the barrel (+X) ([`measure_weapon`]).
-    middle: Option<(Entity, Vec3, f32)>,
+    pub(crate) middle: Option<(Entity, Vec3, f32)>,
     /// The weapon model waiting to be measured and the frames it has waited.
-    waiting: Option<(Entity, u8)>,
+    pub(crate) waiting: Option<(Entity, u8)>,
 }
 
 /// The meshes' bounds, place and visibility, to measure the weapon model.
@@ -1144,7 +1144,7 @@ type WeaponBounds<'w, 's> = Query<'w, 's, (Option<&'static Mesh3d>, &'static Glo
 
 /// Frames a new weapon model waits before it is measured: its shapes spawn by command and
 /// get their world places a frame or two later.
-const MEASURE_AFTER: u8 = 3;
+pub(crate) const MEASURE_AFTER: u8 = 3;
 
 /// Measures the rig's weapon model once it has settled: its middle, the centre of the
 /// bounds of its shown shapes on the `Weapon` node (from their meshes' vertices, in that
@@ -1201,7 +1201,7 @@ fn measure_weapon(rig: &mut Rig, weapon: &str, meshes: &Assets<Mesh>, bounds: &W
 /// Where on the weapon model it hangs, in the `Weapon` node's frame: its measured middle,
 /// moved along the barrel by the spec's `pivot` share of its length (below 0 toward the
 /// stock); the grip until it is measured, never another model's.
-fn sling_pivot(s: &Sling, model: Option<Entity>, spec: &HolsterSpec) -> Vec3 {
+pub(crate) fn sling_pivot(s: &Sling, model: Option<Entity>, spec: &HolsterSpec) -> Vec3 {
     s.middle.filter(|(m, _, _)| Some(*m) == model).map_or(Vec3::ZERO, |(_, middle, length)| middle + Vec3::X * (spec.pivot * length))
 }
 
@@ -1229,7 +1229,7 @@ const SLING_IN: f32 = 0.25;
 use nvf_play::codemod_p4a::fnv_codemod::phase4a::{HolsterSpec, SlingAnchor};
 
 /// Node `i`'s place relative to the actor's root in the skeleton's bind pose.
-fn bind_model(locals: &[Transform], parents: &[Option<usize>], i: usize) -> Affine3A {
+pub(crate) fn bind_model(locals: &[Transform], parents: &[Option<usize>], i: usize) -> Affine3A {
     let mut m = Affine3A::IDENTITY;
     let mut cur = Some(i);
     let mut depth = 0;
@@ -1248,7 +1248,7 @@ fn bind_model(locals: &[Transform], parents: &[Option<usize>], i: usize) -> Affi
 /// `middle` (its own frame; the grip is its origin) at `place` from the bone, its barrel
 /// (+X) along the spec's `barrel` and its top ([`WEAPON_UP`]) along `top`, in the actor's
 /// frame of the bind pose.
-fn sling_local(spec: &HolsterSpec, anchor_bind: Affine3A, scale: Vec3, middle: Vec3) -> Transform {
+pub(crate) fn sling_local(spec: &HolsterSpec, anchor_bind: Affine3A, scale: Vec3, middle: Vec3) -> Transform {
     let barrel = Vec3::from(spec.barrel);
     let top = Vec3::from(spec.top);
     let to = Mat3::from_cols(barrel, top, barrel.cross(top));
@@ -1263,7 +1263,7 @@ fn sling_local(spec: &HolsterSpec, anchor_bind: Affine3A, scale: Vec3, middle: V
 
 /// The `Weapon` node's place with its `middle` at `pivot` (both in the parent's frame),
 /// turned by `rotation`.
-fn hang(pivot: Vec3, rotation: Quat, scale: Vec3, middle: Vec3) -> Transform {
+pub(crate) fn hang(pivot: Vec3, rotation: Quat, scale: Vec3, middle: Vec3) -> Transform {
     Transform { translation: pivot - rotation * (scale * middle), rotation, scale }
 }
 
@@ -1272,7 +1272,7 @@ fn hang(pivot: Vec3, rotation: Quat, scale: Vec3, middle: Vec3) -> Transform {
 /// swing it, the pull back to `rest` and its damping settle it, and its swing is bounded
 /// in the actor's frame (`body`). Gives the weapon's turn in the world, `sway` of the way
 /// from `rest` to the swung turn.
-fn swing_sling(s: &mut Sling, pivot: Vec3, rest: Quat, body: Quat, dt: f32, sway: f32) -> Quat {
+pub(crate) fn swing_sling(s: &mut Sling, pivot: Vec3, rest: Quat, body: Quat, dt: f32, sway: f32) -> Quat {
     let Some((last, velocity)) = s.last.filter(|(at, _)| dt > 0.0 && at.distance(pivot) < 60.0) else {
         // The first frame, or a jump (a load, a door): it hangs still.
         (s.last, s.rest, s.turn, s.spin) = (Some((pivot, Vec3::ZERO)), rest, rest, Vec3::ZERO);

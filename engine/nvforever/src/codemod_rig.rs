@@ -112,6 +112,9 @@ struct Powered {
     mirrored: bool,
     /// Whether skipped motor targets were logged (once an actor).
     motors_told: bool,
+    /// Seconds since the rig was last stunned (its root not kinematic), up to
+    /// [`RISE_GRACE`]: the mod's get-up after a fall.
+    since_stunned: f32,
     /// Per body, the seconds left of its bone's ease back into the pose after
     /// it turned kinematic, and the bone's world transform as physics last
     /// drew it (where the ease starts). World, not local: the get-up moves and
@@ -178,6 +181,13 @@ impl Powered {
         self.modes.get(self.root).is_some_and(|m| *m != BodyMode::Kinematic)
     }
 }
+
+/// Seconds after a rig stops being stunned during which the actor still counts as
+/// getting up from the mod's fall (`nvf_play::codemod_p4a::MotionFrame::rising`): the engine's own
+/// idles do not take its pose (a cower started as it fell held a settler down for its
+/// 12 s; observed: owner, 2026-12-13, a Goodsprings settler that never got up)
+/// [design: longer than the mod's get-up clips, at most 2.5 s].
+pub(crate) const RISE_GRACE: f32 = 3.0;
 
 /// Impacts faster than this are logged (units/s; about the speed of a
 /// 120-unit fall) [design].
@@ -350,7 +360,7 @@ fn drive_rigs(
             b.set_rig_layout(id, Some(layout));
         }
         let modes = vec![BodyMode::Kinematic; corpse.data.bodies.len()];
-        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, death_hold: 0.0, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() });
+        rigs.rigs.insert(id, Powered { rig: rig.clone(), corpse, modes, root, engine_reactions: true, death_hold: 0.0, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new(), since_stunned: RISE_GRACE });
         rigs.built += 1;
     }
     // The frame's commands, in order; none for a rig the host drives.
@@ -448,6 +458,7 @@ fn drive_rigs(
     }
     // Kinematic bodies to their bones; the states for the mods; who is stunned.
     frame.stunned.clear();
+    frame.rising.clear();
     frame.own_reactions = rigs.rigs.iter().filter(|(_, p)| !p.engine_reactions).map(|(&id, _)| id).collect();
     frame.death_holds = rigs.rigs.iter().filter(|(_, p)| p.death_hold > 0.0 && !p.mirrored).map(|(&id, p)| (id, p.death_hold)).collect();
     let gravity = phys.world.params.gravity;
@@ -462,6 +473,10 @@ fn drive_rigs(
             if let Some(g) = p.rig.nodes.get(b).and_then(|&e| globals.get(e).ok()) {
                 phys.world.set_ragdoll_kinematic_pose(id, i, &game_iso(&g.affine()));
             }
+        }
+        p.since_stunned = if p.stunned() { 0.0 } else { (p.since_stunned + dt).min(RISE_GRACE) };
+        if p.since_stunned < RISE_GRACE {
+            frame.rising.insert(id);
         }
         if p.stunned() {
             frame.stunned.insert(id);
@@ -531,7 +546,7 @@ fn stand_up(phys: &mut PhysState, player: Option<&mut Player>, actor: u32, root:
 
 /// Bones of bodies that are not kinematic, where the bodies are drawn; bones
 /// of bodies just set kinematic eased from there into the pose ([`EASE_BACK`]).
-fn pose_rigs(mut rigs: ResMut<PoweredRigs>, time: Res<Time>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>, parents: Query<&ChildOf>) {
+pub(crate) fn pose_rigs(mut rigs: ResMut<PoweredRigs>, time: Res<Time>, phys: Res<PhysState>, globals: Query<&GlobalTransform>, mut transforms: Query<&mut Transform>, parents: Query<&ChildOf>) {
     let dt = time.delta_secs();
     for (&id, p) in &mut rigs.rigs {
         if !p.mirrored {
@@ -680,7 +695,7 @@ mod tests {
 
     #[test]
     fn stunned_follows_the_root_body() {
-        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, death_hold: 0.0, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new() };
+        let mut p = Powered { rig: test_rig(), corpse: Corpse::default(), modes: vec![BodyMode::Kinematic; 3], root: 1, engine_reactions: true, death_hold: 0.0, last_root_vel: None, mirrored: false, motors_told: false, ease: Vec::new(), since_stunned: RISE_GRACE };
         assert!(!p.stunned());
         p.modes[0] = BodyMode::Powered;
         assert!(!p.stunned(), "an arm powered: still on its feet");
