@@ -417,7 +417,7 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: jumps: a fall loop and (\d+) take-off and landing clips', range = [4, 12], label = "the bank's jump clips are found" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: jump at (\d+) units/s: M_Neutral_Jump_F_Start_Stand', range = [0, 59], label = "a standing jump plays the standing take-off" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: landed after \d+\.\d\d s falling at \d+ units/s, carried at \d+: M_Neutral_Jump_F_Land_', min = 2, label = "each jump ends in a landing clip" },
-  { text = "motion-overhaul: stick: a full walk at 0.45 of a push, a run from 0.95, the least pace 0.35 of the walk's", label = "the mod reads its stick settings (config.toml defaults)" },
+  { text = "motion-overhaul: stick: a full walk at 0.50 of a push, a run from 0.90, the least pace 0.40 of the walk's", label = "the mod reads its stick settings (config.toml defaults; the owner's from play, 2026-12-13)" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: speed \d+ to (\d+) units/s over', range = [170, 260], label = "the stick pushed 0.7: the mod's curve asks for a pace between the walk's and the run's" },
   { text = "controls: Sprint bound to G (was None)", label = "the run binds Sprint on the Controls tab" },
   { re = 'sprint: started', label = "G held sprints" },
@@ -461,7 +461,7 @@ expect = [
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide at (\d+) units/s: M_Neutral_Slide_KneesOut_Into_Lfoot', range = [400, 600], label = "crouching at a sprint slides" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide over after (\d\.\d\d) s at \d+ units/s: M_Neutral_Slide_KneesOut_Out_Moving_Crouch', label = "still crouched and pushing, the slide gets up into a crouched walk" },
-  { text = "codemod[motion-overhaul]: motion-overhaul: slide sound assets/audio/slide.wav at 80%", label = "the slide plays its sound on the player (audio-3d.attach-sound-to-ref)" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: slide sound assets/audio/slide.wav at 50%", label = "the slide plays its sound on the player (audio-3d.attach-sound-to-ref)" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the slide is silent)' }]
 
@@ -579,6 +579,22 @@ expect = [
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: the capsule was held back \(moved \d+\.\d of \d+\.\d units\); the body slows with it', label = "the wall's stop reaches the simulation" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014 at ([0-9]|[1-9]\d) units/s: ', label = "against the wall the body slows to a stand or a shuffle (under 100 units/s)" },
 ]
+
+[[scenario]]
+name = "codemod-motion-overhaul-flinch-rest"
+source = "[design] Motion overhaul flinch rest (examples/codemods/motion-overhaul/src/lib.rs FLINCH_REST): after a hit the body reacts to, the next within a second neither flinches nor plays a reaction clip; the one after the rest does [design: owner 2026-12-13, a cool down so repeated hits do not flinch again and again]"
+note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. The flinch scenario's spot and Easy Pete; Pete hits the player for 1 at 6 s, 6.4 s (inside the rest) and 7.5 s (after it)"
+requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
+areas = ["codemod", "animation", "player-body", "combat"]
+paths = ["examples/codemods/motion-overhaul/src/lib.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:player:1:by=EasyPeteRef,6.4:player:1:by=EasyPeteRef,7.5:player:1:by=EasyPeteRef" }
+args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
+run_seconds = 10
+expect = [
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a hit to the Torso throws the upper body', label = "the first hit flinches" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: a hit (0\.\d\d) s after the last flinch: no flinch \(rests 1\.0 s\)', range = [0.3, 0.5], label = "a hit 0.4 s later does not flinch again (FLINCH_REST)" },
+]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed)' }]
 
 [[scenario]]
 name = "codemod-motion-overhaul-flinch"

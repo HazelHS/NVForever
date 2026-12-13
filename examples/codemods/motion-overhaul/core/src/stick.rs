@@ -18,10 +18,11 @@ pub struct Curve {
 
 impl Default for Curve {
     fn default() -> Self {
+        // The owner's settings from play, 2026-12-13 (before: 0.45, 0.95, 0.35).
         Curve {
-            walk_at: 0.45,
-            run_at: 0.95,
-            least: 0.35,
+            walk_at: 0.5,
+            run_at: 0.9,
+            least: 0.4,
         }
     }
 }
@@ -62,9 +63,9 @@ mod tests {
             .map(|i| c.pace(i as f32 * 0.05, 87.0, 344.0))
             .collect();
         assert!(paces.windows(2).all(|w| w[1] >= w[0] - 1e-3), "{paces:?}");
-        assert!((c.pace(0.45, 87.0, 344.0) - 87.0).abs() < 1e-3);
+        assert!((c.pace(0.5, 87.0, 344.0) - 87.0).abs() < 1e-3);
         assert!((c.pace(1.0, 87.0, 344.0) - 344.0).abs() < 1e-3);
-        assert!((c.pace(0.0, 87.0, 344.0) - 87.0 * 0.35).abs() < 1e-3);
+        assert!((c.pace(0.0, 87.0, 344.0) - 87.0 * 0.4).abs() < 1e-3);
         let most = paces.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
         assert!(most < 60.0, "no jump between walk and run: {paces:?}");
     }

@@ -262,6 +262,15 @@ fn hit_share(force: f32) -> f32 {
     }
 }
 
+/// After a hit the body reacts to, seconds before another hit moves it again
+/// (unless it cripples) [design: owner 2026-12-13, "able to be triggered
+/// multiple times as the player takes repeated hits, there should be a cool
+/// down for it"].
+const FLINCH_REST: f32 = 1.0;
+
+/// How long a chosen get-up may wait to start before the log says why.
+const RISE_WAIT_TOLD: f32 = 0.5;
+
 /// The flinch's and the hit push's defaults (config `flinch`, `hit_push`):
 /// 1 and 6000 looked too strong [observed: the owner's play, 2026-12-13].
 const FLINCH_DEFAULT: f32 = 0.6;
@@ -287,7 +296,8 @@ const SLIDE_OUT_MOVING: f32 = 40.0;
 /// `max`), and the fade when the slide ends before it does, seconds [design:
 /// owner 2026-12-13, a sound of their own for the slide].
 const SLIDE_SOUND: &str = "assets/audio/slide.wav";
-const SLIDE_SOUND_VOLUME: f32 = 0.8;
+// 0.8 until 2026-12-13 (the owner: "slightly too loud compared to foot steps").
+const SLIDE_SOUND_VOLUME: f32 = 0.5;
 const SLIDE_SOUND_REACH: [f32; 2] = [150.0, 2500.0];
 const SLIDE_SOUND_FADE: f32 = 0.25;
 
@@ -571,6 +581,11 @@ const HIT_AIM: f32 = 0.5;
 /// The flinch spring's share while a reaction clip plays (the clip flinches
 /// too; the two at full looked overdone) [design: owner 2026-12-12].
 const HIT_FLINCH_WITH_CLIP: f32 = 0.5;
+/// The flinch spring's share while aiming: the aimed gun moves with the
+/// chest, so a full flinch throws the sights far off [design: owner
+/// 2026-12-13, a flinch while aiming a two-handed gun "looks very
+/// irregular"].
+const HIT_FLINCH_AIMING: f32 = 0.5;
 
 impl HitReacts {
     fn new(bank: &Bank) -> HitReacts {
@@ -1482,6 +1497,10 @@ struct Motion {
     slide_first_person: bool,
     /// The player's slide sound.
     slide_sound: SlideSound,
+    /// Each actor's seconds left of the flinch's rest ([`FLINCH_REST`]), and
+    /// the actors whose first rest was told.
+    flinch_rest: HashMap<u32, f32>,
+    flinch_rest_told: HashSet<u32>,
     /// Foot locking (config `foot_lock`), each actor's two feet, and the
     /// actors whose first hold was logged.
     foot_lock: bool,
@@ -1953,6 +1972,10 @@ struct Fall {
     rise: Option<Rise>,
     /// Told once that the game took the pose back while it got up.
     held_told: bool,
+    /// Seconds a chosen get-up has waited to start, and whether the wait
+    /// was told (with why: the frame's flags and stance).
+    rise_wait: f32,
+    wait_told: bool,
 }
 
 /// Getting up: the clip, the heading it plays at, the capsule's move that
@@ -2020,7 +2043,7 @@ fn start_fall(actor: u32, target: &Target, rigs: &mut HashMap<u32, RigMap>, head
         (Some(h), Some(p)) => [h.pos.x - p.pos.x, h.pos.y - p.pos.y],
         _ => [0.0; 2],
     };
-    Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, facing: heading, push, lean, limp: false, reached: None, rise: None, held_told: false })
+    Some(Fall { age: 0.0, forward, chest, head, pelvis, bodies, facing: heading, push, lean, limp: false, reached: None, rise: None, held_told: false, rise_wait: 0.0, wait_told: false })
 }
 
 /// Where the animated pose put the rig's bodies' centre of mass (world,
@@ -3443,8 +3466,9 @@ impl CodeModV04 for MotionOverhaul {
         motion.balances.retain(|a, _| kept.contains(a));
         motion.anim_center.retain(|a, _| kept.contains(a));
         motion.locks.retain(|a, _| kept.contains(a));
+        motion.flinch_rest.retain(|a, _| kept.contains(a));
         let mut searches = 0;
-        for frame in frames {
+        for mut frame in frames {
             if frame.actor == PLAYER {
                 motion.player_at = Some(V3 { x: frame.root.pos.x, y: frame.root.pos.y, z: frame.root.pos.z });
             }
@@ -3483,9 +3507,14 @@ impl CodeModV04 for MotionOverhaul {
                 .get(&frame.skeleton_id)
                 .and_then(Option::as_ref);
             let jumps = motion.db.is_some() && motion.air_clips.ready();
+            // A fallen body's capsule may stand on what the body lies across
+            // (a garden's clutter, a step): the air is no reason to give the
+            // pose back while it lies or gets up [observed: owner, 2026-12-13,
+            // a settler knocked down in a Goodsprings garden never got up].
+            let fallen = motion.falls.contains_key(&frame.actor);
             let posing = match (&motion.bank, target) {
                 (Some(_), Some(_)) => {
-                    motion.graphs[0].ready() && !learned && !game_pose(&frame, jumps)
+                    motion.graphs[0].ready() && !learned && !game_pose(&frame, jumps || fallen)
                 }
                 _ => false,
             };
@@ -3550,6 +3579,21 @@ impl CodeModV04 for MotionOverhaul {
             }
             if let (Some(f), Some(bank), Some(target)) = (motion.falls.get_mut(&frame.actor), &motion.bank, target) {
                 f.age += dt;
+                if f.rise.is_some_and(|r| !r.started) {
+                    f.rise_wait += dt;
+                    if f.rise_wait > RISE_WAIT_TOLD && !f.wait_told {
+                        f.wait_told = true;
+                        info(&format!(
+                            "motion-overhaul: {:08X}: its get-up waits {:.1} s: {} ({:?}, stance {:?}{})",
+                            frame.actor,
+                            f.rise_wait,
+                            if posing { "posed" } else { "the game holds its pose" },
+                            frame.flags,
+                            frame.intent.stance,
+                            if reduced { ", reduced detail" } else { "" }
+                        ));
+                    }
+                }
                 if !posing && f.rise.is_some_and(|r| r.started) && !f.held_told {
                     f.held_told = true;
                     info(&format!(
@@ -3599,6 +3643,29 @@ impl CodeModV04 for MotionOverhaul {
                     ));
                     set_all(frame.actor, f.bodies, BodyMode::Kinematic);
                     motion.falls.remove(&frame.actor);
+                }
+            }
+            // The flinch's rest: after a hit the body reacts to (a flinch, a
+            // reaction clip, a shove, the push), the next within
+            // `FLINCH_REST` seconds does nothing to the pose unless it
+            // cripples (a fall); a killing hit was taken above.
+            let rest = motion.flinch_rest.entry(frame.actor).or_insert(0.0);
+            *rest = (*rest - dt).max(0.0);
+            let hits = frame.events.iter().filter(|e| matches!(e, AnimEvent::HitTaken(_))).count();
+            if hits > 0 {
+                let crippling = frame.events.iter().any(|e| matches!(e, AnimEvent::HitTaken(h) if h.crippled));
+                if *rest > 0.0 && !crippling {
+                    frame.events.retain(|e| !matches!(e, AnimEvent::HitTaken(_)));
+                    if !motion.flinch_rest_told.contains(&frame.actor) {
+                        motion.flinch_rest_told.insert(frame.actor);
+                        info(&format!(
+                            "motion-overhaul: {:08X}: a hit {:.2} s after the last flinch: no flinch (rests {FLINCH_REST:.1} s)",
+                            frame.actor,
+                            FLINCH_REST - *rest
+                        ));
+                    }
+                } else {
+                    *rest = FLINCH_REST;
                 }
             }
             let rising = motion.falls.get(&frame.actor).and_then(|f| f.rise).map(|r| r.heading);
@@ -4761,7 +4828,10 @@ impl CodeModV04 for MotionOverhaul {
             // The weapon aim eases in on a draw and out on a holster.
             let share = motion.aim.entry(post.actor).or_insert(0.0);
             let step = dt / AIM_EASE;
-            let goal = match (pending.arms_to_game, pending.reacting) {
+            // Aiming, the hands stay on the gun through a hit's clip: half
+            // on the game's grip and half on the clip's arms looked broken
+            // with a two-handed gun [observed: owner, 2026-12-13].
+            let goal = match (pending.arms_to_game, pending.reacting && !pending.aiming) {
                 (false, _) => 0.0,
                 (true, true) => HIT_AIM,
                 (true, false) => 1.0,
@@ -4869,7 +4939,8 @@ impl CodeModV04 for MotionOverhaul {
                 motion.kicks.entry(post.actor).or_default().hit(up, up * KICK_SIDE * side);
             }
             for (part, pitch, yaw) in &pending.flinches {
-                let soft = if pending.reacting { HIT_FLINCH_WITH_CLIP } else { 1.0 };
+                let soft = if pending.reacting { HIT_FLINCH_WITH_CLIP } else { 1.0 }
+                    * if pending.aiming { HIT_FLINCH_AIMING } else { 1.0 };
                 let (pitch, yaw) = (pitch * motion.flinch * soft, yaw * motion.flinch * soft);
                 info(&format!(
                     "motion-overhaul: {:08X}: a hit to the {} throws the upper body {:.1} degrees back and {:.1} aside",

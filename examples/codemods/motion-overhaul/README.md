@@ -95,8 +95,8 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
 - **The stick's pace (`core/src/stick.rs`, `config.toml`).** With a controller
   the engine itself walks under a set push and runs beyond. It sends the push
   and the walk's and a full push's speeds, and the mod shapes the pace: the
-  walk grows with the push up to `stick_walk_at` (0.45), then eases on to the
-  run by `stick_run_at` (0.95). The slowest pace is `stick_least` (0.35) of the
+  walk grows with the push up to `stick_walk_at` (0.5), then eases on to the
+  run by `stick_run_at` (0.9). The slowest pace is `stick_least` (0.4) of the
   walk's. The three are the mod's settings. A walk chosen with the Run key
   stays a walk, and a sprint keeps its own speed.
 - **Blend (the fallback, for clips without root motion).** One shared step phase

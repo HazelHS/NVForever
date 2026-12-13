@@ -649,6 +649,22 @@ each fix]:
   stops the instance. The owner's play had one stop from an OS pause of the game
   (code-mods-0.4-animation.md §5.2).
 
+**Second play of 2026-12-13** [observed: owner; design for each fix]:
+- *A flinch for every hit.* After a hit the body reacts to (the flinch spring, a reaction
+  clip, a shove, the physical push), hits in the next second (`FLINCH_REST`) leave the pose
+  alone unless they cripple; a killing hit still kills ("a hit 0.40 s after the last
+  flinch: no flinch", smoke `codemod-motion-overhaul-flinch-rest`).
+- *A flinch while aiming a two-handed gun looked broken*: the reaction clip loosened the
+  aim to half (`HIT_AIM`), the arms between the grip and the clip's. Aiming, the hands now
+  stay on the gun and the spring is halved (`HIT_FLINCH_AIMING`).
+- *A settler knocked down in a Goodsprings garden never got up* ("its get-up never
+  started", again 00104F0A, while the game had it stagger, flee and holster). A fallen
+  body's capsule in the air (on what the body lies across) no longer hands the pose back
+  to the game; a get-up that waits over half a second logs why (`RISE_WAIT_TOLD`: the
+  frame's flags and stance) [hypothesis: the air was the cause; the next such log says].
+- *Defaults from the owner's settings:* the stick's `stick_walk_at` 0.5, `stick_run_at` 0.9,
+  `stick_least` 0.4; the slide sound 0.5.
+
 **Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
@@ -657,7 +673,7 @@ steered at most 0.8 rad/s, until 170 units/s, 1.6 s, or standing up.
 **The slide's sound** (2026-12-13, the owner's own recording). The player's slide plays
 `assets/audio/slide.wav` from the mod's folder (16-bit mono, 44.1 kHz, about 1.8 s; the
 owner's, not in the repository) on the player through `audio-3d.attach-sound-to-ref`
-(permission `audio.play`), at `slide_sound_volume` (0.8; 0 for none), heard fully to 150
+(permission `audio.play`), at `slide_sound_volume` (0.5, after 0.8 was "slightly too loud compared to foot steps"; 0 for none), heard fully to 150
 units and not past 2500. A slide that ends before the sound does fades it out over a
 quarter second and stops it; a new slide stops one still fading. No file: the slide is
 silent and the log says why once (`SlideSound`). [design: owner 2026-12-13]
@@ -1305,10 +1321,10 @@ its order, the order the Code Mods tab shows them):
 | `npc_root_motion` | People | People move by their animation | bool | true |
 | `slide` | Movement | Slide | bool | true |
 | `slide_first_person` | Movement | Slide in first person | bool | true |
-| `slide_sound_volume` | Movement | Slide sound volume | float 0 to 1 | 0.8 |
-| `stick_walk_at` | Controller | Full walk at stick push | float 0.05 to 0.95 | 0.45 |
-| `stick_run_at` | Controller | Run from stick push | float 0.1 to 1 | 0.95 |
-| `stick_least` | Controller | Slowest pace | float 0 to 1 | 0.35 |
+| `slide_sound_volume` | Movement | Slide sound volume | float 0 to 1 | 0.5 |
+| `stick_walk_at` | Controller | Full walk at stick push | float 0.05 to 0.95 | 0.5 |
+| `stick_run_at` | Controller | Run from stick push | float 0.1 to 1 | 0.9 |
+| `stick_least` | Controller | Slowest pace | float 0 to 1 | 0.4 |
 | `pad_sprint_toggle` | Controller | Sprint button toggles | bool | true |
 | `debug_overlay` | Tools | Debug overlay | bool | false |
 
@@ -1320,7 +1336,7 @@ with the capsule's speed, §7.4); foot IK has no switch (always on at full detai
 `debug-overlay` is `debug_overlay` (§13). [design]
 
 **As built** (`examples/codemods/motion-overhaul/config.toml`): the stick's pace curve only,
-`stick_walk_at` 0.45, `stick_run_at` 0.95 and `stick_least` 0.35 (`core/src/stick.rs`). The
+`stick_walk_at` 0.5, `stick_run_at` 0.9 and `stick_least` 0.4 (`core/src/stick.rs`; the owner's settings from play, 2026-12-13, were 0.45, 0.95 and 0.35). The
 engine reports the stick's push and the walk's and a full push's speeds (`intent.analog`);
 the mod turns them into a pace: the walk grows with the push to `stick_walk_at`, then eases
 to the run by `stick_run_at`, instead of the engine's switch at 0.6. [design]
