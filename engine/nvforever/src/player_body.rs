@@ -396,6 +396,9 @@ const THIRD_MOVING: f32 = 20.0;
 /// (seconds, a time constant) and goes back as long ([`turn_upper_body`]) [design: the
 /// turn sway's aim share's, `third_motion.rs`].
 const SQUARE_SECONDS: f32 = 0.2;
+/// A weapon a code mod's sling holds changes hands over this long (seconds): no draw or
+/// put-away clip plays for it [design].
+const SLUNG_HANDOVER: f32 = 0.1;
 /// The third-person body motion's debug line comes at most this often, seconds.
 const THIRD_LOG_SECONDS: f32 = 0.5;
 
@@ -2093,6 +2096,8 @@ struct Motion {
     sprint: crate::sprint_view::SprintView,
     /// A code mod's dip of the first-person view was last reported on (a smoke check).
     mod_view_told: bool,
+    /// A slung weapon changing hands at once was last reported (a smoke check).
+    slung_told: bool,
     /// The true iron sights were last reported on the eye (a smoke check).
     sights_told: bool,
     /// The weapon was last reported lowered (a smoke check).
@@ -2185,6 +2190,7 @@ impl Default for Motion {
             lower: WeaponLower::default(),
             sprint: crate::sprint_view::SprintView::default(),
             mod_view_told: false,
+            slung_told: false,
             sights_told: false,
             lower_told: false,
             sights_share: 0.0,
@@ -6072,7 +6078,26 @@ fn drive_body(
         let switch_at = if warped && t.length > 0.0 { length * equip_curve_inv(moved(t.switch_at / t.length)) } else { t.switch_at / eq };
         fnv_actor::player_clips::Transition { length, switch_at }
     };
-    let (draw_t, away_t) = (quick(draw_t, draw_c.as_ref()), quick(away_t, away_c.as_ref()));
+    let (mut draw_t, mut away_t) = (quick(draw_t, draw_c.as_ref()), quick(away_t, away_c.as_ref()));
+    // A weapon a code mod's sling holds plays neither clip (`pose_rig`): it changes hands
+    // at once, so the gun-out and aim clips do not wait for a draw that does not show
+    // [design: owner 2026-12-13].
+    let slung = third_view
+        && holster_by_mod.as_deref().is_some_and(|h| h.0.is_some())
+        && timing_rig
+            .clip(&mut ctx, ClipKey::Holster(stance, prefix))
+            .as_ref()
+            .and_then(|c| c.keys.prn.clone())
+            .or_else(|| away_c.as_ref().and_then(|c| c.keys.prn.clone()))
+            .is_some_and(|(_, b)| b.starts_with("Bip01 Spine"));
+    if slung {
+        let at_once = fnv_actor::player_clips::Transition { length: SLUNG_HANDOVER, switch_at: SLUNG_HANDOVER / 2.0 };
+        (draw_t, away_t) = (at_once, at_once);
+    }
+    if slung != m.slung_told {
+        m.slung_told = slung;
+        info!("player body: {}", if slung { "a slung weapon changes hands at once" } else { "the weapon is drawn and put away by its clips" });
+    }
     let want_out = control.weapon_out && stance != Stance::Swim;
     let mut events = std::mem::take(&mut m.events);
     m.hands.update(want_out, dt, draw_t, away_t, &mut events);

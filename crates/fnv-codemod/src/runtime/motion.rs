@@ -366,16 +366,19 @@ impl Host {
         let Some(tier) = module.motion.as_mut() else {
             return Err(MotionCallError::NoMotionTier);
         };
-        let epochs = (budget.as_micros() / EPOCH_PERIOD.as_micros()) as u64;
-        if epochs == 0 {
+        let Some(epochs) = call_epochs(budget) else {
             return Err(MotionCallError::NoBudget);
-        }
+        };
+        let started = Instant::now();
         let (result, buffer) = {
             let _epoch = ticker.enter();
             run_on_tier(tier, time, epochs, actors, call)
         };
         match result {
-            Ok(value) => Ok((value, buffer)),
+            Ok(value) => {
+                note_overrun(&module.id, &mut module.motion_overruns, started.elapsed(), budget);
+                Ok((value, buffer))
+            }
             Err(message) => {
                 tracing::error!("codemod[{}]: motion tier stopped: {message}", module.id);
                 module.motion = None;
@@ -489,10 +492,10 @@ impl Host {
         let Some(module) = self.mods.iter_mut().find(|m| m.id == mod_id) else {
             return Err(MotionCallError::NoMotionTier);
         };
-        let epochs = (budget.as_micros() / EPOCH_PERIOD.as_micros()) as u64;
-        if epochs == 0 {
+        let Some(epochs) = call_epochs(budget) else {
             return Err(MotionCallError::NoBudget);
-        }
+        };
+        let started = Instant::now();
         let Some(main) = module.motion.as_mut() else {
             return Err(MotionCallError::NoMotionTier);
         };
@@ -554,6 +557,9 @@ impl Host {
             }
         }
         let all_stopped = stopped.len() == runs.len();
+        if !all_stopped {
+            note_overrun(&module.id, &mut module.motion_overruns, started.elapsed(), budget);
+        }
         for (i, message) in stopped.iter().rev() {
             tracing::error!(
                 "codemod[{}]: motion instance {i} stopped: {message}",
@@ -612,6 +618,36 @@ fn run_on_tier<T>(
             (Err(format!("{e:#}")), buffer)
         }
     }
+}
+
+/// Epochs a motion call may run (design §5.2): it stops at the hard limit
+/// ([`crate::phase4a::MOTION_HARD_LIMIT_MS`], or the budget if longer), not at
+/// the budget; none when less than an epoch of budget is left (no call).
+pub(super) fn call_epochs(budget: Duration) -> Option<u64> {
+    if budget < EPOCH_PERIOD {
+        return None;
+    }
+    let hard = Duration::from_millis(crate::phase4a::MOTION_HARD_LIMIT_MS).max(budget);
+    Some((hard.as_micros() / EPOCH_PERIOD.as_micros()) as u64)
+}
+
+/// Counts a finished call that ran past `budget`, logging the first and
+/// every hundredth after. Returns whether it ran over.
+pub(super) fn note_overrun(mod_id: &str, overruns: &mut u32, took: Duration, budget: Duration) -> bool {
+    if took <= budget {
+        return false;
+    }
+    *overruns += 1;
+    if *overruns == 1 || overruns.is_multiple_of(100) {
+        tracing::warn!(
+            "codemod[{mod_id}]: a motion call ran {:.1} ms, past the frame's {:.1} ms; it finished within the hard limit of {} ms ({} such calls)",
+            took.as_secs_f64() * 1000.0,
+            budget.as_secs_f64() * 1000.0,
+            crate::phase4a::MOTION_HARD_LIMIT_MS.max(budget.as_millis() as u64),
+            overruns
+        );
+    }
+    true
 }
 
 /// The digest a capture keeps of a call's result.

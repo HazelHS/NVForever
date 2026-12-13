@@ -29,7 +29,13 @@ pub struct ConfigKey {
     pub label: Option<String>,
     /// The heading the settings page groups the setting under; none puts it first.
     pub category: Option<String>,
+    /// A text setting's choices, in the order the settings page cycles them; empty for free
+    /// text (and for every other type).
+    pub options: Vec<String>,
 }
+
+/// The most choices a text setting's `options` may list.
+pub const MAX_CONFIG_OPTIONS: usize = 32;
 
 #[derive(Clone, Debug, Default)]
 pub struct ConfigSchema {
@@ -60,6 +66,8 @@ fn at_least(value: &ConfigValue, min: &ConfigValue) -> bool {
 impl ConfigKey {
     fn contains(&self, value: &ConfigValue) -> bool {
         valid_value(value)
+            && (self.options.is_empty()
+                || matches!(value, ConfigValue::Text(s) if self.options.contains(s)))
             && self.min.as_ref().is_none_or(|min| at_least(value, min))
             && self.max.as_ref().is_none_or(|max| at_least(max, value))
     }
@@ -143,6 +151,25 @@ impl ConfigSchema {
             let description = words("description", MAX_CONFIG_TEXT_BYTES)?;
             let label = words("label", MAX_CONFIG_LABEL_BYTES)?;
             let category = words("category", MAX_CONFIG_LABEL_BYTES)?;
+            let options = match row.get("options") {
+                None => Vec::new(),
+                Some(list) => {
+                    let list = list
+                        .as_array()
+                        .filter(|l| kind == "text" && !l.is_empty() && l.len() <= MAX_CONFIG_OPTIONS)
+                        .with_context(|| format!("{key}: invalid options (a text setting's list of 1 to {MAX_CONFIG_OPTIONS} choices)"))?;
+                    let mut out: Vec<String> = Vec::with_capacity(list.len());
+                    for v in list {
+                        let s = v
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty() && s.len() <= MAX_CONFIG_LABEL_BYTES)
+                            .with_context(|| format!("{key}: invalid option {v:?}"))?;
+                        ensure!(!out.iter().any(|o| o == s), "{key}: option {s:?} twice");
+                        out.push(s.to_owned());
+                    }
+                    out
+                }
+            };
             let setting = ConfigKey {
                 default: field("default")?.with_context(|| format!("{key}: missing default"))?,
                 min: field("min")?,
@@ -150,6 +177,7 @@ impl ConfigSchema {
                 description,
                 label,
                 category,
+                options,
             };
             ensure!(
                 setting.contains(&setting.default),
@@ -268,6 +296,32 @@ fn test_ini(text: &str) -> String {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_text_settings_options_hold_its_value_to_them() {
+        let schema = ConfigSchema::parse(
+            r#"
+[button]
+type = "text"
+default = "D-pad left"
+options = ["D-pad left", "D-pad right"]
+"#,
+        )
+        .unwrap();
+        let key = &schema.keys["button"];
+        assert_eq!(key.options, ["D-pad left", "D-pad right"]);
+        assert_eq!(key.parse_ini("D-pad right"), Some(ConfigValue::Text("D-pad right".into())));
+        assert_eq!(key.parse_ini("Y"), None, "a value not among the options is the default's");
+        for bad in [
+            r#"x = { type = "text", default = "c", options = ["a", "b"] }"#,
+            r#"x = { type = "int", default = 1, options = ["1"] }"#,
+            r#"x = { type = "text", default = "a", options = [] }"#,
+            r#"x = { type = "text", default = "a", options = ["a", "a"] }"#,
+            r#"x = { type = "text", default = "a", options = ["a", 2] }"#,
+        ] {
+            assert!(ConfigSchema::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn labels_and_categories_group_settings_in_the_order_config_toml_writes_them() {

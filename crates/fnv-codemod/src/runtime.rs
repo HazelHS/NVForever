@@ -1409,6 +1409,7 @@ impl Host {
             motion,
             motion_start,
             motion_restarts: 0,
+            motion_overruns: 0,
             motion_workers: Vec::new(),
             frame_fuel: existing.map_or(FRAME_FUEL, |i| self.mods[i].frame_fuel),
             frame_time: existing.map_or(Duration::ZERO, |i| self.mods[i].frame_time),
@@ -2965,6 +2966,9 @@ struct RunningMod {
     motion_start: Option<MotionStart>,
     /// Motion instances started again for this generation ([`MAX_MOTION_RESTARTS`]).
     motion_restarts: u32,
+    /// Motion calls that ran past the frame's budget but within the hard
+    /// limit (they finish; logged now and then).
+    motion_overruns: u32,
     /// The mod's other motion instances, workers 1.. (`motion_workers`).
     motion_workers: Vec<Tier>,
     frame_fuel: u64,

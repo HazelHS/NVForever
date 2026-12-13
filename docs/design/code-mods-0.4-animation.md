@@ -99,8 +99,9 @@ world code-mod-motion {
 | Motion tier time per frame, all mods | 4 ms, `[CodeMods] MotionBudgetMs` | Measured like the visual tier: epoch interruption, not fuel, unless §5.5 picks determinism |
 | What a mod sees of it | `motion-types.motion-load()`: the share of the budget its prepare and finalize took the last frame (0 before one is measured); recorded in captures as an answer | A mod cannot time itself (its clock is the frame count), and past the budget its instance stops: it sheds work as the load nears 1. Built 2026-12-12 |
 | An instance's first motion call | 1 s once (`FIRST_MOTION_CALL_BUDGET_MS`), a restart's first call too | A mod loads its clip bank there; the motion-overhaul's 52 MB bank took 126 to 140 ms alone and ran past 250 ms with three games loading at once [observed 2026-12-12, smoke]. Built 2026-12-12 |
-| Per-actor fallback | Over budget, trap or invalid output → that actor gets vanilla pose and movement this frame | The mod stays loaded; a counter shows in F9 |
-| Mod stopped | The motion instance stops on its first trap or overrun, as the visual tier does; the gameplay instance and its claims stay | A component instance that trapped cannot be entered again [observed: wasmtime refuses the next call with "cannot enter component instance", `phase4a_tests.rs`]. As built, the next call starts a new instance from the prepared component (its init runs again), at most 3 times per generation; the engine resends skeletons and starts per-actor state anew, in case the state caused the trap |
+| Per-actor fallback | Trap or invalid output → that actor gets vanilla pose and movement this frame | The mod stays loaded; a counter shows in F9 |
+| Soft and hard limits | A call past the frame's budget finishes and counts as an overrun (logged the first time and every hundredth; the mod sees it in `motion-load`, over 1); only one past the hard limit, 25 ms (`MOTION_HARD_LIMIT_MS`, or the budget if longer), is stopped | A 0.4 ms call ran past 4 ms once when the system put the game's thread aside mid-call, and the instance was stopped and started again [observed 2026-12-13, the owner's play]; the hard limit still stops a mod caught in a loop within a frame or two (2026-12-13, the owner: "add the soft and hard limits") |
+| Mod stopped | The motion instance stops on its first trap or a call past the hard limit (the visual tier keeps its first overrun); the gameplay instance and its claims stay | A component instance that trapped cannot be entered again [observed: wasmtime refuses the next call with "cannot enter component instance", `phase4a_tests.rs`]. As built, the next call starts a new instance from the prepared component (its init runs again), at most 3 times per generation; the engine resends skeletons and starts per-actor state anew, in case the state caused the trap |
 | Memory | Up to 512 MiB for a mod declaring `motion` (raised from 256 MiB) | Clip banks; §7 lets most of it live host-side instead |
 | Canonical lift per call | 4 MiB | A packed pose is ~1.7 KB per actor (60 bones × 7 f32) |
 
@@ -1090,12 +1091,17 @@ Pete's head turns. [design]
 ## 29. The third-person camera: shoulder and lag (2026-12-10)
 
 - **`movement-control.set-camera`.** A mod holding the player's movement claim gives a
-  `camera-spec`: `shoulder-switch` puts the camera behind the left or the right shoulder on
-  the Camera Left Shoulder and Camera Right Shoulder controls (Controls › Actions, greyed
-  without it; no key by default). On the controller, unless the player binds them elsewhere,
-  a tap of D-pad left or right works them, and a control pressed on the same button (Hotkey 4,
-  Ammo Swap) acts on a hold of it instead, through the controller's own hold kind
-  (`bindings::SHOULDER_TAPS`, `Bindings::pad_binding`). The camera's spots, drawn, holstered
+  `camera-spec`: `shoulder-switch` puts the camera behind the other shoulder on the Camera
+  Switch Shoulder control (Controls › Actions, greyed without it; no key by default). On the
+  controller, unless the player binds it elsewhere, a press of `shoulder-button` (D-pad
+  left, right, up or down; the motion overhaul's default D-pad left) works it, and the
+  control pressed on the same button (D-pad left's Hotkey 4) acts on a hold of it instead,
+  through the controller's own hold kind (`Bindings::shoulder_button`,
+  `Bindings::pad_binding`) [design: owner 2026-12-13, "only be one button used to toggle
+  switching sides (one press, to switch the side) and it should defualt to the left D-pad
+  button and the mapping should for this should also be changable in the mod's menu";
+  until then two controls, Camera Left Shoulder and Camera Right Shoulder, on a tap of
+  D-pad left and right]. The camera's spots, drawn, holstered
   and aiming, are mirrored behind the left shoulder and eased there as any change of spot.
   `follow-lag` and `turn-lag` (seconds, 0 to 1) are a spring arm's lags: the camera's pivot
   and its turn reach 95 % of the player's in that time; while a gun is aimed the turn's lag
@@ -1110,7 +1116,7 @@ Pete's head turns. [design]
   whatever the player's crosshair style, except through a scope (`reticle::look::shown`,
   `Situation::mod_dot`) [design: owner 2026-12-12]. [design: owner 2026-12-10]
 - **Checked.** Unit tests `a_camera_spec_holds_only_on_a_held_player_movement_claim_and_is_clamped`,
-  `the_shoulder_switch_taps_the_dpad_and_holds_the_old_controls` and
+  `the_shoulder_switch_takes_the_mods_button_and_holds_the_old_control` and
   `the_camera_mirrors_its_shoulder_and_lags_as_a_mod_asks`. Not yet played.
 
 ## 30. The holster: a sling (2026-12-10)

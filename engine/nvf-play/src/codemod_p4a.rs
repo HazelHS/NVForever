@@ -26,7 +26,7 @@ use fnv_codemod::phase4a::{
     ActionFlags, ActorFrameIn, AnalogPush, AnimEvent, AnimKey, CapsuleSweep, ClaimSpec, DebugShape, FrameFlags,
     GroundSample, HitInfo, Intent, Phase4aAction, Phase4aCommand, Phase4aHost, QueryMask, Ray, RayHit,
     RigBalance, RigBodyState, RigCommand, RigInfo, RootMotionMode, RootTransform, SkeletonInfo, SpeedClass,
-    CameraSpec, HolsterSpec, SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
+    CameraSpec, HolsterSpec, ShoulderButton, SprintMode, Stance, SuspendReason, SweepHit, TurnMode, MAX_PACKAGE_FILE_BYTES,
 };
 use fnv_codemod::phase4a::{
     GameClip, GameClipTrack, GAME_CLIP_RATE, MAX_GAME_CLIP_SECONDS, MAX_GAME_CLIP_TRACKS,
@@ -1598,7 +1598,10 @@ pub fn motion_prepare(
         .zip(sprinting.1.as_deref())
         .map_or((0.0, 1.0), |(s, t)| (s.sprint_share, t.speed));
     let mut player_input = player_frame(&intent, *speeds, &player, &phys, first_person, sprint);
-    player_input.intent.weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    // Drawn until the put-away clip is over, so a mod keeps the arms on the
+    // game's clip for it (the weapon is put away the moment it is asked).
+    player_input.intent.weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out)
+        || weapon.as_deref().is_some_and(|w| w.holstering);
     if let Some(c) = control.as_deref() {
         (player_input.intent.look_target, player_input.intent.aim_target) =
             view_targets(c, &player);
@@ -1951,6 +1954,12 @@ fn publish_camera(
     let spec = asked.unwrap_or_default();
     let now = crate::control::CameraByMod {
         shoulder_switch: spec.shoulder_switch,
+        shoulder_button: spec.shoulder_switch.then_some(match spec.shoulder_button {
+            ShoulderButton::DpadLeft => bevy::input::gamepad::GamepadButton::DPadLeft,
+            ShoulderButton::DpadRight => bevy::input::gamepad::GamepadButton::DPadRight,
+            ShoulderButton::DpadUp => bevy::input::gamepad::GamepadButton::DPadUp,
+            ShoulderButton::DpadDown => bevy::input::gamepad::GamepadButton::DPadDown,
+        }),
         follow_lag: spec.follow_lag,
         turn_lag: spec.turn_lag,
         aim_turn_lag: spec.aim_turn_lag,
@@ -1959,6 +1968,11 @@ fn publish_camera(
         crosshair_dot: asked.map(|s| s.crosshair_dot).filter(|&d| d > 0.0),
     };
     if *by_mod != now {
+        if by_mod.shoulder_button != now.shoulder_button {
+            if let Some(button) = now.shoulder_button {
+                info!("code mods: the camera's shoulder switches on a press of {button:?}");
+            }
+        }
         if (by_mod.shoulder_switch, by_mod.follow_lag, by_mod.turn_lag, by_mod.aim_turn_lag, by_mod.aim_zoom, by_mod.crosshair_dot) != (now.shoulder_switch, now.follow_lag, now.turn_lag, now.aim_turn_lag, now.aim_zoom, now.crosshair_dot) {
             info!(
                 "code mods: the third-person camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s ({:.2} s aiming), aim zoom {}, crosshair {}",
@@ -1973,8 +1987,8 @@ fn publish_camera(
         *by_mod = now;
     }
     if let Some(mut b) = bindings {
-        if b.shoulder_by_mod != now.shoulder_switch {
-            b.shoulder_by_mod = now.shoulder_switch;
+        if b.shoulder_button != now.shoulder_button {
+            b.shoulder_button = now.shoulder_button;
         }
     }
 }
@@ -2138,7 +2152,7 @@ mod tests {
         let a = owner("mod-a");
         let tok = |t| HandleToken::new(t).unwrap();
         let cmd = |command| Phase4aAction::Command { owner: a.clone(), command };
-        let spec = CameraSpec { shoulder_switch: true, follow_lag: 0.1, turn_lag: 9.0, aim_turn_lag: f32::NAN, aim_zoom: 80.0, crosshair_dot: 20.0 };
+        let spec = CameraSpec { shoulder_switch: true, shoulder_button: ShoulderButton::DpadLeft, follow_lag: 0.1, turn_lag: 9.0, aim_turn_lag: f32::NAN, aim_zoom: 80.0, crosshair_dot: 20.0 };
         let set = |t| Phase4aCommand::SetCamera { token: tok(t), spec };
         bridge.apply_actions(&[cmd(set(1))]);
         assert_eq!(bridge.player_camera(), None, "no claim yet");

@@ -829,8 +829,9 @@ pub struct SprintByMod {
 
 /// A code mod's say over the third-person camera (`movement-control.set-camera`, published
 /// by `crate::codemod_p4a`) [design: owner 2026-12-10, the motion overhaul's camera]:
-/// - `shoulder_switch`: the Camera Left Shoulder and Camera Right Shoulder controls put the
-///   camera behind that shoulder (`left`), its spots mirrored ([`shoulder_side`]);
+/// - `shoulder_switch`: the Camera Switch Shoulder control puts the camera behind the other
+///   shoulder (`left`), its spots mirrored ([`shoulder_side`]); on the controller a press
+///   of `shoulder_button`;
 /// - `aim_zoom`: the aiming spot's distance, as nearer than the wheel's;
 /// - `crosshair_dot`: the third-person crosshair as a dot of that size;
 /// - `follow_lag`, `turn_lag`: a spring arm's lag, seconds the camera takes to follow most
@@ -840,6 +841,7 @@ pub struct SprintByMod {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct CameraByMod {
     pub shoulder_switch: bool,
+    pub shoulder_button: Option<bevy::input::gamepad::GamepadButton>,
     pub follow_lag: f32,
     pub turn_lag: f32,
     pub aim_turn_lag: f32,
@@ -955,16 +957,9 @@ pub fn read_controls(
     read_stance(&input, stance.as_deref(), sprint_by_mod.as_deref_mut(), &mut control);
     // The camera's shoulder, under a mod's switch ([`CameraByMod`]).
     if let Some(mut m) = camera_by_mod.filter(|m| m.shoulder_switch) {
-        let left = if input.just_pressed(Control::CameraLeftShoulder) {
-            Some(true)
-        } else if input.just_pressed(Control::CameraRightShoulder) {
-            Some(false)
-        } else {
-            None
-        };
-        if let Some(left) = left.filter(|l| *l != m.left) {
-            m.left = left;
-            info!("camera: behind the {} shoulder", if left { "left" } else { "right" });
+        if input.just_pressed(Control::CameraSwitchShoulder) {
+            m.left = !m.left;
+            info!("camera: behind the {} shoulder", if m.left { "left" } else { "right" });
         }
     }
     let mut message: Option<String> = None;

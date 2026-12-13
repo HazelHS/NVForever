@@ -252,12 +252,22 @@ interface movement-control {
 
     // The third-person camera for the player while the claim is held. Only
     // the player's claim does anything.
+    // The controller button a press of which moves the camera to the other
+    // shoulder while a mod turns the shoulder switch on.
+    enum shoulder-button {
+        dpad-left,
+        dpad-right,
+        dpad-up,
+        dpad-down,
+    }
+
     record camera-spec {
-        // The Camera Left Shoulder and Camera Right Shoulder controls move the
-        // camera behind that shoulder (on the controller a tap of D-pad left
-        // or right unless the player binds them elsewhere; the controls on
-        // those buttons' presses then act on a hold of them).
+        // The Camera Switch Shoulder control moves the camera behind the other
+        // shoulder (on the controller a press of `shoulder-button` unless the
+        // player binds it elsewhere; the control on that button's press then
+        // acts on a hold of it).
         shoulder-switch: bool,
+        shoulder-button: shoulder-button,
         // Seconds the camera takes to follow the player's moves and the
         // view's turns (most of the way: a spring arm's lag); 0 for none, at
         // most 1.

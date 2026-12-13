@@ -199,10 +199,11 @@ allowed to use in a mod: see the doc's §3 for which sources are fine.
   running out of AP, a jump or a fall, walking, the stick let go); then a
   new press is needed. Keys still hold it. Sprint has no controller button
   by default: bind one on the Controls tab.
-- **The camera** (`movement-control.set-camera`). A tap of D-pad left or
-  right puts the third-person camera behind that shoulder (Controls ›
-  Actions › Camera Left Shoulder and Camera Right Shoulder; Hotkey 4 and
-  Ammo Swap then act on a hold of those buttons), and the camera follows a
+- **The camera** (`movement-control.set-camera`). A press of D-pad left
+  (`camera_shoulder_button`: left, right, up or down) puts the third-person
+  camera behind the other shoulder (Controls › Actions › Camera Switch
+  Shoulder; the control on that button, Hotkey 4 on D-pad left, then acts on
+  a hold of it), and the camera follows a
   little late, as a spring arm lags: `camera_follow_lag` (0.12 s) behind
   your moves, `camera_turn_lag` (0.06 s, none while aiming) behind the
   view's turns. `camera_shoulder_switch` turns the switch off. With the

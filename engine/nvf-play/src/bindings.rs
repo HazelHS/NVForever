@@ -124,11 +124,10 @@ pub enum Control {
     /// Start or end the vanity camera on a double tap of its key (NVForever's own; acts only
     /// with Gameplay › Camera › Vanity camera on a key on, `crate::vanity`; [`KeyTaps`]).
     VanityCamera,
-    /// Move the third-person camera behind the left or the right shoulder (NVForever's own;
-    /// acts only while a code mod turns the shoulder switch on, `movement-control.set-camera`,
-    /// [`SHOULDER_TAPS`]).
-    CameraLeftShoulder,
-    CameraRightShoulder,
+    /// Move the third-person camera behind the other shoulder (NVForever's own; acts only
+    /// while a code mod turns the shoulder switch on, `movement-control.set-camera`,
+    /// [`Bindings::shoulder_button`]).
+    CameraSwitchShoulder,
     // The Tweaks tab's keys (`crate::tweaks`, docs/design/tweaks.md): none bound unless
     // the player binds them.
     /// Holster the weapon at once (Stewie's Tweaks iHolsterWeaponKey).
@@ -226,7 +225,7 @@ pub enum Control {
 /// until the player binds it under Controls, Actions (the pause menu's Photo Mode entry
 /// opens it meanwhile) [design, #3634: the maintainer's decision]; Vanity Camera on Z, Grab's
 /// key, with no controller button (module notes) [design, #6536: the owner's choice of key].
-pub const GAME_CONTROLS: [(Control, &str, u32); 74] = [
+pub const GAME_CONTROLS: [(Control, &str, u32); 73] = [
 
     (Control::Forward, "Forward", 0x0011FF13),
     (Control::Back, "Back", 0x001FFF14),
@@ -265,9 +264,8 @@ pub const GAME_CONTROLS: [(Control, &str, u32); 74] = [
     (Control::GlancePageNext, "Glance Next Page", 0x0012FFFF),
     // Z, Grab's, read only as a double tap (module notes).
     (Control::VanityCamera, "Vanity Camera", 0x002CFFFF),
-    // No key; a tap of the D-pad's sides while a mod turns the switch on ([`SHOULDER_TAPS`]).
-    (Control::CameraLeftShoulder, "Camera Left Shoulder", 0xFFFFFFFF),
-    (Control::CameraRightShoulder, "Camera Right Shoulder", 0xFFFFFFFF),
+    // No key; the mod's button while a mod turns the switch on ([`Bindings::shoulder_button`]).
+    (Control::CameraSwitchShoulder, "Camera Switch Shoulder", 0xFFFFFFFF),
     (Control::HolsterWeapon, "Holster Weapon", 0xFFFFFFFF),
     (Control::ToggleLight, "Toggle Light", 0xFFFFFFFF),
     (Control::ToggleCrosshair, "Toggle Crosshair", 0xFFFFFFFF),
@@ -380,7 +378,7 @@ pub const SCREEN_CONTROLS: [Control; 17] = [
 /// Where the Tweaks tab's keys start in [`GAME_CONTROLS`]: none is bound unless the
 /// player binds it (`crate::tweaks`), but the console's and the screenshot's at the end
 /// ([`BOUND_EXTRA_CONTROLS`]), bound by default.
-pub const TWEAK_CONTROLS: usize = 37;
+pub const TWEAK_CONTROLS: usize = 36;
 
 /// The controls after the Tweaks tab's that are bound by default: the console and the
 /// screenshot ([`Control::Console`], [`Control::Screenshot`]).
@@ -650,20 +648,15 @@ pub struct Bindings {
     /// a scope, as a multiple of the unzoomed look's; 1 leaves the look as it is unzoomed
     /// (`crate::player::aim_scale`) [design: owner 2026-11-15].
     pub aim: [f32; 2],
-    /// A code mod turned the camera's shoulder switch on (`crate::codemod_p4a`, not saved):
-    /// the shoulder controls get their D-pad taps ([`SHOULDER_TAPS`]).
-    pub shoulder_by_mod: bool,
+    /// While a code mod turns the camera's shoulder switch on (`crate::codemod_p4a`, not
+    /// saved): the mod's button for Camera Switch Shoulder, a press of which moves the camera
+    /// to the other shoulder while the player bound that control nowhere else. A control
+    /// pressed on the same button then acts on a hold of it (D-pad left's Hotkey 4) [design:
+    /// owner 2026-12-13, "only be one button used to toggle switching sides (one press, to
+    /// switch the side) and it should defualt to the left D-pad button"; until then a tap of
+    /// each D-pad side picked its shoulder].
+    pub shoulder_button: Option<GamepadButton>,
 }
-
-/// The shoulder controls' controller binding while a code mod turns the switch on and the
-/// player bound them nowhere else: a tap of the D-pad's side. A control pressed on the same
-/// button then acts on a hold of it (Hotkey 4, Ammo Swap) [design: owner 2026-12-10, "tap
-/// left to switch the camera to the other shoulder then tap right to switch it back"; a
-/// tap swaps, a hold keeps the old control].
-pub const SHOULDER_TAPS: [(Control, GamepadButton); 2] = [
-    (Control::CameraLeftShoulder, GamepadButton::DPadLeft),
-    (Control::CameraRightShoulder, GamepadButton::DPadRight),
-];
 
 /// The place of `device` in [`Bindings::vertical`] and [`Bindings::aim`].
 pub fn device_slot(device: InputDevice) -> usize {
@@ -722,7 +715,7 @@ impl Bindings {
             allow_duplicates: false,
             vertical: [look_sens, look_sens],
             aim: [1.0, 1.0],
-            shoulder_by_mod: false,
+            shoulder_button: None,
         }
     }
 
@@ -737,21 +730,19 @@ impl Bindings {
     }
 
     /// The control's controller binding (docs/design/controller.md §2a); while a code mod
-    /// turns the shoulder switch on, as [`SHOULDER_TAPS`] makes it.
+    /// turns the shoulder switch on, with its button ([`Bindings::shoulder_button`]).
     pub fn pad_binding(&self, c: Control) -> Option<PadBinding> {
         let own = self.own_pad_binding(c);
-        if !self.shoulder_by_mod {
+        let Some(button) = self.shoulder_button else {
             return own;
+        };
+        let press = PadBinding::Press(PadInput::Button(button));
+        if c == Control::CameraSwitchShoulder {
+            return own.or(Some(press));
         }
-        if let Some(&(_, b)) = SHOULDER_TAPS.iter().find(|(k, _)| *k == c) {
-            return own.or(Some(PadBinding::Press(PadInput::Button(b))));
-        }
-        // A press on a shoulder tap's button moves to a hold of it.
-        if let Some(PadBinding::Press(PadInput::Button(b))) = own {
-            let tapped = SHOULDER_TAPS.iter().any(|&(k, d)| self.own_pad_binding(k).unwrap_or(PadBinding::Press(PadInput::Button(d))) == PadBinding::Press(PadInput::Button(b)));
-            if tapped {
-                return Some(PadBinding::Hold(b));
-            }
+        // A press on the switch's button moves to a hold of it.
+        if own == Some(press) && self.own_pad_binding(Control::CameraSwitchShoulder).is_none() {
+            return Some(PadBinding::Hold(button));
         }
         own
     }
@@ -1005,8 +996,7 @@ pub fn label(c: Control) -> &'static str {
         GlancePagePrev => "Glance: Previous Page",
         GlancePageNext => "Glance: Next Page",
         VanityCamera => "Vanity Camera",
-        CameraLeftShoulder => "Camera: Left Shoulder",
-        CameraRightShoulder => "Camera: Right Shoulder",
+        CameraSwitchShoulder => "Camera: Switch Shoulder",
         HolsterWeapon => "Holster Weapon",
         ToggleLight => "Pip-Boy Light",
         ToggleCrosshair => "Show/Hide Crosshair",
@@ -2868,7 +2858,7 @@ mod tests {
         // the console and the screenshot at the end on their old keys.
         // (NVForever's own newer controls have none until the player binds them; Sprint:
         // #3000, Photo Mode: #3634.)
-        let unbound = [Control::PipBoyGlance, Control::Sprint, Control::PhotoMode, Control::CameraLeftShoulder, Control::CameraRightShoulder];
+        let unbound = [Control::PipBoyGlance, Control::Sprint, Control::PhotoMode, Control::CameraSwitchShoulder];
         for (c, _, _) in GAME_CONTROLS[..TWEAK_CONTROLS].iter().filter(|(c, _, _)| !unbound.contains(c)) {
             let x = b.get(*c);
             assert!(x.key.is_some() || x.mouse.is_some(), "{c:?}");
@@ -2882,24 +2872,28 @@ mod tests {
     }
 
     /// The shoulder switch (`movement-control.set-camera`): no binding of its own; under a
-    /// mod's switch a tap of the D-pad's sides, Hotkey 4 and Ammo Swap moved to their holds,
-    /// and a binding the player gives either shoulder control kept.
+    /// mod's switch a press of the mod's button, the control on that press moved to its
+    /// hold, and a binding the player gives the switch kept.
     #[test]
-    fn the_shoulder_switch_taps_the_dpad_and_holds_the_old_controls() {
+    fn the_shoulder_switch_takes_the_mods_button_and_holds_the_old_control() {
         let mut b = Bindings::game_defaults();
         let press = |x| Some(PadBinding::Press(PadInput::Button(x)));
-        assert_eq!(b.pad_binding(Control::CameraLeftShoulder), None);
+        assert_eq!(b.pad_binding(Control::CameraSwitchShoulder), None);
         assert_eq!(b.pad_binding(Control::Hotkey4), press(GamepadButton::DPadLeft));
-        b.shoulder_by_mod = true;
-        assert_eq!(b.pad_binding(Control::CameraLeftShoulder), press(GamepadButton::DPadLeft));
-        assert_eq!(b.pad_binding(Control::CameraRightShoulder), press(GamepadButton::DPadRight));
+        b.shoulder_button = Some(GamepadButton::DPadLeft);
+        assert_eq!(b.pad_binding(Control::CameraSwitchShoulder), press(GamepadButton::DPadLeft));
         assert_eq!(b.pad_binding(Control::Hotkey4), Some(PadBinding::Hold(GamepadButton::DPadLeft)));
-        assert_eq!(b.pad_binding(Control::AmmoSwap), Some(PadBinding::Hold(GamepadButton::DPadRight)));
+        assert_eq!(b.pad_binding(Control::AmmoSwap), press(GamepadButton::DPadRight), "D-pad right keeps its press");
         assert_eq!(b.pad_binding(Control::Hotkey1), press(GamepadButton::DPadUp), "the other sides keep their presses");
-        // Bound elsewhere, the D-pad's left stays Hotkey 4's press.
-        b.pad.iter_mut().find(|(k, _)| *k == Control::CameraLeftShoulder).unwrap().1 = Some(PadBinding::Double(GamepadButton::DPadLeft));
+        // Another button the mod picked.
+        b.shoulder_button = Some(GamepadButton::DPadRight);
+        assert_eq!(b.pad_binding(Control::CameraSwitchShoulder), press(GamepadButton::DPadRight));
+        assert_eq!(b.pad_binding(Control::AmmoSwap), Some(PadBinding::Hold(GamepadButton::DPadRight)));
         assert_eq!(b.pad_binding(Control::Hotkey4), press(GamepadButton::DPadLeft));
-        assert_eq!(b.pad_binding(Control::CameraLeftShoulder), Some(PadBinding::Double(GamepadButton::DPadLeft)));
+        // Bound elsewhere, the button keeps its press.
+        b.pad.iter_mut().find(|(k, _)| *k == Control::CameraSwitchShoulder).unwrap().1 = Some(PadBinding::Double(GamepadButton::DPadLeft));
+        assert_eq!(b.pad_binding(Control::AmmoSwap), press(GamepadButton::DPadRight));
+        assert_eq!(b.pad_binding(Control::CameraSwitchShoulder), Some(PadBinding::Double(GamepadButton::DPadLeft)));
     }
 
     /// Photo Mode's one binding, its opener (#3634, the maintainer's decision): no key and no

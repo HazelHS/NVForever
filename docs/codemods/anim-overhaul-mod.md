@@ -622,10 +622,45 @@ smoke run's player is Neutral, and the Goodsprings people moved beside it walk o
 errands before 8 s still, so no run shows a Relaxed break yet [hypothesis: they play as the
 Neutral ones do].
 
+**Fixes from the owner's play of 2026-12-13** [observed: owner, 2026-12-13; design for
+each fix]:
+- *Flinches that stayed, people left crumpled.* A person thrown or stumbling keeps full
+  detail whatever the near-N choice (`lod::full_detail` only picks clip-graph people, who
+  never got up: a settler fleeing out of the nearest few lay down for good). A rig whose
+  person is not posed for 5 frames running (`REACT_MISSED_MAX`) has its loosened bodies
+  given back to the pose. The flinch is gentler by default: `flinch` 0.6 (was 1.0),
+  `hit_push` 3500 (was 6000).
+- *Falls on flat ground.* A person counts as falling only once it sinks faster than 40
+  units/s after the grace (`AIR_SINK`) or has been off the ground half a second
+  (`AIR_LONG`): a capsule's flicker beside a wall or on a step was 8 "falls" of 0.29 s in
+  the owner's log.
+- *Two-handed guns, sling off:* the put-away clip did not play: the player's intent read
+  the weapon away as the put-away began, so the matching dropped its weapon set at once;
+  it now stays drawn until the put-away ends (`codemod_p4a`, `WeaponAnim::holstering`).
+  *Sling on:* the game's equip and unequip timings were still waited out with their clips
+  skipped; a slung weapon now changes hands in 0.1 s (`player_body` `SLUNG_HANDOVER`).
+- *A one-handed gun's free arm.* In third person the left arm swings with the matched body
+  while a pistol is out, and follows the gun's clip fully only while aiming or reloading
+  (eased over the aim's quarter second; `ONE_HANDED_GUNS`, `Pending::left_free`).
+- *Sharp right turns.* The gun hand's turn lead is 1.75 times as strong turning right as
+  left (`AIM_RIGHT_TURN`), bringing the hand further forward.
+- *The motion tier's time limit.* A call past the 4 ms budget is now let finish up to 25 ms
+  (`MOTION_HARD_LIMIT_MS`) and logged, the first and every 100th; only a call past that
+  stops the instance. The owner's play had one stop from an OS pause of the game
+  (code-mods-0.4-animation.md §5.2).
+
 **Slides** (as built, 2026-12-10). Crouching at a sprint's pace slides: GASP's
 `Slide_KneesOut` way in (from its drop, 0.65 s), loop and four ways out, held clips the
 mod plays while it carries the capsule at the entry speed less friction (260 units/s²),
 steered at most 0.8 rad/s, until 170 units/s, 1.6 s, or standing up.
+
+**The slide's sound** (2026-12-13, the owner's own recording). The player's slide plays
+`assets/audio/slide.wav` from the mod's folder (16-bit mono, 44.1 kHz, about 1.8 s; the
+owner's, not in the repository) on the player through `audio-3d.attach-sound-to-ref`
+(permission `audio.play`), at `slide_sound_volume` (0.8; 0 for none), heard fully to 150
+units and not past 2500. A slide that ends before the sound does fades it out over a
+quarter second and stops it; a new slide stops one still fading. No file: the slide is
+silent and the log says why once (`SlideSound`). [design: owner 2026-12-13]
 
 **Slides: a setting, and first person** (2026-12-12, the owner: the slide optional in the
 mod's menu, and usable in first person). The settings `slide` and `slide_first_person`
@@ -668,9 +703,11 @@ default). The mod asks for it through `movement-control.set-sprint` (code-mods-0
 that interrupts the sprint, then needs a new press [design: owner 2026-12-10].
 
 **Camera** (as built, 2026-12-10; config `camera_*`). Through `movement-control.set-camera`
-(code-mods-0.4-animation.md §29): a tap of D-pad left or right puts the third-person camera
-behind that shoulder, as in the Red Dead games, Hotkey 4 and Ammo Swap moving to a hold of
-those buttons; and a spring arm's lag, 0.12 s behind the player's moves and 0.06 s behind
+(code-mods-0.4-animation.md §29): a press of one controller button (D-pad left by default,
+`camera_shoulder_button`: D-pad left, right, up or down) puts the third-person camera behind
+the other shoulder, as in the Red Dead games, the control on that button (Hotkey 4 on D-pad
+left) moving to a hold of it [design: owner 2026-12-13, one toggle in place of a tap of
+each side]; and a spring arm's lag, 0.12 s behind the player's moves and 0.06 s behind
 the view's turns (none while aiming) [design: owner 2026-12-10, "similar to that of the
 spring arm found in UE5"].
 
@@ -760,7 +797,7 @@ turned off on them (`set-hit-reactions(actor, false)`). On a `hit-taken` (core
   it cannot both reach (the joints were 30 to 170 degrees off their targets that way)
   [observed: 2026-12-11, smoke `codemod-motion-overhaul-flinch`].
 - **The push**: `impulse-at` on the struck body, at the hit's point when it lies within
-  40 units of the body, else at the body, the way the hit travelled, `hit_push` (6000,
+  40 units of the body, else at the body, the way the hit travelled, `hit_push` (3500; 6000 until 2026-12-13,
   0 off: no rig, the game's staggers) mass × units/s, times the hit's `force` against a
   shot's (2026-12-12): the engine sends the struck part's change of speed, a shot 140
   units/s, a melee blow 220, a power attack 352 [observed: engine combat.rs], so a blow
@@ -1224,6 +1261,7 @@ its order, the order the Code Mods tab shows them):
 | Key | Heading | Label | Type | Default |
 |---|---|---|---|---|
 | `camera_shoulder_switch` | Camera | Shoulder switch | bool | true |
+| `camera_shoulder_button` | Camera | Shoulder switch button | list: D-pad left, right, up, down | D-pad left |
 | `camera_lag` | Camera | Camera lag | bool | true |
 | `camera_turn_lag` | Camera | Rotation lag | float 0 to 1 | 0.06 |
 | `camera_follow_lag` | Camera | Follow lag | float 0 to 1 | 0.12 |
@@ -1244,8 +1282,8 @@ its order, the order the Code Mods tab shows them):
 | `aim_ahead` | Aiming | Hands ahead at a sprint | float 0 to 30 | 8 |
 | `aim_turn_ahead` | Aiming | Hands ahead in a turn | float 0 to 30 | 6 |
 | `recoil` | Hits and falls | Recoil | float 0 to 3 | 1 |
-| `flinch` | Hits and falls | Flinch | float 0 to 3 | 1 |
-| `hit_push` | Hits and falls | Hit push | float 0 to 60000 | 6000 |
+| `flinch` | Hits and falls | Flinch | float 0 to 3 | 0.6 |
+| `hit_push` | Hits and falls | Hit push | float 0 to 60000 | 3500 |
 | `stumble` | Hits and falls | Your stumble | float 0 to 3 | 1 |
 | `landing_stumble` | Hits and falls | Stumble on hard landings | bool | true |
 | `fall` | Hits and falls | People fall from leg hits | bool | true |
@@ -1267,6 +1305,7 @@ its order, the order the Code Mods tab shows them):
 | `npc_root_motion` | People | People move by their animation | bool | true |
 | `slide` | Movement | Slide | bool | true |
 | `slide_first_person` | Movement | Slide in first person | bool | true |
+| `slide_sound_volume` | Movement | Slide sound volume | float 0 to 1 | 0.8 |
 | `stick_walk_at` | Controller | Full walk at stick push | float 0.05 to 0.95 | 0.45 |
 | `stick_run_at` | Controller | Run from stick push | float 0.1 to 1 | 0.95 |
 | `stick_least` | Controller | Slowest pace | float 0 to 1 | 0.35 |

@@ -593,6 +593,12 @@ categories in the order their first key appears. The note under a chosen key nam
 `codemods.ini` stores (`ConfigSchema::groups`, `pause::codemod_settings`). [design:
 owner 2026-12-12]
 
+A `text` key may list `options`, 1 to 32 choices of at most 128 bytes each: its value is
+one of them (a value in `codemods.ini` that is not takes the default), and the page shows
+it as a list row whose choice the left and right arrows and Enter cycle, in the order the
+list gives (`ConfigKey::options`). [design: owner 2026-12-13, the motion overhaul's
+shoulder button "changable in the mod's menu as an option"]
+
 A test aid lays settings over `codemods.ini` for one run without writing it (the home is
 the player's): `NVF_PLAY_TEST_CODEMOD_INI`, the file's text with `|` for a line break,
 read after the file so its lines win (`[motion-overhaul]|npc_count = 20`), logged as "code-mod

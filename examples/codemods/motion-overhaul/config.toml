@@ -3,7 +3,15 @@ type = "bool"
 label = "Shoulder switch"
 category = "Camera"
 default = true
-description = "Third person: the Camera Left Shoulder and Camera Right Shoulder controls (a tap of D-pad left or right on the controller; Hotkey 4 and Ammo Swap move to a hold) put the camera behind that shoulder."
+description = "Third person: the Camera Switch Shoulder control (on the controller the button below; the control that had it moves to a hold of it) puts the camera behind the other shoulder."
+
+[camera_shoulder_button]
+type = "text"
+label = "Shoulder switch button"
+category = "Camera"
+default = "D-pad left"
+options = ["D-pad left", "D-pad right", "D-pad up", "D-pad down"]
+description = "The controller button a press of which moves the camera to the other shoulder (unless you bind Camera Switch Shoulder elsewhere)."
 
 [camera_lag]
 type = "bool"
@@ -181,7 +189,7 @@ description = "How much a shot kicks the upper body back and a little aside (0 n
 type = "float"
 label = "Flinch"
 category = "Hits and falls"
-default = 1.0
+default = 0.6
 min = 0.0
 max = 3.0
 description = "How much a hit throws the upper body the way the hit travels (0 none, 1 the body part's own flinch: the head and torso most, the legs least, up to 3); it settles in about 0.3 s."
@@ -190,7 +198,7 @@ description = "How much a hit throws the upper body the way the hit travels (0 n
 type = "float"
 label = "Hit push"
 category = "Hits and falls"
-default = 6000.0
+default = 3500.0
 min = 0.0
 max = 60000.0
 description = "Where a hit strikes, the body goes loose, is pushed the way the hit went by this much (0 off: the game's staggers play) and stiffens back into the pose within half a second."
@@ -364,6 +372,15 @@ label = "Slide in first person"
 category = "Movement"
 default = true
 description = "First person: the same slide as above (the game's crouch lowers the view; the body you see is the game's). Off: in first person a crouch stops you as in the game. Needs Slide on."
+
+[slide_sound_volume]
+type = "float"
+label = "Slide sound volume"
+category = "Movement"
+default = 0.8
+min = 0.0
+max = 1.0
+description = "How loud the slide's sound plays (assets/audio/slide.wav in the mod's folder), 0 for none. It fades out if the slide ends first."
 
 [stick_walk_at]
 type = "float"

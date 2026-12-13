@@ -46,7 +46,7 @@ use nvforever_codemod::types::{Quat, Vec3};
 use nvforever_codemod::v04::{
     anim_assets, motion_debug, motion_types, movement_control, physical_rig, pose_control, spatial_batch, ActionFlags, BodyMode, MotorTarget, Rgba,
     ActorFrameIn, ActorPost, AnimEvent, BonePose, ClaimBones, ClaimSpec, CodeModV04, FrameFlags, MotionOut,
-    HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
+    HolsterSpec, MovementClaim, SlingAnchor, PoseOut, QueryMask, Ray, CameraSpec, ShoulderButton, RootMotionMode, SkeletonInfo, SpeedClass, SprintMode, Stance as GameStance,
     TurnMode, HitInfo, ViewOffset,
 };
 
@@ -106,6 +106,13 @@ const SHED_TELL_EVERY: f32 = 2.0;
 const SAID_EACH: usize = 6;
 /// Seconds to ease the aim in on a draw and out on a holster.
 const AIM_EASE: f32 = 0.25;
+/// Weapon types held in one hand whose left arm swings with the body while
+/// the gun is neither aimed nor reloaded [design: owner 2026-12-13, "the arm
+/// should swing and move more with the motion matching animations except for
+/// aiming and reloading"].
+const ONE_HANDED_GUNS: [&str; 1] = ["1hp"];
+/// A reload the engine told without a time holds the left arm this long (s).
+const RELOAD_DEFAULT: f32 = 2.0;
 /// The default share of the game's aim bend the spine takes (config
 /// `aim_spine`): 0 keeps the gait's spine, 1 is the game's chest; and while
 /// aiming (`aim_spine_aiming`), when the chest turns into the camera's way.
@@ -122,6 +129,12 @@ const AIM_AHEAD: f32 = 8.0;
 /// radians [design: owner 2026-12-10, the gun hand went behind the shoulder
 /// turning right at a run].
 const AIM_TURN_AHEAD: f32 = 6.0;
+/// A right turn moves them this many times as far: the body trails to the
+/// left of the capsule's heading and its turn draws the right hand, the
+/// weapon's, back across the chest [design: owner 2026-12-13, "the right
+/// hand IK during sharp and fast right turns needs to be moved forward again
+/// a bit more"].
+const AIM_RIGHT_TURN: f32 = 1.75;
 /// The head look's bones from the neck up and the share of the turn each takes
 /// (made to sum to 1 over those found), measured in the chest's frame.
 const LOOK_CHAIN: [(&str, f32); 3] = [("Bip01 Neck", 0.2), ("Bip01 Neck1", 0.3), ("Bip01 Head", 0.5)];
@@ -171,6 +184,12 @@ const JUMP_RISE: f32 = 60.0;
 /// Off the ground without a jump this long, or falling faster than
 /// `FALL_FROM`, is a fall; shorter is a bump in the ground.
 const AIR_GRACE: f32 = 0.15;
+/// Past the grace a fall also needs the capsule sinking this fast (units/s),
+/// or to stay off the ground `AIR_LONG`: people standing still by a wall or on
+/// a slope were told off the ground for 0.3 s at 0 units/s down and played a
+/// fall and a landing [observed: the owner's play, 2026-12-12, 8 times].
+const AIR_SINK: f32 = 40.0;
+const AIR_LONG: f32 = 0.5;
 /// A jump pressed this many seconds before leaving the ground counts as one.
 const JUMP_RECENT: f32 = 0.3;
 /// Ground speeds (units/s) at which the jump and landing clips go from the
@@ -243,6 +262,16 @@ fn hit_share(force: f32) -> f32 {
     }
 }
 
+/// The flinch's and the hit push's defaults (config `flinch`, `hit_push`):
+/// 1 and 6000 looked too strong [observed: the owner's play, 2026-12-13].
+const FLINCH_DEFAULT: f32 = 0.6;
+const HIT_PUSH_DEFAULT: f32 = 3500.0;
+/// Finalize calls a loosened rig may miss (its person not posed: in a
+/// conversation, held by a script, out of range) before it is made
+/// kinematic again: else its limbs stay loose [observed: the owner's play,
+/// 2026-12-13, "the flinch doesn't disable"].
+const REACT_MISSED_MAX: u32 = 5;
+
 /// Foot locking's holds counted before an actor's are logged.
 const LOCK_TOLD_AT: u32 = 20;
 
@@ -252,6 +281,73 @@ const LOCK_TOLD_AT: u32 = 20;
 const SLIDE_AIR_GRACE: f32 = 0.2;
 /// A push below this (units/s) gets up still.
 const SLIDE_OUT_MOVING: f32 = 40.0;
+/// The slide's sound in the mod's folder (yours to add: a .wav or .ogg; none
+/// there, the slide is silent), its volume by default (config
+/// `slide_sound_volume`), its distances (units: full to `min`, silent past
+/// `max`), and the fade when the slide ends before it does, seconds [design:
+/// owner 2026-12-13, a sound of their own for the slide].
+const SLIDE_SOUND: &str = "assets/audio/slide.wav";
+const SLIDE_SOUND_VOLUME: f32 = 0.8;
+const SLIDE_SOUND_REACH: [f32; 2] = [150.0, 2500.0];
+const SLIDE_SOUND_FADE: f32 = 0.25;
+
+/// The player's slide sound: its volume (config `slide_sound_volume`, 0 for
+/// none), the sound playing and, once the slide is over, the seconds its fade
+/// has left, and whether a failure to play it was logged.
+#[derive(Default)]
+struct SlideSound {
+    volume: f32,
+    playing: Option<(nvforever_codemod::v02::modifier_types::OwnedHandle, Option<f32>)>,
+    warned: bool,
+}
+
+impl SlideSound {
+    /// The player's slide begins: its sound from the start (one still
+    /// fading stops).
+    fn start(&mut self) {
+        use nvforever_codemod::v02::audio_3d;
+        if let Some((old, _)) = self.playing.take() {
+            let _ = audio_3d::stop_sound(old);
+        }
+        if self.volume <= 0.0 {
+            return;
+        }
+        let source = audio_3d::SoundSource::Asset(SLIDE_SOUND.into());
+        let [near, far] = SLIDE_SOUND_REACH;
+        match audio_3d::attach_sound_to_ref(&source, PLAYER, self.volume, 1.0, near, far, false) {
+            Ok(handle) => {
+                info(&format!("motion-overhaul: slide sound {SLIDE_SOUND} at {:.0}%", self.volume * 100.0));
+                self.playing = Some((handle, None));
+            }
+            Err(e) => {
+                if !self.warned {
+                    self.warned = true;
+                    warn(&format!("motion-overhaul: the slide is silent: {}", e.message));
+                }
+            }
+        }
+    }
+
+    /// Each of the player's frames: once the slide is over its sound fades
+    /// out and stops.
+    fn step(&mut self, sliding: bool, dt: f32) {
+        use nvforever_codemod::v02::audio_3d;
+        let Some((handle, fade)) = self.playing.as_mut() else { return };
+        if sliding && fade.is_none() {
+            return;
+        }
+        let left = fade.get_or_insert(SLIDE_SOUND_FADE);
+        *left -= dt;
+        if *left <= 0.0 {
+            let (handle, _) = self.playing.take().unwrap();
+            let _ = audio_3d::stop_sound(handle);
+        } else {
+            let share = *left / SLIDE_SOUND_FADE;
+            let _ = audio_3d::update_sound(*handle, self.volume * share, 1.0, None);
+        }
+    }
+}
+
 /// A first-person slide's dip of the view below the crouch's eye (units), its
 /// roll (radians, to the right) and how fast it comes and goes (seconds to
 /// about two thirds) [design: GASP's slide lowers and tilts the camera with
@@ -1031,6 +1127,9 @@ struct Pending {
     speed: f32,
     /// Aiming (the intent's aim point).
     aiming: bool,
+    /// A one-handed gun neither aimed nor reloaded: the left arm swings with
+    /// the body's clip rather than the game's ([`ONE_HANDED_GUNS`]).
+    left_free: bool,
     /// Where the head looks, in the model (the intent's look point).
     look: Option<V3>,
     /// Shots fired since the last frame, and the weapon type.
@@ -1381,6 +1480,8 @@ struct Motion {
     /// `slide_first_person`).
     slide_on: bool,
     slide_first_person: bool,
+    /// The player's slide sound.
+    slide_sound: SlideSound,
     /// Foot locking (config `foot_lock`), each actor's two feet, and the
     /// actors whose first hold was logged.
     foot_lock: bool,
@@ -1389,6 +1490,14 @@ struct Motion {
     /// the people whose hand-back was logged.
     player_at: Option<V3>,
     hand_back_told: HashSet<u32>,
+    /// Seconds left of each actor's reload, the left arm's swing share with a
+    /// one-handed gun (0 the game's clip, 1 the body's), and what was logged.
+    reloading: HashMap<u32, f32>,
+    left_swing: HashMap<u32, f32>,
+    left_told: HashMap<u32, bool>,
+    /// Finalize calls each loosened rig was not posed in a row
+    /// ([`REACT_MISSED_MAX`]).
+    react_missed: HashMap<u32, u32>,
     /// The first-person slide's view share ([`slide_view_share`]), and
     /// whether its dip was logged.
     slide_view: f32,
@@ -2169,7 +2278,7 @@ fn shape_key(sent: &SkeletonInfo) -> u64 {
 
 /// A physical rig for `actor`, for hit reactions (none with `hit_push` 0).
 fn make_rig(npcs: &mut Npcs, actor: u32) {
-    if config::get_float("hit_push").unwrap_or(6000.0) <= 0.0 || npcs.rigs.contains_key(&actor) {
+    if config::get_float("hit_push").unwrap_or(f64::from(HIT_PUSH_DEFAULT)) <= 0.0 || npcs.rigs.contains_key(&actor) {
         return;
     }
     match physical_rig::create_rig(actor) {
@@ -2288,7 +2397,7 @@ fn look_for_npcs(dt: f32) {
 /// Sends the camera (config `camera_*`, the aiming zoom too), the controller's sprint (`pad_sprint_toggle`)
 /// and the holster (`holster_*`) on the player's movement claim.
 fn send_movement_settings(movement: MovementClaim) {
-    // The third-person camera: the shoulder switch (a tap of the D-pad's sides) and a
+    // The third-person camera: the shoulder switch (a press of the chosen button) and a
     // spring arm's lag.
     // Camera lag off: none; the turn's lag while aiming only if asked.
     let lag_on = config::get_bool("camera_lag").unwrap_or(true);
@@ -2296,8 +2405,15 @@ fn send_movement_settings(movement: MovementClaim) {
         if lag_on { config::get_float(key).map_or(default, |v| v as f32).clamp(0.0, 1.0) } else { 0.0 }
     };
     let turn_lag = lag("camera_turn_lag", 0.06);
+    let (shoulder_button, button_name) = match config::get_text("camera_shoulder_button").as_deref() {
+        Some("D-pad right") => (ShoulderButton::DpadRight, "D-pad right"),
+        Some("D-pad up") => (ShoulderButton::DpadUp, "D-pad up"),
+        Some("D-pad down") => (ShoulderButton::DpadDown, "D-pad down"),
+        _ => (ShoulderButton::DpadLeft, "D-pad left"),
+    };
     let camera = CameraSpec {
         shoulder_switch: config::get_bool("camera_shoulder_switch").unwrap_or(true),
+        shoulder_button,
         follow_lag: lag("camera_follow_lag", 0.12),
         turn_lag,
         aim_turn_lag: if config::get_bool("camera_lag_aiming").unwrap_or(false) { turn_lag } else { 0.0 },
@@ -2310,13 +2426,14 @@ fn send_movement_settings(movement: MovementClaim) {
     };
     match movement_control::set_camera(movement, camera) {
         Ok(()) => info(&format!(
-            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s ({:.2} s aiming), aim zoom {:.0}, crosshair dot {:.0}",
+            "motion-overhaul: the camera: shoulder switch {}, follow lag {:.2} s, turn lag {:.2} s ({:.2} s aiming), aim zoom {:.0}, crosshair dot {:.0}, shoulder button {}",
             if camera.shoulder_switch { "on" } else { "off" },
             camera.follow_lag,
             camera.turn_lag,
             camera.aim_turn_lag,
             camera.aim_zoom,
-            camera.crosshair_dot
+            camera.crosshair_dot,
+            button_name
         )),
         Err(e) => warn(&format!("motion-overhaul: the camera stays the engine's: {}", e.message)),
     }
@@ -2491,12 +2608,12 @@ impl Motion {
             say(&format!("motion-overhaul: a shot kicks the upper body back, {recoil:.2} of the weapon type's kick"));
         }
         self.recoil = recoil;
-        let flinch = get("flinch", 1.0).clamp(0.0, 3.0);
+        let flinch = get("flinch", FLINCH_DEFAULT).clamp(0.0, 3.0);
         if self.curve_age.is_none() || flinch != self.flinch {
             say(&format!("motion-overhaul: a hit throws the upper body the way it travels, {flinch:.2} of the body part's flinch"));
         }
         self.flinch = flinch;
-        let hit_push = get("hit_push", 6000.0).clamp(0.0, 60000.0);
+        let hit_push = get("hit_push", HIT_PUSH_DEFAULT).clamp(0.0, 60000.0);
         if self.curve_age.is_none() || hit_push != self.hit_push {
             say(&format!(
                 "motion-overhaul: a hit {}",
@@ -2572,6 +2689,11 @@ impl Motion {
         }
         self.slide_on = slide_on;
         self.slide_first_person = slide_first_person;
+        let slide_volume = config::get_float("slide_sound_volume").map_or(SLIDE_SOUND_VOLUME, |v| v as f32).clamp(0.0, 1.0);
+        if self.curve_age.is_none() || slide_volume != self.slide_sound.volume {
+            say(&format!("motion-overhaul: the slide's sound at {:.0}%", slide_volume * 100.0));
+        }
+        self.slide_sound.volume = slide_volume;
         let foot_lock = config::get_bool("foot_lock").unwrap_or(true);
         if self.curve_age.is_none() || foot_lock != self.foot_lock {
             say(&format!(
@@ -3065,7 +3187,8 @@ fn air_step(
             air.time += dt;
             air.fall_speed = air.fall_speed.max(-rise);
             air.carried = ground_speed;
-            if air.time >= AIR_GRACE || rise < -FALL_FROM {
+            let sinking = air.time >= AIR_GRACE && air.fall_speed > AIR_SINK;
+            if sinking || air.time >= AIR_LONG || rise < -FALL_FROM {
                 if let Some((c, from)) = clips.fall {
                     player.play(bank, c, from, f32::MAX);
                     air.phase = AirPhase::Falling;
@@ -3280,7 +3403,16 @@ impl CodeModV04 for MotionOverhaul {
                     DEBUG_BUDGET,
                 );
             }
-            let full = lod::full_detail(&people, &motion.full, allowed);
+            let mut full = lod::full_detail(&people, &motion.full, allowed);
+            // Someone falling, down, getting up or stumbling keeps full
+            // detail until back on their feet: only the matching plays a
+            // get-up (the clip graph left one lying there [observed: the
+            // owner's play 2026-12-12, a settler fled 860 units off]).
+            for &(actor, _) in &people {
+                if motion.falls.contains_key(&actor) || motion.stumbling.contains(&actor) {
+                    full.insert(actor);
+                }
+            }
             for &(actor, d) in &people {
                 let reduced = !full.contains(&actor);
                 if motion.level_told.insert(actor, reduced) != Some(reduced) {
@@ -3484,6 +3616,7 @@ impl CodeModV04 for MotionOverhaul {
             }
             // A slide carries the capsule at its own speed.
             let mut sliding = None;
+            let mut slide_began = false;
             let mut rise_shift: Option<[f32; 2]> = None;
             let was_crossing = motion.crossings.contains_key(&frame.actor);
             // First person: the player's capsule slides, the game's view
@@ -3509,10 +3642,19 @@ impl CodeModV04 for MotionOverhaul {
                     !airborne,
                     dt,
                 );
+                let started = slide.phase != SlidePhase::None && slide.time == 0.0;
                 if let Some(line) = line {
                     info(&format!("motion-overhaul: {:08X}: {line}", frame.actor));
                 }
+                slide_began = frame.actor == PLAYER && started;
                 sliding = v;
+            }
+            if slide_began {
+                motion.slide_sound.start();
+            }
+            if frame.actor == PLAYER {
+                let on = motion.slides.get(&PLAYER).is_some_and(|s| s.phase != SlidePhase::None);
+                motion.slide_sound.step(on, dt);
             }
             // A crossing carries the capsule through the obstacle (up, over),
             // the engine's jump and gravity held off while it does.
@@ -4270,6 +4412,35 @@ impl CodeModV04 for MotionOverhaul {
                             }
                         ));
                     }
+                    // A reload holds the left arm to the game's clip for the
+                    // engine's reload time.
+                    let reload = frame.events.iter().find_map(|e| match e {
+                        AnimEvent::ReloadStart(t) => Some(*t),
+                        _ => None,
+                    });
+                    match reload {
+                        Some(t) => {
+                            motion.reloading.insert(frame.actor, if t > 0.0 { t } else { RELOAD_DEFAULT });
+                        }
+                        None => {
+                            if let Some(r) = motion.reloading.get_mut(&frame.actor) {
+                                *r -= dt;
+                                if *r <= 0.0 {
+                                    motion.reloading.remove(&frame.actor);
+                                }
+                            }
+                        }
+                    }
+                    let left_free = ONE_HANDED_GUNS.contains(&frame.intent.weapon_type.as_str())
+                        && frame.intent.aim_target.is_none()
+                        && !motion.reloading.contains_key(&frame.actor);
+                    if arms_to_game && ONE_HANDED_GUNS.contains(&frame.intent.weapon_type.as_str()) && motion.left_told.insert(frame.actor, left_free) != Some(left_free) {
+                        info(&format!(
+                            "motion-overhaul: {:08X}: a one-handed gun: the left arm {}",
+                            frame.actor,
+                            if left_free { "swings with the body" } else { "follows the gun's clip (aiming or reloading)" }
+                        ));
+                    }
                     let used = blend.used.clone();
                     motion.pending.insert(
                         frame.actor,
@@ -4298,6 +4469,7 @@ impl CodeModV04 for MotionOverhaul {
                                 let (dx, dy) = (t.x - frame.root.pos.x, t.y - frame.root.pos.y);
                                 V3 { x: dx * c - dy * s, y: dx * s + dy * c, z: t.z - frame.root.pos.z }
                             }),
+                            left_free,
                             shots: frame.events.iter().filter(|e| matches!(e, AnimEvent::Fire)).count() as u32,
                             weapon_type: frame.intent.weapon_type.clone(),
                             flinches: frame
@@ -4513,6 +4685,23 @@ impl CodeModV04 for MotionOverhaul {
             return Vec::new();
         };
         let mut out = Vec::new();
+        // Loosened rigs whose people are not posed now stiffen back.
+        let posted: HashSet<u32> = posts.iter().map(|p| p.actor).collect();
+        let missing: Vec<u32> = motion.reacts.keys().filter(|a| !posted.contains(a)).copied().collect();
+        motion.react_missed.retain(|a, _| motion.reacts.contains_key(a) && !posted.contains(a));
+        for actor in missing {
+            let n = motion.react_missed.entry(actor).or_insert(0);
+            *n += 1;
+            if *n < REACT_MISSED_MAX {
+                continue;
+            }
+            motion.react_missed.remove(&actor);
+            if let Some(r) = motion.reacts.remove(&actor) {
+                let modes: Vec<(u16, BodyMode)> = r.bodies.iter().map(|&b| (b, BodyMode::Kinematic)).collect();
+                let _ = physical_rig::set_modes(actor, &modes);
+                info(&format!("motion-overhaul: {actor:08X}: not posed now, its loosened bodies are held by the pose again"));
+            }
+        }
         for post in posts {
             let Some(pending) = motion.pending.remove(&post.actor) else {
                 continue;
@@ -4593,6 +4782,12 @@ impl CodeModV04 for MotionOverhaul {
             } else {
                 &target.all
             };
+            // A one-handed gun's free left arm: the body's clip, eased.
+            let left = motion.left_swing.entry(post.actor).or_insert(0.0);
+            let want = if pending.left_free && pending.arms_to_game { 1.0 } else { 0.0 };
+            *left = if *left < want { (*left + step).min(want) } else { (*left - step).max(want) };
+            let left = *left;
+            let before_aim = (left > 0.0).then(|| local.clone());
             if let (Some((set, drawn)), Some(game), true) = (&target.aim, &game, share > 0.0) {
                 // The spine bends part way into the game's aim; the hands go
                 // where the game's weapon clips hold them, the arms reaching
@@ -4608,7 +4803,8 @@ impl CodeModV04 for MotionOverhaul {
                 let pace = pace * pace * (3.0 - 2.0 * pace);
                 let up = V3 { x: 0.0, y: 0.0, z: 1.0 };
                 let yaw = pending.adjust.yaw;
-                let turning = (yaw.abs() / TURN_FULL).min(1.0);
+                // The body's lag counter-clockwise: the capsule turns right.
+                let turning = (yaw.abs() / TURN_FULL).min(1.0) * if yaw > 0.0 { AIM_RIGHT_TURN } else { 1.0 };
                 let ahead = Q::from_axis_angle(up, yaw)
                     .rotate(target.rig.frame.rotate(V3 { x: 0.0, y: 1.0, z: 0.0 }))
                     * (motion.aim_ahead * pace + motion.aim_turn_ahead * turning);
@@ -4645,6 +4841,13 @@ impl CodeModV04 for MotionOverhaul {
                             },
                             ahead.length()
                         ));
+                    }
+                }
+            }
+            if let Some(before) = before_aim {
+                for name in AIM_ARMS[1] {
+                    if let Some(b) = target.names.iter().position(|n| n == name) {
+                        local[b].0 = local[b].0.nlerp(before[b].0, left);
                     }
                 }
             }

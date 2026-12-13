@@ -12,7 +12,7 @@ use crate::owned_handles::{HandleError, HandleKind, HandleToken, OwnedResource};
 use crate::phase4a::{
     self, ActionFlags, ActorFrameIn, ActorPost, BonePose, CapsuleSweep, ClaimBones, ClaimSpec,
     FrameFlags, GroundSample, Intent, MotionOut, Phase4aCommand, QueryMask, Ray, RootMotionMode,
-    RootTransform, SkeletonInfo, SpeedClass, SprintMode, Stance, TurnMode, CameraSpec, HolsterSpec, SlingAnchor,
+    RootTransform, SkeletonInfo, SpeedClass, SprintMode, Stance, TurnMode, CameraSpec, ShoulderButton, HolsterSpec, SlingAnchor,
 };
 
 mod wit_v04 {
@@ -419,6 +419,12 @@ impl movement_control::Host for Data {
         }
         let spec = CameraSpec {
             shoulder_switch: spec.shoulder_switch,
+            shoulder_button: match spec.shoulder_button {
+                movement_control::ShoulderButton::DpadLeft => ShoulderButton::DpadLeft,
+                movement_control::ShoulderButton::DpadRight => ShoulderButton::DpadRight,
+                movement_control::ShoulderButton::DpadUp => ShoulderButton::DpadUp,
+                movement_control::ShoulderButton::DpadDown => ShoulderButton::DpadDown,
+            },
             follow_lag: spec.follow_lag,
             turn_lag: spec.turn_lag,
             aim_turn_lag: spec.aim_turn_lag,

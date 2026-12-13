@@ -34,6 +34,12 @@ pub const MAX_POSE_BONES: usize = 512;
 pub const MAX_FRAME_DISPLACEMENT: f32 = 2048.0;
 /// Default motion tier budget per frame for all mods (design §5.2).
 pub const DEFAULT_MOTION_BUDGET_MS: u64 = 4;
+/// A motion call stops (its instance is dropped and started again) only past
+/// this, or the frame's budget if that is longer. Past the budget but within
+/// this the call finishes and counts as an overrun: a thread put aside by
+/// the system for a few milliseconds mid-call ran a 0.4 ms call past 4 ms and
+/// stopped the instance [observed 2026-12-13, the owner's play] (design §5.2).
+pub const MOTION_HARD_LIMIT_MS: u64 = 25;
 /// A motion instance's first call may run this long whatever the frame's
 /// budget: a mod loads its clip bank there (a 52 MB bank ran past 4 ms on a
 /// busy machine and the instance was stopped [observed 2026-12-12, smoke]; it
@@ -766,6 +772,8 @@ pub enum Phase4aCommand {
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraSpec {
     pub shoulder_switch: bool,
+    /// The controller button that moves the camera to the other shoulder.
+    pub shoulder_button: ShoulderButton,
     /// Seconds, 0 to [`MAX_CAMERA_LAG`].
     pub follow_lag: f32,
     pub turn_lag: f32,
@@ -776,6 +784,18 @@ pub struct CameraSpec {
     /// The third-person crosshair as a dot this many HUD units across, 0 (the player's
     /// crosshair) or 1 to [`MAX_CROSSHAIR_DOT`].
     pub crosshair_dot: f32,
+}
+
+/// WIT `shoulder-button`: the controller button of the Camera Switch Shoulder control
+/// while a mod turns the shoulder switch on [design: owner 2026-12-13, "one button used to
+/// toggle switching sides ... defualt to the left D-pad button"].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ShoulderButton {
+    #[default]
+    DpadLeft,
+    DpadRight,
+    DpadUp,
+    DpadDown,
 }
 
 /// The longest camera lag a mod may ask for, seconds.

@@ -449,7 +449,7 @@ forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be 
 [[scenario]]
 name = "codemod-motion-overhaul-slide"
 source = "[design] Motion overhaul slides (examples/codemods/motion-overhaul/src/lib.rs slide_step): crouching while moving at a sprint's pace plays the slide's way in and its loop while the capsule carries the speed, worn down by friction, then a way out to a crouch or a stand, still or moving [design: owner 2026-12-10, a slide to dash into cover]"
-note = "Needs the clip bank (clips-matching.toml with the slide clips, baked from exports that keep root motion) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Sprint is bound to G at 3 s. At the open spot facing south, the camera at the player's side: the player runs ahead from 6 s, G held from 6.3 s sprints, the crouch at 8.5 s slides; still crouched and pushing ahead, the slide gets up into a crouched walk; stop at 13 s. The pictures (motion-slide-*.png) are checked by hand: the drop, the slide, the way out"
+note = "Needs the clip bank (clips-matching.toml with the slide clips, baked from exports that keep root motion), the owner's slide sound (assets/audio/slide.wav in the mod's folder, not in the repository) and the built mod as codemod-motion-overhaul; set NVF_SMOKE_CODEMOD_MOTION_OVERHAUL=1. Sprint is bound to G at 3 s. At the open spot facing south, the camera at the player's side: the player runs ahead from 6 s, G held from 6.3 s sprints, the crouch at 8.5 s slides; still crouched and pushing ahead, the slide gets up into a crouched walk; stop at 13 s. The pictures (motion-slide-*.png) are checked by hand: the drop, the slide, the way out"
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "player-body"]
 paths = ["examples/codemods/motion-overhaul/**"]
@@ -461,8 +461,9 @@ expect = [
   { re = 'sprint: started', label = "G held sprints" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide at (\d+) units/s: M_Neutral_Slide_KneesOut_Into_Lfoot', range = [400, 600], label = "crouching at a sprint slides" },
   { re = 'codemod\[motion-overhaul\]: motion-overhaul: 00000014: slide over after (\d\.\d\d) s at \d+ units/s: M_Neutral_Slide_KneesOut_Out_Moving_Crouch', label = "still crouched and pushing, the slide gets up into a crouched walk" },
+  { text = "codemod[motion-overhaul]: motion-overhaul: slide sound assets/audio/slide.wav at 80%", label = "the slide plays its sound on the player (audio-3d.attach-sound-to-ref)" },
 ]
-forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank)' }]
+forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed|cannot be retargeted|no clip bank|the slide is silent)' }]
 
 [[scenario]]
 name = "codemod-motion-overhaul-camera-lag"
@@ -471,13 +472,15 @@ note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NV
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "camera"]
 paths = ["examples/codemods/motion-overhaul/config.toml", "engine/nvf-play/src/control.rs", "crates/fnv-codemod/src/phase4a.rs"]
-env = { NVF_PLAY_TEST_CODEMOD_INI = "[motion-overhaul]|camera_lag = true|camera_turn_lag = 0.2|camera_follow_lag = 0.3|camera_lag_aiming = true", NVF_PLAY_TEST_CONTROL = "3:view" }
+env = { NVF_PLAY_TEST_CODEMOD_INI = "[motion-overhaul]|camera_lag = true|camera_turn_lag = 0.2|camera_follow_lag = 0.3|camera_lag_aiming = true|camera_shoulder_button = D-pad up", NVF_PLAY_TEST_CONTROL = "3:view" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 10
 expect = [
   { text = "code-mod settings: the test aid lays", label = "the run's settings are laid over codemods.ini" },
   { text = "codemod[motion-overhaul]: motion-overhaul: the camera: shoulder switch on, follow lag 0.30 s, turn lag 0.20 s (0.20 s aiming)", label = "the mod sends the two lags and keeps the rotation lag while aiming" },
   { text = "code mods: the third-person camera: shoulder switch on, follow lag 0.30 s, turn lag 0.20 s (0.20 s aiming)", label = "the engine takes them (movement-control.set-camera aim-turn-lag)" },
+  { re = 'codemod\[motion-overhaul\]: motion-overhaul: the camera: shoulder switch on, .*, shoulder button D-pad up', label = "the mod sends its Shoulder switch button setting (a list row)" },
+  { text = "code mods: the camera's shoulder switches on a press of DPadUp", label = "the engine binds Camera Switch Shoulder to that button (movement-control.set-camera shoulder-button)" },
 ]
 forbid = [{ re = 'codemod\[motion-overhaul\]: .*?(stopped|init failed)' }]
 
@@ -584,7 +587,7 @@ note = "Needs the clip bank and the built mod as codemod-motion-overhaul; set NV
 requires = ["NVF_SMOKE_CODEMOD_MOTION_OVERHAUL"]
 areas = ["codemod", "animation", "player-body", "combat"]
 paths = ["engine/nvf-play/src/codemod_p4a.rs", "engine/nvf-play/src/combat.rs", "engine/nvforever/src/codemod_rig.rs", "crates/fnv-phys/src/ragdoll/motors.rs", "examples/codemods/motion-overhaul/**"]
-env = { NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:player:1:by=EasyPeteRef,8:EasyPeteRef:1", NVF_PLAY_TEST_SHOTS = "6.05:{repo}/target/smoke/motion-flinch.png,6.2:{repo}/target/smoke/motion-flinch-push.png,6.5:{repo}/target/smoke/motion-flinch-recover.png,8.15:{repo}/target/smoke/motion-flinch-npc.png" }
+env = { NVF_PLAY_TEST_CODEMOD_INI = "[motion-overhaul]|flinch = 1.0|hit_push = 6000", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:-300:0", NVF_PLAY_TEST_CONTROL = "2.5:view,3:zoom=300", NVF_PLAY_TEST_HIT = "6:player:1:by=EasyPeteRef,8:EasyPeteRef:1", NVF_PLAY_TEST_SHOTS = "6.05:{repo}/target/smoke/motion-flinch.png,6.2:{repo}/target/smoke/motion-flinch-push.png,6.5:{repo}/target/smoke/motion-flinch-recover.png,8.15:{repo}/target/smoke/motion-flinch-npc.png" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-67758,2867,8900", "--heading", "180", "--no-voice", "--no-messages", "--hour", "12", "--codemod", "{repo}/examples/codemods/motion-overhaul"]
 run_seconds = 10
 expect = [

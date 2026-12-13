@@ -61,8 +61,8 @@ pub fn binding_greyed(world: &World, c: Control) -> Option<&'static str> {
     if c == Control::VanityCamera {
         return crate::vanity::key_greyed(world);
     }
-    // The camera's shoulder controls, with no code mod's switch on (`crate::control::CameraByMod`).
-    if matches!(c, Control::CameraLeftShoulder | Control::CameraRightShoulder) {
+    // The camera's shoulder control, with no code mod's switch on (`crate::control::CameraByMod`).
+    if c == Control::CameraSwitchShoulder {
         let on = world.get_resource::<crate::control::CameraByMod>().is_some_and(|m| m.shoulder_switch);
         return (!on).then_some(SHOULDER_OFF);
     }

@@ -308,14 +308,15 @@ fn an_overrun_stops_only_the_motion_instance_and_it_restarts() {
     let before = rec.scope_events();
     host.motion_prepare("m1-spin", 0.1, vec![frame(0x14, [0.0; 3])], BUDGET)
         .unwrap();
+    // Stopped at the hard limit, not the 2 ms asked.
     let spin = |host: &mut Host| {
-        host.motion_prepare(
-            "m1-spin",
-            -1.0,
-            vec![frame(0x14, [0.0; 3])],
-            Duration::from_millis(2),
-        )
-        .unwrap_err()
+        let started = std::time::Instant::now();
+        let err = host
+            .motion_prepare("m1-spin", -1.0, vec![frame(0x14, [0.0; 3])], Duration::from_millis(2))
+            .unwrap_err();
+        let hard = Duration::from_millis(crate::phase4a::MOTION_HARD_LIMIT_MS);
+        assert!(started.elapsed() >= hard / 2, "{:?}", started.elapsed());
+        err
     };
     let err = spin(&mut host);
     assert!(matches!(err, MotionCallError::Stopped(_)), "{err}");
@@ -356,6 +357,21 @@ fn an_instance_s_first_call_may_run_past_the_budget_to_load() {
     assert!(matches!(err, MotionCallError::Stopped(_)), "{err}");
     let first = Duration::from_millis(crate::phase4a::FIRST_MOTION_CALL_BUDGET_MS);
     assert!(started.elapsed() >= first / 2, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_call_past_the_budget_finishes_and_only_the_hard_limit_stops_it() {
+    use super::motion::{call_epochs, note_overrun};
+    use super::EPOCH_PERIOD;
+    let per = |ms: u64| Duration::from_millis(ms).as_micros() as u64 / EPOCH_PERIOD.as_micros() as u64;
+    let hard = crate::phase4a::MOTION_HARD_LIMIT_MS;
+    assert_eq!(call_epochs(Duration::from_millis(4)), Some(per(hard)), "a 4 ms budget runs to the hard limit");
+    assert_eq!(call_epochs(Duration::from_millis(hard + 10)), Some(per(hard + 10)), "a longer budget is its own limit");
+    assert_eq!(call_epochs(EPOCH_PERIOD / 2), None, "no call under an epoch");
+    let mut n = 0;
+    assert!(!note_overrun("m", &mut n, Duration::from_millis(3), Duration::from_millis(4)));
+    assert!(note_overrun("m", &mut n, Duration::from_millis(9), Duration::from_millis(4)));
+    assert_eq!(n, 1);
 }
 
 #[test]

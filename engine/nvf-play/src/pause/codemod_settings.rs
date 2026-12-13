@@ -58,17 +58,35 @@ enum Kind {
     Heading { count: usize, open: bool },
     Bool,
     Text,
+    /// A text setting with `options`: Enter and the left and right arrows cycle them.
+    Choice,
     Int,
     Float,
 }
 
 fn row_kind(key: &ConfigKey) -> (Kind, &'static str) {
+    if !key.options.is_empty() {
+        return (Kind::Choice, "List");
+    }
     match key.default {
         ConfigValue::Bool(_) => (Kind::Bool, "Boolean"),
         ConfigValue::Text(_) => (Kind::Text, "Text"),
         ConfigValue::Int(_) => (Kind::Int, "Integer"),
         ConfigValue::Float(_) => (Kind::Float, "Decimal"),
     }
+}
+
+/// A list row's next (`step` 1) or previous (-1) option, round from the last to the first.
+fn cycle(launch: &Launch, row: &Row, step: isize, commands: &mut Commands) {
+    let (Some(key), Some(schema)) = (row.key.as_ref(), launch.schema(&row.id)) else {
+        return;
+    };
+    let Some(options) = schema.keys.get(key).map(|k| &k.options).filter(|o| !o.is_empty()) else {
+        return;
+    };
+    let at = options.iter().position(|o| *o == row.value).unwrap_or(0) as isize;
+    let next = &options[(at + step).rem_euclid(options.len() as isize) as usize];
+    queue_config(commands, row.id.clone(), key.clone(), next.clone());
 }
 
 pub(super) fn rows(launch: &Launch, panel: &Panel) -> Vec<Row> {
@@ -189,12 +207,17 @@ impl Panel {
             };
             if let Some(open) = fold {
                 let rows = rows(launch, self);
-                if let Some(row) = rows
-                    .get(self.selected)
-                    .filter(|row| matches!(row.kind, Kind::Heading { .. }))
-                {
-                    self.fold(row, open);
-                    return true;
+                match rows.get(self.selected) {
+                    Some(row) if matches!(row.kind, Kind::Heading { .. }) => {
+                        self.fold(row, open);
+                        return true;
+                    }
+                    Some(row) if row.kind == Kind::Choice && row.available => {
+                        self.status = None;
+                        cycle(launch, row, if open { 1 } else { -1 }, commands);
+                        return true;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -261,6 +284,7 @@ impl Panel {
                     (row.value != "true").to_string(),
                 );
             }
+            Kind::Choice => cycle(launch, row, 1, commands),
             Kind::Text | Kind::Int | Kind::Float => {
                 self.modal = Some(Modal::Edit {
                     id,
