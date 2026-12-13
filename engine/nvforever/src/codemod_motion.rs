@@ -64,9 +64,13 @@ impl Plugin for CodemodMotionPlugin {
 
 /// An NPC's or creature's attack or reload as a motion event (design §6.7):
 /// a shot or thrown grenade is `fire`, a blow `melee-start`, a reload
-/// `reload-start` with its reload clip's length in the actor's rig (0 when
-/// its rig has none). A round-by-round reload's next rounds and a block's
-/// reactions are none.
+/// `reload-start` with the length of the clip it starts in the actor's rig (0
+/// when its rig has none). A round-by-round reload sends one for its opening
+/// clip and one for each round, with the reload clip's whole length: the
+/// next round cuts it short, the last plays on through the close, so a mod
+/// timing the reload by them holds it to the end (the owner's play of
+/// 2026-12-13: an NPC's revolver reload let go of the gun half way). A
+/// block's reactions are none.
 pub(crate) fn combat_event(
     attack: &crate::attack_anims::PlayAttack,
     times: Option<&crate::attack_anims::AttackTimes>,
@@ -75,15 +79,16 @@ pub(crate) fn combat_event(
     match attack.kind {
         Move::Attack if attack.melee => Some(AnimEvent::MeleeStart),
         Move::Attack => Some(AnimEvent::Fire),
-        Move::Reload => {
-            let len = times
+        Move::Reload | Move::ReloadRound => {
+            let timing = times
                 .and_then(|t| t.reloads.get(&attack.actor))
                 .filter(|(weapon, _)| attack.weapon.is_none_or(|w| w == *weapon))
-                .and_then(|(_, timing)| timing.reload_len)
-                .unwrap_or(0.0);
+                .map(|(_, timing)| timing);
+            let opening = timing.and_then(|t| t.reload_open_len).filter(|_| attack.kind == Move::Reload);
+            let len = opening.or_else(|| timing.and_then(|t| t.reload_len)).unwrap_or(0.0);
             Some(AnimEvent::ReloadStart(len))
         }
-        Move::ReloadRound | Move::BlockHit | Move::Recoil => None,
+        Move::BlockHit | Move::Recoil => None,
     }
 }
 
@@ -614,7 +619,12 @@ mod tests {
         assert_eq!(combat_event(&attack(Move::Reload, false), Some(&times)), Some(AnimEvent::ReloadStart(2.5)));
         let other = PlayAttack { weapon: Some(fnv_sim::FormId(0x99)), ..attack(Move::Reload, false) };
         assert_eq!(combat_event(&other, Some(&times)), Some(AnimEvent::ReloadStart(0.0)), "another weapon's clip");
-        for kind in [Move::ReloadRound, Move::BlockHit, Move::Recoil] {
+        // Round by round (a revolver): the opening clip, then the reload clip each round.
+        let rounds = fnv_combat::attack::ClipTiming { reload_len: Some(1.76), reload_open_len: Some(1.07), ..Default::default() };
+        times.reloads.insert(7, (gun, rounds));
+        assert_eq!(combat_event(&attack(Move::Reload, false), Some(&times)), Some(AnimEvent::ReloadStart(1.07)));
+        assert_eq!(combat_event(&attack(Move::ReloadRound, false), Some(&times)), Some(AnimEvent::ReloadStart(1.76)));
+        for kind in [Move::BlockHit, Move::Recoil] {
             assert_eq!(combat_event(&attack(kind, false), Some(&times)), None);
         }
     }

@@ -43,7 +43,9 @@ interface motion-types {
         unequip,
         fire,
         // A reload began: the engine's reload time in seconds. Fit the clip
-        // to it; the engine keeps its own timing.
+        // to it; the engine keeps its own timing. A round-by-round reload
+        // sends one for its opening and one for each round, each with the
+        // clip it starts.
         reload-start(f32),
         melee-start,
         jump,

@@ -1288,6 +1288,10 @@ fn a_living_ragdoll_starts_kinematic_on_the_living_layer() {
     let rest: Vec<Iso> = rag.bodies.iter().map(|b| b.rest()).collect();
     assert_eq!(w.add_living_ragdoll(&start(id, &rag, &rest)).bodies, 1);
     assert_eq!(w.ragdoll_body_kinematic(id, 0), Some(true));
+    assert!(w.has_ragdoll(id) && w.has_living_ragdoll(id), "a living actor's rig, not a corpse's");
+    let mut corpse = ground();
+    corpse.add_ragdoll(&start(id, &rag, &rest));
+    assert!(corpse.has_ragdoll(id) && !corpse.has_living_ragdoll(id) && !corpse.has_living_ragdoll(99));
     for _ in 0..30 {
         assert!(w.set_ragdoll_kinematic_pose(id, 0, &at([0.0, 0.0, 100.0])));
         w.step();

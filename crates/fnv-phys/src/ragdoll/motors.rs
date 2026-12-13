@@ -83,7 +83,8 @@ impl PhysWorld {
     /// builds the ragdoll again as a corpse's.
     pub fn add_living_ragdoll(&mut self, s: &RagdollStart) -> RagdollReport {
         let report = self.add_ragdoll(&RagdollStart { velocity: [0.0; 3], asleep: false, ..*s });
-        let Some(r) = self.ragdolls.get(&s.form_id) else { return report };
+        let Some(r) = self.ragdolls.get_mut(&s.form_id) else { return report };
+        r.living = true;
         let handles: Vec<RigidBodyHandle> = r.bodies.iter().flatten().copied().collect();
         for h in handles {
             let Some(b) = self.w.bodies.get_mut(h) else { continue };

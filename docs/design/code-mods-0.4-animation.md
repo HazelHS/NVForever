@@ -911,8 +911,13 @@ what the game built. `read-game-clip`: §25. [design]
   grenade is `fire`, a blow (a person's or a creature's bite, claw or sting) is
   `melee-start`, a reload is `reload-start` with the length of the reload clip in the
   actor's own rig for the weapon it holds (`AttackTimes::reloads`; 0 when its rig has
-  none yet). The next rounds of a round-by-round reload and a block's reactions send
-  nothing; the player keeps its own source (§14). [design]
+  none yet). A round-by-round reload (the .357 revolver) sends one for its opening clip
+  (that clip's length) and one for each round (the reload clip's whole length: the next
+  round cuts it short, the last plays on through the close), so a mod timing the reload
+  by them holds it to the end; with one event an NPC's revolver reload let go of the gun
+  after the first round [observed in NVForever: the owner's play of 2026-12-13]. A
+  block's reactions send nothing; the player keeps its own source (§14), which sends
+  its round-by-round reloads the same way (`codemod_p4a::combat_events`). [design]
 - **Seen.** At the gecko spot a gecko's bite reached the motion tier as `melee-start`
   [observed 2026-12-09, smoke `codemod-motion-creatures`]; the mapping has a unit test
   (`npc_attacks_and_reloads_become_motion_events`). [design]

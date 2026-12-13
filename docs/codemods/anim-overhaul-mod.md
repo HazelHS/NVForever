@@ -695,6 +695,20 @@ each fix]:
   (`vats_mode::view_dir`, unit test `classic_vats_looks_where_the_camera_looks`). It also
   logs what the sight line to an actor with no part in sight stops at; the others it
   passed over in that play were behind buildings, 3500 units and more away.
+- *VATS still would not select close NPCs, in first and third person; far ones it would*
+  (the third play). Every NPC near the player has the mod's physical rig, and the hit
+  volumes dropped the volume of any actor with a ragdoll, taking it for a corpse: VATS, aim
+  assist and the AI's checks find actors by their volumes, so no one inside the rig radius
+  could be targeted. A living rig now keeps its actor's volume (`hitvol::sync_volumes`,
+  `PhysWorld::has_living_ragdoll`, tested in `a_living_ragdoll_starts_kinematic_on_the_living_layer`).
+- *An NPC's revolver reload let go of the gun half way* (the third play). A round-by-round
+  reload sent the mod one `reload-start`, with the reload clip's length (1.76 s for the .357),
+  while the whole reload runs its opening, each round and the close (about 6 s for six
+  rounds); the mod's left arm went back to swinging with the body when its timer ran out.
+  The engine now sends one for the opening clip and one for each round
+  (`codemod_motion::combat_event`; tier doc §6.7 notes), and the mod's timer runs to the end.
+  The player's own round-by-round reloads had the same gap and send the same now
+  (`codemod_p4a::combat_events`, from `WeaponAnim::reload_rounds`).
 - *Defaults from the owner's settings:* the stick's `stick_walk_at` 0.5, `stick_run_at` 0.9,
   `stick_least` 0.4; the slide sound 0.5.
 

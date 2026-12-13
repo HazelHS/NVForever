@@ -1224,6 +1224,7 @@ pub fn derive_events_scripted(prev: Option<&Seen>, now: &ActorFrameIn, scripted:
 pub struct CombatCounts {
     attacks: u32,
     reloads: u32,
+    reload_rounds: u32,
 }
 
 /// The player's stance and sprint, and the hits waiting for the code mods.
@@ -1305,6 +1306,7 @@ pub fn combat_events(
     let now = CombatCounts {
         attacks: anim.attacks,
         reloads: anim.reloads,
+        reload_rounds: anim.reload_rounds,
     };
     let Some(prev) = prev else {
         return (Vec::new(), now);
@@ -1325,8 +1327,16 @@ pub fn combat_events(
     } else {
         1.0
     };
+    // A round-by-round reload: its opening clip, then each round the reload clip from its
+    // start (its whole length: the next round cuts it short, the last plays on through the
+    // close), as for NPCs (`codemod_motion::combat_event`).
     let time = anim.timing.reload_len.map_or(0.0, |len| len / rate);
+    let opening = anim.timing.reload_open_len.map_or(time, |len| len / rate);
     for _ in 0..reloads {
+        events.push(AnimEvent::ReloadStart(opening));
+    }
+    let rounds = now.reload_rounds.wrapping_sub(prev.reload_rounds).min(4);
+    for _ in 0..rounds {
         events.push(AnimEvent::ReloadStart(time));
     }
     (events, now)
@@ -2574,6 +2584,14 @@ mod tests {
                 AnimEvent::ReloadStart(1.5)
             ]
         );
+        // Round by round: the opening clip, then the reload clip each round.
+        anim.timing.reload_open_len = Some(1.0);
+        anim.reloads = 2;
+        let (events, counts) = combat_events(Some(counts), &anim);
+        assert_eq!(events, [AnimEvent::ReloadStart(0.5)]);
+        anim.reload_rounds = 1;
+        let (events, counts) = combat_events(Some(counts), &anim);
+        assert_eq!(events, [AnimEvent::ReloadStart(1.5)]);
         anim.attacks = 3;
         anim.swing = Some("attackleft_b".into());
         let (events, _) = combat_events(Some(counts), &anim);
