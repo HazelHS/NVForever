@@ -686,10 +686,15 @@ each fix]:
   (`codemod_rig::RISE_GRACE`, `MotionFrame::rising`).
 - *The sling for everyone:* with `holster_sling` on, NPCs' back-carried weapons hang in
   the same sling and swing as the player's (tier doc §30).
-- *A settler VATS would not select* (13:13:59: "1 with no part in sight" while the
-  settler ran and reloaded in the open). Not explained yet: VATS now logs what the sight
-  line to such an actor stops at ("vats mode: … has no part in sight: the line to it
-  stops at …"), and the targets it took and passed over.
+- *VATS would not select NPCs the mod poses* (13:13:59, and again in the next play: Easy
+  Pete fighting 600 units in front of the camera). The mod's free camera
+  (`movement-control.set-turn`, the detached camera) looks along the camera's way, not the
+  body's heading, but classic VATS took its targets within 55 degrees of the body's heading
+  (`player.look_dir()`): Pete was "more than 55 degrees off the view" whenever the body
+  faced elsewhere. VATS now takes the camera's view line in third person
+  (`vats_mode::view_dir`, unit test `classic_vats_looks_where_the_camera_looks`). It also
+  logs what the sight line to an actor with no part in sight stops at; the others it
+  passed over in that play were behind buildings, 3500 units and more away.
 - *Defaults from the owner's settings:* the stick's `stick_walk_at` 0.5, `stick_run_at` 0.9,
   `stick_least` 0.4; the slide sound 0.5.
 

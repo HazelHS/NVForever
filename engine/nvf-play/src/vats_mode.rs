@@ -1604,7 +1604,7 @@ fn update(
                     match validate_enter(*style, &combat, script.as_deref_mut(), &mut sim, phys.world.params.gravity, allowed) {
                         Ok(ready) => {
                             let melee = ready.weapon.style == AttackStyle::Melee;
-                            let (_, first, missed) = classic_targets_for(ready.weapon.reach, melee, player.look_dir(), &combat, script.as_deref_mut(), &mut sim, &mut phys, player.eye());
+                            let (_, first, missed) = classic_targets_for(ready.weapon.reach, melee, view_dir(&player, &control), &combat, script.as_deref_mut(), &mut sim, &mut phys, player.eye());
                             if first.is_some() {
                                 v.draw_weapon = true;
                             } else {
@@ -2317,7 +2317,7 @@ fn classic_enter(
     if v.phase != Phase::Marking || v.style != VatsStyle::Classic {
         return;
     }
-    v.classic = ClassicState { scale: v.classic.scale, entry_dir: player.look_dir(), entry_view: Some((player.heading, player.pitch)), entry_feet: player.feet, scanned_at: v.now, ..ClassicState::default() };
+    v.classic = ClassicState { scale: v.classic.scale, entry_dir: view_dir(player, control), entry_view: Some((player.heading, player.pitch)), entry_feet: player.feet, scanned_at: v.now, ..ClassicState::default() };
     let (targets, first, missed) = classic_targets(v, combat, script.as_deref_mut(), sim, phys, player.eye());
     let Some(first) = first else {
         // Not a stay: nothing of it is counted or shown. Clear any draw made for this
@@ -2677,6 +2677,16 @@ fn shot_filter(phys: &PhysState) -> Filter {
 
 /// The line-of-sight filter: world geometry only (actors' capsules, hit volumes and
 /// ragdolls are transparent, so an actor standing before a wall cannot mask it).
+/// The way the player's view looks: in third person along the camera's view line (where
+/// the crosshair is), else the player's own look. Classic VATS takes its targets in front
+/// of it. With the detached camera (a code mod's free camera too) the body's heading is
+/// not where the camera looks: targets in the middle of the view were "more than 55
+/// degrees off the view" when the body faced away [observed in NVForever: the owner's play
+/// of 2026-12-13, Easy Pete 600 units in front of the camera never a target].
+fn view_dir(player: &Player, control: &PlayerControl) -> [f32; 3] {
+    control.crosshair.as_ref().map_or_else(|| player.look_dir(), |c| c.dir)
+}
+
 fn sight_filter() -> Filter {
     Filter { no_actors: true, exclude_layers: layers::shot_ignores(), ..Default::default() }
 }
@@ -4853,6 +4863,16 @@ End)"#,
         let v = app.world().resource::<VatsMode>();
         assert_eq!(v.phase, Phase::Firing, "living mark 2 keeps VATS active after mark 1's kill cam");
         assert_eq!(v.started, 2, "mark 2 fires once mark 1's kill cam finishes");
+    }
+
+    #[test]
+    fn classic_vats_looks_where_the_camera_looks() {
+        let player = Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None };
+        let mut control = PlayerControl::default();
+        assert_eq!(view_dir(&player, &control), player.look_dir(), "first person: the player's look");
+        // A detached camera looking east while the body faces north.
+        control.crosshair = Some(crate::control::Crosshair { camera: [-200.0, 0.0, 150.0], dir: [1.0, 0.0, 0.0], pivot: [0.0; 3], shoulder: [0.0; 2] });
+        assert_eq!(view_dir(&player, &control), [1.0, 0.0, 0.0]);
     }
 
     #[test]
